@@ -32,7 +32,12 @@ case "\${1:-}" in --ensure-schema|--ensure-secrets-key)
   echo "step \$1 DATA=\${UI_DATA_DIR-unset} FONLY=\${NOEVIA_FRONT_ONLY-unset}" >> "$work/log"
   if [ -f "$work/fail\$1" ]; then exit 7; fi; exit 0;; esac
 n=\$(( \$(cat "$work/starts" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$work/starts"
-echo "front#\$n UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} START=\${NOEVIA_START_ID-unset} SPORT=\${NOEVIA_PROJECT_STORE_PORT-unset} STOK=\${NOEVIA_PROJECT_STORE_TOKEN-unset} FONLY=\${NOEVIA_FRONT_ONLY-unset} DATA=\${UI_DATA_DIR-unset} HOST=\${UI_HOST-unset} PORT=\${UI_PORT-unset} DAV=\${COWORK_DAV_PORT-unset} CLAIM=\${NOEVIA_LEGACY_CLAIM_BIN-unset} CIP=\${NOEVIA_FRONT_CLIENT_IP-unset} ACK=\${NOEVIA_RUST_SUPERVISOR_ACK-unset}" >> "$work/log"
+stokfd=""
+if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
+  IFS= read -r -u "\$NOEVIA_PROJECT_STORE_TOKEN_FD" stokfd || true
+  exec {NOEVIA_PROJECT_STORE_TOKEN_FD}<&- 2>/dev/null || true
+fi
+echo "front#\$n UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} START=\${NOEVIA_START_ID-unset} SPORT=\${NOEVIA_PROJECT_STORE_PORT-unset} STOK=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${stokfd:-unset} FONLY=\${NOEVIA_FRONT_ONLY-unset} DATA=\${UI_DATA_DIR-unset} HOST=\${UI_HOST-unset} PORT=\${UI_PORT-unset} DAV=\${COWORK_DAV_PORT-unset} CLAIM=\${NOEVIA_LEGACY_CLAIM_BIN-unset} CIP=\${NOEVIA_FRONT_CLIENT_IP-unset} ACK=\${NOEVIA_RUST_SUPERVISOR_ACK-unset}" >> "$work/log"
 if [ -f "$work/dieall" ]; then echo "front#\$n died fast" >> "$work/log"; exit 4; fi
 trap 'echo "front#\$n TERM" >> "$work/log"; if [ -f "$work/stuck" ]; then while :; do sleep 0.05; done; fi; exit 0' TERM
 for _ in \$(seq 1 600); do
@@ -261,7 +266,7 @@ STUB
     bash "$sup" 2>"$work/err" & spid=$!
   check "pair child: Node starts on the legacy port" 'wait_for "node UI_PORT=9021"'
   check "pair child: the child runs with the switch off (the pair supervisor)" 'grep -q "node UI_PORT=9021 SUP=0" "$work/log"'
-  check "pair child: the front starts beside it with the project store" 'wait_for "front#1 UPSTREAM=http://127.0.0.1:9021" && grep -Eq "front#1 .*SPORT=10021 STOK=[0-9a-f]{64}" "$work/log"'
+  check "pair child: the front starts beside it with the project store via fd (never env)" 'wait_for "front#1 UPSTREAM=http://127.0.0.1:9021" && grep -Eq "front#1 .*SPORT=10021 STOK=unset STOKFD=[0-9a-f]{64}" "$work/log"'
   check "pair child: an inherited NOEVIA_FRONT_ONLY never reaches a front beside Node" 'grep -q "front#1 .*FONLY=unset" "$work/log"'
   check "pair child: no Node-free boot steps beside Node" '! grep -q "^step " "$work/log"'
   touch "$work/die"

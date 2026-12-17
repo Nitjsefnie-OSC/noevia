@@ -576,7 +576,28 @@ impl Config {
         crate::routes::Switches::default()
     }
 
-    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub fn from_lookup(raw_get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        // sbstndalton/noevia#4174: resolve the per-start store secret once from FD/file/env so an
+        // inherited descriptor is read and closed immediately and every internal subsystem sees the
+        // same secret without ever placing it into the process environment.
+        let resolved_store_token = crate::store_token::resolve_store_token(&raw_get)?;
+        let has_resolved_token = resolved_store_token.is_some();
+        Self::from_lookup_with_token(
+            |k| {
+                if k == crate::store_token::STORE_TOKEN_ENV {
+                    resolved_store_token.as_ref().map(|t| t.as_str().to_owned())
+                } else {
+                    raw_get(k)
+                }
+            },
+            has_resolved_token,
+        )
+    }
+
+    fn from_lookup_with_token(
+        get: impl Fn(&str) -> Option<String>,
+        has_resolved_token: bool,
+    ) -> Result<Self, String> {
         check_strict_switches(&get)?;
         let host = get("UI_HOST")
             .filter(|h| !h.is_empty())
@@ -665,6 +686,7 @@ impl Config {
         } else {
             None
         };
+        let has_store_secret = project_store.is_some() || has_resolved_token;
         let start_id = match get("NOEVIA_START_ID").filter(|v| !v.is_empty()) {
             Some(id) if server_projects::partial::valid_start_id(&id) => Some(id),
             Some(_) => {
@@ -1220,7 +1242,38 @@ impl Config {
             rust_export,
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
-            code: crate::code_routes::Settings::from_lookup(&get),
+            code: {
+                let code = crate::code_routes::Settings::from_lookup(&get);
+                // sbstndalton/noevia#4174: refuse Code spawn mode (CODE_HARNESS_COMMAND without
+                // CODE_HARNESS_ENDPOINT) when a store secret exists unless explicitly opted in.
+                let allow_unsafe_spawn = match get("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN").as_deref() {
+                    None | Some("") | Some("0") => false,
+                    Some("1") => true,
+                    Some(_) => {
+                        return Err(
+                            "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be unset, empty, 0 or 1; refusing to start"
+                                .into(),
+                        );
+                    }
+                };
+                let has_spawn_cmd = code
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty());
+                if has_spawn_cmd && !code.sandbox_available() && has_store_secret {
+                    if allow_unsafe_spawn {
+                        eprintln!(
+                            "noevia-server: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) alongside a project store secret; use CODE_HARNESS_ENDPOINT (socket mode) in production"
+                        );
+                    } else {
+                        return Err(
+                            "CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT (spawn mode) is refused when a project store secret is configured; use CODE_HARNESS_ENDPOINT (socket mode) in production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only"
+                                .into(),
+                        );
+                    }
+                }
+                code
+            },
             browser: crate::browser_routes::Settings {
                 refuse: browser_refuse,
                 ..crate::browser_routes::Settings::from_lookup(&get)
@@ -2695,5 +2748,71 @@ mod export_tests {
                 "error must not echo switch value: {err}"
             );
         }
+    }
+
+    #[test]
+    fn project_store_accepts_token_from_file_and_guards_code_spawn_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("store.token");
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::write(&token_file, token).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let token_path = token_file.to_str().unwrap();
+
+        let ok = lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+        ])
+        .unwrap();
+        assert_eq!(ok.project_store.as_ref().unwrap().token, token);
+        assert_eq!(ok.turn_fence_node.1.as_deref(), Some(token));
+
+        // Spawn mode without socket is refused whenever a store secret exists.
+        let err = lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("CODE_HARNESS_ENDPOINT"), "{err}");
+        assert!(err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1"), "{err}");
+
+        // Socket mode wins and starts cleanly even with CODE_HARNESS_COMMAND also present.
+        assert!(lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030"),
+        ])
+        .is_ok());
+
+        // Explicit local-dev opt-in allows spawn mode.
+        assert!(lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "1"),
+        ])
+        .is_ok());
+
+        // Invalid opt-in value is refused.
+        let bad = lookup(&[UP, DATA, ("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "true")]).unwrap_err();
+        assert!(
+            bad.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
+            "{bad}"
+        );
     }
 }

@@ -40,7 +40,13 @@ for v in $RETIRED; do c="\${v}_CONFIRMED"; [ -n "\${!c:-}" ] && retired="\$retir
 echo "\$name RETIRED=\$retired" >> "$work/log"
 echo "\$name PROJECTS=\${NOEVIA_RUST_PROJECTS-unset}" >> "$work/log"
 echo "\$name WCONF=\${NOEVIA_RUST_PROJECT_WRITES_CONFIRMED:-} WRITES=\${NOEVIA_RUST_PROJECT_WRITES-unset}" >> "$work/log"
-echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#NOEVIA_PROJECT_STORE_TOKEN}" >> "$work/log"
+stok=""
+if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
+  IFS= read -r -u "\$NOEVIA_PROJECT_STORE_TOKEN_FD" stok || true
+  exec {NOEVIA_PROJECT_STORE_TOKEN_FD}<&- 2>/dev/null || true
+fi
+echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
+echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
@@ -944,6 +950,28 @@ touch "$work/die-node"
 for _ in $(seq 1 100); do [ -s "$work/rc" ] && break; sleep 0.05; done
 check "turn fence: the switch reaches both processes" 'grep -q "^node TFENCE=1$" "$work/log" && grep -q "^front TFENCE=1$" "$work/log"'
 check "turn fence: one Node per pair, and Node's exit stops the front (no overlapping Node)" '[ "$(grep -c "^node PID=" "$work/log")" = 1 ] && [ "$(grep -c "^front PID=" "$work/log")" = 1 ] && grep -q "^front TERM" "$work/log" && [ "$(cat "$work/rc")" = 3 ]'
+
+
+# sbstndalton/noevia#4174: store secret arrives via fd (never env) and Code spawn mode is refused without opt-in.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_TOKEN_FD=99 NOEVIA_PROJECT_STORE_TOKEN_FILE=/tmp/inherited >/dev/null 2>"$work/err"; rc=$?
+check "store secret arrives via fd with NOEVIA_PROJECT_STORE_TOKEN unset in child env (#4174)" '[ $rc -eq 3 ] && grep -Eq "^node STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && grep -Eq "^front STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && [ "$(sed -n "s/^node STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" = "$(sed -n "s/^front STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" ]'
+
+reset
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode >/dev/null 2>"$work/err"; rc=$?
+check "CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT is refused (#4174)" '[ $rc -eq 2 ] && grep -q "CODE_HARNESS_ENDPOINT" "$work/err" && [ ! -s "$work/log" ]'
+
+reset; touch "$work/die-front"
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode CODE_HARNESS_ENDPOINT=code-sandbox:8030 >/dev/null 2>"$work/err"; rc=$?
+check "CODE_HARNESS_ENDPOINT (socket mode) starts cleanly even when CODE_HARNESS_COMMAND is set (#4174)" '[ $rc -eq 3 ] && ! grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN" "$work/err" && grep -q "^front SSTORE=" "$work/log"'
+
+reset; touch "$work/die-front"
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 >/dev/null 2>"$work/err"; rc=$?
+check "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows spawn mode with a warning (#4174)" '[ $rc -eq 3 ] && grep -q "WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1" "$work/err" && grep -q "^front SSTORE=" "$work/log"'
+
+reset
+run UI_PORT=8021 NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=yes >/dev/null 2>"$work/err"; rc=$?
+check "invalid NOEVIA_ALLOW_UNSAFE_CODE_SPAWN is refused (#4174)" '[ $rc -eq 2 ] && grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be" "$work/err" && [ ! -s "$work/log" ]'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

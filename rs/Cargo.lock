@@ -2854,6 +2854,7 @@ dependencies = [
  "model-pull",
  "model-stream",
  "model-writes",
+ "nix",
  "noevia-browser-sidecar",
  "noevia-inference-gate",
  "offsite-backup-format",

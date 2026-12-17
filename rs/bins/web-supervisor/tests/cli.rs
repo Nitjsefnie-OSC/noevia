@@ -26,7 +26,12 @@ fn work() -> tempfile::TempDir {
             r#"#!/usr/bin/env bash
 [ "${{1:-}}" = -e ] && exit 0
 if [ "${{1:-}}" = --features ]; then printf '%s\n' ${{STUB_FEATURES-{FEATURES}}}; exit 0; fi
-echo "{name} UI_HOST=${{UI_HOST:-}} UI_PORT=${{UI_PORT:-}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOK=${{#NOEVIA_PROJECT_STORE_TOKEN}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} RETIRED=${{NOEVIA_RUST_AUTH-unset}}" >> "{log}"
+stok=""
+if [ -n "${{NOEVIA_PROJECT_STORE_TOKEN_FD:-}}" ]; then
+  IFS= read -r -u "$NOEVIA_PROJECT_STORE_TOKEN_FD" stok || true
+  exec {{NOEVIA_PROJECT_STORE_TOKEN_FD}}<&- 2>/dev/null || true
+fi
+echo "{name} UI_HOST=${{UI_HOST:-}} UI_PORT=${{UI_PORT:-}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOKENV=${{NOEVIA_PROJECT_STORE_TOKEN-unset}} TOK=${{#stok}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} RETIRED=${{NOEVIA_RUST_AUTH-unset}}" >> "{log}"
 trap 'echo "{name} TERM" >> "{log}"; exit 0' TERM
 for _ in $(seq 1 400); do [ -f "{die}" ] && exit 3; sleep 0.05; done
 "#,
@@ -161,8 +166,8 @@ fn the_front_exiting_stops_node_and_the_container_takes_its_code() {
     let l = log(w.path());
     assert_eq!(out.status.code(), Some(3), "{l}");
     assert!(l.contains("node TERM"), "{l}");
-    assert!(l.contains("node UI_HOST=127.0.0.1 UI_PORT=9021 UPSTREAM= SPORT=10021 TOK=64 START=32 KCONF=1 RETIRED=unset"), "{l}");
-    assert!(l.contains("front UI_HOST= UI_PORT= UPSTREAM=http://127.0.0.1:9021 SPORT=10021 TOK=64 START=32 KCONF=unset RETIRED=unset"), "{l}");
+    assert!(l.contains("node UI_HOST=127.0.0.1 UI_PORT=9021 UPSTREAM= SPORT=10021 TOKENV=unset TOK=64 START=32 KCONF=1 RETIRED=unset"), "{l}");
+    assert!(l.contains("front UI_HOST= UI_PORT= UPSTREAM=http://127.0.0.1:9021 SPORT=10021 TOKENV=unset TOK=64 START=32 KCONF=unset RETIRED=unset"), "{l}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("noevia-server exited (3); stopping the other"),
@@ -222,4 +227,124 @@ fn a_second_pair_on_the_same_data_directory_is_refused_while_the_first_lives() {
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("node exited (3)"));
+}
+
+#[test]
+fn child_of_web_process_cannot_read_store_secret_from_proc_environ_or_fds() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let d = dir.path();
+    fs::create_dir_all(d.join("bin")).unwrap_or_else(|e| unreachable!("{e}"));
+
+    // Child probe: runs as the same UID as the web process (simulating a Code-mode child).
+    // Dumps its own env, its parent's /proc/<ppid>/environ, its grandparent's (supervisor)
+    // /proc/<gppid>/environ, and tries to read the closed token fd from /proc/self/fd and
+    // /proc/<ppid>/fd.
+    write_exec(
+        &d.join("probe-child"),
+        &format!(
+            r#"#!/usr/bin/env bash
+set -u
+out="{out}"
+parent_pid="$1"
+sup_pid="$2"
+orig_fd="$3"
+{{
+  echo "=== CHILD_ENV ==="
+  env
+  echo "=== PARENT_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$parent_pid/environ" 2>/dev/null || echo "UNREADABLE"
+  echo "=== SUP_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$sup_pid/environ" 2>/dev/null || echo "UNREADABLE"
+  echo "=== CHILD_ORIG_FD ==="
+  if [ -e "/proc/self/fd/$orig_fd" ]; then
+    cat "/proc/self/fd/$orig_fd" 2>&1 || echo "FD_READ_ERR"
+  else
+    echo "CLOSED"
+  fi
+  echo "=== PARENT_ORIG_FD ==="
+  if [ -e "/proc/$parent_pid/fd/$orig_fd" ]; then
+    cat "/proc/$parent_pid/fd/$orig_fd" 2>&1 || echo "FD_READ_ERR"
+  else
+    echo "CLOSED"
+  fi
+  echo "=== DONE ==="
+}} > "$out"
+"#,
+            out = d.join("probe.out").display()
+        ),
+    );
+
+    let stub = |name: &str, run_probe: bool| {
+        let probe_call = if run_probe {
+            format!(
+                r#"
+"{probe}" "$$" "$PPID" "$tfd"
+exit 3
+"#,
+                probe = d.join("probe-child").display()
+            )
+        } else {
+            String::from("trap 'exit 0' TERM\nfor _ in $(seq 1 400); do sleep 0.05; done\n")
+        };
+        format!(
+            r#"#!/usr/bin/env bash
+[ "${{1:-}}" = -e ] && exit 0
+if [ "${{1:-}}" = --features ]; then printf '%s\n' {FEATURES}; exit 0; fi
+tfd="${{NOEVIA_PROJECT_STORE_TOKEN_FD:-}}"
+stok=""
+if [ -n "$tfd" ]; then
+  IFS= read -r -u "$tfd" stok || true
+  exec {{tfd}}<&- 2>/dev/null || true
+fi
+printf '%s' "$stok" > "{tok}"
+{probe_call}
+"#,
+            tok = d.join(format!("token-{name}")).display(),
+            probe_call = probe_call,
+        )
+    };
+    write_exec(&d.join("bin/node"), &stub("node", false));
+    write_exec(&d.join("noevia-server"), &stub("front", true));
+
+    let out = supervisor(d)
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let front_tok = fs::read_to_string(d.join("token-front")).unwrap_or_default();
+    let node_tok = fs::read_to_string(d.join("token-node")).unwrap_or_default();
+    assert_eq!(
+        front_tok.len(),
+        64,
+        "front must receive 64-char secret over fd"
+    );
+    assert_eq!(
+        front_tok, node_tok,
+        "node and front must receive the same per-start secret"
+    );
+    let probe = fs::read_to_string(d.join("probe.out")).unwrap_or_default();
+    assert!(
+        probe.contains("=== DONE ==="),
+        "probe ran to completion: {probe}"
+    );
+    assert!(
+        !probe.contains(&front_tok),
+        "store secret must never be readable by child process via env, /proc/*/environ, or /proc/*/fd:\n{probe}"
+    );
+    assert!(
+        probe.contains("=== CHILD_ORIG_FD ===\nCLOSED"),
+        "child must not inherit the token fd:\n{probe}"
+    );
+    assert!(
+        probe.contains("=== PARENT_ORIG_FD ===\nCLOSED"),
+        "parent must have closed the token fd before spawning child:\n{probe}"
+    );
+    assert!(
+        !probe.contains("NOEVIA_PROJECT_STORE_TOKEN="),
+        "NOEVIA_PROJECT_STORE_TOKEN env var must not exist anywhere in /proc/*/environ:\n{probe}"
+    );
 }

@@ -1412,12 +1412,12 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
       || die "deep research ownership pairing: Core does not mount the admission lease route"
     grep -qE 'researchBridge\(req, res\)' <<<"$rr_index" \
       || die "deep research ownership pairing: Core does not mount the research bridge"
-    rr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$rr_index" | head -1)"
+    rr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$rr_index" | head -1)"
     [ -n "$rr_secret" ] \
       || die "deep research ownership pairing: Core does not capture the front's secret before its project-store client deletes it"
     awk -v c="$rr_secret" '
       /clientFromEnv\(/ && !cut { cut = NR }
-      index($0, "const " c " = String(process.env.NOEVIA_PROJECT_STORE_TOKEN") && !cap { cap = NR; next }
+      (index($0, "const " c " = String(process.env.NOEVIA_PROJECT_STORE_TOKEN") || index($0, "const " c " = require('./project-store-client.cjs').takeTokenFromEnv(process.env)")) && !cap { cap = NR; next }
       /process\.env\.NOEVIA_PROJECT_STORE_TOKEN/ && cut && NR > cut { late = 1 }
       /createAdmissionRoutes\(\{/ { adm = NR }
       /createResearchBridge\(\{/ { bridge = NR }
@@ -1479,7 +1479,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     tr_index="$(code_lines "$tree/core/server/index.cjs")"
     grep -qE 'taskFactsBridge\(req, res\)' <<<"$tr_index" \
       || die "task read ownership pairing: Core does not mount the task facts bridge"
-    tr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$tr_index" | head -1)"
+    tr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$tr_index" | head -1)"
     [ -n "$tr_secret" ] && awk -v c="$tr_secret" '
       /createTaskFactsBridge\(\{/ { bridge = NR }
       index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1529,7 +1529,7 @@ if [ "$mm_scan_rs" = rust ]; then
   [ -f "$tree/core/server/rust-model-manager-scan-cache.cjs" ] || die "model scan read ownership pairing: missing cache bridge"
   mm_scan_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'modelManagerScanCache(req, res)' <<<"$mm_scan_index" || die "model scan read ownership pairing: missing cache bridge mount"
-  mm_scan_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$mm_scan_index" | head -1)"
+  mm_scan_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$mm_scan_index" | head -1)"
   [ -n "$mm_scan_secret" ] && awk -v c="$mm_scan_secret" '
     /createModelManagerScanCache\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1581,7 +1581,7 @@ if [ "$cc_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-calibration-cancel-bridge.cjs" ] || die "calibration cancellation ownership pairing: missing state bridge"
   cc_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'calibrationCancelBridge(req, res)' <<<"$cc_index" || die "calibration cancellation ownership pairing: missing state bridge mount"
-  cc_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$cc_index" | head -1)"
+  cc_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$cc_index" | head -1)"
   [ -n "$cc_secret" ] && awk -v c="$cc_secret" '
     /createCalibrationCancelBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1618,7 +1618,7 @@ if [ "$cr_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-calibration-routes-bridge.cjs" ] || die "calibration start/read ownership pairing: missing state bridge"
   cr_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'calibrationRoutesBridge(req, res)' <<<"$cr_index" || die "calibration start/read ownership pairing: missing state bridge mount"
-  cr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$cr_index" | head -1)"
+  cr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$cr_index" | head -1)"
   [ -n "$cr_secret" ] && awk -v c="$cr_secret" '
     /createCalibrationRoutesBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1885,7 +1885,7 @@ if [ "$ats_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-settings-bridge.cjs" ] || die "auto-tune settings ownership pairing: missing state bridge"
   ats_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneSettingsBridge(req, res)' <<<"$ats_index" || die "auto-tune settings ownership pairing: missing state bridge mount"
-  ats_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$ats_index" | head -1)"
+  ats_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$ats_index" | head -1)"
   [ -n "$ats_secret" ] && awk -v c="$ats_secret" '
     /createAutotuneSettingsBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1944,7 +1944,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     else
       [ -f "$tree/core/server/rust-tool-approval-bridge.cjs" ] || die "tool approval ownership pairing: missing pending state bridge"
       grep -qE 'toolApprovalBridge\(req, res\)' <<<"$ta_index" || die "tool approval ownership pairing: missing bridge mount"
-      ta_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$ta_index" | head -1)"
+      ta_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$ta_index" | head -1)"
       [ -n "$ta_secret" ] && awk -v c="$ta_secret" '
         /createToolApprovalBridge\(\{/ { bridge = NR }
         index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -1981,7 +1981,7 @@ if [ "$fs_rs_owner" = rust ]; then
     || die "framing suggestion ownership pairing: Core still carries the public suggestion handler"
   fs_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qE 'chatFramingSuggestBridge\(req, res\)' <<<"$fs_index" || die "framing suggestion ownership pairing: missing bridge mount"
-  fs_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$fs_index" | head -1)"
+  fs_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$fs_index" | head -1)"
   [ -n "$fs_secret" ] && awk -v c="$fs_secret" '
     /createSuggestBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2018,7 +2018,7 @@ if [ "$tp_rs_owner" = rust ]; then
     [ -f "$tree/core/server/rust-toolbox-picker-facts.cjs" ] || die "toolbox picker ownership pairing: missing raw facts bridge"
     tp_index="$(code_lines "$tree/core/server/index.cjs")"
     grep -qF 'toolboxPickerFacts(req, res)' <<<"$tp_index" || die "toolbox picker ownership pairing: missing facts mount"
-    tp_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$tp_index" | head -1)"
+    tp_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$tp_index" | head -1)"
     [ -n "$tp_secret" ] && awk -v c="$tp_secret" '
       /createToolboxPickerFacts\(\{/ { bridge = NR }
       index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2086,7 +2086,7 @@ if [ "$atr_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-read-bridge.cjs" ] || die "auto-tune read ownership pairing: missing facts bridge"
   atr_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneReadBridge(req, res)' <<<"$atr_index" || die "auto-tune read ownership pairing: missing facts bridge mount"
-  atr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$atr_index" | head -1)"
+  atr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$atr_index" | head -1)"
   [ -n "$atr_secret" ] && awk -v c="$atr_secret" '
     /createAutotuneReadBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2402,7 +2402,7 @@ if [ "$iur_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-idle-unload-read-facts.cjs" ] || die "idle unload read ownership pairing: missing facts bridge"
   iur_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'idleUnloadFacts(req, res)' <<<"$iur_index" || die "idle unload read ownership pairing: missing facts bridge mount"
-  iur_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$iur_index" | head -1)"
+  iur_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$iur_index" | head -1)"
   [ -n "$iur_secret" ] && awk -v c="$iur_secret" '
     /createIdleUnloadFacts\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2441,7 +2441,7 @@ if [ "$mas_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-model-assignments-facts.cjs" ] || die "model assignments read ownership pairing: missing facts bridge"
   mas_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'modelAssignmentsFacts(req, res)' <<<"$mas_index" || die "model assignments read ownership pairing: missing facts bridge mount"
-  mas_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$mas_index" | head -1)"
+  mas_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$mas_index" | head -1)"
   [ -n "$mas_secret" ] && awk -v c="$mas_secret" '
     /createModelAssignmentsFacts\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2503,7 +2503,7 @@ if [ "$mdr_rs" = rust ]; then
   [ -f "$tree/core/server/rust-model-downloads-read-facts.cjs" ] || die "model downloads read ownership pairing: missing facts bridge"
   mdr_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'modelDownloadsFacts(req, res)' <<<"$mdr_index" || die "model downloads read ownership pairing: missing facts bridge mount"
-  mdr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$mdr_index" | head -1)"
+  mdr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$mdr_index" | head -1)"
   [ -n "$mdr_secret" ] && awk -v c="$mdr_secret" '
     /createModelDownloadsFacts\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2537,7 +2537,7 @@ if [ "$pr_rs" = rust ]; then
   [ -f "$tree/core/server/rust-preset-read-bridge.cjs" ] || die "preset read ownership pairing: missing facts bridge"
   pr_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'presetReadBridge(req, res)' <<<"$pr_index" || die "preset read ownership pairing: missing facts bridge mount"
-  pr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$pr_index" | head -1)"
+  pr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$pr_index" | head -1)"
   [ -n "$pr_secret" ] && awk -v c="$pr_secret" '
     /createPresetReadBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2573,7 +2573,7 @@ if [ "$ac_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-clear-bridge.cjs" ] || die "autotune dismissal ownership pairing: missing state bridge"
   ac_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneClearBridge(req, res)' <<<"$ac_index" || die "autotune dismissal ownership pairing: missing state bridge mount"
-  ac_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$ac_index" | head -1)"
+  ac_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$ac_index" | head -1)"
   [ -n "$ac_secret" ] && awk -v c="$ac_secret" '
     /createAutotuneClearBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2611,7 +2611,7 @@ if [ "$atrm_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-resume-bridge.cjs" ] || die "auto-tune resume ownership pairing: missing state bridge"
   atrm_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneResumeBridge(req, res)' <<<"$atrm_index" || die "auto-tune resume ownership pairing: missing state bridge mount"
-  atrm_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$atrm_index" | head -1)"
+  atrm_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$atrm_index" | head -1)"
   [ -n "$atrm_secret" ] && awk -v c="$atrm_secret" '
     /createAutotuneResumeBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2675,7 +2675,7 @@ if [ "$atc_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-cancel-bridge.cjs" ] || die "auto-tune cancellation ownership pairing: missing state bridge"
   atc_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneCancelBridge(req, res)' <<<"$atc_index" || die "auto-tune cancellation ownership pairing: missing state bridge mount"
-  atc_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$atc_index" | head -1)"
+  atc_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$atc_index" | head -1)"
   [ -n "$atc_secret" ] && awk -v c="$atc_secret" '
     /createAutotuneCancelBridge\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -2716,7 +2716,7 @@ if [ "$au_scan_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-autotune-untuned-facts.cjs" ] || die "untuned discovery ownership pairing: missing state bridge"
   au_scan_index="$(code_lines "$tree/core/server/index.cjs")"
   grep -qF 'autotuneUntunedFacts(req, res)' <<<"$au_scan_index" || die "untuned discovery ownership pairing: missing state bridge mount"
-  au_scan_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$au_scan_index" | head -1)"
+  au_scan_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$au_scan_index" | head -1)"
   [ -n "$au_scan_secret" ] && awk -v c="$au_scan_secret" '
     /createAutotuneUntunedFacts\(\{/ { bridge = NR }
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -3609,7 +3609,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     ms_index="$(code_lines "$tree/core/server/index.cjs")"
     grep -qE 'modelFactsBridge\(req, res\)' <<<"$ms_index" \
       || die "model state read ownership pairing: Core does not mount the model facts bridge"
-    ms_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$ms_index" | head -1)"
+    ms_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$ms_index" | head -1)"
     [ -n "$ms_secret" ] && awk -v c="$ms_secret" '
       /createModelFactsBridge\(\{/ { bridge = NR }
       index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
@@ -3679,7 +3679,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     [ -f "$tree/core/server/inference-admission-lease.cjs" ] || die "evidence recheck ownership pairing: live inference admission required"
     er_index="$(code_lines "$tree/core/server/index.cjs")"
     grep -qE 'inferenceAdmission\.handle\(req, res\)' <<<"$er_index" || die "evidence recheck ownership pairing: inference admission must be mounted"
-    er_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\);.*/\1/p" <<<"$er_index" | head -1)"
+    er_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$er_index" | head -1)"
     [ -n "$er_secret" ] && awk -v c="$er_secret" '
       /createAdmissionRoutes\(\{/ {bridge=NR}
       index($0,"secret: " c) && bridge && NR-bridge<=3 {ok=1}
