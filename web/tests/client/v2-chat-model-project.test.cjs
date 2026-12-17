@@ -308,7 +308,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
     await openList(d);
-    assert.deepEqual(headings(d), ['This chat', 'Every chat'], '#4069: the two scopes are named; no project section');
+    assert.deepEqual(headings(d), [], 'T3-faithful flat picker removes helper prose headings; no project section');
     assert.equal(scopeBar(d), null);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false'], 'Auto, the Fast and Smart role rows, then the models');
     await d.click(chatRow(d, 'Synthetic-Chat-B'));
@@ -366,7 +366,8 @@ test('on a phone the same two sections are a bottom sheet; the rows are at least
     const sheet = d.q('[data-slot="drawer-content"]');
     assert.ok(sheet, 'a sheet, not a popover');
     assert.equal(pop(d), null);
-    assert.deepEqual([...sheet.querySelectorAll('[data-picker-scope] [role="radio"]')].map((b) => b.textContent.trim()), ['This chat', 'Set as project default']);
+    assert.ok(sheet.querySelector('[data-mobile-options] [data-mobile-scope-trigger]'), 'project scope switch lives in the docked mobile Options card');
+    assert.match(sheet.querySelector('[data-mobile-scope-trigger]').textContent, /This chat/);
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.deepEqual(items.map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(items.every((r) => /min-h-11/.test(r.className)), 'rows are at least 44 px tall');

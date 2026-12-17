@@ -48,7 +48,7 @@ test('a project on Claude: the chip reads Claude, the list says each message sta
     const list = d.q('[data-slot="popover-content"]');
     assert.match(list.querySelector('[data-cli-note="claude"]').textContent, /Each message starts fresh/);
     assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
-    assert.doesNotMatch(list.textContent, /Effort/);
+    assert.doesNotMatch(list.textContent, /Thinking level|Effort/);
   });
 });
 
@@ -56,7 +56,7 @@ test('a project on this server shows no Claude words and keeps the effort choice
   await withDom(server, { hash: '#/', handler: world }, async (d) => {
     await open(d, project({}));
     assert.equal(d.q('[data-subscription-row="claude-cli"]')?.getAttribute('aria-pressed'), 'false', 'Claude is not selected while project is on local');
-    assert.match(d.q('[data-slot="popover-content"]').textContent, /Effort/);
+    assert.match(d.q('[data-slot="popover-content"]').textContent, /Thinking level|Effort/);
   });
 });
 

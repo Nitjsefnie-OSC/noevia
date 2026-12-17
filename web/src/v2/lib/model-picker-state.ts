@@ -34,11 +34,15 @@ export interface UnavailableModelItem {
   reason: string;
 }
 
-/** Reads the user's favourite model ids from local storage defensively. */
-export function readFavoriteModels(): string[] {
+/** Storage key for one account's favourite models (scoped per user id when signed in). */
+export function favoriteModelsKey(userId?: string | null): string {
+  const id = typeof userId === 'string' ? userId.trim() : '';
+  return id ? `${FAVORITE_MODELS_KEY}:${id}` : FAVORITE_MODELS_KEY;
+}
+
+function parseFavoriteList(raw: string | null): string[] | null {
+  if (!raw) return null;
   try {
-    const raw = safeLocal.get(FAVORITE_MODELS_KEY);
-    if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
@@ -56,10 +60,21 @@ export function readFavoriteModels(): string[] {
   }
 }
 
-/** Saves the user's favourite model ids to local storage. */
-export function writeFavoriteModels(ids: readonly string[]): void {
+/** Reads the account's favourite model ids from local storage defensively. */
+export function readFavoriteModels(userId?: string | null): string[] {
+  const key = favoriteModelsKey(userId);
+  const scoped = parseFavoriteList(safeLocal.get(key));
+  if (scoped !== null) return scoped;
+  if (key !== FAVORITE_MODELS_KEY) {
+    return parseFavoriteList(safeLocal.get(FAVORITE_MODELS_KEY)) ?? [];
+  }
+  return [];
+}
+
+/** Saves the account's favourite model ids to local storage. */
+export function writeFavoriteModels(ids: readonly string[], userId?: string | null): void {
   try {
-    safeLocal.set(FAVORITE_MODELS_KEY, JSON.stringify(ids.slice(0, MAX_FAVORITES)));
+    safeLocal.set(favoriteModelsKey(userId), JSON.stringify(ids.slice(0, MAX_FAVORITES)));
   } catch {
     // Storage quota or private mode: ignore silently.
   }
@@ -86,40 +101,50 @@ export function isSubscriptionProviderRow(p: Pick<Provider, 'id' | 'kind' | 'cha
 export function cliProviderRowId(cli: CliProvider['cli']): string {
   if (cli === 'claude') return CLAUDE_CLI;
   if (cli === 'codex') return CODEX_CLI;
+  if (cli === 'agy') return SUBSCRIPTION_ROW_IDS[2];
   return `${cli}-cli`;
 }
-/** Returns the canonical subscription row ids that are not yet signed in (empty when all three are signed in). */
+
+/** Returns the canonical subscription row ids that are not yet signed in (and not deliberately turned off in Settings). */
 export function unsignedSubscriptionIds(args: {
   providers: readonly Provider[];
   cliProviders?: readonly CliProvider[];
 }): string[] {
-  const signedIn = new Set<string>();
+  const handled = new Set<string>();
   for (const p of args.providers) {
-    if (p.enabled === false) continue;
-    if (p.kind === 'chatgpt-oauth' && p.connection === 'connected') {
-      signedIn.add(CODEX_CLI);
+    if (p.kind === 'chatgpt-oauth' && (p.connection === 'connected' || p.enabled === false)) {
+      handled.add(CODEX_CLI);
       continue;
     }
     if (isCliProviderRow(p)) {
-      signedIn.add(p.id);
-      if (p.kind) signedIn.add(p.kind);
+      // Both active rows and existing rows explicitly turned off (enabled: false) omit the sign-in prompt.
+      handled.add(p.id);
+      if (p.kind) handled.add(p.kind);
     }
   }
   for (const cli of args.cliProviders ?? []) {
     if (cli.state !== 'signed_in') continue;
-    if (cli.cli === 'claude') signedIn.add(CLAUDE_CLI);
-    else if (cli.cli === 'codex') signedIn.add(CODEX_CLI);
-    else if (cli.cli === 'agy') signedIn.add(SUBSCRIPTION_ROW_IDS[2]);
-    else signedIn.add(cliProviderRowId(cli.cli));
+    handled.add(cliProviderRowId(cli.cli));
   }
-  return SUBSCRIPTION_ROW_IDS.filter((id) => !signedIn.has(id));
+  return SUBSCRIPTION_ROW_IDS.filter((id) => !handled.has(id));
 }
 
+/** Maps a canonical subscription id to its distinct neutral icon key. */
+export function subscriptionIconKey(idOrKind: string | undefined): string {
+  if (!idOrKind) return 'sparkles';
+  if (idOrKind === SUBSCRIPTION_ROW_IDS[0]) return 'sub-0';
+  if (idOrKind === SUBSCRIPTION_ROW_IDS[1] || idOrKind === 'chatgpt-oauth') return 'sub-1';
+  if (idOrKind === SUBSCRIPTION_ROW_IDS[2]) return 'sub-2';
+  return 'sparkles';
+}
 
 /** Maps a provider row to a neutral icon key matching the icon registry. */
 export function providerIconKey(p: Pick<Provider, 'id' | 'driver' | 'kind' | 'isDefault' | 'managed' | 'chatSource'> | undefined): string {
   if (!p || isLocalProviderRow(p)) return 'local';
-  if (isSubscriptionProviderRow(p)) return 'sparkles';
+  if (isSubscriptionProviderRow(p)) {
+    const key = subscriptionIconKey(p.kind === 'chatgpt-oauth' ? 'chatgpt-oauth' : p.id);
+    return key !== 'sparkles' ? key : subscriptionIconKey(p.kind);
+  }
   const d = (p.driver || '').toLowerCase();
   if (d === 'cpu' || d === 'server' || d === 'globe' || d === 'key' || d === 'bot' || d === 'sparkles' || d === 'cloud') return d;
   return 'cloud';
@@ -155,15 +180,17 @@ export function buildRailProviders(args: {
     for (const p of args.providers) {
       if (p.enabled === false) {
         seen.add(p.id);
+        if (p.kind) seen.add(p.kind);
         continue;
       }
       if (isLocalProviderRow(p)) continue;
-      if (seen.has(p.id)) continue;
+      if (seen.has(p.id) || (isSubscriptionProviderRow(p) && p.kind && seen.has(p.kind))) continue;
       const isSub = isSubscriptionProviderRow(p);
       const st = statusById.get(p.id);
       const readyGroup = cloudById.get(p.id);
       const isDown = !!st && st.status !== 'ready';
       seen.add(p.id);
+      if (isSub && p.kind) seen.add(p.kind);
       out.push({
         id: p.id,
         label: p.label,
@@ -184,7 +211,7 @@ export function buildRailProviders(args: {
         id: rowId,
         label: cli.title,
         kind: 'subscription',
-        icon: 'sparkles',
+        icon: subscriptionIconKey(rowId),
         available: false,
       });
     }
@@ -246,6 +273,7 @@ export function collectUnavailableModels(args: {
     for (const p of args.providers) {
       if (p.enabled === false) {
         seenSub.add(p.id);
+        if (p.kind) seenSub.add(p.kind);
         continue;
       }
       if (isLocalProviderRow(p)) continue;
@@ -255,6 +283,7 @@ export function collectUnavailableModels(args: {
 
       if (isSubscriptionProviderRow(p)) {
         seenSub.add(p.id);
+        if (p.kind) seenSub.add(p.kind);
         const canPlainSub = !!chatSource || (!hasChatSourceApi && p.plainChat === true);
         if (!args.projectDefault && !canPlainSub && args.labels.projectOnly) {
           out.push({
@@ -331,7 +360,7 @@ export function collectUnavailableModels(args: {
           name: cli.title,
           providerId: rowId,
           providerLabel: cli.title,
-          icon: 'sparkles',
+          icon: subscriptionIconKey(rowId),
           reason: args.labels.projectOnly,
         });
       }

@@ -245,13 +245,12 @@ test('contextual thinking-level column shows for reasoning models and hides for 
   });
 });
 
-test('per-chat versus every-chat scope labels and non-admin effort lock (#4093 parity)', async () => {
+test('no helper prose and non-admin effort lock (#4093 parity)', async () => {
   await withDom(server, { hash: '#/chat', handler: world({ admin: false }).handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
     const pop = d.q('[data-slot="popover-content"]');
-    const headings = [...pop.querySelectorAll('h3')].map((h) => h.textContent.trim());
-    assert.deepEqual(headings, ['This chat', 'Every chat']);
-    assert.match(pop.textContent, /Default effort\. Changing it affects every chat\./);
+    assert.doesNotMatch(pop.textContent, /This choice applies to this chat only\./, 'no per-chat helper prose');
+    assert.doesNotMatch(pop.textContent, /Default effort\. Changing it affects every chat\./, 'no effort helper prose');
     assert.match(pop.textContent, /Only an administrator can change the default effort\./);
     const effortButtons = [...pop.querySelectorAll('[data-effort-option]')];
     assert.equal(effortButtons.length, 3);
@@ -277,16 +276,26 @@ test('unavailable local and cloud models render disabled with their reasons', as
   });
 });
 
-test('mobile bottom sheet stacks provider chips, search, list, and effort row cleanly', async () => {
+test('mobile bottom sheet uses vertical left icon rail, docked Options card, and bottom Find a model search pill', async () => {
   await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, mobile: true });
     const sheet = d.q('[data-slot="drawer-content"][data-model-picker="mobile"]');
     assert.ok(sheet, 'mobile bottom sheet renders');
-    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="all"]'), 'All chip on mobile');
-    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="favorites"]'), 'Favourites chip on mobile');
-    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-add]'), '+ chip on mobile');
-    assert.ok(sheet.querySelector('input[type="search"]'), 'search input on mobile');
-    assert.ok(sheet.querySelector('[data-effort-column]'), 'effort row stacked at bottom on mobile');
+    assert.equal(sheet.querySelector('[data-provider-rail] [data-rail-item="all"]'), null, 'no horizontal All pill on mobile');
+    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="favorites"]'), 'Favourites icon on vertical mobile rail');
+    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="local"]'), 'Local icon on vertical mobile rail');
+    assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-add]'), '+ icon on vertical mobile rail');
+    const search = sheet.querySelector('input[type="search"]');
+    assert.ok(search, 'bottom search pill on mobile');
+    assert.equal(search.getAttribute('placeholder'), 'Find a model', 'mobile search pill says Find a model');
+    const opts = sheet.querySelector('[data-mobile-options]');
+    assert.ok(opts, 'docked Options card renders on mobile');
+    assert.equal(opts.querySelector('[data-mobile-scope-trigger]'), null, 'project scope switch omitted outside project chats');
+    const effTrigger = opts.querySelector('[data-mobile-effort-trigger]');
+    assert.ok(effTrigger, 'Thinking level trigger renders inside Options card');
+    await d.click(effTrigger);
+    await d.settle(50);
+    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, 'tapping Thinking level opens 3 effort options');
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.ok(items.length >= 4 && items.every((r) => /min-h-11/.test(r.className)), '44px touch targets on mobile rows');
   });
@@ -322,6 +331,11 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.signInAction',
     'chat.model.signInOr',
     'chat.model.showProviderModels',
+    'chat.model.findPlaceholder',
+    'chat.model.defaultBadge',
+    'chat.model.options',
+    'chat.model.scope',
+    'chat.model.allModels',
   ];
   const RETIRED = /\b(?:Settings\s*[›>]\s*(?:Features|Security|Devices|Integrations)|under Integrations)\b/i;
   for (const loc of locales) {
@@ -391,7 +405,7 @@ test('all provider kinds: API-key, custom-endpoint, signed-in subscriptions (Cla
   await withDom(server, { hash: '#/chat', handler: world({ providers: allProviders, status: allStatus, cliProviders: allCli }).handler }, async (d) => {
     await openPicker(d, { onChoose: (c) => picks.push(c) });
     const rail = d.qa('[data-provider-rail] [data-rail-item]').map((b) => b.getAttribute('data-rail-item'));
-    for (const id of ['favorites', 'api-key-1', 'custom-ep-1', 'custom-ep-ready', 'chatgpt-acct', 'claude-cli', 'codex-cli', 'agy-cli', 'local']) {
+    for (const id of ['favorites', 'api-key-1', 'custom-ep-1', 'custom-ep-ready', 'chatgpt-acct', 'claude-cli', 'codex-cli', 'gemini-cli', 'local']) {
       assert.ok(rail.includes(id), `rail includes ${id} (got ${rail.join(',')})`);
     }
     // Ready API-key model & plainChat:true custom endpoint are selectable directly in plain chat
@@ -399,7 +413,7 @@ test('all provider kinds: API-key, custom-endpoint, signed-in subscriptions (Cla
     const customReadyRow = d.q('[data-model-cloud-row="provider:custom-ep-ready/ready-70b"]');
     assert.ok(customReadyRow, 'custom endpoint with plainChat:true is selectable with no UI change');
     // Gated models & subscriptions without plainChat:true show disabled with "Coming to plain chats"
-    for (const uid of ['provider-plain-off:api-key-1/api-gated', 'provider-project-only:custom-ep-1', 'provider-project-only:chatgpt-acct', 'provider-project-only:claude-cli', 'provider-project-only:codex-cli', 'provider-project-only:agy-cli']) {
+    for (const uid of ['provider-plain-off:api-key-1/api-gated', 'provider-project-only:custom-ep-1', 'provider-project-only:chatgpt-acct', 'provider-project-only:claude-cli', 'provider-project-only:codex-cli', 'provider-project-only:gemini-cli']) {
       const el = d.q(`[data-model-unavailable="${uid}"]`);
       assert.ok(el, `disabled row present for ${uid}`);
       assert.equal(el.getAttribute('role'), 'note');
@@ -630,8 +644,8 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     await openPicker(d, { project: projCli, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: () => {}, onClear: () => {} });
     const effortCol = d.q('[data-effort-column]');
     assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
-    assert.match(effortCol.textContent, /Kitchen/, 'effort header reflects project scope');
-    assert.match(effortCol.textContent, /This chat/, 'effort caption reflects active This chat scope');
+    assert.match(effortCol.textContent, /Synth-Think-35B/, 'effort header shows active model short name');
+    assert.equal(effortCol.querySelectorAll('[data-effort-option]:not([disabled])').length, 3, 'effort options active in project chat');
     const useProj = d.q('[role="menuitem"]');
     assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
   });
@@ -1097,4 +1111,90 @@ test('#4137: unsigned subscriptions show compact sign-in row under Auto, open Pr
       assert.ok(m && m[1].includes('{account}'), `engine/${loc}.ts missing ${k} with {account}`);
     }
   }
+});
+
+
+test('T3 picker: duplicate Gemini bug fixed (providers gemini-cli + cliProviders agy -> one entry) and disabled subscriptions omitted from sign-in row', async () => {
+  const { buildRailProviders, collectUnavailableModels, unsignedSubscriptionIds, cliProviderRowId } = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  assert.equal(cliProviderRowId('agy'), 'gemini-cli', 'agy maps to canonical gemini-cli id');
+
+  const providersWithGemini = [
+    { id: 'default', label: 'Local', isDefault: true, managed: true, driver: 'noevia-engine', enabled: true },
+    { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', enabled: true },
+  ];
+  const cliWithAgy = [
+    { cli: 'agy', title: 'Gemini (your Google account)', via: 'via Google Antigravity', installed: true, version: '1.4', state: 'signed_in', plan: null, email: null, checkedAt: 1, canSignIn: false, loginId: null },
+  ];
+
+  // Rail has ONE Gemini entry (never both gemini-cli and agy-cli)
+  const rail = buildRailProviders({
+    localModels: LOCAL_MODELS,
+    machineModels: [],
+    providers: providersWithGemini,
+    providerStatus: [],
+    cliProviders: cliWithAgy,
+    cloud: [],
+    includeCloud: true,
+    localLabel: 'Local',
+  });
+  const geminiRail = rail.filter((r) => /gemini|agy/i.test(`${r.id} ${r.label}`));
+  assert.equal(geminiRail.length, 1, `expected exactly 1 Gemini rail entry, got ${JSON.stringify(geminiRail)}`);
+  assert.equal(geminiRail[0].id, 'gemini-cli');
+  assert.equal(geminiRail[0].icon, 'sub-2');
+
+  // Unavailable list has ONE Gemini entry (never duplicated by agy)
+  const unavail = collectUnavailableModels({
+    allInstalled: LOCAL_MODELS,
+    providers: providersWithGemini,
+    providerStatus: [],
+    cliProviders: cliWithAgy,
+    includeCloud: true,
+    projectDefault: false,
+    localLabel: 'Local',
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Coming to plain chats' },
+  });
+  const geminiUnavail = unavail.filter((u) => /gemini|agy/i.test(`${u.id} ${u.name}`));
+  assert.equal(geminiUnavail.length, 1, `expected exactly 1 Gemini unavailable row, got ${JSON.stringify(geminiUnavail)}`);
+
+  // Rendered picker confirms single Gemini rail icon on both desktop and mobile
+  await withDom(server, { hash: '#/chat', handler: world({ providers: providersWithGemini, status: [], cliProviders: cliWithAgy }).handler }, async (d) => {
+    await openPicker(d, { mobile: true, onChoose: () => {} });
+    const railItems = d.qa('[data-provider-rail] [data-rail-item]').map((b) => b.getAttribute('data-rail-item'));
+    assert.equal(railItems.filter((id) => /gemini|agy/i.test(id)).length, 1, `mobile rail deduplicates Gemini (${railItems.join(',')})`);
+  });
+
+  // #4147 LOW: subscription row explicitly disabled (enabled: false) is treated as deliberately turned off and omitted from sign-in prompt
+  const disabledClaude = [
+    { id: 'default', label: 'Local', isDefault: true, managed: true, driver: 'noevia-engine', enabled: true },
+    { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', enabled: false },
+  ];
+  const remaining = unsignedSubscriptionIds({ providers: disabledClaude, cliProviders: [] });
+  assert.deepEqual(remaining, ['codex-cli', 'gemini-cli'], 'disabled Claude subscription omitted from sign-in prompt');
+});
+
+test('T3 picker: per-account favorites persistence and mobile project-chat Scope row inside docked Options card', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    const { readFavoriteModels, writeFavoriteModels, favoriteModelsKey } = await d.ssr('/src/v2/lib/model-picker-state.ts');
+    assert.equal(favoriteModelsKey('acct-1'), 'noevia.v2.favoriteModels:acct-1');
+    writeFavoriteModels(['Synth-Think-35B'], 'acct-1');
+    writeFavoriteModels(['Synth-Plain-8B'], 'acct-2');
+    assert.deepEqual(readFavoriteModels('acct-1'), ['Synth-Think-35B'], 'account 1 keeps its own favorites');
+    assert.deepEqual(readFavoriteModels('acct-2'), ['Synth-Plain-8B'], 'account 2 keeps its own favorites');
+  });
+
+  // Mobile project chat: Scope switch appears inside docked Options card and toggles chat <-> project default
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: null, onChoose: () => {}, onClear: () => {}, mobile: true });
+    const sheet = d.q('[data-slot="drawer-content"][data-model-picker="mobile"]');
+    const opts = sheet.querySelector('[data-mobile-options]');
+    assert.ok(opts, 'Options card renders on mobile project chat');
+    const scopeBtn = opts.querySelector('[data-mobile-scope-trigger]');
+    assert.ok(scopeBtn, 'Scope switch appears inside Options card for project chats');
+    assert.match(scopeBtn.textContent, /This chat/);
+    await d.click(scopeBtn);
+    await d.settle(50);
+    assert.match(scopeBtn.textContent, /Set as project default/);
+    assert.ok(sheet.querySelector('[data-default-badge]'), 'Default pill renders on project default model');
+  });
 });

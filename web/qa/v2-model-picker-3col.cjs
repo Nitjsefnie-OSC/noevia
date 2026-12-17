@@ -278,22 +278,33 @@ async function runMobileProjectScope(browser, base) {
     if (label === 'mobile-project-touch-390x844') {
       await shot(p, '390x844-project-scope-dark');
     }
-    const scopeBtns = await p.evaluate(() => {
-      return [...document.querySelectorAll('[data-slot="drawer-content"] .model-picker-scope-btn')].map((b) => ({
-        scope: b.getAttribute('data-scope'),
-        h: Math.round(b.getBoundingClientRect().height),
-        tabIndex: b.getAttribute('tabindex'),
-        role: b.getAttribute('role'),
-      }));
+    const mobileLayout = await p.evaluate(() => {
+      const sheetEl = document.querySelector('[data-slot="drawer-content"]');
+      const rail = sheetEl?.querySelector('[data-provider-rail]')?.getBoundingClientRect();
+      const center = sheetEl?.querySelector('[data-model-picker-center]')?.getBoundingClientRect();
+      const search = sheetEl?.querySelector('.model-picker-mobile-search')?.getBoundingClientRect();
+      const opts = sheetEl?.querySelector('[data-mobile-options]')?.getBoundingClientRect();
+      const scopeBtn = sheetEl?.querySelector('[data-mobile-scope-trigger]');
+      const scopeRect = scopeBtn?.getBoundingClientRect();
+      const effBtn = sheetEl?.querySelector('[data-mobile-effort-trigger]');
+      const effRect = effBtn?.getBoundingClientRect();
+      return {
+        railLeftOfCenter: !!rail && !!center && rail.right <= center.left + 2 && rail.height > 120,
+        searchAtBottom: !!search && !!center && search.top >= center.bottom - 2,
+        optsAboveSearch: !!opts && !!search && opts.bottom <= search.top + 2,
+        scopeH: scopeRect ? Math.round(scopeRect.height) : 0,
+        scopeText: scopeBtn?.textContent?.trim() || '',
+        effH: effRect ? Math.round(effRect.height) : 0,
+      };
     });
-    check(
-      scopeBtns.length === 2 && scopeBtns.every((b) => b.h >= 44),
-      `${label}: mobile scope buttons >= 44px (${JSON.stringify(scopeBtns)})`,
-    );
-    check(
-      scopeBtns.some((b) => b.tabIndex === '0') && scopeBtns.some((b) => b.tabIndex === '-1'),
-      `${label}: scope radiogroup uses roving tabIndex (${JSON.stringify(scopeBtns)})`,
-    );
+    check(mobileLayout.railLeftOfCenter, `${label}: vertical left icon rail sits beside content (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.searchAtBottom, `${label}: bottom search pill sits below rail & list (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.optsAboveSearch, `${label}: Options card docked above bottom search pill (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.scopeH >= 44, `${label}: mobile Scope row >= 44px (${mobileLayout.scopeH}px)`);
+    await p.locator('[data-mobile-scope-trigger]').click();
+    await p.waitForTimeout(150);
+    const toggledText = await p.locator('[data-mobile-scope-trigger]').innerText();
+    check(toggledText !== mobileLayout.scopeText, `${label}: tapping Scope row toggles chat <-> project default (${mobileLayout.scopeText} -> ${toggledText})`);
     check(errors.length === 0, `${label}: no pageerrors (${errors.join('; ')})`);
     await ctx.close();
   }
@@ -573,23 +584,99 @@ async function runRsiMatrix(browser, base) {
     await r.ctx.close();
   }
 
-  // 3. Mobile 390x844 portrait (dark + light)
+  // 1b. Desktop 1280x720 light (open)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 1280, height: 720 }, colorScheme: 'light' }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().click();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, '1280x720-open-light');
+    await r.ctx.close();
+  }
+
+  // 3. Mobile 390x844 portrait (dark + light + T3 favorites / provider / local views)
   for (const scheme of ['dark', 'light']) {
     const r = await openChat(browser, base, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
     await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
     await r.p.waitForTimeout(300);
     await shot(r.p, `390x844-open-${scheme}`);
+    if (scheme === 'dark') {
+      // Star 3 models so Favorites mirrors T3's mobile-picker-t3-ref-favorites.jpg
+      const stars = r.p.locator('[data-slot="drawer-content"] [data-star-toggle]');
+      const starCount = await stars.count();
+      for (let i = 0; i < Math.min(3, starCount); i++) {
+        await stars.nth(i).tap();
+        await r.p.waitForTimeout(120);
+      }
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="favorites"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-favorites-dark');
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="cloud-alpha"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-provider-dark');
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="local"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-local-dark');
+    }
     await r.ctx.close();
   }
 
-  // 4. Mobile 568x320 landscape (dark)
-  {
-    const r = await openChat(browser, base, { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true);
+  // 4. Mobile 568x320 landscape (dark + light)
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
     await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
     await r.p.waitForTimeout(300);
-    await shot(r.p, '568x320-open-dark');
+    await shot(r.p, `568x320-open-${scheme}`);
+    await r.ctx.close();
+  }
+
+  // 5. Tablet 820x1180 touch (light; dark already captured by runTabletTouch)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, colorScheme: 'light' }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, '820x1180-tablet-touch-light');
+    await r.ctx.close();
+  }
+
+  // 6. Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 390, height: 460 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(250);
+    const searchInput = r.p.locator('[data-slot="drawer-content"] input[type="search"]');
+    await searchInput.click();
+    await searchInput.fill('qwen');
+    await r.p.waitForTimeout(250);
+    const kb = await r.p.evaluate(() => {
+      const sheet = document.querySelector('[data-slot="drawer-content"]')?.getBoundingClientRect();
+      const input = document.querySelector('[data-slot="drawer-content"] input[type="search"]');
+      const ib = input?.getBoundingClientRect();
+      const sheetEl = document.querySelector('[data-slot="drawer-content"]');
+      const mainEl = sheetEl?.querySelector('.model-picker-mobile-main');
+      const mb = mainEl?.getBoundingClientRect();
+      const rowEls = [...document.querySelectorAll('[data-slot="drawer-content"] [role="menuitemradio"]')];
+      const visibleRowCount = rowEls.filter((r) => { const b = r.getBoundingClientRect(); return b.top >= 0 && b.bottom <= 462 && b.height > 0; }).length;
+      return {
+        sheetTop: sheet ? Math.round(sheet.top) : -999,
+        sheetH: sheet ? Math.round(sheet.height) : 0,
+        sheetScroll: sheetEl ? Math.round(sheetEl.scrollTop) : -1,
+        mainH: mb ? Math.round(mb.height) : 0,
+        inputTop: ib ? Math.round(ib.top) : -1,
+        inputBot: ib ? Math.round(ib.bottom) : -1,
+        inputVisible: !!ib && ib.top >= 0 && ib.bottom <= 462,
+        fontPx: input ? parseFloat(getComputedStyle(input).fontSize) : 0,
+        rows: visibleRowCount,
+      };
+    });
+    check(kb.sheetTop >= 0 && kb.sheetH > 0 && kb.sheetH <= 460, `keyboard-open 390x460 ${scheme}: sheet fits inside viewport without jumping off-screen (top=${kb.sheetTop}, h=${kb.sheetH})`);
+    check(kb.inputVisible && kb.fontPx >= 16, `keyboard-open 390x460 ${scheme}: bottom Find a model pill visible & >= 16px (${JSON.stringify(kb)})`);
+    check(kb.rows >= 1, `keyboard-open 390x460 ${scheme}: search results remain visible (${kb.rows} rows)`);
+    await shot(r.p, `390x460-keyboard-${scheme}`);
     await r.ctx.close();
   }
 }
