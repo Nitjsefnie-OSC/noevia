@@ -1415,9 +1415,11 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     rr_secret="$(sed -nE "s/^[[:space:]]*const ([A-Za-z_][A-Za-z0-9_]*) = (String\(process\.env\.NOEVIA_PROJECT_STORE_TOKEN \|\| ''\)|require\('\.\/project-store-client\.cjs'\)\.takeTokenFromEnv\(process\.env\));.*/\1/p" <<<"$rr_index" | head -1)"
     [ -n "$rr_secret" ] \
       || die "deep research ownership pairing: Core does not capture the front's secret before its project-store client deletes it"
+    # This awk program is single-quoted in bash: a literal single quote inside it would end the bash quoting and the
+    # string would lose its quotes. The fd form (#4174) therefore spells its quotes as \047.
     awk -v c="$rr_secret" '
       /clientFromEnv\(/ && !cut { cut = NR }
-      (index($0, "const " c " = String(process.env.NOEVIA_PROJECT_STORE_TOKEN") || index($0, "const " c " = require('./project-store-client.cjs').takeTokenFromEnv(process.env)")) && !cap { cap = NR; next }
+      (index($0, "const " c " = String(process.env.NOEVIA_PROJECT_STORE_TOKEN") || index($0, "const " c " = require(\047./project-store-client.cjs\047).takeTokenFromEnv(process.env)")) && !cap { cap = NR; next }
       /process\.env\.NOEVIA_PROJECT_STORE_TOKEN/ && cut && NR > cut { late = 1 }
       /createAdmissionRoutes\(\{/ { adm = NR }
       /createResearchBridge\(\{/ { bridge = NR }
