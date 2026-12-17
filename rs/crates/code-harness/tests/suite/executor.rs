@@ -235,6 +235,48 @@ fn every_node_task_run_replays() {
         panic!()
     };
     for (name, sc) in all {
+        replay(&f, name, sc, None);
+    }
+}
+
+/// #4089: the person's permission profile reaches the session of a real task: with a Never for
+/// commands, the recorded run that asked about a command is refused without a card, and the task
+/// still ends; with a profile that cannot be read, the card is still asked.
+#[test]
+fn the_persons_profile_reaches_the_task_session() {
+    use code_actions::policy::{Known, Profile};
+    use std::sync::atomic::AtomicUsize;
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let sc = f.get("scenarios").get("completes");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let never_shell: code_harness::executor::PolicyLookup = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Known::Profile(Profile::from_rows([("code:shell", "block")]))
+    });
+    let asked = replay(&f, "completes", sc, Some(never_shell));
+    assert!(
+        asked.is_empty(),
+        "a Never for commands is refused without a card: {asked:?}"
+    );
+    assert!(
+        reads.load(Ordering::SeqCst) > 0,
+        "the session read the profile"
+    );
+    let unreadable: code_harness::executor::PolicyLookup = Arc::new(|| Known::Unreadable);
+    let asked = replay(&f, "completes", sc, Some(unreadable));
+    assert_eq!(asked.len(), 1, "an unreadable profile still asks");
+}
+
+/// One recorded run through a real executor and the fake sandbox. With `policy` `None` every
+/// answer is compared with Node's; with one, the run is only played and the cards asked returned.
+fn replay(
+    f: &JValue,
+    name: &str,
+    sc: &JValue,
+    policy: Option<code_harness::executor::PolicyLookup>,
+) -> Vec<JValue> {
+    {
         eprintln!("scenario {name}");
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();
@@ -363,6 +405,7 @@ fn every_node_task_run_replays() {
             engine: None,
             inference: None,
             review: None,
+            policy: policy.clone(),
             ..StartRequest::default()
         });
         let started = match started {
@@ -383,6 +426,9 @@ fn every_node_task_run_replays() {
         let lines = sandboxed
             .map(|(_, t)| t.join().unwrap())
             .unwrap_or_default();
+        if policy.is_some() {
+            return approvals.asked.lock().unwrap().clone();
+        }
         // Node's recorder learns the tree only when the agent connects (`connect`'s `cwd`).
         let tree = started
             .get("workspace")
@@ -408,7 +454,7 @@ fn every_node_task_run_replays() {
                 lines.is_empty() && logs.lock().unwrap().is_empty(),
                 "{name}"
             );
-            continue;
+            return Vec::new();
         };
         let journal: Vec<JValue> = rows
             .unwrap()
@@ -465,6 +511,7 @@ fn every_node_task_run_replays() {
             text(sc.get("sandboxLines")),
             "{name}: what the sandbox received"
         );
+        Vec::new()
     }
 }
 
@@ -683,4 +730,3 @@ fn turn_times_state_the_requesters_zone_and_send_time() {
     assert!(got.starts_with("Turn times (Europe/Berlin, UTC+01:00): sent not stated (the client sent no time); received 2026-12-14 10:21:03 +01:00;"), "{got}");
     assert_eq!(run_prompt("do it", &named, None, T, T), "do it");
 }
-
