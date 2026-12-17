@@ -23,6 +23,8 @@ export interface Machine {
   /** S1-BE: optional host identifier or roles (e.g. 'web', 'engine'). */
   host?: string | null;
   roles?: string[];
+  /** S4a: the server sends `enabled: false` only for a machine the administrator switched off; absent means on. */
+  enabled?: boolean;
   /** The name did not resolve when it was saved. */
   unresolved?: boolean;
   services: MachineServiceId[];
@@ -86,6 +88,7 @@ export type MachineAction =
   | { action: 'add'; name: string; address: string }
   | { action: 'update'; id: string; name?: string; address?: string }
   | { action: 'remove'; id: string }
+  | { action: 'enable'; id: string; enabled: boolean }
   | { action: 'assign'; service: MachineServiceId; machine: string; port?: number; protocol?: 'tei' | 'llamacpp'; model?: string };
 
 export async function machineAction(body: MachineAction): Promise<MachinesView> {

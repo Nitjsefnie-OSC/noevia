@@ -39,6 +39,7 @@ import { useT, type V2Key } from '../i18n';
 import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/engine';
+import '../i18n/settings';
 import {
   CLI_ACCOUNT_KEY,
   CLI_TITLE_KEY,
@@ -103,7 +104,7 @@ export function useCliProviders(paneOn: boolean) {
 }
 
 /** The row title and subtitle from the page's own words by `cli`; the server's text only if this build does not know the cli. */
-function useCliWords() {
+export function useCliWords() {
   const t = useT();
   return {
     title: (p: CliProvider) => (CLI_TITLE_KEY[p.cli] ? t(CLI_TITLE_KEY[p.cli]) : p.title),
@@ -119,7 +120,7 @@ const PROVIDER_MONOGRAM: Partial<Record<CliName, { text: string; compact?: boole
   codex: { text: 'GPT', compact: true },
 };
 
-function ProviderMark({ cli, signedIn }: { cli: CliName; signedIn: boolean }) {
+export function ProviderMark({ cli, signedIn }: { cli: CliName; signedIn: boolean }) {
   const mono = PROVIDER_MONOGRAM[cli];
   return (
     <span
@@ -165,6 +166,7 @@ function fallbackProvider(cli: CliName): CliProvider {
     email: null,
     checkedAt: null,
     canSignIn: false,
+    enabled: true,
     loginId: null,
   };
 }
@@ -180,7 +182,10 @@ export function CliProviderCards({
   onGone,
   triggerSignIn = null,
   onTriggerHandled,
+  only,
 }: {
+  /** The Providers page's detail pane shows one account at a time. */
+  only?: CliName;
   providers: CliProvider[];
   onProvider: (p: CliProvider) => void;
   reload: () => Promise<CliProvider[] | null>;
@@ -219,8 +224,8 @@ export function CliProviderCards({
   }, [signedIn]);
 
   const byCli = new Map(providers.map((p) => [p.cli, p]));
-  const primaryProviders = SUBSCRIPTION_CLIS.map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
-  const otherProviders = providers.filter((p) => !SUBSCRIPTION_CLIS.includes(p.cli));
+  const primaryProviders = SUBSCRIPTION_CLIS.filter((cli) => !only || cli === only).map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
+  const otherProviders = providers.filter((p) => !SUBSCRIPTION_CLIS.includes(p.cli) && (!only || p.cli === only));
 
   useEffect(() => {
     if (!triggerSignIn) return;
@@ -311,6 +316,7 @@ export function CliProviderCards({
               className="max-md:min-h-touch"
               disabled={isRefreshing}
               aria-label={t('ai.cli.refreshNamed', { provider: title })}
+              title={t('ai.cli.refreshNamed', { provider: title })}
               onClick={() => void refresh(p)}
             >
               <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
@@ -325,9 +331,9 @@ export function CliProviderCards({
               data-cli-card={p.cli}
               data-cli-row={p.cli}
               data-cli-detail={p.cli}
-              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+              className={cn('flex flex-col gap-3 rounded-xl bg-surface p-4', only ? 'sm:flex-col sm:items-stretch' : 'sm:flex-row sm:flex-wrap sm:items-center sm:justify-between')}
             >
-              <div className="flex min-w-0 items-start gap-3.5 sm:flex-1 sm:basis-64">
+              <div className={cn('flex min-w-0 items-start gap-3.5', only ? undefined : 'sm:flex-1 sm:basis-64')}>
                 <ProviderMark cli={p.cli} signedIn={p.state === 'signed_in'} />
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -348,7 +354,7 @@ export function CliProviderCards({
                       <span data-cli-email="" hidden={p.state === 'signed_in'} className="truncate text-xs text-fg-subtle">{p.email}</span>
                     )}
                   </div>
-                  {p.state === 'signed_in' && accountKey && (
+                  {p.state === 'signed_in' && p.enabled && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
                       {chatKinds.has(`${p.cli}-cli`)
                         ? t(plainChatSupported ? 'ai.cli.useInAnyChat' : 'ai.cli.useInProject', { account: t(accountKey) })
@@ -368,7 +374,7 @@ export function CliProviderCards({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
+              <div className={cn('flex shrink-0 flex-wrap items-center gap-2', only ? 'sm:ml-14' : 'sm:ml-auto sm:justify-end')}>
                 {showSignIn && (
                   <Button
                     type="button"
@@ -383,6 +389,19 @@ export function CliProviderCards({
                   </Button>
                 )}
                 {labelledCheck && check}
+                {only && isSignedIn && Boolean(accountKey) && p.installed && p.canSignIn && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-cli-change=""
+                    aria-label={t('settings.pm.changeAccountNamed', { provider: title })}
+                    className="max-md:min-h-touch"
+                    onClick={() => setSheetCli(p.cli)}
+                  >
+                    {t('settings.pm.changeAccount')}
+                  </Button>
+                )}
                 {showSignOut && (
                   <Button
                     type="button"
@@ -450,6 +469,7 @@ export function CliProviderCards({
                     data-cli-refresh=""
                     disabled={isRefreshing}
                     aria-label={t('ai.cli.refreshNamed', { provider: title })}
+                    title={t('ai.cli.refreshNamed', { provider: title })}
                     onClick={() => void refresh(p)}
                   >
                     <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />

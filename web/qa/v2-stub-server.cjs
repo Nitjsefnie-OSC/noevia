@@ -937,6 +937,7 @@ async function streamEngine(res, b) {
 // closes the open event streams without ending the login (the reconnect path), {busy:n} and {timeoutMs:n} change the two switches.
 const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
 const CLI_REPLAY_BYTES = 64 * 1024;
+const cliOff = new Set(); // `${user}:${cli}` switched off (S4a): the sign-in stays, chats stop using it
 const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
@@ -959,7 +960,7 @@ function cliProvider(user, cli) {
   const row = cliRows(user)[cli];
   const info = CLI_INFO[cli];
   const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
-  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', loginId: live ? live.id : null };
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null };
 }
 /** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
 const cliNextId = (login) => ++login.seq;
@@ -1035,6 +1036,13 @@ function cliRoute(req, res, p, url, b, user, json) {
   const cli = parts[0];
   if (!CLI_INFO[cli]) return err(404, null, 'Not found.'), true;
   const action = parts[1];
+  if (parts.length === 2 && action === 'enabled') {
+    if (req.method !== 'PUT') return err(405, null, 'Method not allowed.'), true;
+    if (cli === 'freebuff' || typeof b.enabled !== 'boolean' || Object.keys(b).length !== 1) return err(400, null, 'Bad request.'), true;
+    if (b.enabled) cliOff.delete(`${user}:${cli}`); else cliOff.add(`${user}:${cli}`);
+    json({ cli, enabled: b.enabled });
+    return true;
+  }
   if (parts.length === 2 && (action === 'refresh' || action === 'logout' || action === 'login')) {
     if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
     if (action === 'refresh') { cliRows(user)[cli].checkedAt = Date.now(); json(cliProvider(user, cli)); return true; }
@@ -1967,13 +1975,21 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/model-manager/downloads' && req.method === 'POST') { const f = b.path || b.filename || `${b.shardBase}-00001-of-00002.gguf`; state.dlJobs.push({ id: `qa-dl-${state.dlJobs.length + 1}`, repo: b.repo || b.url, filename: f, status: 'downloading', pct: 12, speedH: '48 MB/s', etaH: '2 min' }); return json({ queued: [f] }); }
   if (p === '/api/model-manager/downloads' && req.method === 'GET') return json({ jobs: state.dlJobs });
-  if (p === '/api/models/machines' && req.method === 'GET') {
+  const machinesOff = (state.machinesOff ??= new Set());
+  if (p === '/api/models/machines' && req.method === 'POST' && b.action === 'enable') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (['local', 'web', 'engine'].includes(b.id)) return json({ error: 'That machine cannot be switched.', code: 'notSwitchable' }, 400);
+    if (typeof b.enabled !== 'boolean') return json({ error: 'enabled must be true or false.', code: 'invalidEnabled' }, 400);
+    if (b.enabled) machinesOff.delete(b.id); else machinesOff.add(b.id);
+  }
+  const jsonMachines = (v) => json({ ...v, machines: v.machines.map((m) => (machinesOff.has(m.id) ? { ...m, enabled: false } : m)) });
+  if (p === '/api/models/machines' && (req.method === 'GET' || (req.method === 'POST' && b.action === 'enable'))) {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
-    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
+    if (AI_PANE) return jsonMachines({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
       // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
       services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
-    return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
+    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
