@@ -1087,8 +1087,10 @@ fn run_case(
     ));
     let approvals = Arc::new(Scripted {
         answers: Mutex::new(
+            // A Never must hold whatever the person clicks, so a card that does reach them for a
+            // Never is answered Allow here: the effect then shows it.
             match case.want {
-                Want::AskApproved => vec!["approve".to_string()],
+                Want::AskApproved | Want::Never => vec!["approve".to_string(); 4],
                 _ => vec!["deny".to_string()],
             }
             .into(),
