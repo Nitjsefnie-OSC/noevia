@@ -9,7 +9,10 @@ services:
     # live in GTT, system RAM this container's mem_limit does not count; two large models plus
     # their prompt caches livelocked Apphost. Embeddings and the reranker run as their own CPU
     # sidecars (compose.embed.yaml, compose.rerank.yaml), never in this engine.
-    command: ["--models-preset", "/config/models.ini", "--host", "0.0.0.0", "--port", "8080", "--models-max", "1", "--metrics"]
+    # #4175: `--no-slots` propagates from the router to every child model process, disabling
+    # `/slots` (unused by Noevia; prevents per-slot task metadata or debug prompt exposure).
+    # `GET /props` stays read-only static metadata (`--props` is off).
+    command: ["--models-preset", "/config/models.ini", "--host", "0.0.0.0", "--port", "8080", "--models-max", "1", "--metrics", "--no-slots"]
     devices:
       - ${LLAMACPP_RENDER_DEVICE:?Set the qualified render device}:${LLAMACPP_RENDER_DEVICE}
       - ${LLAMACPP_CARD_DEVICE:?Set the qualified card device}:${LLAMACPP_CARD_DEVICE}

@@ -633,7 +633,7 @@ test('Connections: a connected account shows the roles it answers and Disconnect
   });
 });
 
-test('Connections: another engine address is added through the service form (tested, then saved) and listed apart from the account cards', async () => {
+test('Connections: another engine address is added through the service form (saved, then tested by its id) and listed apart from the account cards', async () => {
   const st = world({ providers: [{ id: 'p9', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKeyMasked: '••••abcd' }] });
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
     await page(d);
@@ -646,7 +646,7 @@ test('Connections: another engine address is added through the service form (tes
     await d.setValue(input('Web address of the service'), 'http://10.0.0.2:8080/v1');
     await d.click(button(d, 'Connect this service'));
     await d.settle(150);
-    assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers/test', '/api/providers']);
+    assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers', '/api/providers/test']);
     assert.match(d.text(), /Second llama/);
     // Machines and who answers what are on the same page.
     assert.match(d.text(), /MODELHOST/);

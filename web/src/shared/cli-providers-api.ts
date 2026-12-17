@@ -24,6 +24,8 @@ export interface CliProvider {
   email: string | null;
   checkedAt: number | null;
   canSignIn: boolean;
+  /** S4a: the account's own switch. Off keeps the sign-in but takes no turns; a server without the switch (or an unswitchable row) reads as on. */
+  enabled: boolean;
   /** Set while a sign-in is running, so a reload can reattach to it. */
   loginId: string | null;
 }
@@ -79,6 +81,7 @@ export function parseCliProvider(v: unknown): CliProvider | null {
     email: str(o.email),
     checkedAt: typeof o.checkedAt === 'number' ? o.checkedAt : null,
     canSignIn: o.canSignIn === true,
+    enabled: o.enabled !== false,
     loginId: str(o.loginId),
   };
 }
@@ -121,6 +124,12 @@ async function providerFrom(p: Promise<unknown>): Promise<CliProvider> {
   const parsed = parseCliProvider(await p);
   if (!parsed) throw Object.assign(new Error('Unexpected answer'), { status: 500 }) as CliApiError;
   return parsed;
+}
+
+/** PUT /api/cli-providers/<cli>/enabled: turns the account on or off for chats. Never signs out or removes a credential. */
+export async function setCliProviderEnabled(cli: CliName, enabled: boolean): Promise<boolean> {
+  const res = await call<{ enabled?: unknown }>(`${base(cli)}/enabled`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
+  return res?.enabled !== false;
 }
 
 export const refreshCliProvider = (cli: CliName) => providerFrom(post(`${base(cli)}/refresh`));

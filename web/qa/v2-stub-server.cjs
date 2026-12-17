@@ -89,6 +89,7 @@ const ONBOARD = process.env.QA_ONBOARD || '';
 if (ONBOARD === 'member' || ONBOARD === 'both') ACCOUNTS['qa-member'].onboarded = false;
 if (ONBOARD === 'admin' || ONBOARD === 'both') ACCOUNTS['qa-v2'].onboarded = false;
 let USER = ACCOUNTS['qa-v2'];
+// POST /api/providers/test and POST /api/providers follow the real routes: a member is tested only for a row of their own (403 otherwise), a public address typed with no row is 400 (save first, test by id), and a member may save only the origins listed in QA_MEMBER_ORIGINS (comma-separated; else 400 "not approved").
 // QA_MEMBER_CODE=1 (#218): the harness is on and a member's read of their own project's Code tab answers 200 (a repository, two tasks, one with a diff to read); every start, approve and cancel from a member still answers 403 (counted at /api/qa-member-acts). Without it a member's read answers 403, as the server did before the read-only view.
 const MEMBER_CODE = process.env.QA_MEMBER_CODE === '1';
 const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1' || MEMBER_CODE;
@@ -937,6 +938,7 @@ async function streamEngine(res, b) {
 // closes the open event streams without ending the login (the reconnect path), {busy:n} and {timeoutMs:n} change the two switches.
 const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
 const CLI_REPLAY_BYTES = 64 * 1024;
+const cliOff = new Set(); // `${user}:${cli}` switched off (S4a): the sign-in stays, chats stop using it
 const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
@@ -959,7 +961,7 @@ function cliProvider(user, cli) {
   const row = cliRows(user)[cli];
   const info = CLI_INFO[cli];
   const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
-  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', loginId: live ? live.id : null };
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null };
 }
 /** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
 const cliNextId = (login) => ++login.seq;
@@ -1035,6 +1037,13 @@ function cliRoute(req, res, p, url, b, user, json) {
   const cli = parts[0];
   if (!CLI_INFO[cli]) return err(404, null, 'Not found.'), true;
   const action = parts[1];
+  if (parts.length === 2 && action === 'enabled') {
+    if (req.method !== 'PUT') return err(405, null, 'Method not allowed.'), true;
+    if (cli === 'freebuff' || typeof b.enabled !== 'boolean' || Object.keys(b).length !== 1) return err(400, null, 'Bad request.'), true;
+    if (b.enabled) cliOff.delete(`${user}:${cli}`); else cliOff.add(`${user}:${cli}`);
+    json({ cli, enabled: b.enabled });
+    return true;
+  }
   if (parts.length === 2 && (action === 'refresh' || action === 'logout' || action === 'login')) {
     if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
     if (action === 'refresh') { cliRows(user)[cli].checkedAt = Date.now(); json(cliProvider(user, cli)); return true; }
@@ -1967,13 +1976,21 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/model-manager/downloads' && req.method === 'POST') { const f = b.path || b.filename || `${b.shardBase}-00001-of-00002.gguf`; state.dlJobs.push({ id: `qa-dl-${state.dlJobs.length + 1}`, repo: b.repo || b.url, filename: f, status: 'downloading', pct: 12, speedH: '48 MB/s', etaH: '2 min' }); return json({ queued: [f] }); }
   if (p === '/api/model-manager/downloads' && req.method === 'GET') return json({ jobs: state.dlJobs });
-  if (p === '/api/models/machines' && req.method === 'GET') {
+  const machinesOff = (state.machinesOff ??= new Set());
+  if (p === '/api/models/machines' && req.method === 'POST' && b.action === 'enable') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (['local', 'web', 'engine'].includes(b.id)) return json({ error: 'That machine cannot be switched.', code: 'notSwitchable' }, 400);
+    if (typeof b.enabled !== 'boolean') return json({ error: 'enabled must be true or false.', code: 'invalidEnabled' }, 400);
+    if (b.enabled) machinesOff.delete(b.id); else machinesOff.add(b.id);
+  }
+  const jsonMachines = (v) => json({ ...v, machines: v.machines.map((m) => (machinesOff.has(m.id) ? { ...m, enabled: false } : m)) });
+  if (p === '/api/models/machines' && (req.method === 'GET' || (req.method === 'POST' && b.action === 'enable'))) {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
-    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
+    if (AI_PANE) return jsonMachines({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
       // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
       services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
-    return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
+    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
@@ -2325,7 +2342,20 @@ http.createServer(async (req, res) => {
     else { state.slots = { generation: 0, stored: {}, damaged: false }; }
     return json(slotsBody());
   }
-  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  // The real route's rules (provider_test_routes.rs, provider_probe.rs): a member is tested only for a row of their own at its own address (403 otherwise); an
+  // address typed with no row is tested only when it is loopback, private or a machine's (a public one is 400), so a new public service is saved first and tested by id.
+  if (p === '/api/providers/test' && req.method === 'POST') {
+    if (failWrite) return json({ error: 'boom' }, 400);
+    const saved = b.providerId ? state.providers.find((x) => x.id === b.providerId) : null;
+    let own = false;
+    try { own = !!saved && new URL(saved.baseUrl).origin === new URL(b.baseUrl).origin; } catch { /* not an address */ }
+    if (USER.role !== 'admin' && !own) return json({ error: 'administrator required' }, 403);
+    let host = '';
+    try { host = new URL(b.baseUrl).hostname; } catch { /* not an address */ }
+    const reachableTyped = host === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.startsWith('machine-') || host.endsWith('.lan');
+    if (!own && !reachableTyped) return json({ error: 'This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider\u2019s own address.' }, 400);
+    return String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  }
   if (p === '/api/providers/chatgpt/models') return json({ models: ['qa-gpt-a', 'qa-gpt-b'] });
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
@@ -2340,7 +2370,7 @@ http.createServer(async (req, res) => {
     state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, ...patch } : x));
     return json(state.providers.find((x) => x.id === m[1]));
   }
-  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
+  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); if (USER.role !== 'admin' && b.shared) return json({ error: 'administrator required for shared providers' }, 403); if (USER.role !== 'admin' && !String(process.env.QA_MEMBER_ORIGINS || '').split(',').includes((() => { try { return new URL(b.baseUrl).origin; } catch { return ''; } })())) return json({ error: 'Provider origin is not approved for member connections; contact an administrator.' }, 400); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
   // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.

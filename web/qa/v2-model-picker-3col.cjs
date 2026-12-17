@@ -206,6 +206,16 @@ async function runDesktop(browser, base, viewport, scheme) {
     return Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
   });
   check(contrast !== null && contrast >= 4.5, `${tag}: WCAG AA contrast on row text vs popover (${contrast}:1 >= 4.5:1)`);
+  const everyChatOk = await p.evaluate(() => {
+    const ec = document.querySelector('[data-slot="popover-content"] [data-every-chat-tag]');
+    const eb = ec?.getBoundingClientRect();
+    return !!eb && eb.width > 20 && eb.height > 8;
+  });
+  check(everyChatOk, `${tag}: free-chat Every chat tag is visible`);
+  await p.locator('[data-slot="popover-content"] [data-rail-item="favorites"]').hover();
+  await p.waitForTimeout(260);
+  const favTip = await p.locator('[data-rail-tooltip]').first().innerText().catch(() => '');
+  check(/fav/i.test(favTip), `${tag}: hovering rail Favorites shows visible tooltip ("${favTip}")`);
   check(errors.length === 0, `${tag}: no pageerrors (${errors.join('; ')})`);
   await ctx.close();
 }
@@ -278,22 +288,33 @@ async function runMobileProjectScope(browser, base) {
     if (label === 'mobile-project-touch-390x844') {
       await shot(p, '390x844-project-scope-dark');
     }
-    const scopeBtns = await p.evaluate(() => {
-      return [...document.querySelectorAll('[data-slot="drawer-content"] .model-picker-scope-btn')].map((b) => ({
-        scope: b.getAttribute('data-scope'),
-        h: Math.round(b.getBoundingClientRect().height),
-        tabIndex: b.getAttribute('tabindex'),
-        role: b.getAttribute('role'),
-      }));
+    const mobileLayout = await p.evaluate(() => {
+      const sheetEl = document.querySelector('[data-slot="drawer-content"]');
+      const rail = sheetEl?.querySelector('[data-provider-rail]')?.getBoundingClientRect();
+      const center = sheetEl?.querySelector('[data-model-picker-center]')?.getBoundingClientRect();
+      const search = sheetEl?.querySelector('.model-picker-mobile-search')?.getBoundingClientRect();
+      const opts = sheetEl?.querySelector('[data-mobile-options]')?.getBoundingClientRect();
+      const scopeBtn = sheetEl?.querySelector('[data-mobile-scope-trigger]');
+      const scopeRect = scopeBtn?.getBoundingClientRect();
+      const effBtn = sheetEl?.querySelector('[data-mobile-effort-trigger]');
+      const effRect = effBtn?.getBoundingClientRect();
+      return {
+        railLeftOfCenter: !!rail && !!center && rail.right <= center.left + 2 && rail.height > 120,
+        searchAtBottom: !!search && !!center && search.top >= center.bottom - 2,
+        optsAboveSearch: !!opts && !!search && opts.bottom <= search.top + 2,
+        scopeH: scopeRect ? Math.round(scopeRect.height) : 0,
+        scopeText: scopeBtn?.textContent?.trim() || '',
+        effH: effRect ? Math.round(effRect.height) : 0,
+      };
     });
-    check(
-      scopeBtns.length === 2 && scopeBtns.every((b) => b.h >= 44),
-      `${label}: mobile scope buttons >= 44px (${JSON.stringify(scopeBtns)})`,
-    );
-    check(
-      scopeBtns.some((b) => b.tabIndex === '0') && scopeBtns.some((b) => b.tabIndex === '-1'),
-      `${label}: scope radiogroup uses roving tabIndex (${JSON.stringify(scopeBtns)})`,
-    );
+    check(mobileLayout.railLeftOfCenter, `${label}: vertical left icon rail sits beside content (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.searchAtBottom, `${label}: bottom search pill sits below rail & list (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.optsAboveSearch, `${label}: Options card docked above bottom search pill (${JSON.stringify(mobileLayout)})`);
+    check(mobileLayout.scopeH >= 44, `${label}: mobile Scope row >= 44px (${mobileLayout.scopeH}px)`);
+    await p.locator('[data-mobile-scope-trigger]').click();
+    await p.waitForTimeout(150);
+    const toggledText = await p.locator('[data-mobile-scope-trigger]').innerText();
+    check(toggledText !== mobileLayout.scopeText, `${label}: tapping Scope row toggles chat <-> project default (${mobileLayout.scopeText} -> ${toggledText})`);
     check(errors.length === 0, `${label}: no pageerrors (${errors.join('; ')})`);
     await ctx.close();
   }
@@ -315,17 +336,22 @@ async function runTabletTouch(browser, base) {
   check(noComp, `${tag}: clears composer (pop=${rects.pop?.top}..${rects.pop?.bottom}, composer=${rects.composer?.top}..${rects.composer?.bottom})`);
   check((await overflow(p)) <= 0, `${tag}: no sideways scroll`);
 
+  // Type a query so the search clear (x) button is visible and measured by the 44px touch check (MED #8)
+  const tabletSearch = p.locator('[data-slot="popover-content"] input[type="search"]');
+  await tabletSearch.fill('qwen');
+  await p.waitForTimeout(150);
+
   const touchCheck = await p.evaluate(() => {
     const popEl = document.querySelector('[data-slot="popover-content"]');
-    if (!popEl) return { count: 0, offenders: ['missing popover'], stars: [] };
-    const els = [...popEl.querySelectorAll('button, input, select, [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')]
+    if (!popEl) return { count: 0, offenders: ['missing popover'], stars: [], clearCount: 0 };
+    const els = [...popEl.querySelectorAll('button, input, select, [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"], [role="option"]')]
       .filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none');
     const offenders = [];
     for (const e of els) {
       const b = e.getBoundingClientRect();
       const h = Math.round(b.height);
       const w = Math.round(b.width);
-      const isIcon = e.hasAttribute('data-rail-item') || e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle');
+      const isIcon = e.hasAttribute('data-rail-item') || e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle') || e.classList.contains('model-picker-search-clear');
       if (h < 44 || (isIcon && w < 44)) {
         offenders.push(`${e.tagName.toLowerCase()}[${e.getAttribute('aria-label') || e.getAttribute('data-rail-item') || e.getAttribute('data-star-toggle') || e.type || ''}] ${w}x${h}`);
       }
@@ -334,9 +360,13 @@ async function runTabletTouch(browser, base) {
       const b = e.getBoundingClientRect();
       return { w: Math.round(b.width), h: Math.round(b.height), opacity: parseFloat(getComputedStyle(e).opacity) };
     });
-    return { count: els.length, offenders, stars };
+    const clearCount = popEl.querySelectorAll('.model-picker-search-clear').length;
+    return { count: els.length, offenders, stars, clearCount };
   });
+  check(touchCheck.clearCount === 1, `${tag}: search clear button rendered during touch check (count=${touchCheck.clearCount})`);
   check(touchCheck.count > 0 && touchCheck.offenders.length === 0, `${tag}: every interactive control >= 44px on coarse-pointer tablet (${touchCheck.count} checked, offenders: ${touchCheck.offenders.join(', ') || 'none'})`);
+  await p.locator('[data-slot="popover-content"] .model-picker-search-clear').tap();
+  await p.waitForTimeout(120);
   check(touchCheck.stars.length > 0 && touchCheck.stars.every((s) => s.w >= 44 && s.h >= 44 && s.opacity >= 0.9), `${tag}: stars always visible & >= 44x44 (${JSON.stringify(touchCheck.stars[0])})`);
   const headerAlign = await p.evaluate(() => {
     const s = document.querySelector('[data-slot="popover-content"] .model-picker-search')?.getBoundingClientRect();
@@ -469,7 +499,7 @@ async function runComputerUseWalkthrough(browser, base) {
   check(effortHeadLines > 0 && effortHeadLines <= 22, `CU walkthrough project chat: Thinking level label stays single-line (${effortHeadLines}px <= 22px)`);
   await p.getByRole('radio', { name: /Set as project default/i }).click();
   await p.waitForTimeout(150);
-  await p.getByRole('button', { name: /Claude.*Each message starts fresh/i }).first().click();
+  await p.getByRole('option', { name: /Claude.*Each message starts fresh/i }).first().click();
   await p.waitForTimeout(300);
   check(projSaves.some((s) => s?.provider === 'claude-cli' && s?.model === 'claude-cli'), `CU walkthrough project chat: Set as project default saved Claude (${JSON.stringify(projSaves)})`);
   check(errors.length === 0, `CU walkthrough: no pageerrors (${errors.join('; ')})`);
@@ -509,6 +539,30 @@ async function runRsiMatrix(browser, base) {
   await shot(p, '1280x720-03-searching-qwen');
   await search.fill('');
   await p.waitForTimeout(150);
+
+  // Verify visible CLI fresh-turn note (MED #6) and hover rail monogram tooltip (MED #10)
+  const cliNoteVisible = await p.evaluate(() => {
+    const cn = document.querySelector('[data-slot="popover-content"] [data-cli-note]');
+    const cb = cn?.getBoundingClientRect();
+    return !!cb && cb.width > 40 && cb.height > 8 && !cn.className.includes('sr-only');
+  });
+  check(cliNoteVisible, 'RSI 1280x720: CLI fresh-turn note is visibly rendered (not sr-only)');
+  await p.locator('[data-rail-item="cloud-alpha"]').hover();
+  await p.waitForTimeout(260);
+  const tipInfo = await p.evaluate(() => {
+    const tip = document.querySelector('[data-rail-tooltip]');
+    const center = document.querySelector('[data-model-picker-center]');
+    if (!tip || !center) return null;
+    const tb = tip.getBoundingClientRect();
+    const cb = center.getBoundingClientRect();
+    return {
+      text: tip.textContent?.trim() || '',
+      pointerEvents: getComputedStyle(tip).pointerEvents,
+      clearsList: tb.right <= cb.left + 1 || tb.left >= cb.right - 1,
+    };
+  });
+  check(!!tipInfo && tipInfo.text.includes('Alpha API') && tipInfo.pointerEvents === 'none' && tipInfo.clearsList, `RSI 1280x720: rail tooltip shows full name, pointer-events:none, and clears model list (${JSON.stringify(tipInfo)})`);
+  await shot(p, '1280x720-04a-rail-tooltip');
 
   // Provider selected in rail (Alpha API)
   await p.locator('[data-rail-item="cloud-alpha"]').click();
@@ -573,23 +627,99 @@ async function runRsiMatrix(browser, base) {
     await r.ctx.close();
   }
 
-  // 3. Mobile 390x844 portrait (dark + light)
+  // 1b. Desktop 1280x720 light (open)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 1280, height: 720 }, colorScheme: 'light' }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().click();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, '1280x720-open-light');
+    await r.ctx.close();
+  }
+
+  // 3. Mobile 390x844 portrait (dark + light + T3 favorites / provider / local views)
   for (const scheme of ['dark', 'light']) {
     const r = await openChat(browser, base, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
     await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
     await r.p.waitForTimeout(300);
     await shot(r.p, `390x844-open-${scheme}`);
+    if (scheme === 'dark') {
+      // Star 3 models so Favorites mirrors T3's mobile-picker-t3-ref-favorites.jpg
+      const stars = r.p.locator('[data-slot="drawer-content"] [data-star-toggle]');
+      const starCount = await stars.count();
+      for (let i = 0; i < Math.min(3, starCount); i++) {
+        await stars.nth(i).tap();
+        await r.p.waitForTimeout(120);
+      }
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="favorites"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-favorites-dark');
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="cloud-alpha"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-provider-dark');
+      await r.p.locator('[data-slot="drawer-content"] [data-rail-item="local"]').tap();
+      await r.p.waitForTimeout(250);
+      await shot(r.p, '390x844-local-dark');
+    }
     await r.ctx.close();
   }
 
-  // 4. Mobile 568x320 landscape (dark)
-  {
-    const r = await openChat(browser, base, { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true);
+  // 4. Mobile 568x320 landscape (dark + light)
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
     await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
     await r.p.waitForTimeout(300);
-    await shot(r.p, '568x320-open-dark');
+    await shot(r.p, `568x320-open-${scheme}`);
+    await r.ctx.close();
+  }
+
+  // 5. Tablet 820x1180 touch (light; dark already captured by runTabletTouch)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, colorScheme: 'light' }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, '820x1180-tablet-touch-light');
+    await r.ctx.close();
+  }
+
+  // 6. Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 390, height: 460 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(250);
+    const searchInput = r.p.locator('[data-slot="drawer-content"] input[type="search"]');
+    await searchInput.click();
+    await searchInput.fill('qwen');
+    await r.p.waitForTimeout(250);
+    const kb = await r.p.evaluate(() => {
+      const sheet = document.querySelector('[data-slot="drawer-content"]')?.getBoundingClientRect();
+      const input = document.querySelector('[data-slot="drawer-content"] input[type="search"]');
+      const ib = input?.getBoundingClientRect();
+      const sheetEl = document.querySelector('[data-slot="drawer-content"]');
+      const mainEl = sheetEl?.querySelector('.model-picker-mobile-main');
+      const mb = mainEl?.getBoundingClientRect();
+      const rowEls = [...document.querySelectorAll('[data-slot="drawer-content"] [role="menuitemradio"]')];
+      const visibleRowCount = rowEls.filter((r) => { const b = r.getBoundingClientRect(); return b.top >= 0 && b.bottom <= 462 && b.height > 0; }).length;
+      return {
+        sheetTop: sheet ? Math.round(sheet.top) : -999,
+        sheetH: sheet ? Math.round(sheet.height) : 0,
+        sheetScroll: sheetEl ? Math.round(sheetEl.scrollTop) : -1,
+        mainH: mb ? Math.round(mb.height) : 0,
+        inputTop: ib ? Math.round(ib.top) : -1,
+        inputBot: ib ? Math.round(ib.bottom) : -1,
+        inputVisible: !!ib && ib.top >= 0 && ib.bottom <= 462,
+        fontPx: input ? parseFloat(getComputedStyle(input).fontSize) : 0,
+        rows: visibleRowCount,
+      };
+    });
+    check(kb.sheetTop >= 0 && kb.sheetH > 0 && kb.sheetH <= 460, `keyboard-open 390x460 ${scheme}: sheet fits inside viewport without jumping off-screen (top=${kb.sheetTop}, h=${kb.sheetH})`);
+    check(kb.inputVisible && kb.fontPx >= 16, `keyboard-open 390x460 ${scheme}: bottom Find a model pill visible & >= 16px (${JSON.stringify(kb)})`);
+    check(kb.rows >= 1, `keyboard-open 390x460 ${scheme}: search results remain visible (${kb.rows} rows)`);
+    await shot(r.p, `390x460-keyboard-${scheme}`);
     await r.ctx.close();
   }
 }
