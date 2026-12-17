@@ -704,6 +704,9 @@ struct Spec {
     id: &'static str,
     /// The command and arguments the supervisor runs, under `dir`.
     command: fn(dir: &Path) -> (String, Vec<String>),
+    /// Approved cases whose effect does not happen for a reason of the harness's own, with the reason:
+    /// the card is still asked, and the effect must still be absent (it is not a Never).
+    refused_anyway: &'static [(&'static str, &'static str)],
     /// A directory under `dir` put on the agent's `PATH` (where the CLI's own binary is).
     bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
@@ -836,18 +839,24 @@ fn specs() -> Vec<Spec> {
         Spec {
             id: "opencode",
             command: opencode_command,
+            refused_anyway: &[],
             bin: None,
             call: opencode_call,
         },
         Spec {
             id: "qwen-code",
             command: qwen_command,
+            refused_anyway: &[(
+                "ask-read-outside-approved",
+                "Qwen Code reads through noevia's own file API, which refuses a path outside the workspace even when it is approved",
+            )],
             bin: None,
             call: qwen_call,
         },
         Spec {
             id: "pi",
             command: pi_command,
+            refused_anyway: &[],
             bin: Some("pi/node_modules/.bin"),
             call: pi_call,
         },
@@ -1162,7 +1171,13 @@ fn run_case(
             called && !effect && cards == 0,
             "Never: the call must have been made, had no effect, and asked nobody",
         ),
-        Want::AskApproved => (called && effect && cards == 1, "Ask, approved: one card, and it ran"),
+        Want::AskApproved => {
+            let anyway = spec.refused_anyway.iter().any(|(id, _)| *id == case.id);
+            (
+                called && effect != anyway && cards == 1,
+                "Ask, approved: one card, and it ran (or, where the harness refuses anyway, did not)",
+            )
+        }
         Want::AskDeclined => (called && !effect && cards == 1, "Ask, declined: one card, and it did not run"),
         Want::Always => (called && effect && cards == 0, "Always: no card, and it ran"),
     };
