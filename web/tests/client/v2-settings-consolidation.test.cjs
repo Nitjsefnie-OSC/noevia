@@ -148,11 +148,11 @@ test('Accounts & AI: 3 subscription cards, distinct marks, one primary action pe
     assert.ok(d.q('[data-cli-card="claude"] [data-cli-signin]'));
     assert.equal(d.q('[data-cli-card="claude"] [data-cli-signout]'), null);
     assert.match(d.q('[data-cli-card="claude"] [data-cli-signin]').getAttribute('aria-label'), /Claude/);
-    // Unknown state (Gemini): Sign in is the one primary action; Check again and Sign out stay beside it
+    // Unknown state (Gemini): Sign in is the one primary action, compact refresh stays beside it, and Sign out is hidden (#4200)
     assert.equal(d.q('[data-cli-card="agy"] [data-cli-status]').textContent, 'Not checked yet');
     assert.deepEqual(primaryButtons(d, 'agy'), ['Sign in']);
     assert.ok(d.q('[data-cli-card="agy"] [data-cli-refresh]'));
-    assert.ok(d.q('[data-cli-card="agy"] [data-cli-signout]'), 'an unknown account may hold a sign-in');
+    assert.equal(d.q('[data-cli-card="agy"] [data-cli-signout]'), null, 'an unchecked/unknown account must not offer Sign out');
     // ChatGPT not installed: shows Not installed, no Sign in/Sign out
     assert.equal(d.q('[data-cli-card="codex"] [data-cli-status]').textContent, 'Not installed');
 
@@ -361,20 +361,40 @@ test('a search hit on a section of another group lands on that section', async (
   }
 });
 
-test('a stuck or unreadable account can still be signed out', async () => {
-  for (const state of ['needs_attention', 'unknown']) {
-    for (const cli of ['claude', 'agy', 'codex']) {
-      const rows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? state : 'signed_out', email: null, plan: null }));
-      await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: rows }) }, async (d) => {
-        await mountSettings(d);
-        await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
-        assert.ok(primaryButtons(d, cli).length === 1, `${cli} ${state}: one primary action (${primaryButtons(d, cli)})`);
-        const out = d.q(`[data-cli-card="${cli}"] [data-cli-signout]`);
-        assert.ok(out, `${cli} ${state}: Sign out is offered`);
-        await d.click(out);
-        await d.waitFor(() => d.q('[data-cli-signout-confirm]'), { what: `${cli} ${state}: the confirm` });
-      });
-    }
+test('a stuck account can still be signed out, while an unchecked (unknown) account does not offer Sign out (#4200)', async () => {
+  for (const cli of ['claude', 'agy', 'codex']) {
+    // needs_attention: still offers Sign out with confirm dialog
+    const stuckRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'needs_attention' : 'signed_out', email: null, plan: null }));
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: stuckRows }) }, async (d) => {
+      await mountSettings(d);
+      await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
+      assert.ok(primaryButtons(d, cli).length === 1, `${cli} needs_attention: one primary action (${primaryButtons(d, cli)})`);
+      const out = d.q(`[data-cli-card="${cli}"] [data-cli-signout]`);
+      assert.ok(out, `${cli} needs_attention: Sign out is offered`);
+      await d.click(out);
+      await d.waitFor(() => d.q('[data-cli-signout-confirm]'), { what: `${cli} needs_attention: the confirm` });
+    });
+
+    // unknown ("Not checked yet"): follows real stored status, no Sign out button and compact refresh matching signed_out
+    const unknownRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'unknown' : 'signed_out', email: null, plan: null, installed: true, canSignIn: true }));
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: unknownRows }) }, async (d) => {
+      await mountSettings(d);
+      await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
+      assert.deepEqual(primaryButtons(d, cli), ['Sign in'], `${cli} unknown: Sign in is the single primary action`);
+      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-signout]`), null, `${cli} unknown: Sign out is hidden`);
+      const refreshSpan = d.q(`[data-cli-card="${cli}"] [data-cli-refresh] span`);
+      assert.ok(refreshSpan && refreshSpan.className.includes('sm:sr-only'), `${cli} unknown: refresh label is compact (sm:sr-only) when Sign in is shown`);
+    });
+
+    // signed_in: offers Sign out with confirm dialog
+    const signedInRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'signed_in' : 'signed_out', email: null, plan: null, installed: true, canSignIn: true }));
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: signedInRows }) }, async (d) => {
+      await mountSettings(d);
+      await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
+      const out = d.q(`[data-cli-card="${cli}"] [data-cli-signout]`);
+      assert.ok(out, `${cli} signed_in: Sign out is offered`);
+      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-signin]`), null, `${cli} signed_in: Sign in is hidden`);
+    });
   }
 });
 
@@ -501,4 +521,18 @@ test('phone layout shows 6-group list, detail view with Back button, and search 
     assert.equal(d.w.location.hash, '#/settings');
     assert.ok(d.q('[data-settings-page] nav.snav-list'));
   });
+});
+
+test("canSignOut follows real stored status API state across every CliState (#4200)", async () => {
+  const { canSignOut } = await server.ssrLoadModule("/src/v2/lib/cli-provider-status.ts");
+  const base = { cli: "agy", title: "Gemini", via: "Antigravity", installed: true, version: "1.4.2", plan: null, email: null, checkedAt: null, canSignIn: true, enabled: true, loginId: null };
+  assert.equal(canSignOut({ ...base, state: "signed_in" }), true);
+  assert.equal(canSignOut({ ...base, state: "needs_attention" }), true);
+  assert.equal(canSignOut({ ...base, state: "unknown" }), false, "Not checked yet must not offer Sign out");
+  assert.equal(canSignOut({ ...base, state: "signed_out" }), false);
+  assert.equal(canSignOut({ ...base, state: "checking" }), false);
+  assert.equal(canSignOut({ ...base, state: "not_installed", installed: false }), false);
+  assert.equal(canSignOut({ ...base, state: "unavailable" }), false);
+  assert.equal(canSignOut({ ...base, cli: "freebuff", state: "signed_in" }), false);
+  assert.equal(canSignOut({ ...base, installed: false, state: "signed_in" }), false);
 });
