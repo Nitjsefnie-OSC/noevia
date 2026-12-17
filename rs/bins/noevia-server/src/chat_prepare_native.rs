@@ -307,26 +307,156 @@ impl EngineCatalogue {
     }
 }
 
-/// Extracts `--ctx-size` / `-c` from a llama.cpp router row's launch arguments, if present.
-fn ctx_size_from_args(args: &[String]) -> Option<u32> {
+/// Conservative token allowance for tool schemas when `turn_may_use_tools` is true (#4118 M3).
+const TOOL_SCHEMA_ALLOWANCE_TOKENS: usize = 2000;
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    let v = raw.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parses the LAST `--parallel` / `-np` slot count from llama-server args (default 1, min 1).
+fn parse_parallel_from_args(args: &[String]) -> u64 {
+    let mut out: u64 = 1;
     let mut i = 0;
     while i < args.len() {
-        let a = args.get(i)?.as_str();
+        let Some(a) = args.get(i).map(String::as_str) else {
+            break;
+        };
         if let Some(rest) = a
-            .strip_prefix("--ctx-size=")
-            .or_else(|| a.strip_prefix("-c="))
+            .strip_prefix("--parallel=")
+            .or_else(|| a.strip_prefix("-np="))
         {
-            return rest.trim().parse::<u32>().ok().filter(|n| *n > 0);
-        }
-        if a == "--ctx-size" || a == "-c" {
-            return args
-                .get(i + 1)
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .filter(|n| *n > 0);
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                out = n.max(1);
+            }
+        } else if a == "--parallel" || a == "-np" {
+            if let Some(next) = args.get(i + 1) {
+                if let Ok(n) = next.trim().parse::<u64>() {
+                    out = n.max(1);
+                }
+                i += 1;
+            }
         }
         i += 1;
     }
-    None
+    out
+}
+
+/// Parses the LAST `--kv-unified` / `-kvu` / `--no-kv-unified` flag from llama-server args.
+fn parse_kv_unified_from_args(args: &[String]) -> Option<bool> {
+    let mut out: Option<bool> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(a) = args.get(i).map(String::as_str) else {
+            break;
+        };
+        if a == "--no-kv-unified" {
+            out = Some(false);
+        } else if let Some(rest) = a
+            .strip_prefix("--kv-unified=")
+            .or_else(|| a.strip_prefix("-kvu="))
+        {
+            if let Some(b) = parse_bool_flag(rest) {
+                out = Some(b);
+            }
+        } else if a == "--kv-unified" || a == "-kvu" {
+            if let Some(next) = args.get(i + 1) {
+                if let Some(b) = parse_bool_flag(next) {
+                    out = Some(b);
+                    i += 2;
+                    continue;
+                }
+            }
+            out = Some(true);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Reads `kv-unified` for `model_id` from a `models.ini` text (`[*]` default overridden by `[model_id]`).
+fn preset_kv_unified(presets_text: &str, model_id: &str) -> Option<bool> {
+    let mut section = String::new();
+    let mut global: Option<bool> = None;
+    let mut specific: Option<bool> = None;
+    for raw_line in presets_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+            if let Some(inner) = line.get(1..line.len() - 1) {
+                section = inner.trim().to_owned();
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if !key.eq_ignore_ascii_case("kv-unified") && !key.eq_ignore_ascii_case("kv_unified") {
+            continue;
+        }
+        let val = v
+            .split('#')
+            .next()
+            .unwrap_or(v)
+            .split(';')
+            .next()
+            .unwrap_or(v);
+        let Some(b) = parse_bool_flag(val) else {
+            continue;
+        };
+        if section == "*" {
+            global = Some(b);
+        } else if section == model_id {
+            specific = Some(b);
+        }
+    }
+    specific.or(global)
+}
+
+/// Computes effective per-slot `n_ctx` for a router row (#4118 H2):
+/// - Reuses `context_fit::parse_ctx_size_from_args` (last flag wins, `--n-ctx`, `0 -> meta.n_ctx_train`).
+/// - Divides by `--parallel`/`-np` ONLY when `kv-unified` is false; when `kv-unified` is true
+///   (Step B unified KV), each slot can use the full context window.
+fn per_slot_ctx_from_row(
+    row: &prompt_framing::json::Value,
+    args: &[String],
+    presets_text: Option<&str>,
+    model_id: &str,
+) -> Option<u32> {
+    let parsed = context_fit::parse_ctx_size_from_args(args)?;
+    let total_ctx = if parsed >= context_fit::MIN_VALID_CTX {
+        parsed
+    } else if parsed == 0 {
+        let n_ctx_train = match row.get("meta").and_then(|m| m.get("n_ctx_train")) {
+            Some(prompt_framing::json::Value::Num(n)) if n.is_finite() && *n > 0.0 =>
+            {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                Some(*n as u64)
+            }
+            _ => None,
+        };
+        n_ctx_train.filter(|n| *n >= context_fit::MIN_VALID_CTX)?
+    } else {
+        return None;
+    };
+    let parallel = parse_parallel_from_args(args);
+    let kv_unified = parse_kv_unified_from_args(args)
+        .or_else(|| presets_text.and_then(|t| preset_kv_unified(t, model_id)))
+        .unwrap_or(false);
+    let effective = if kv_unified {
+        total_ctx
+    } else {
+        total_ctx / parallel.max(1)
+    };
+    Some(u32::try_from(effective).unwrap_or(u32::MAX))
 }
 
 /// Extracts an approximate model footprint (GB) from an engine `/models` row if reported.
@@ -344,11 +474,29 @@ fn size_gb_from_row(row: &prompt_framing::json::Value) -> Option<f64> {
     Some(bytes / 1_000_000_000.0)
 }
 
-/// Conservative ~4 chars/token estimate across message, chat history, and retrieved project files.
-fn estimate_turn_input_tokens(message: &str, history: &JValue, files_block: Option<&str>) -> usize {
+/// Conservative ~4 chars/token estimate across message, chat history, retrieved project files,
+/// account instructions, memory, shared code tasks, and tool schemas (#4118 M3).
+fn estimate_turn_input_tokens(
+    message: &str,
+    history: &JValue,
+    files_block: Option<&str>,
+    instructions_bytes: Option<&[u8]>,
+    memory_bytes: Option<&[u8]>,
+    code_tasks: &[JValue],
+    turn_may_use_tools: bool,
+) -> usize {
     let mut chars = message.len();
     if let Some(fb) = files_block {
         chars = chars.saturating_add(fb.len());
+    }
+    if let Some(ins) = instructions_bytes {
+        chars = chars.saturating_add(ins.len());
+    }
+    if let Some(mem) = memory_bytes {
+        chars = chars.saturating_add(mem.len());
+    }
+    for task in code_tasks {
+        chars = chars.saturating_add(js_json::wtf16::stringify(task).map_or(0, |s| s.len()));
     }
     if let JValue::Arr(items) = history {
         for item in items {
@@ -365,7 +513,12 @@ fn estimate_turn_input_tokens(message: &str, history: &JValue, files_block: Opti
             }
         }
     }
-    chars / 4
+    let base = chars / 4;
+    if turn_may_use_tools {
+        base.saturating_add(TOOL_SCHEMA_ALLOWANCE_TOKENS)
+    } else {
+        base
+    }
 }
 
 /// Builds the local engine's served catalogue directly from `app.config.sizing.listing()` (no Node
@@ -402,11 +555,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             .filter(|r| crate::model_state_routes::resident(r))
             .filter_map(|r| crate::model_state_routes::id_of(r))
             .collect();
+        let presets_text = kinds.presets.as_ref().map(|p| p.text.as_str());
         let row_ctx_by_id: HashMap<String, u32> = rows
             .iter()
             .filter_map(|r| {
                 let id = crate::model_state_routes::id_of(r)?;
-                let ctx = ctx_size_from_args(&crate::model_state_routes::args_of(r))?;
+                let args = crate::model_state_routes::args_of(r);
+                let ctx = per_slot_ctx_from_row(r, &args, presets_text, &id)?;
                 Some((id, ctx))
             })
             .collect();
@@ -430,7 +585,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let loading = !loaded && router_resident.contains(&id);
             let row_args = crate::model_state_routes::args_of(row);
             let model_path = crate::model_state_routes::model_path(&row_args).map(str::to_owned);
-            let n_ctx = ctx_size_from_args(&row_args);
+            let n_ctx = per_slot_ctx_from_row(row, &row_args, presets_text, &id);
             let size_gb = size_gb_from_row(row);
             let chat_capable = kind.is_chat_capable()
                 && crate::model_header_kind::cached_row_kind(&id)
@@ -643,54 +798,70 @@ pub async fn engine_load(app: &App, model: &str, lease_token: Option<&str>) -> b
     let Some(router) = app.config.maint.router.as_ref() else {
         return false;
     };
+    let mut already_loading = false;
     if let Ok(before) = router.models(None).await {
         if before.ok {
             if let Some(rows) = crate::model_maint::router::rows(&before.body) {
-                let sleeping = rows.iter().any(|m| {
-                    m.get("id").and_then(serde_json::Value::as_str) == Some(model)
-                        && m.get("status")
-                            .and_then(|s| s.get("value"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("sleeping")
-                });
-                if sleeping {
-                    app.config.maint.adopt_last_loaded(model);
-                    return true;
+                if let Some(entry) = rows
+                    .iter()
+                    .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(model))
+                {
+                    let val = entry
+                        .get("status")
+                        .and_then(|s| s.get("value"))
+                        .and_then(serde_json::Value::as_str);
+                    let failed = entry
+                        .get("status")
+                        .and_then(|s| s.get("failed"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if val == Some("sleeping") {
+                        app.config.maint.adopt_last_loaded(model);
+                        return true;
+                    }
+                    // #4118 M2: if the model is already loading, poll readiness instead of
+                    // sending a duplicate POST /models/load.
+                    if val == Some("loading") && !failed {
+                        already_loading = true;
+                    }
                 }
             }
         }
     }
-    let payload = serde_json::json!({ "model": model });
-    let mut headers: Vec<(axum::http::header::HeaderName, axum::http::HeaderValue)> = Vec::new();
-    if let Some(token) = lease_token {
-        if let Ok(val) = axum::http::HeaderValue::from_str(token) {
-            headers.push((
-                axum::http::header::HeaderName::from_static("x-noevia-lease"),
-                val,
-            ));
+    if !already_loading {
+        let payload = serde_json::json!({ "model": model });
+        let mut headers: Vec<(axum::http::header::HeaderName, axum::http::HeaderValue)> =
+            Vec::new();
+        if let Some(token) = lease_token {
+            if let Ok(val) = axum::http::HeaderValue::from_str(token) {
+                headers.push((
+                    axum::http::header::HeaderName::from_static("x-noevia-lease"),
+                    val,
+                ));
+            }
         }
-    }
-    let Ok(started) = router
-        .request_with(
-            reqwest::Method::POST,
-            "/models/load",
-            Some(&payload),
-            None,
-            &headers,
-            LOAD_START_TIMEOUT,
-        )
-        .await
-    else {
-        return false;
-    };
-    let already_running = started.status == 400
-        && started.body.as_ref().is_some_and(|b| {
-            b.to_string()
-                .to_ascii_lowercase()
-                .contains("already running")
-        });
-    if !started.ok && !already_running {
-        return false;
+        let Ok(started) = router
+            .request_with(
+                reqwest::Method::POST,
+                "/models/load",
+                Some(&payload),
+                None,
+                &headers,
+                LOAD_START_TIMEOUT,
+            )
+            .await
+        else {
+            return false;
+        };
+        let already_running = started.status == 400
+            && started.body.as_ref().is_some_and(|b| {
+                b.to_string()
+                    .to_ascii_lowercase()
+                    .contains("already running")
+            });
+        if !started.ok && !already_running {
+            return false;
+        }
     }
     let deadline = Instant::now() + LOAD_READY_TIMEOUT;
     while Instant::now() < deadline {
@@ -739,10 +910,11 @@ fn unsupported_tools_set() -> &'static RwLock<HashSet<String>> {
 }
 
 pub fn template_allows_tools(model: &str) -> bool {
-    unsupported_tools_set()
+    let reactive_ok = unsupported_tools_set()
         .read()
         .ok()
-        .is_none_or(|s| !s.contains(model))
+        .is_none_or(|s| !s.contains(model));
+    reactive_ok && crate::chat_tool_move_native::gate().cached_verdict(model) != Some(false)
 }
 
 pub fn mark_tools_unsupported(model: &str) {
@@ -2437,6 +2609,7 @@ async fn serve(
         }
     }
     let mut routed_role: Option<Role> = None;
+    let mut classified_role_for_thinking: Option<Role> = None;
     let mut routing_decision: Option<JValue> = None;
     // Text-free decision-log entries core writes for this turn (decision-log.cjs record), written once the
     // turn is served natively (a later defer leaves them to core, which writes its own).
@@ -2607,16 +2780,39 @@ async fn serve(
                 Role::Fast
             };
         }
-        // #4104: prefer the already-loaded local chat model over a cold swap unless the prompt
-        // clearly needs the colder role or capability/context gates forbid the warm alternative.
+        classified_role_for_thinking = Some(classified_role);
+        // #4104 / #4118: prefer the already-loaded local chat model over a cold swap unless the
+        // prompt clearly needs the colder role or capability/context gates forbid the warm option.
         let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
+        let turn_may_use_tools =
+            !compact && project_for_prep.and_then(|p| p.get("toolsMode").as_str()) != Some("off");
+        // #4118 H3: warm ToolsGate's `/props` verdict cache for already-loaded candidate roles
+        // (never probing a `loading` model) so `template_allows_tools` sees Jinja tool rejections.
+        if turn_may_use_tools && dep.manager_enabled && dep.kind == "llamacpp" {
+            if let Some(cat_ref) = catalogue.as_ref() {
+                let gate = crate::chat_tool_move_native::gate();
+                for role_key in ["fast", "smart", "code"] {
+                    if let Some(m) = roles.get(role_key).as_str().filter(|s| !s.is_empty()) {
+                        let is_loaded = cat_ref
+                            .rows
+                            .iter()
+                            .any(|r| r.name == m && r.loaded && !r.failed && !r.missing_file);
+                        if is_loaded && gate.cached_verdict(m).is_none() {
+                            let _ = gate.allows_tools(app.config.maint.router.as_ref(), m).await;
+                        }
+                    }
+                }
+            }
+        }
         let estimated_input_tokens = estimate_turn_input_tokens(
             message,
             body.get("history"),
             ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
+            instructions_bytes.as_deref(),
+            memory_bytes.as_deref(),
+            &code_tasks,
+            turn_may_use_tools,
         );
-        let turn_may_use_tools =
-            !compact && project_for_prep.and_then(|p| p.get("toolsMode").as_str()) != Some("off");
         role = apply_warm_hysteresis(
             role,
             &roles,
@@ -3187,9 +3383,17 @@ async fn serve(
             &model,
             &app.config.thinking_off_roles,
         );
-    let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
-        || explicit_role_off)
-        && local_engine;
+    // #4118 M4: when warm hysteresis absorbs a trivial Fast turn onto warm Smart/Code,
+    // preserve Fast's thinking-off default so one-line prompts do not incur full thinking.
+    let thinking_role_str = if classified_role_for_thinking == Some(Role::Fast) {
+        Some("fast")
+    } else {
+        role_str
+    };
+    let thinking_off =
+        (effort::fast_route_thinking_off(wants_auto, thinking_role_str, project_effort)
+            || explicit_role_off)
+            && local_engine;
     let sampling_res = crate::chat_sampling::apply(
         sampling::select(
             role_str,
@@ -4679,6 +4883,154 @@ mod explicit_role_thinking_tests {
             "m",
             &[]
         ));
+    }
+
+    #[test]
+    fn per_slot_ctx_handles_parallel_kv_unified_precedence_and_n_ctx_train_4118() {
+        use prompt_framing::json::Value;
+        let empty = Value::Obj(Vec::new());
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+
+        // Split KV (kv-unified=false): divide by --parallel / -np.
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "32768", "--parallel", "2"]),
+                None,
+                "m"
+            ),
+            Some(16384)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(&empty, &s(&["--n-ctx", "65536", "-np=4"]), None, "m"),
+            Some(16384)
+        );
+        // Step B unified KV (kv-unified=true via CLI flag): full context per slot!
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2", "--kv-unified"]),
+                None,
+                "m"
+            ),
+            Some(131072)
+        );
+        // INI kv-unified=true applies per-slot full context; CLI --no-kv-unified overrides it.
+        let ini = "[*]\nkv-unified = true\n[m]\nparallel = 2\n";
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2"]),
+                Some(ini),
+                "m"
+            ),
+            Some(131072)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2", "--no-kv-unified"]),
+                Some(ini),
+                "m"
+            ),
+            Some(65536)
+        );
+        // Last flag wins for --ctx-size and --parallel.
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&[
+                    "-c",
+                    "8192",
+                    "--ctx-size=32768",
+                    "-np",
+                    "4",
+                    "--parallel",
+                    "2"
+                ]),
+                None,
+                "m"
+            ),
+            Some(16384)
+        );
+        // --ctx-size 0 resolves via meta.n_ctx_train.
+        let k = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let with_train = Value::Obj(vec![(
+            k("meta"),
+            Value::Obj(vec![(k("n_ctx_train"), Value::Num(262_144.0))]),
+        )]);
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &with_train,
+                &s(&["--ctx-size", "0", "--parallel", "2", "--kv-unified"]),
+                None,
+                "m"
+            ),
+            Some(262_144)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &with_train,
+                &s(&["--ctx-size", "0", "--parallel", "2"]),
+                None,
+                "m"
+            ),
+            Some(131_072)
+        );
+    }
+
+    #[test]
+    fn size_gb_from_row_and_estimate_turn_input_tokens_4118() {
+        use prompt_framing::json::Value;
+        let k = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let row_gb = Value::Obj(vec![(k("sizeGb"), Value::Num(24.5))]);
+        assert_eq!(size_gb_from_row(&row_gb), Some(24.5));
+        let row_bytes = Value::Obj(vec![(k("size"), Value::Num(16_000_000_000.0))]);
+        assert_eq!(size_gb_from_row(&row_bytes), Some(16.0));
+        let row_meta = Value::Obj(vec![(
+            k("meta"),
+            Value::Obj(vec![(k("size"), Value::Num(8_500_000_000.0))]),
+        )]);
+        assert_eq!(size_gb_from_row(&row_meta), Some(8.5));
+        let row_small = Value::Obj(vec![(k("size"), Value::Num(512.0))]);
+        assert_eq!(size_gb_from_row(&row_small), None);
+
+        let hist = JValue::Arr(vec![JValue::obj([
+            ("role", JValue::from("user")),
+            ("content", JValue::from("a".repeat(400))),
+        ])]);
+        let tasks = vec![JValue::obj([("title", JValue::from("b".repeat(400)))])];
+        let without_tools = estimate_turn_input_tokens(
+            &"m".repeat(400),
+            &hist,
+            Some(&"f".repeat(400)),
+            Some(&vec![b'i'; 400]),
+            Some(&vec![b'r'; 400]),
+            &tasks,
+            false,
+        );
+        let with_tools = estimate_turn_input_tokens(
+            &"m".repeat(400),
+            &hist,
+            Some(&"f".repeat(400)),
+            Some(&vec![b'i'; 400]),
+            Some(&vec![b'r'; 400]),
+            &tasks,
+            true,
+        );
+        assert!(without_tools >= 600, "got {without_tools}");
+        assert_eq!(with_tools, without_tools + TOOL_SCHEMA_ALLOWANCE_TOKENS);
+    }
+
+    #[test]
+    fn template_allows_tools_consults_tools_gate_cache_4118() {
+        let model = "qa-4118-gate-cached-no-tools";
+        assert!(template_allows_tools(model));
+        crate::chat_tool_move_native::gate().mark_unsupported(model);
+        assert!(
+            !template_allows_tools(model),
+            "template_allows_tools must consult chat_tool_move_native::gate() cached verdicts"
+        );
     }
 }
 

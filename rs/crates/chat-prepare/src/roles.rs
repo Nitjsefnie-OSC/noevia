@@ -558,21 +558,26 @@ pub fn swap_solo_for_secs(swap_secs: f64) -> f64 {
 }
 
 fn row_is_warm(row: &JValue, context_high: bool) -> bool {
+    if row.get("failed").truthy() || row.get("missingFile").truthy() {
+        return false;
+    }
     let base_warm = row.get("loaded").truthy() || row.get("loading").truthy();
-    let long_warm = row.get("longLoaded").truthy() || row.get("longLoading").truthy();
-    let has_long = row.get("longVariant").truthy();
-    if context_high {
-        if has_long {
-            long_warm
-        } else {
-            base_warm
-        }
+    if !context_high {
+        // #4118 H1: non-high-context turns always serve the base model, never `-long`,
+        // so `longLoaded`/`longLoading` must not count as warm when `context_high == false`.
+        return base_warm;
+    }
+    if row.get("longVariant").truthy() {
+        row.get("longLoaded").truthy() || row.get("longLoading").truthy()
     } else {
-        base_warm || long_warm
+        base_warm
     }
 }
 
 fn row_any_resident(row: &JValue) -> bool {
+    if row.get("failed").truthy() || row.get("missingFile").truthy() {
+        return false;
+    }
     row.get("loaded").truthy()
         || row.get("loading").truthy()
         || row.get("longLoaded").truthy()
@@ -691,14 +696,14 @@ where
         let cand_ctx = row_effective_n_ctx(cand_row, turn.context_high);
         let orig_ctx = orig_row.and_then(|r| row_effective_n_ctx(r, turn.context_high));
         if let Some(c_ctx) = cand_ctx {
-            let safe_limit = (c_ctx * 3) / 4;
+            let safe_limit = c_ctx.saturating_mul(3) / 4;
             if turn.estimated_input_tokens > safe_limit
                 && !orig_ctx.is_some_and(|o_ctx| o_ctx <= c_ctx)
             {
                 return false;
             }
         } else if turn.estimated_input_tokens > LARGE_CONTEXT_TOKENS
-            && role == Role::Smart
+            && matches!(role, Role::Smart | Role::Code)
             && cand == Role::Fast
         {
             return false;
@@ -727,7 +732,9 @@ where
             let Some(alt) = warm_alt else {
                 return Role::Smart;
             };
-            if crate::router::wants_smart(turn.message) {
+            // #4118 H4: only escalate via `wants_smart` against warm Fast, not warm Code
+            // (`wants_smart` matches code keywords/fences and would cause Code <-> Smart ping-pong).
+            if alt == Role::Fast && crate::router::wants_smart(turn.message) {
                 return Role::Smart;
             }
             let swap_secs = estimated_swap_secs(Role::Smart, orig_row);
@@ -2033,6 +2040,315 @@ mod hysteresis_tests_4104 {
                 all_tools
             ),
             Role::Smart
+        );
+    }
+
+    #[test]
+    fn clamp_bands_size_gb_edges_and_large_n_ctx_overflow_safety_4104() {
+        let roles = roles_all();
+        // Lower clamp band (kills M2): sizeGb=4.0 -> swap_secs=16.89 -> unclamped margin=0.0985,
+        // clamped to SWAP_MARGIN_MIN=0.15. Margin 0.12 (in (0.0985, 0.15)) MUST stay Fast.
+        let small_smart = JValue::Arr(vec![
+            row("qwen-fast", true),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("sizeGb", JValue::Num(4.0)),
+                ],
+            ),
+        ]);
+        let margin_12 = JValue::obj([("fast", JValue::Num(0.44)), ("smart", JValue::Num(0.56))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &small_smart,
+                &HysteresisTurn::simple("Summarize.", Some(&margin_12)),
+                all_tools
+            ),
+            Role::Fast,
+            "margin 0.12 < lower clamp 0.15 must stay on warm Fast"
+        );
+        // Upper clamp band (kills M2): sizeGb=40.0 -> swap_secs=96.89 -> unclamped margin=0.565,
+        // clamped to SWAP_MARGIN_MAX=0.50. Margin 0.52 (in (0.50, 0.565)) MUST swap to Smart.
+        let huge_smart = JValue::Arr(vec![
+            row("qwen-fast", true),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("sizeGb", JValue::Num(40.0)),
+                ],
+            ),
+        ]);
+        let margin_52 = JValue::obj([("fast", JValue::Num(0.24)), ("smart", JValue::Num(0.76))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &huge_smart,
+                &HysteresisTurn::simple("Summarize.", Some(&margin_52)),
+                all_tools
+            ),
+            Role::Smart,
+            "margin 0.52 >= upper clamp 0.50 must swap to Smart"
+        );
+        // L2: sizeGb edge inputs (0.0, negative, NaN, Infinity) fall back to role defaults.
+        for bad in [0.0, -4.0, f64::NAN, f64::INFINITY] {
+            let r = row_with("qwen-smart", &[("sizeGb", JValue::Num(bad))]);
+            assert_eq!(
+                estimated_swap_secs(Role::Smart, Some(&r)),
+                DEFAULT_SMART_SWAP_SECS
+            );
+        }
+        assert_eq!(swap_margin_for_secs(0.0), SWAP_MARGIN_MIN);
+        assert_eq!(swap_margin_for_secs(-5.0), SWAP_MARGIN_MIN);
+        assert_eq!(swap_margin_for_secs(f64::NAN), SWAP_MARGIN_MIN);
+        assert_eq!(swap_margin_for_secs(f64::INFINITY), SWAP_MARGIN_MIN);
+        // L1: huge nCtx saturates safely without panicking or wrapping in `(c_ctx * 3) / 4`.
+        let huge_ctx = JValue::Arr(vec![
+            row_with(
+                "qwen-fast",
+                &[("loaded", JValue::Bool(true)), ("nCtx", JValue::Num(1e20))],
+            ),
+            row("qwen-smart", false),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &huge_ctx,
+                &HysteresisTurn::simple("Summarize.", None),
+                all_tools
+            ),
+            Role::Fast
+        );
+    }
+
+    #[test]
+    fn large_context_unknown_n_ctx_and_wants_smart_and_code_arm_4104() {
+        let roles = roles_all();
+        let fast_warm = JValue::Arr(vec![
+            row("qwen-fast", true),
+            row("qwen-smart", false),
+            row("qwen-code", false),
+        ]);
+        // Kills M6 (unknown nCtx + estimated_input_tokens > LARGE_CONTEXT_TOKENS):
+        // blocks both Smart -> Fast and Code -> Fast (M3).
+        let big_unknown = HysteresisTurn {
+            estimated_input_tokens: LARGE_CONTEXT_TOKENS + 500,
+            ..HysteresisTurn::simple("Summarize the attached report.", None)
+        };
+        assert_eq!(
+            apply_warm_hysteresis(Role::Smart, &roles, &fast_warm, &big_unknown, all_tools),
+            Role::Smart
+        );
+        assert_eq!(
+            apply_warm_hysteresis(Role::Code, &roles, &fast_warm, &big_unknown, all_tools),
+            Role::Code
+        );
+
+        // Kills M11: router::wants_smart escalates Smart against warm Fast even with marginal scores.
+        let marginal = JValue::obj([("fast", JValue::Num(0.42)), ("smart", JValue::Num(0.58))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &fast_warm,
+                &HysteresisTurn::simple(
+                    "Debug and refactor this distributed lock algorithm step-by-step.",
+                    Some(&marginal),
+                ),
+                all_tools
+            ),
+            Role::Smart
+        );
+
+        // Kills M9: full Role::Code arm against warm Fast and warm Smart.
+        let borderline_code =
+            JValue::obj([("fast", JValue::Num(0.45)), ("code", JValue::Num(0.55))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Code,
+                &roles,
+                &fast_warm,
+                &HysteresisTurn::simple("Check this snippet.", Some(&borderline_code)),
+                all_tools
+            ),
+            Role::Fast,
+            "borderline Code score (0.10 < 0.2625) must stay on warm Fast"
+        );
+        let strong_code = JValue::obj([("fast", JValue::Num(0.20)), ("code", JValue::Num(0.80))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Code,
+                &roles,
+                &fast_warm,
+                &HysteresisTurn::simple("Check this snippet.", Some(&strong_code)),
+                all_tools
+            ),
+            Role::Code,
+            "strong Code score (0.60 >= 0.2625) must swap to Code"
+        );
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Code,
+                &roles,
+                &fast_warm,
+                &HysteresisTurn::simple(
+                    "Fix this:\n```rust\nfn main() {}\n```",
+                    Some(&borderline_code)
+                ),
+                all_tools
+            ),
+            Role::Code,
+            "explicit wants_code signal against warm Fast swaps to Code"
+        );
+        let llm_code = HysteresisTurn {
+            llm_classified: true,
+            ..HysteresisTurn::simple("Check this snippet.", None)
+        };
+        assert_eq!(
+            apply_warm_hysteresis(Role::Code, &roles, &fast_warm, &llm_code, all_tools),
+            Role::Code
+        );
+        // Warm Smart absorbs borderline Code turn.
+        let smart_warm = JValue::Arr(vec![
+            row("qwen-fast", false),
+            row("qwen-smart", true),
+            row("qwen-code", false),
+        ]);
+        let borderline_smart_code =
+            JValue::obj([("smart", JValue::Num(0.45)), ("code", JValue::Num(0.55))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Code,
+                &roles,
+                &smart_warm,
+                &HysteresisTurn::simple("Check this snippet.", Some(&borderline_smart_code)),
+                all_tools
+            ),
+            Role::Smart
+        );
+
+        // H4: warm Code is NOT evicted by wants_smart code keywords on borderline Smart turns.
+        let code_warm = JValue::Arr(vec![
+            row("qwen-fast", false),
+            row("qwen-smart", false),
+            row("qwen-code", true),
+        ]);
+        let borderline_code_smart = JValue::obj([
+            ("code", JValue::Num(0.45)),
+            ("smart", JValue::Num(0.50)),
+            ("fast", JValue::Num(0.05)),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &code_warm,
+                &HysteresisTurn::simple(
+                    "Can you debug and refactor this SQL migration function?",
+                    Some(&borderline_code_smart),
+                ),
+                all_tools
+            ),
+            Role::Code,
+            "warm Code must not oscillate to Smart on code keywords with borderline score"
+        );
+    }
+
+    #[test]
+    fn h1_long_loaded_is_not_warm_when_context_high_false_and_m2_failed_excluded_4104() {
+        let roles = roles_all();
+        // H1: qwen-fast-long is loaded, base qwen-fast is unloaded, context_high == false.
+        // Must NOT demote Smart -> Fast (which would cold-swap to unloaded base qwen-fast).
+        let fast_long_only = JValue::Arr(vec![
+            row_with(
+                "qwen-fast",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("longVariant", JValue::from("qwen-fast-long")),
+                    ("longLoaded", JValue::Bool(true)),
+                ],
+            ),
+            row("qwen-smart", false),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &fast_long_only,
+                &HysteresisTurn::simple("Summarize.", None),
+                all_tools
+            ),
+            Role::Smart
+        );
+        // Same in reverse: qwen-smart-long loaded with context_high == false must NOT upgrade Fast -> Smart.
+        let smart_long_only = JValue::Arr(vec![
+            row("qwen-fast", false),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("longVariant", JValue::from("qwen-smart-long")),
+                    ("longLoaded", JValue::Bool(true)),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Fast,
+                &roles,
+                &smart_long_only,
+                &HysteresisTurn::simple("hi", None),
+                all_tools
+            ),
+            Role::Fast
+        );
+        // M2: loading row with failed:true or missingFile:true must NOT count as warm.
+        let failed_loading = JValue::Arr(vec![
+            row("qwen-fast", false),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("loading", JValue::Bool(true)),
+                    ("failed", JValue::Bool(true)),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Fast,
+                &roles,
+                &failed_loading,
+                &HysteresisTurn::simple("hi", None),
+                all_tools
+            ),
+            Role::Fast
+        );
+        let missing_loading = JValue::Arr(vec![
+            row("qwen-fast", false),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("loading", JValue::Bool(true)),
+                    ("missingFile", JValue::Bool(true)),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Fast,
+                &roles,
+                &missing_loading,
+                &HysteresisTurn::simple("hi", None),
+                all_tools
+            ),
+            Role::Fast
         );
     }
 }

@@ -4591,10 +4591,16 @@ async fn auto_routing_warm_hysteresis_and_manual_precedence_4104() {
     .await;
     assert_eq!(st, 200, "{body}");
     assert!(!node_turned(&f), "Auto turn must stay native");
+    let absorbed_req = streamed_request(&f);
     assert_eq!(
-        streamed_request(&f)["model"].as_str(),
+        absorbed_req["model"].as_str(),
         Some("qwen-smart"),
         "warm Smart must absorb Auto Fast precheck instead of cold-swapping"
+    );
+    // #4118 M4: trivial Fast turn absorbed onto warm Smart keeps thinking off.
+    assert!(
+        !body.contains("thinkingCap"),
+        "absorbed trivial Fast turn on warm Smart must keep thinking off: {body}"
     );
 
     // 2. Explicit manual pick (qwen-fast) ALWAYS wins even while qwen-smart is warm.
