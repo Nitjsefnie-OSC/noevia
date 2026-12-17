@@ -563,6 +563,8 @@ const state = {
     { id: 'qa-prov', label: 'QA OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…qa42', defaultModel: 'qa-model', ...(SLOTS || AI_PANE ? { driver: 'openai', enabled: true } : {}), ...(AI_PANE ? { machineId: 'web', accentColor: null } : {}) },
     ...(AI_PANE ? [{ id: 'qa-prov-lan', label: 'QA LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', apiKeyMasked: null, driver: 'openai-compatible', machineId: 'modelhost', enabled: true, accentColor: 'ink' }] : []),
     { id: 'qa-prov-shared', label: 'House service', baseUrl: 'http://house.qa.invalid:9/v1', shared: true },
+    // QA_SERVICE_DOWN=1: a saved service whose address does not answer (POST /api/providers/test fails for 'unreachable'), for the reachability note on its row.
+    ...(process.env.QA_SERVICE_DOWN === '1' ? [{ id: 'qa-prov-down', label: 'Spare engine', baseUrl: 'http://10.0.0.77:8000/unreachable/v1' }] : []),
   ],
   chatgpt: { state: 'disconnected', polls: 0 },
   slots: { generation: 0, stored: {}, damaged: false },
