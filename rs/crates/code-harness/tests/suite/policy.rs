@@ -1069,3 +1069,91 @@ fn a_call_with_no_kind_or_a_kind_nobody_knows_is_told_apart_like_an_unknown_tool
         assert!(s.blocked().is_none(), "{kind:?}");
     }
 }
+
+// ---------------------------------------------------------------- #4220
+
+const ALL_SEVEN: [&str; 7] = [
+    "code:read_workspace",
+    "code:edit_workspace",
+    "code:shell",
+    "code:network",
+    "code:read_outside_workspace",
+    "code:mcp_tools",
+    "code:os_actions",
+];
+
+#[test]
+fn deepseeks_own_file_tools_are_edits() {
+    // dsh announces `write`, `edit` and `str_replace_editor` as kind `other`, titled by the tool
+    // name, with no path the harness described (#4220): Never for editing must still refuse them,
+    // without a card.
+    for title in ["write", "edit", "str_replace_editor"] {
+        let host = PolicyHost::new(&[("code:edit_workspace", "block")], &["approve"]);
+        let s = session_of(&host, "deepseek");
+        let out = ask_tool(
+            &s,
+            "d1",
+            "other",
+            title,
+            r#"{"file_path":"/ws/a.txt","content":"x"}"#,
+        );
+        assert!(
+            out.contains("reject_once") && out.contains("never for editing files"),
+            "{title}: {out}"
+        );
+        assert_eq!(host.cards(), 0, "{title}");
+    }
+    // Ask asks once, for the edit, and Allow lets it through.
+    let host = PolicyHost::new(&[("code:edit_workspace", "ask")], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "d2", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    assert_eq!(host.cards(), 1);
+    // The table is DeepSeek's own: another harness sending the same name as kind `other` is an unknown
+    // tool, which counts as every category, so a Never on anything refuses it.
+    for held in ["code:shell", "code:edit_workspace"] {
+        let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+        let s = session_of(&host, "opencode");
+        let out = ask_tool(&s, "d4", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+        assert!(out.contains("reject_once"), "{held}: {out}");
+        assert_eq!(host.cards(), 0, "{held}");
+    }
+    // A Never on something else does not stop DeepSeek's.
+    let host = PolicyHost::new(&[("code:shell", "block")], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "d3", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+}
+
+#[test]
+fn a_tool_nobody_can_tell_is_stopped_by_a_never_on_any_category() {
+    // Fail closed (#4220): a call of kind `other` with a name no table knows counts as all seven
+    // categories, so a Never on any one of them refuses it without a card.
+    for held in ALL_SEVEN {
+        for harness in ["deepseek", "opencode", "claude-code", "qwen-code", "pi"] {
+            let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+            let s = session_of(&host, harness);
+            let out = ask_tool(&s, "u1", "other", "frobnicate", r#"{"x":"y"}"#);
+            assert!(out.contains("reject_once"), "{harness} {held}: {out}");
+            assert_eq!(host.cards(), 0, "{harness} {held}");
+        }
+    }
+    // Nothing held: it asks, once.
+    let host = PolicyHost::new(&[], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "u2", "other", "frobnicate", r#"{"x":"y"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    assert_eq!(host.cards(), 1);
+}
+
+#[test]
+fn the_agents_own_bookkeeping_tools_stay_free_of_every_never() {
+    // Fail closed must not stop the tools that touch nothing: a to-do list under Never everywhere.
+    let rows: Vec<(&str, &str)> = ALL_SEVEN.iter().map(|c| (*c, "block")).collect();
+    let host = PolicyHost::new(&rows, &["approve", "approve"]);
+    let s = session_of(&host, "deepseek");
+    for (i, title) in ["todo_write", "get_goal"].iter().enumerate() {
+        let out = ask_tool(&s, &format!("b{i}"), "other", title, "{}");
+        assert!(out.contains("allow_once"), "{title}: {out}");
+    }
+}

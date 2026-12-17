@@ -108,12 +108,46 @@ pub fn pi_gate_for(denied: &[&str]) -> String {
 /// every tool not in the no-ask list.
 pub const DSH_GATE: &str = r#"// Written by noevia for this task: every DeepSeek Harness tool that is not a plain read asks
 // through the harness's fail-closed approval seam (no answer, an error or anything but
-// "allowed-once" refuses). Unknown and future tools ask too.
+// "allowed-once" refuses). Unknown and future tools ask too. A read is only plain inside the
+// task's working directory: one that names a path outside it (absolute, '..', '~', or a symlink
+// out) asks like any other tool, since DeepSeek has no read confinement of its own (#4220).
+import fs from 'node:fs';
+import path from 'node:path';
 const NO_ASK = new Set(["read","read_image","glob","grep","todo_write","get_goal"]);
+const READ = new Set(["read","read_image","glob","grep"]);
+function realish(target) {
+  let probe = target, rest = '';
+  for (let i = 0; i < 128; i++) {
+    try { return path.join(fs.realpathSync(probe), rest); }
+    catch { const parent = path.dirname(probe); if (parent === probe) return null; rest = path.join(path.basename(probe), rest); probe = parent; }
+  }
+  return null;
+}
+function inside(root, value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value !== 'string' || !root) return false;
+  // A '..' is not folded away as text: the harness resolves it on the real filesystem, after following a link, so 'link/../x' can land outside.
+  if (value.startsWith('~') || value.split('/').includes('..')) return false;
+  const resolved = realish(path.resolve(root, value));
+  if (!resolved) return false;
+  const rel = path.relative(root, resolved);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+function patternInside(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value !== 'string') return false;
+  return value.split('{').flatMap((part) => part.split(',')).every((part) => !part.startsWith('/') && !part.startsWith('~') && !part.split('/').includes('..'));
+}
+function readConfined(exec) {
+  const a = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
+  let root = null;
+  try { root = fs.realpathSync(exec.agent?.session?.header?.cwd ?? process.cwd()); } catch { root = null; }
+  return inside(root, a.file_path) && inside(root, a.path) && (exec.name !== 'glob' || patternInside(a.pattern)) && patternInside(a.include);
+}
 export const name = 'noevia-gate';
 export function apply(ctx) {
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (NO_ASK.has(exec.name)) return next();
+    if (NO_ASK.has(exec.name) && (!READ.has(exec.name) || readConfined(exec))) return next();
     return { kind: 'ask', reason: 'noevia asks before every tool that is not a plain read.' };
   }, { prepend: true });
 }
