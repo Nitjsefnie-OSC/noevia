@@ -51,6 +51,19 @@ function writeCron(x: Timing): string | null {
 /** 2023-01-01 was a Sunday, day 0 of a cron week. */
 const weekday = (day: number) => formatWeekday(new Date(2023, 0, 1 + day, 12));
 
+/** A rule in words, for reading rather than editing. */
+export function describeCron(cron: string): string {
+  const x = readCron(cron);
+  if (x.preset === 'hourly') return t('agents.flows.review.hourly', { minute: two(x.minute) });
+  if (x.preset === 'daily') return t('agents.flows.review.daily', { time: x.time });
+  if (x.preset === 'weekly') return t('agents.flows.review.weekly', { day: weekday(Number(x.day)), time: x.time });
+  const [minute = '', hour = '', date, month, day] = cron.trim().split(/\s+/);
+  if (date === '*' && month === '*' && day === '1-5' && /^\d{1,2}$/.test(minute) && /^\d{1,2}$/.test(hour)) {
+    return t('agents.flows.review.weekdays', { time: `${two(hour)}:${two(minute)}` });
+  }
+  return t('agents.flows.review.custom', { cron });
+}
+
 const sentence = (err: unknown) => (err instanceof Error && err.message ? err.message : t('agents.workflows.error.generic'));
 
 export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose: () => void; onChanged: () => void }) {

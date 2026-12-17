@@ -15,6 +15,7 @@ test('adding a starter saves an ordinary workflow with the right steps', async (
   const handler = (rel, method, body) => {
     const path = rel.split('?')[0];
     if (path === '/api/flows' && method === 'GET') return { flows: [] };
+    if (path === '/api/flows/review') return { definition: body.definition, schedule: null, outbound: [], digest: 'reviewed' };
     if (path === '/api/flows' && method === 'POST') { saved.push(body.definition); return json({ id: 'a'.repeat(32) }, 201); }
     if (path === '/api/flows/runs') return { runs: [] };
     return undefined;
@@ -44,6 +45,7 @@ test('a refused starter says why and the list stays open; added ones are marked'
   const handler = (rel, method, body) => {
     const route = rel.split('?')[0];
     if (route === '/api/flows' && method === 'GET') return { flows };
+    if (route === '/api/flows/review') return { definition: body.definition, schedule: null, outbound: [], digest: 'reviewed' };
     if (route === '/api/flows' && method === 'POST') {
       if (refuse) return json({ error: 'You already have the most workflows allowed.' }, 409);
       flows.push({ id: 'b'.repeat(32), name: body.definition.name, description: '', enabled: true, inputs: [], steps: [], lastRun: null, schedule: null, hasHook: false });

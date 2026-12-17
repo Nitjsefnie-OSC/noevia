@@ -1560,6 +1560,21 @@ owner = "rust"
 methods = ["GET", "POST"]
 
 [[route]]
+path = "/api/flows/draft"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/flows/dry-run"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/flows/review"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 path = "/api/flows/runs"
 owner = "rust"
 methods = ["GET"]

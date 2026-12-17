@@ -14,6 +14,10 @@
 //! long as the process lives. Only it marks unfinished runs `interrupted` and starts new ones, so
 //! a front starting during a cutover never touches the old front's live run.
 
+mod draft;
+
+pub use draft::NoDraft;
+
 use crate::agents_runner::{pick_model, Engine, RouterEngine};
 use crate::identity::now_ms;
 use crate::mcp_egress::Egress;
@@ -89,6 +93,10 @@ pub struct Service {
     slots: Semaphore,
     /// One model call at a time across every workflow.
     model_turn: Semaphore,
+    /// One draft or dry run at a time: someone is waiting on the answer.
+    drafting: Semaphore,
+    /// Known to this process only: a save must carry what this server showed.
+    seal: String,
     lock_path: PathBuf,
     lock: Mutex<Option<File>>,
     may_run: MayRun,
@@ -174,6 +182,8 @@ impl Service {
             cancels: Mutex::new(HashMap::new()),
             slots: Semaphore::new(RUN_SLOTS),
             model_turn: Semaphore::new(1),
+            drafting: Semaphore::new(1),
+            seal: server_workflows::store::new_secret(),
             lock_path: dir.join(LOCK_FILE),
             lock: Mutex::new(None),
             may_run,
@@ -438,12 +448,15 @@ struct ServerPorts<'s> {
     user: &'s str,
 }
 
-impl Ports for ServerPorts<'_> {
-    fn model<'a>(
+impl ServerPorts<'_> {
+    /// One answer from the loaded model, waiting its turn behind chats and other steps. `json`
+    /// holds the engine to a JSON object.
+    fn ask<'a>(
         &'a self,
         system: &'a str,
         prompt: &'a str,
         max_tokens: u32,
+        json: bool,
     ) -> BoxFut<'a, Result<String, StepError>> {
         Box::pin(async move {
             let engine = self
@@ -478,7 +491,7 @@ impl Ports for ServerPorts<'_> {
                     messages.push(json!({"role": "system", "content": system}));
                 }
                 messages.push(json!({"role": "user", "content": prompt}));
-                let body = json!({
+                let mut body = json!({
                     "model": model,
                     "messages": messages,
                     "max_tokens": max_tokens,
@@ -486,6 +499,9 @@ impl Ports for ServerPorts<'_> {
                     // Thinking would be spent out of the step's answer budget.
                     "chat_template_kwargs": {"enable_thinking": false},
                 });
+                if json {
+                    body["response_format"] = json!({"type": "json_object"});
+                }
                 // A chat turn drops this request (the engine stops generating); it is asked again
                 // once things are quiet.
                 let answer = tokio::select! {
@@ -498,6 +514,17 @@ impl Ports for ServerPorts<'_> {
                 return answer_text(&answer);
             }
         })
+    }
+}
+
+impl Ports for ServerPorts<'_> {
+    fn model<'a>(
+        &'a self,
+        system: &'a str,
+        prompt: &'a str,
+        max_tokens: u32,
+    ) -> BoxFut<'a, Result<String, StepError>> {
+        self.ask(system, prompt, max_tokens, false)
     }
 
     fn http<'a>(
