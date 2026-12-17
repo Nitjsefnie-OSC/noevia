@@ -54,7 +54,7 @@ test('through the port: a custom cloud row, read by its destination, gets the Di
   assert.deepEqual(selected, ['core', 'web-search']);
   const call = (provider) => egress.evaluateToolCall({ provider, toolName: 'diary_search', rawArgs: '{}', storage: null });
   assert.equal(call(cloud), null);
-  assert.match(call(egress.diaryView(cloud, 'default')), /diary_search was not run|not run/i);
+  assert.match(call(egress.diaryView(cloud, 'default')), /not available with Custom cloud/);
   // A loopback row stays whole.
   const loop = { id: 'loop', label: 'Loop', baseUrl: 'http://127.0.0.1:11434/v1' };
   assert.equal(egress.egressRefusal(args(egress.diaryView(loop, 'default'))), null);

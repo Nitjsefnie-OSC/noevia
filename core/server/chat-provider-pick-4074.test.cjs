@@ -403,7 +403,8 @@ test('the chat\'s effort is the one the turn runs at, on a picked provider and o
 
 // noevia#4176: the Diary rules read a row by where it sends the request. A custom OpenAI-compatible row that points at a
 // cloud API is not flagged external, so a Diary turn on it was not refused.
-const diaryContext = (provider) => (id) => (/^cowork-chat-context-diary[-_]/i.test(id) ? { id, name: 'Chat context', files: [], chats: [], provider, model: 'm' } : null);
+// (The default row's model is the one this fixture's engine already has loaded; a custom row takes any name.)
+const diaryContext = (provider) => (id) => (/^cowork-chat-context-diary[-_]/i.test(id) ? { id, name: 'Chat context', files: [], chats: [], provider, model: provider === 'default' ? 'synthetic-smart' : 'm' } : null);
 const CLOUD_ROWS = ['alice-api', 'team', 'alice-lan'];
 
 test('a Diary scope is refused on a project\'s custom cloud row, and on a LAN one; a loopback row and the default still answer', async (t) => {
@@ -438,7 +439,8 @@ test('a chat that has read the Diary is refused on its project\'s custom cloud r
 });
 
 test('Automatic routing keeps a Diary scope on this box even when its project names a custom cloud row', async (t) => {
-  const roles = { fast: 'synthetic-fast', smart: 'synthetic-smart' };
+  // Both roles are the model the fixture's engine already has loaded, so the turn needs no load.
+  const roles = { fast: 'synthetic-smart', smart: 'synthetic-smart' };
   const hosts = (r) => completions(r).map((u) => new URL(u.url).host);
   for (const row of CLOUD_ROWS) {
     const r = await send(t, { roles, body: { spaceId: 'free', chatId: 'diary-abc', routing: 'auto' }, deps: { getProject: (id) => diaryContext(row)(id) } });
