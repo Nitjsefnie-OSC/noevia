@@ -1127,6 +1127,38 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
     }
 }
 
+/// The CLIs `user` is signed in to, by the runner's own status for each (the CLI's own status command in the
+/// account's private home), for the harness registry (`GET /api/code/harnesses`). Needs only `cliSignIn` and a
+/// runner: no turns flag, no switch. The runner down or slow, or either missing, is no CLI.
+pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
+    if !app.config.cli_sign_in {
+        return Vec::new();
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return Vec::new();
+    };
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .filter(|f| f.state == "signed_in")
+            .map(|f| f.cli)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The runner could not wipe an account (unreachable, or it refused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;

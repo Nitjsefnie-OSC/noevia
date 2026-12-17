@@ -53,9 +53,11 @@
 #![forbid(unsafe_code)]
 
 mod gates;
+mod registry;
 #[cfg(unix)]
 mod write;
 
+pub use registry::{entry, Entry, API_KEY, CLI_LOGIN, LOCAL, REGISTRY};
 pub use gates::{dsh_gate_for, pi_gate_for, DSH_GATE, PI_GATE};
 use js_json::JValue;
 #[cfg(unix)]
