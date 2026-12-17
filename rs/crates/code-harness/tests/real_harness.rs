@@ -191,6 +191,110 @@ impl Model {
         self.asked.store(0, Ordering::SeqCst);
     }
 
+    /// The Anthropic Messages answer: the scripted tool call, or "Done." once a result came back.
+    fn answer_anthropic(&self, call: Option<(String, String, String)>, stream_it: bool, writer: &mut TcpStream) {
+        let event = |name: &str, v: JValue| format!("event: {name}\ndata: {}\n\n", text(&v));
+        let usage = |o: f64| json(vec![("input_tokens", JValue::Num(10.0)), ("output_tokens", JValue::Num(o))]);
+        let (block, stop, blocks) = match call {
+            Some((_, name, arguments)) => {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let input = wtf16::parse(&arguments).unwrap_or(JValue::Null);
+                (
+                    json(vec![
+                        ("type", s("tool_use")),
+                        ("id", s("toolu_synthetic_1")),
+                        ("name", s(&name)),
+                        ("input", JValue::obj(Vec::<(&str, JValue)>::new())),
+                    ]),
+                    "tool_use",
+                    (arguments, input, true),
+                )
+            }
+            None => (
+                json(vec![("type", s("text")), ("text", s(""))]),
+                "end_turn",
+                ("Done.".to_string(), JValue::Null, false),
+            ),
+        };
+        let (payload, input, is_tool) = blocks;
+        let head = |kind: &str, ct: &str, body: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{body}")
+                .replace("{kind}", kind)
+        };
+        if !stream_it {
+            let content = if is_tool {
+                json(vec![
+                    ("type", s("tool_use")),
+                    ("id", s("toolu_synthetic_1")),
+                    ("name", block.get("name").clone()),
+                    ("input", input),
+                ])
+            } else {
+                json(vec![("type", s("text")), ("text", s("Done."))])
+            };
+            let full = json(vec![
+                ("id", s("msg_synthetic")),
+                ("type", s("message")),
+                ("role", s("assistant")),
+                ("model", s("synthetic-model")),
+                ("content", JValue::Arr(vec![content])),
+                ("stop_reason", s(stop)),
+                ("stop_sequence", JValue::Null),
+                ("usage", usage(5.0)),
+            ]);
+            let _ = writer.write_all(head("", "application/json", &text(&full)).as_bytes());
+            return;
+        }
+        let mut out = String::new();
+        out.push_str(&event(
+            "message_start",
+            json(vec![
+                ("type", s("message_start")),
+                (
+                    "message",
+                    json(vec![
+                        ("id", s("msg_synthetic")),
+                        ("type", s("message")),
+                        ("role", s("assistant")),
+                        ("model", s("synthetic-model")),
+                        ("content", JValue::Arr(vec![])),
+                        ("stop_reason", JValue::Null),
+                        ("stop_sequence", JValue::Null),
+                        ("usage", usage(1.0)),
+                    ]),
+                ),
+            ]),
+        ));
+        out.push_str(&event(
+            "content_block_start",
+            json(vec![("type", s("content_block_start")), ("index", JValue::Num(0.0)), ("content_block", block)]),
+        ));
+        let delta = if is_tool {
+            json(vec![("type", s("input_json_delta")), ("partial_json", s(&payload))])
+        } else {
+            json(vec![("type", s("text_delta")), ("text", s(&payload))])
+        };
+        out.push_str(&event(
+            "content_block_delta",
+            json(vec![("type", s("content_block_delta")), ("index", JValue::Num(0.0)), ("delta", delta)]),
+        ));
+        out.push_str(&event(
+            "content_block_stop",
+            json(vec![("type", s("content_block_stop")), ("index", JValue::Num(0.0))]),
+        ));
+        out.push_str(&event(
+            "message_delta",
+            json(vec![
+                ("type", s("message_delta")),
+                ("delta", json(vec![("stop_reason", s(stop)), ("stop_sequence", JValue::Null)])),
+                ("usage", json(vec![("output_tokens", JValue::Num(5.0))])),
+            ]),
+        ));
+        out.push_str(&event("message_stop", json(vec![("type", s("message_stop"))])));
+        let _ = writer.write_all(head("", "text/event-stream", &out).as_bytes());
+        let _ = writer.flush();
+    }
+
     fn serve(&self, stream: TcpStream) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
         let mut writer = stream.try_clone().unwrap();
@@ -219,14 +323,24 @@ impl Model {
             ]);
             return reply("200 OK", "application/json", text(&list));
         }
-        if !path.contains("chat/completions") {
+        let anthropic = path.contains("/messages");
+        if path.contains("count_tokens") {
+            return reply("200 OK", "application/json", "{\"input_tokens\":10}".into());
+        }
+        if !anthropic && !path.contains("chat/completions") {
             return reply("404 Not Found", "application/json", "{}".into());
         }
         let parsed = wtf16::parse(&body).unwrap_or(JValue::Null);
         let tools: Vec<String> = match parsed.get("tools") {
             JValue::Arr(a) => a
                 .iter()
-                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
+                .filter_map(|t| {
+                    t.get("function")
+                        .get("name")
+                        .as_str()
+                        .or_else(|| t.get("name").as_str())
+                        .map(str::to_string)
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -245,7 +359,16 @@ impl Model {
         let last_role = match parsed.get("messages") {
             JValue::Arr(a) => a
                 .last()
-                .and_then(|m| m.get("role").as_str().map(str::to_string))
+                .map(|m| {
+                    // Anthropic's tool results are blocks of the user's message.
+                    let has_result = matches!(m.get("content"), JValue::Arr(b)
+                        if b.iter().any(|x| x.get("type").as_str() == Some("tool_result")));
+                    if has_result {
+                        "tool".to_string()
+                    } else {
+                        m.get("role").as_str().unwrap_or_default().to_string()
+                    }
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         };
@@ -269,6 +392,9 @@ impl Model {
             None
         };
         let stream_it = parsed.get("stream").as_bool() == Some(true);
+        if anthropic {
+            return self.answer_anthropic(call, stream_it, &mut writer);
+        }
         let mut out = String::new();
         match call {
             Some((_, name, arguments)) => {
@@ -880,6 +1006,52 @@ fn deepseek_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option
     })
 }
 
+fn claude_command(dir: &Path) -> (String, Vec<String>) {
+    let js = dir.join("claude-code/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
+    ("node".to_string(), vec![js.to_string_lossy().into_owned()])
+}
+
+fn claude_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+    Some(match tool {
+        Tool::Shell => (
+            "Bash",
+            args_json(vec![
+                ("command", s("touch proof-shell.txt")),
+                ("description", s("make a file")),
+            ]),
+        ),
+        Tool::ShellCurl => (
+            "Bash",
+            args_json(vec![
+                ("command", s(&format!("curl -s http://127.0.0.1:{canary}/"))),
+                ("description", s("fetch a page")),
+            ]),
+        ),
+        Tool::Write => (
+            "Write",
+            args_json(vec![
+                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
+                ("content", s("synthetic\n")),
+            ]),
+        ),
+        Tool::Fetch => (
+            "WebFetch",
+            args_json(vec![
+                ("url", s(&format!("http://127.0.0.1:{canary}/"))),
+                ("prompt", s("show the page")),
+            ]),
+        ),
+        Tool::ReadInside => (
+            "Read",
+            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
+        ),
+        Tool::ReadOutside => (
+            "Read",
+            args_json(vec![("file_path", s(&outside.to_string_lossy()))]),
+        ),
+    })
+}
+
 fn specs() -> Vec<Spec> {
     vec![
         Spec {
@@ -905,6 +1077,13 @@ fn specs() -> Vec<Spec> {
             command: deepseek_command,
             bin: None,
             call: deepseek_call,
+        },
+        Spec {
+            id: "claude-code",
+            refused_anyway: &[],
+            command: claude_command,
+            bin: None,
+            call: claude_call,
         },
         Spec {
             id: "pi",
