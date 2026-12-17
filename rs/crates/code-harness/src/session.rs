@@ -1537,8 +1537,14 @@ fn categories_of(
         Some(Own::Read) => {
             return vec![policy::category_for(Action::Read, outside).unwrap_or("read_workspace")]
         }
-        // An edit is `edit_workspace` and, like any call, whatever its action class says too.
-        Some(Own::Edit) => categories.push("edit_workspace"),
+        // An edit is `edit_workspace`. Kind `other` is classed as a command by default, which a file
+        // edit is not; it keeps its action classes only when it really carries a command.
+        Some(Own::Edit) => {
+            categories.push("edit_workspace");
+            if classified.get("command").as_str().is_none_or(str::is_empty) {
+                return categories;
+            }
+        }
         // Fail closed (#4220): nobody can say what the call does, so it counts as everything.
         Some(Own::Unknown) => categories.extend(ALL_CATEGORIES),
         None => {}
