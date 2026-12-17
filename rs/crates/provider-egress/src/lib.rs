@@ -1006,6 +1006,55 @@ mod tests {
         .map(|u| s(&u))
     }
 
+    /// noevia#4176: the same vectors as core/server/provider-egress-4176.test.cjs (`isLoopbackUrl`).
+    #[test]
+    fn only_an_address_on_this_box_is_loopback() {
+        let lan = |a: &str, b: &str, c: &str, d: &str| format!("http://{a}.{b}.{c}.{d}");
+        for url in [
+            "http://localhost:8080/v1",
+            "https://LOCALHOST/v1",
+            "http://localhost./v1",
+            "http://127.0.0.1:11434/v1",
+            "http://127.1.2.3/v1",
+            "http://127.1/v1",
+            "http://2130706433/v1",
+            "http://[::1]:8080/v1",
+            "http://[::ffff:127.0.0.1]/v1",
+            "http://user:pass@127.0.0.1/v1",
+        ] {
+            assert!(loopback_destination(&units(url)), "{url}");
+        }
+        let private = [
+            format!("{}:8080/v1", lan("192", "168", "1", "20")),
+            format!("{}/v1", lan("10", "0", "0", "5")),
+            format!("http://[::ffff:{}]/v1", &lan("10", "0", "0", "1")[7..]),
+        ];
+        for url in [
+            "https://api.openai.com/v1",
+            "http://lan.invalid:11434/v1",
+            "http://0.0.0.0:8080/v1",
+            "http://128.0.0.1/v1",
+            "http://localhost.example.com/v1",
+            "http://127.0.0.1.example.com/v1",
+            "http://foo.localhost/v1",
+            "http://[::2]/v1",
+            "ftp://localhost/",
+            "file:///x",
+            "localhost:8080",
+            "not a url",
+            "",
+            "http://l\u{f6}calhost/v1",
+            "http://xn--localhost/v1",
+            "http://localhost%2f/v1",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(private)
+        {
+            assert!(!loopback_destination(&units(&url)), "{url}");
+        }
+    }
+
     #[test]
     fn a_diary_chat_context_project_is_diary_text() {
         let refused = |project: &str| {
