@@ -100,7 +100,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.match(pop(d).textContent, /Free chats use your routing default\. Choose a model inside a project\./);
       assert.equal(rows(d).length, 0, 'no live rows');
-      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoPicks a model'));
+      const modelButtons = d.qa('[data-slot="popover-content"] [data-model-row]').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.trim().startsWith('Auto'));
       assert.ok(modelButtons.length >= 3, 'Auto and both models are listed');
       assert.ok(modelButtons.every((b) => b.disabled), 'every one of them is disabled');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
@@ -123,7 +123,7 @@ test('feature on, a new chat: Auto first, the installed chat models after; a pic
     await openList(d);
     assert.ok(pop(d), 'the list opens');
     assert.doesNotMatch(pop(d).textContent, /Free chats use your routing default/);
-    assert.match(pop(d).textContent, /This choice applies to this chat only\./);
+    assert.doesNotMatch(pop(d).textContent, /This choice applies to this chat only\./, 'T3-faithful picker omits helper prose');
     assert.equal(pop(d).querySelector('[role="menu"]').getAttribute('aria-label'), 'Model');
     assert.deepEqual(rows(d).map(rowText), ['Auto', 'Fast', 'Smart', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(rows(d).every((r) => !r.disabled), 'every row is live');
@@ -301,8 +301,9 @@ test('the words come in the interface language', async () => {
   await withDom(server, { hash: '#/chat', handler: w.handler, language: 'de-DE' }, async (d) => {
     await screen(d);
     await openList(d);
-    assert.match(pop(d).textContent, /Diese Auswahl gilt nur für diesen Chat\./);
-    assert.doesNotMatch(pop(d).textContent, /This choice applies/);
+    assert.match(pop(d).textContent, /Denkstufe/);
+    assert.match(pop(d).textContent, /Standard/);
+    assert.doesNotMatch(pop(d).textContent, /Thinking level|This choice applies/);
   });
 });
 

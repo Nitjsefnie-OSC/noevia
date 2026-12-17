@@ -9,12 +9,14 @@ import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
+import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
 // into storage every tab shares.
 guardDraftWrites(accountChangedElsewhere);
 guardLastPlaceWrites(accountChangedElsewhere);
 guardPageDraftWrites(accountChangedElsewhere);
+guardFavoriteWrites(accountChangedElsewhere);
 
 // The v2 Diary keeps unsent text per account in this tab's sessionStorage (v2/lib/diary-model.ts draftKey, diary-files-model.ts fileDraftKey).
 const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:'];
@@ -39,6 +41,7 @@ export function claimDeviceState(userId: string): void {
   bindTabAccount(userId);
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
+  claimFavoriteModels(userId, place?.user ?? null);
   if (place && place.user !== userId) clearLastPlace();
   claimPreferences(userId);
   claimQueuedMessages(userId);
@@ -52,4 +55,5 @@ export function clearDeviceState(): void {
   clearDiaryDrafts();
   clearLastPlace();
   clearPreferences();
+  clearFavoriteModels();
 }
