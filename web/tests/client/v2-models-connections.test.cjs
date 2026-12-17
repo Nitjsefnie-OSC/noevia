@@ -659,7 +659,10 @@ test('Connections: another engine address is added through the service form (sav
     await d.setValue(input('Web address of the service'), 'http://10.0.0.2:8080/v1');
     await d.click(button(d, 'Connect this service'));
     await d.settle(150);
-    assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers', '/api/providers/test']);
+    // Saved, then tested by its id; the list then asks each saved service once more whether it answers (#4127), so more tests may follow.
+    const posts = d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url);
+    assert.deepEqual(posts.slice(0, 2), ['/api/providers', '/api/providers/test']);
+    assert.ok(posts.slice(2).every((u) => u === '/api/providers/test'), posts.join(' '));
     assert.match(d.text(), /Second llama/);
     // Machines and who answers what are on the same page.
     assert.match(d.text(), /MODELHOST/);

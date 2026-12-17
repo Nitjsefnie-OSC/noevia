@@ -149,7 +149,7 @@ function ReachChip({ state, name, onCheck }: { state: Reach | undefined; name: s
         {state === 'checking' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : state === 'ok' ? <Check className="size-3.5" aria-hidden /> : <TriangleAlert className="size-3.5" aria-hidden />}
         {words}
       </span>
-      {state !== 'checking' && <Button size="icon-sm" variant="ghost" data-reach-check="" aria-label={t('account.prov.checkAgainName', { name })} title={t('account.prov.checkAgain')} onClick={onCheck}><RefreshCw /></Button>}
+      {state !== 'checking' && <Button size="icon-sm" variant="ghost" className="[@media(pointer:coarse)]:size-11" data-reach-check="" aria-label={t('account.prov.checkAgainName', { name })} title={t('account.prov.checkAgain')} onClick={onCheck}><RefreshCw /></Button>}
     </span>
   );
 }
