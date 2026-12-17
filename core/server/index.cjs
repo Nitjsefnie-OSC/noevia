@@ -1,6 +1,9 @@
 // sbstndalton/noevia#2210, #2218, #4174: read and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE/env)
 // on line 1 before any other module loads so no child spawned during require() can inherit the fd.
 const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
+// Owner-loop Slice 1 (Spec §1.4): read and close dedicated NOEVIA_OWNER_LOOP_SECRET_FD on boot
+// before any other module loads; never falls back to an environment-variable secret.
+const OWNER_LOOP_SECRET = require('./owner-loop.cjs').takeLoopSecretFromEnv(process.env);
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
@@ -131,6 +134,14 @@ const authService = createAuth({
 });
 // #1638: Settings → Inference machines: which machine each service runs on (default: all on this one). The decision
 // service and the reranker read their address from it; embeddings move only through the #1636 re-index.
+const ownerLoopRoute = require('./owner-loop.cjs').createOwnerLoopRoute({
+  secret: OWNER_LOOP_SECRET,
+  env: process.env,
+  dataDir: DATA_DIR,
+  authService,
+  json,
+  log: (entry) => console.log('[owner-loop]', JSON.stringify(entry)),
+});
 const featureSourceStore = require('./feature-setting-source.cjs').createStore(authService.db);
 const inferenceMachines = require('./inference-machines.cjs').createInferenceMachines({
   onChange: (service) => { if (service === 'reranker') rag.reloadRerank(); } });
@@ -1221,6 +1232,8 @@ async function handleRequestInner(req, res) {
   if (require('./rust-autotune-resume.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-clear.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-untuned.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
+  // Owner-loop Slice 1 (Spec §1.2): dedicated front-only entry, NOT in chatTurnBridge.accept.
+  if (await ownerLoopRoute(req, res)) return;
   // The Rust front's maintenance lease on this process's gate (#2210): before everything, and only the front's.
   if (await maintenanceLeases.handle(req, res)) return;
   // ... and the load decision its calibration asks before each load (#2303).

@@ -13,14 +13,84 @@ pub struct ChildSpec {
 }
 
 /// The per-start project store secret (#4174): passed to each child over a private read-only
-/// file descriptor (never an environment variable), and redacted in Debug output.
-#[derive(Clone, PartialEq, Eq)]
+/// file descriptor (never an environment variable), and redacted in Debug output. It is wiped from
+/// memory when dropped (`supervise` takes it out of the `Launch`, writes both pipes and drops it), so
+/// the long-lived supervisor holds no copy once the children have been handed theirs.
+#[derive(PartialEq, Eq)]
 pub struct StoreToken(String);
 
 impl StoreToken {
+    pub(crate) fn new(token: String) -> Self {
+        Self(token)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl Drop for StoreToken {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+/// What Core (Node) is always started with. `--disable-sigusr1`: without it any same-uid process can
+/// `kill -USR1` Core, Node then opens the inspector on 127.0.0.1:9229, and `Runtime.evaluate` runs
+/// arbitrary code inside Core (its secrets, its tools). With it, Node installs no SIGUSR1 handler.
+/// Needs Node 22.14 or newer (the image pins 22.x).
+pub const NODE_HARDENING_ARGS: &[&str] = &["--disable-sigusr1"];
+
+/// Flags (as prefixes, after `_` is read as `-`, as Node reads them) that open a way into Core's memory
+/// or write it to disk: the inspector, heap snapshots, diagnostic reports and their directory.
+/// `NODE_OPTIONS` text with a `"` or a `\` is refused whole (see [`node_options_quoted`]): Node drops every
+/// `"` inside a flag and reads `\x` as `x`, so `--ins"pect"` would otherwise pass this list.
+const FORBIDDEN_NODE_FLAGS: &[&str] = &[
+    "--inspect",
+    "--debug-port",
+    "--heapsnapshot",
+    "--report-",
+    "--diagnostic-dir",
+];
+
+/// Flags (exact names, after `_` is read as `-`; the value follows after `=` or as the next token) that load
+/// code into Core before its own, or replace it: a preload can open the inspector itself
+/// (`require('inspector').open()`), whatever the list above says; `--snapshot-blob` runs the snapshot's own main
+/// function **instead of Core's entry script**; `--openssl-config` (like the `OPENSSL_CONF` variable, refused
+/// separately) can make OpenSSL load a native library. Nothing in the web image uses one. Only `NODE_OPTIONS`,
+/// Core's argv and `OPENSSL_CONF` are checked; the rest of the environment (`NODE_PATH`, `NODE_DEBUG`, ...) is
+/// trusted operator input.
+const FORBIDDEN_NODE_PRELOADS: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--snapshot-blob",
+    "--build-snapshot",
+    "--build-snapshot-config",
+    "--openssl-config",
+    "--openssl-shared-config",
+];
+
+/// True when a `NODE_OPTIONS` value holds a `"` or a `\`, which Node reads inside a flag name (it removes every
+/// `"` and unescapes `\x`). Refused whole: simple and strict, and no deployment needs either.
+pub fn node_options_quoted(text: &str) -> bool {
+    text.contains('"') || text.contains('\\')
+}
+
+/// The first forbidden Node flag in `text` (a `NODE_OPTIONS` value or an argv joined by spaces).
+pub fn forbidden_node_flag(text: &str) -> Option<String> {
+    for raw in text.split_whitespace() {
+        let token = raw.trim_matches(|c| c == '"' || c == '\'');
+        let name = token.split('=').next().unwrap_or_default().replace('_', "-");
+        if FORBIDDEN_NODE_FLAGS.iter().any(|p| name.starts_with(p))
+            || FORBIDDEN_NODE_PRELOADS.contains(&name.as_str())
+        {
+            return Some(name);
+        }
+    }
+    None
 }
 
 impl std::fmt::Debug for StoreToken {
@@ -29,15 +99,20 @@ impl std::fmt::Debug for StoreToken {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Launch {
     pub node: ChildSpec,
     pub front: ChildSpec,
     pub legacy_port: u32,
     pub store_port: u32,
     /// Per-start project store secret handed to each child over NOEVIA_PROJECT_STORE_TOKEN_FD
-    /// instead of the environment (#4174).
-    pub store_token: StoreToken,
+    /// instead of the environment (#4174). `supervise` takes it out (leaving `None`) and wipes it as
+    /// soon as both pipes are written.
+    pub store_token: Option<StoreToken>,
+    /// Dedicated per-start owner-loop secret handed to each child over NOEVIA_OWNER_LOOP_SECRET_FD
+    /// when NOEVIA_OWNER_LOOP=1 (never in the environment). Taken and wiped on drop as soon as
+    /// both pipes are written.
+    pub owner_loop_secret: Option<StoreToken>,
     /// Notes printed before the launch (stderr).
     pub warnings: Vec<String>,
 }
@@ -67,8 +142,16 @@ pub fn ui_port(env: &Env) -> Result<(String, u32), Refusal> {
 }
 
 /// Lower-case hex of the bytes (`od -An -tx1 | tr -d ' \n'`).
+///
+/// Built in one buffer of its final size, with no per-byte temporaries and no regrowth: the store secret
+/// goes through this, and a freed copy would not be wiped. (The caller wraps it at once.)
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(b & 0x0f), 16).unwrap_or('0'));
+    }
+    out
 }
 
 /// Builds both children. `store_token` is 32 random bytes and `start_id` 16, made for this start
@@ -80,6 +163,48 @@ pub fn plan(
     store_token: &[u8],
     start_id: &[u8],
 ) -> Result<Launch, Refusal> {
+    plan_with_loop_secret(env, bin, paired, store_token, start_id, None)
+}
+
+/// Variant of [`plan`] accepting the 32-byte per-start owner-loop secret when `NOEVIA_OWNER_LOOP=1`.
+pub fn plan_with_loop_secret(
+    env: &Env,
+    bin: &str,
+    paired: &Paired,
+    store_token: &[u8],
+    start_id: &[u8],
+    loop_secret_bytes: Option<&[u8]>,
+) -> Result<Launch, Refusal> {
+    // Core must not be started with a way into its own memory (see NODE_HARDENING_ARGS): the flags may
+    // not arrive through NODE_OPTIONS (the supervisor passes the environment on) or Core's argv.
+    let node_args: Vec<String> = NODE_HARDENING_ARGS
+        .iter()
+        .map(|a| (*a).to_owned())
+        .chain(std::iter::once("server/index.cjs".to_owned()))
+        .collect();
+    if node_options_quoted(env.get("NODE_OPTIONS")) {
+        return Err(Refusal(
+            "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start".to_owned(),
+        ));
+    }
+    // An OpenSSL config can load a provider or engine shared object into Core, so a set OPENSSL_CONF is refused
+    // like the flag `--openssl-config` (set but empty is not a config).
+    if !env.get("OPENSSL_CONF").is_empty() {
+        return Err(Refusal(
+            "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start".to_owned(),
+        ));
+    }
+    // (Core's own argv is fixed today, so the second entry is a guard for the day it is configurable.)
+    for (what, text) in [
+        ("NODE_OPTIONS", env.get("NODE_OPTIONS").to_owned()),
+        ("Core's arguments", node_args.join(" ")),
+    ] {
+        if let Some(flag) = forbidden_node_flag(&text) {
+            return Err(Refusal(format!(
+                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core's memory; refusing to start"
+            )));
+        }
+    }
     let (_, port) = ui_port(env)?;
     let legacy = port + 1000;
     // The project store (#1264): permanent, at UI_PORT+2000, with a secret for this start.
@@ -90,8 +215,8 @@ pub fn plan(
             env.get_or("UI_PORT", "8021")
         )));
     }
-    let token = hex(store_token);
-    if token.len() != 64 {
+    let token = StoreToken::new(hex(store_token));
+    if token.as_str().len() != 64 {
         return Err(Refusal(
             "web-supervisor: could not make the project store secret".to_owned(),
         ));
@@ -118,10 +243,25 @@ pub fn plan(
             ));
         }
     };
+    let owner_loop = match env.get("NOEVIA_OWNER_LOOP") {
+        "" | "0" => false,
+        "1" => true,
+        _ => {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP must be unset, empty, 0 or 1; refusing to start"
+                    .to_owned(),
+            ));
+        }
+    };
     let has_code_command = !env.get("CODE_HARNESS_COMMAND").trim().is_empty();
     let has_code_endpoint = !env.get("CODE_HARNESS_ENDPOINT").trim().is_empty();
     if has_code_command && !has_code_endpoint {
-        if allow_unsafe_spawn {
+        if owner_loop {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP=1 refuses Code spawn mode (CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT); configure CODE_HARNESS_ENDPOINT (socket mode)"
+                    .to_owned(),
+            ));
+        } else if allow_unsafe_spawn {
             warnings.push(
                 "web-supervisor: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) inside the web container; use CODE_HARNESS_ENDPOINT (socket mode) in production"
                     .to_owned(),
@@ -133,6 +273,41 @@ pub fn plan(
             ));
         }
     }
+    let owner_loop_secret = if owner_loop {
+        // F1: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR
+        // (no default; must be mounted on a dedicated named volume outside UI_DATA_DIR/backups).
+        let state_raw = env.get("NOEVIA_OWNER_LOOP_STATE_DIR").trim();
+        if state_raw.is_empty()
+            || state_raw.contains(' ')
+            || !std::path::Path::new(state_raw).is_absolute()
+        {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR on a dedicated volume outside UI_DATA_DIR; refusing to start"
+                    .to_owned(),
+            ));
+        }
+        let data_raw = env.get("UI_DATA_DIR").trim();
+        if !data_raw.is_empty() {
+            let sp = std::path::Path::new(state_raw);
+            let dp = std::path::Path::new(data_raw);
+            if dp.is_absolute() && (sp == dp || sp.starts_with(dp)) {
+                return Err(Refusal(
+                    "web-supervisor: NOEVIA_OWNER_LOOP_STATE_DIR must be outside UI_DATA_DIR (excluded from backups); refusing to start"
+                        .to_owned(),
+                ));
+            }
+        }
+        let bytes = loop_secret_bytes.unwrap_or(&[]);
+        let h = hex(bytes);
+        if h.len() != 64 {
+            return Err(Refusal(
+                "web-supervisor: could not make the owner-loop secret".to_owned(),
+            ));
+        }
+        Some(StoreToken::new(h))
+    } else {
+        None
+    };
     // Only a rollback pair with the old listener needs Node on UI_HOST for DAV; the native pair
     // keeps the legacy listener loopback-only even with sharing configured.
     let mut node_host = "127.0.0.1".to_owned();
@@ -181,7 +356,7 @@ pub fn plan(
     Ok(Launch {
         node: ChildSpec {
             program: "node".to_owned(),
-            args: vec!["server/index.cjs".to_owned()],
+            args: node_args,
             set: node_set,
         },
         front: ChildSpec {
@@ -191,7 +366,8 @@ pub fn plan(
         },
         legacy_port: legacy,
         store_port,
-        store_token: StoreToken(token),
+        store_token: Some(token),
+        owner_loop_secret,
         warnings,
     })
 }
@@ -247,14 +423,15 @@ mod tests {
             None,
             "the store secret must never be placed in child env"
         );
-        assert_eq!(l.store_token.as_str().len(), 64);
-        assert!(!format!("{l:?}").contains(l.store_token.as_str()));
+        let token = l.store_token.as_ref().unwrap().as_str().to_owned();
+        assert_eq!(token.len(), 64);
+        assert!(!format!("{l:?}").contains(&token));
         assert_eq!(
             get(&l.node.set, "NOEVIA_START_ID"),
             Some("01010101010101010101010101010101")
         );
         assert!(l.warnings.is_empty());
-        assert_eq!(l.node.args, vec!["server/index.cjs"]);
+        assert_eq!(l.node.args, vec!["--disable-sigusr1", "server/index.cjs"]);
     }
 
     #[test]
@@ -396,5 +573,114 @@ mod tests {
             err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn core_starts_with_sigusr1_disabled_and_no_flag_can_reopen_a_way_in() {
+        let l = plan(
+            &Env::default(),
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+        )
+        .unwrap();
+        assert_eq!(
+            l.node.args.first().map(String::as_str),
+            Some("--disable-sigusr1")
+        );
+        assert_eq!(
+            l.node.args.last().map(String::as_str),
+            Some("server/index.cjs")
+        );
+        for bad in [
+            "--inspect",
+            "--inspect=0.0.0.0:9229",
+            "--inspect-brk=9230",
+            "--inspect_port=9231",
+            "--debug-port=9229",
+            "--heapsnapshot-signal=SIGUSR2",
+            "--heapsnapshot-near-heap-limit=3",
+            "--report-on-signal",
+            "--report-signal=SIGUSR2",
+            "--report-uncaught-exception",
+            "--report_dir=/tmp",
+            "--diagnostic-dir=/tmp/d",
+            "--max-old-space-size=100 --inspect",
+            "--require ./x.cjs",
+            "--require=./x.cjs",
+            "-r ./x.cjs",
+            "--import=./x.mjs",
+            "--import ./x.mjs",
+            "--loader=./l.mjs",
+            "--experimental-loader ./l.mjs",
+            "--experimental_loader=./l.mjs",
+            "--snapshot-blob=./s.blob",
+            "--snapshot-blob ./s.blob",
+            "--snapshot_blob=./s.blob",
+            "--build-snapshot",
+            "--build-snapshot-config=./c.json",
+            "--openssl-config=./o.cnf",
+            "--openssl-config ./o.cnf",
+            "--openssl-shared-config=x",
+        ] {
+            let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            assert!(err.contains("NODE_OPTIONS carries -"), "{bad}: {err}");
+            assert!(err.contains("refusing to start"), "{err}");
+        }
+        // Node removes every `"` inside a flag and reads `\x` as `x`, so these reach the inspector and the
+        // reports although no token starts with a forbidden name: any `"` or `\` in NODE_OPTIONS is refused.
+        for quoted in [
+            "--ins\"pect\"",
+            "\"--report\"-on-signal",
+            "--\"heapsnapshot-signal\"=SIGUSR2",
+            "\"--inspect=0\"",
+            "\"--max-old-space-size=1 --inspect\"",
+            "--insp\\ect",
+        ] {
+            let env = Env::from_pairs([("NODE_OPTIONS", quoted)]);
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            assert!(
+                err.contains("NODE_OPTIONS carries a double quote or a backslash") && err.contains("refusing to start"),
+                "{quoted}: {err}"
+            );
+        }
+        for fine in [
+            "",
+            "--max-old-space-size=4096",
+            "--no-warnings --enable-source-maps",
+            "--dns-result-order=ipv4first",
+            "--reporter=x --heap-prof",
+        ] {
+            let env = Env::from_pairs([("NODE_OPTIONS", fine)]);
+            assert!(
+                plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok(),
+                "{fine}"
+            );
+        }
+        assert_eq!(forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"), None);
+        assert_eq!(forbidden_node_flag("--required-thing"), None, "preloads are matched by exact name");
+        assert_eq!(forbidden_node_flag("--snapshot-blobby"), None, "and so are snapshot and OpenSSL flags");
+        assert_eq!(forbidden_node_flag("--max-old-space-size=1 -r x").as_deref(), Some("-r"));
+        assert_eq!(forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(), Some("--report-dir"));
+    }
+
+    #[test]
+    fn a_set_openssl_conf_is_refused_and_an_empty_one_is_not() {
+        let set = Env::from_pairs([("OPENSSL_CONF", "/etc/ssl/evil.cnf")]);
+        let err = plan(&set, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+        assert!(err.contains("OPENSSL_CONF is set") && err.contains("refusing to start"), "{err}");
+        assert!(!err.contains("evil.cnf"), "the value is not printed: {err}");
+        let empty = Env::from_pairs([("OPENSSL_CONF", "")]);
+        assert!(plan(&empty, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok());
+    }
+
+    #[test]
+    fn the_token_is_wiped_when_the_token_is_dropped() {
+        let mut token = StoreToken::new("aa".repeat(32));
+        assert_eq!(token.as_str().len(), 64);
+        zeroize::Zeroize::zeroize(&mut token.0);
+        assert!(token.as_str().is_empty(), "the same wipe Drop runs");
     }
 }

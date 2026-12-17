@@ -92,7 +92,7 @@ pub fn graph_root(user_dir: &Path) -> PathBuf {
 
 /// Whether a turn of this space and project may use the graph at all.
 pub fn eligible(space_id: Option<&str>, project_id: Option<&str>) -> bool {
-    !space_id.is_some_and(is_diary_word)
+    !space_id.is_some_and(is_diary_space)
         && !project_id.is_some_and(|p| p.eq_ignore_ascii_case(DIARY_EXTRAS))
 }
 
@@ -247,8 +247,9 @@ fn place_for<'a>(
     }
 }
 
-/// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras").
-fn is_diary_word(s: &str) -> bool {
+/// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras", "diaryX"): the rule
+/// of `diary-scope.cjs` `isDiaryScope` for a space, `/^diary/i`. The one copy of it in this binary (noevia#4166).
+pub(crate) fn is_diary_space(s: &str) -> bool {
     s.as_bytes()
         .get(..5)
         .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
@@ -264,7 +265,7 @@ pub(crate) fn is_diary_tool(name: &str) -> bool {
         .flat_map(|part| part.split(['.', '/', ':']))
         .any(|seg| {
             let b = seg.as_bytes();
-            let word = is_diary_word(seg) && matches!(b.get(5), None | Some(b'_' | b'-'));
+            let word = is_diary_space(seg) && matches!(b.get(5), None | Some(b'_' | b'-'));
             let server = b.get(..12).is_some_and(|h| {
                 h.eq_ignore_ascii_case(b"noevia_diary") || h.eq_ignore_ascii_case(b"noevia-diary")
             });
@@ -1264,6 +1265,52 @@ mod tests {
     use super::*;
     use chat_graph_writer::ContextPage;
     use js_json::wtf16;
+
+    /// noevia#4166: the Diary-space rule is `diary-scope.cjs` `isDiaryScope`'s, `/^diary/i`, in one place.
+    #[test]
+    fn a_space_that_starts_with_diary_in_any_case_is_the_diary() {
+        for space in [
+            "diary",
+            "Diary",
+            "DIARY",
+            "diaryX",
+            "Diary-notes",
+            "DIARY_extras",
+            "dIaRy-1",
+        ] {
+            assert!(is_diary_space(space), "{space}");
+        }
+        for space in [
+            "", "dia", "diar", "my-diary", "free", " diary", "diarý", "dаry",
+        ] {
+            assert!(!is_diary_space(space), "{space:?}");
+        }
+    }
+
+    /// noevia#4166: no other copy of the rule is left in the files that read a space or chat key for the Diary (a case-
+    /// sensitive one let a "Diary…" space through). The needles are built in two parts, so this test cannot match itself.
+    #[test]
+    fn the_diary_space_rule_has_no_second_copy() {
+        let word = concat!("\"di", "ary\"");
+        for (file, src) in [
+            (
+                "chat_prepare_native.rs",
+                include_str!("chat_prepare_native.rs"),
+            ),
+            ("tool_runner.rs", include_str!("tool_runner.rs")),
+            ("chat_native.rs", include_str!("chat_native.rs")),
+        ] {
+            for needle in [
+                format!("starts_with({word})"),
+                format!("eq_ignore_ascii_case({word})"),
+            ] {
+                assert!(
+                    !src.contains(&needle),
+                    "{file} reads a Diary space by its own rule: {needle}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_fence_self_check_passes_on_this_build() {

@@ -258,6 +258,7 @@ impl LegacyProxy {
             }
         }
         if let Some(native) = &self.native {
+            crate::owner_loop::strip_owner_loop_headers(req.headers_mut());
             for (name, value) in extra {
                 req.headers_mut().insert(*name, value.clone());
             }
@@ -302,6 +303,7 @@ impl LegacyProxy {
         parts.uri = uri;
         parts.version = axum::http::Version::HTTP_11;
         strip_hop_by_hop(&mut parts.headers);
+        crate::owner_loop::strip_owner_loop_headers(&mut parts.headers);
         // Computed from what the client sent, before either header is rewritten below.
         let xff = forwarded_for(self.trust_proxy, peer.ip(), &parts.headers);
         let client = client_address(self.trust_proxy, peer.ip(), &parts.headers);
@@ -391,6 +393,7 @@ impl LegacyProxy {
         parts.uri = target.parse().ok()?;
         parts.version = axum::http::Version::HTTP_11;
         strip_hop_by_hop(&mut parts.headers);
+        crate::owner_loop::strip_owner_loop_headers(&mut parts.headers);
         let xff = forwarded_for(self.trust_proxy, peer.ip(), &parts.headers);
         let client = client_address(self.trust_proxy, peer.ip(), &parts.headers);
         for name in [

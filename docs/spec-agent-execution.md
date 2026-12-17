@@ -798,7 +798,9 @@ which one applies depends on the harness and the category:
 
 "Asks, else backstop" means the harness asks in the pinned config, so it is refused before it runs; a call it
 runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, which answers `ask` for every tool
-except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). Not measured against live
+except its to-do and goal bookkeeping and plain reads inside the working directory (a read that names a path
+outside it, by `file_path`, `path` or a glob pattern, asks like any other tool; a path with a `..` segment counts as outside, because the harness resolves `..` on the real filesystem after following a link, so folding it away as text would let `link/../x` through; so Never and Ask for reading
+outside the project hold; when reading is Never, every read asks and noevia refuses it without a card). Not measured against live
 harnesses: the Claude Code and Qwen Code rows are from their configuration and packages, not a run.
 How a call is told: by the tool's name (`_meta.toolName` for Qwen Code, `_meta.claudeCode.toolName`, else the
 title the call was announced with). `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools. A
@@ -806,16 +808,28 @@ name the harness itself says (`_meta`) is trusted for any kind, and a connected 
 connected tool *and* whatever its kind says (a command is also a command). A name read from a title is
 trusted only for kinds `other`, `read` and `search`: OpenCode titles a bash call by its command, which the
 model writes, so `mcp_=1 curl ...` stays a command and a network call. The agent's own tools (`todowrite`,
-`task`, `agent`, `skill`, `lsp`, `invalid`, `todo_write`, `record_source`, ...) are no category; `webfetch`,
+`task`, `agent`, `skill`, `lsp`, `invalid`, `todo_write`, `record_source`, ...) are no category; DeepSeek's
+`write`, `edit` and `str_replace_editor` (kind `other`, no path announced) are `edit_workspace` for DeepSeek only;
+from another harness those names are unknown and count as every category; `webfetch`,
 `websearch`, `codesearch`, `web_fetch`, `web_search`, `image_gen` are the network; OpenCode's `list`, Qwen's
 `zoom_image` and the like are reads of the path they name. OpenCode names an MCP tool `<server>_<tool>`
 with no marker, so for OpenCode an underscored name counts as a built-in only if it is one of OpenCode's own
 (`plan_enter`, `plan_exit`, `apply_patch`); a name like `task_list` or `read_file` is told like an unknown
 tool. Any other name of kind `other`, and any call with a missing or unrecognised kind, is not told apart
-and counts as a command, the network and a connected tool at once, so a Never on any of them stops it (a
-false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
+and counts as all seven categories at once (reading in and outside the project, editing, commands, the
+network, connected tools, installs and computer use), so a Never on any of them stops it without a card
+(#4220; a false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
 here because they can change files or run commands).
 A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
+A read is plain, in the pi and DeepSeek gates, only when the file the harness will open is inside the
+workspace, judged the way that harness spells a path. pi (0.87.0, `utils/paths.js`) turns unusual spaces into
+spaces, drops one leading `@`, reads `~` as the home directory and a `file://` URL as the file it names
+(percent-decoded), then folds `..` as text; the pi gate does exactly that before the check (a value it cannot
+turn into a path counts as outside), so `@/etc/passwd`, `@../x` and `file:///etc/passwd` ask or are refused
+like `/etc/passwd` (#4226). DeepSeek reads none of those specially (an `@` or `file:` is a file name under the
+workspace) but follows a link first and then goes up a `..`, so the DeepSeek gate sends any `..` to the ask.
+Both gates are run by Node in a unit test (a real link tree, and for pi the same spellings pi's own path code
+accepts); the test fails, rather than skips, where there is no `node`.
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen
@@ -895,3 +909,25 @@ pointed anywhere but the local engine. No `Auto` harness until paired evidence e
     practice subagents are read-only.
   - Selectable as `CODE_HARNESS_NAME=deepseek`; not installed in the sandbox image. Installing it
     is the user's call, as with Claude Code and Qwen Code.
+
+## The harness registry, `GET /api/code/harnesses` (#4204)
+
+Plan 2026-12-03-9slot-autorouter §3.1, served by the front (`code_harness_routes.rs`). The rows are the compiled-in
+registry (`code_harness_config::REGISTRY`: id, label, ways to sign in, `localEndpoint`); nothing a person or a task wrote is
+in the answer. Order of checks: the session gate (401), `codeHarness` off is 404 (the client reads a 404 or 405 as "not on this
+server"), a method other than GET or HEAD is 405 (POST, PUT, DELETE and PATCH are pinned to the front in `routes.toml`, so none
+reaches the legacy server). Every signed-in account reads the same rows (a member reads a project's Code tab; starting a task stays
+the project route's administrator check), through a session or a device token. `Cache-Control: private, no-store`, because
+`signedIn` is the account's own.
+
+- `available` / `reason`: the harness this deployment runs (`CODE_HARNESS_NAME`, default `opencode`) is available and carries
+  `CODE_HARNESS_VERSION`; a pinnable harness it does not run is `not_installed` (no version); a harness whose permissions cannot be
+  pinned (codex) is `cannot_pin` even when configured.
+- `signedIn` is the account's own login to the harness's CLI (`claude-code` is `claude`, `codex` is `codex`), taken only from the
+  CLI runner's status for that CLI, which is the CLI's own status command run in the account's private home and relayed over the
+  runner's socket. No file is read, statted or looked at; no token, email, plan or path is in the answer. A harness that signs in
+  with a key or none is `false`; so is every harness when `cliSignIn` is off, no runner is configured, or the runner is down or
+  slow (3 s). It is for a person at a browser, as `/api/cli-providers` is: a device token (or the legacy shared token) reads every row
+  with `signedIn: false` and the runner is not asked. A login the account switched off (its per-CLI switch) is `false` too: the
+  sign-in stays, but the Agents chooser does not offer it as ready.
+- Not yet in the registry: goose and gemini-cli (the plan's PR4 adds them with their pins).

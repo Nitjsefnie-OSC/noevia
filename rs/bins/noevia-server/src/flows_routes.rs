@@ -293,9 +293,9 @@ pub async fn serve(
         if parts.method != Method::POST {
             return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         }
-        return write_or_try(&svc, &user, target, &body).await;
+        return write_or_try(svc, &user, target, &body).await;
     }
-    handle(&svc, &user, &parts.method, target, &query, &body)
+    handle(svc, &user, &parts.method, target, &query, &body)
 }
 
 /// The two calls that wait on the model. Neither saves anything; the words sent are not logged.

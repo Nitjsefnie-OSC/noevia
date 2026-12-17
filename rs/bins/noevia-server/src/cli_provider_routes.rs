@@ -279,11 +279,13 @@ fn switches(app: &App, user: &str) -> server_projects::cli_provider_prefs::Prefs
 /// The provider object with the account's switch: `enabled` is `true` unless the account switched this sign-in
 /// off. A program that runs no turns (Freebuff) has no switch and is always `true`.
 fn with_enabled(mut v: Value, off: &server_projects::cli_provider_prefs::Prefs) -> Value {
-    let switchable = v["cli"]
-        .as_str()
-        .is_some_and(|c| server_projects::cli_provider_prefs::SWITCHABLE.contains(&c));
-    let enabled = !switchable || !v["cli"].as_str().is_some_and(|c| off.is_off(c));
-    v["enabled"] = Value::Bool(enabled);
+    let cli = v.get("cli").and_then(Value::as_str);
+    let switchable =
+        cli.is_some_and(|c| server_projects::cli_provider_prefs::SWITCHABLE.contains(&c));
+    let enabled = !switchable || !cli.is_some_and(|c| off.is_off(c));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("enabled".to_owned(), Value::Bool(enabled));
+    }
     v
 }
 
@@ -1124,6 +1126,41 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
             .iter()
             .any(|f| f.cli == cli && f.state == "signed_in" && (cli == Cli::Claude || f.turns)),
         _ => false,
+    }
+}
+
+/// The CLIs `user` is signed in to, by the runner's own status for each (the CLI's own status command in the
+/// account's private home), for the harness registry (`GET /api/code/harnesses`). Needs only `cliSignIn` and a
+/// runner, not the turns flag. A CLI the account switched off is left out (the sign-in itself stays, as in
+/// [`turns_signed_in`]). The runner down or slow, or either missing, is no CLI.
+pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
+    if !app.config.cli_sign_in {
+        return Vec::new();
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return Vec::new();
+    };
+    let off = switches(app, user);
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .filter(|f| f.state == "signed_in")
+            .map(|f| f.cli)
+            .filter(|cli| !off.is_off(cli.as_str()))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

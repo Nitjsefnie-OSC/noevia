@@ -15,7 +15,7 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::{pipe, Pid};
 
 use crate::env::Env;
-use crate::plan::{ChildSpec, Launch};
+use crate::plan::{ChildSpec, Launch, StoreToken};
 
 /// The front's share of Docker's default 10 s stop: Core keeps 3 s for its shutdown hooks. The
 /// front drains in-flight requests for 5 s itself (noevia-server main.rs `DRAIN`), so it gets a
@@ -67,25 +67,76 @@ pub fn take_pair_lock(data: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates a one-shot anonymous kernel pipe holding `secret` and returns its inheritable read end.
-/// The write end is closed before returning so the child reads EOF immediately after the secret;
-/// the supervisor drops the read end immediately after spawning that child so neither the other
-/// child nor the supervisor retains the fd (#4174).
+/// Creates a one-shot anonymous kernel pipe holding `secret` and returns its read end, close-on-exec
+/// until `share` hands it to one child. The write end is closed before returning so the child reads
+/// EOF immediately after the secret (#4174).
 fn open_secret_pipe(secret: &str) -> Result<OwnedFd, String> {
     let (read_fd, write_fd) =
         pipe().map_err(|e| format!("web-supervisor: cannot create store secret pipe: {e}"))?;
+    fcntl(&read_fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+        .map_err(|e| format!("web-supervisor: cannot protect store secret pipe: {e}"))?;
+    fcntl(&write_fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+        .map_err(|e| format!("web-supervisor: cannot protect store secret pipe: {e}"))?;
     {
         let mut writer = File::from(write_fd);
         writer
             .write_all(secret.as_bytes())
             .map_err(|e| format!("web-supervisor: cannot write store secret pipe: {e}"))?;
     }
-    fcntl(&read_fd, FcntlArg::F_SETFD(FdFlag::empty()))
-        .map_err(|e| format!("web-supervisor: cannot share store secret pipe: {e}"))?;
     Ok(read_fd)
 }
 
-fn command(spec: &ChildSpec, env: &Env, secret_fd: &OwnedFd) -> tokio::process::Command {
+/// Lets the next child started inherit this pipe's read end (and no other child: the other pipe stays
+/// close-on-exec until its own child starts).
+fn share(fd: &OwnedFd) -> Result<(), String> {
+    fcntl(fd, FcntlArg::F_SETFD(FdFlag::empty()))
+        .map(|_| ())
+        .map_err(|e| format!("web-supervisor: cannot share store secret pipe: {e}"))
+}
+
+/// One pipe for Core and one for the front, both written now; the token is consumed and wiped on return,
+/// so the supervisor (which lives as long as the container) keeps no copy of the secret. What is left is in
+/// the kernel's pipe buffers until each child reads and closes its end.
+pub(crate) fn open_secret_pipes(token: StoreToken) -> Result<(OwnedFd, OwnedFd), String> {
+    let node = open_secret_pipe(token.as_str())?;
+    let front = open_secret_pipe(token.as_str())?;
+    Ok((node, front))
+}
+
+fn verify_supervisor_hardened() -> Result<(), String> {
+    let (soft, hard) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_CORE)
+        .map_err(|e| {
+            format!(
+                "web-supervisor: cannot verify RLIMIT_CORE before creating loop secret pipe: {e}"
+            )
+        })?;
+    if soft != 0 || hard != 0 {
+        return Err(
+            "web-supervisor: refusing to create owner-loop secret pipe without RLIMIT_CORE=0/0"
+                .to_owned(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dumpable = nix::sys::prctl::get_dumpable().map_err(|e| {
+            format!("web-supervisor: cannot verify PR_GET_DUMPABLE before creating loop secret pipe: {e}")
+        })?;
+        if dumpable {
+            return Err(
+                "web-supervisor: refusing to create owner-loop secret pipe while process is dumpable"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn command(
+    spec: &ChildSpec,
+    env: &Env,
+    secret_fd: &OwnedFd,
+    loop_secret_fd: Option<&OwnedFd>,
+) -> tokio::process::Command {
     let mut cmd = Command::new(&spec.program);
     // stdin from /dev/null, as bash gives its background jobs.
     cmd.args(&spec.args)
@@ -97,6 +148,9 @@ fn command(spec: &ChildSpec, env: &Env, secret_fd: &OwnedFd) -> tokio::process::
             "NOEVIA_PROJECT_STORE_TOKEN_FD",
             secret_fd.as_raw_fd().to_string(),
         );
+    if let Some(lfd) = loop_secret_fd {
+        cmd.env("NOEVIA_OWNER_LOOP_SECRET_FD", lfd.as_raw_fd().to_string());
+    }
     tokio::process::Command::from(cmd)
 }
 
@@ -125,7 +179,7 @@ async fn stop(front: &mut Child, node: &mut Child) {
 
 /// Starts Node, then the front, and supervises both. Returns the container's exit code: 0 after
 /// SIGTERM/SIGINT, otherwise the first exit's code (1 when that was 0).
-pub fn supervise(env: &Env, data: &Path, launch: &Launch) -> i32 {
+pub fn supervise(env: &Env, data: &Path, launch: &mut Launch) -> i32 {
     if let Err(msg) = take_pair_lock(data) {
         eprintln!("{msg}");
         return 2;
@@ -143,7 +197,7 @@ pub fn supervise(env: &Env, data: &Path, launch: &Launch) -> i32 {
     runtime.block_on(run_pair(env, launch))
 }
 
-async fn run_pair(env: &Env, launch: &Launch) -> i32 {
+async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
     use tokio::signal::unix::{signal as listen, SignalKind};
     // The stop signals are taken before either child exists (the script's trap came first too).
     let (mut term, mut int) = match (
@@ -156,15 +210,50 @@ async fn run_pair(env: &Env, launch: &Launch) -> i32 {
             return 2;
         }
     };
-    let node_secret_fd = match open_secret_pipe(launch.store_token.as_str()) {
-        Ok(fd) => fd,
+    // Take the secret out of the Launch, write both pipes and wipe it: nothing below holds it.
+    let Some(token) = launch.store_token.take() else {
+        eprintln!("web-supervisor: no store secret for this start");
+        return 2;
+    };
+    let (node_secret_fd, front_secret_fd) = match open_secret_pipes(token) {
+        Ok(fds) => fds,
         Err(msg) => {
             eprintln!("{msg}");
             return 2;
         }
     };
-    let node_spawn = command(&launch.node, env, &node_secret_fd).spawn();
-    // Drop the supervisor's copy before starting the front so the front never inherits Node's fd.
+    // Spec v2.3 decision N1: the loop-secret pipes are created ONLY after the supervisor's own
+    // memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0) has succeeded, and the secret is
+    // wiped from supervisor memory immediately on drop.
+    let (node_loop_fd, front_loop_fd) = match launch.owner_loop_secret.take() {
+        Some(loop_token) => {
+            if let Err(msg) = verify_supervisor_hardened() {
+                eprintln!("{msg}");
+                return 2;
+            }
+            match open_secret_pipes(loop_token) {
+                Ok((n, f)) => (Some(n), Some(f)),
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    return 2;
+                }
+            }
+        }
+        None => (None, None),
+    };
+    if let Err(msg) = share(&node_secret_fd) {
+        eprintln!("{msg}");
+        return 2;
+    }
+    if let Some(ref lfd) = node_loop_fd {
+        if let Err(msg) = share(lfd) {
+            eprintln!("{msg}");
+            return 2;
+        }
+    }
+    let node_spawn = command(&launch.node, env, &node_secret_fd, node_loop_fd.as_ref()).spawn();
+    // Drop the supervisor's copies before starting the front so the front never inherits Node's fds.
+    drop(node_loop_fd);
     drop(node_secret_fd);
     let mut node = match node_spawn {
         Ok(child) => child,
@@ -175,9 +264,16 @@ async fn run_pair(env: &Env, launch: &Launch) -> i32 {
             return 127;
         }
     };
-    let front_secret_fd = match open_secret_pipe(launch.store_token.as_str()) {
-        Ok(fd) => fd,
-        Err(msg) => {
+    if let Err(msg) = share(&front_secret_fd) {
+        eprintln!("{msg}");
+        if let Some(pid) = pid_of(&node) {
+            signal(pid, Signal::SIGTERM);
+        }
+        let _ = node.wait().await;
+        return 2;
+    }
+    if let Some(ref lfd) = front_loop_fd {
+        if let Err(msg) = share(lfd) {
             eprintln!("{msg}");
             if let Some(pid) = pid_of(&node) {
                 signal(pid, Signal::SIGTERM);
@@ -185,8 +281,9 @@ async fn run_pair(env: &Env, launch: &Launch) -> i32 {
             let _ = node.wait().await;
             return 2;
         }
-    };
-    let front_spawn = command(&launch.front, env, &front_secret_fd).spawn();
+    }
+    let front_spawn = command(&launch.front, env, &front_secret_fd, front_loop_fd.as_ref()).spawn();
+    drop(front_loop_fd);
     drop(front_secret_fd);
     let mut front = match front_spawn {
         Ok(child) => child,
@@ -250,6 +347,44 @@ mod tests {
         let err = take_pair_lock(dir.path()).unwrap_err();
         assert!(err.contains("not quiescent"), "{err}");
         assert!(dir.path().join("embedding-pair.lock").exists());
+    }
+
+    #[test]
+    fn both_pipes_carry_the_secret_and_stay_close_on_exec_until_shared() {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        let token = "ab".repeat(32);
+        let (node, front) = open_secret_pipes(StoreToken::new(token.clone())).unwrap();
+        for fd in [&node, &front] {
+            let flags = fcntl(fd.as_fd(), FcntlArg::F_GETFD).unwrap();
+            assert!(
+                FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC),
+                "not inherited by a child it is not for"
+            );
+        }
+        share(&node).unwrap();
+        let flags = fcntl(node.as_fd(), FcntlArg::F_GETFD).unwrap();
+        assert!(!FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC));
+        for fd in [node, front] {
+            let mut got = String::new();
+            File::from(fd).read_to_string(&mut got).unwrap();
+            assert_eq!(got, token, "the whole secret, then EOF");
+        }
+    }
+
+    #[test]
+    fn the_supervisor_keeps_no_copy_of_the_secret() {
+        // Production code (above the tests) never reads the token after the pipes are written.
+        let source = include_str!("supervise.rs");
+        let production = source.split("mod tests {").next().unwrap();
+        let (reread, take, consume) = (
+            concat!("store_token", ".as_str()"),
+            concat!("launch.store_token", ".take()"),
+            concat!("open_secret_pipes", "(token)"),
+        );
+        assert!(!production.contains(reread), "no re-read of the secret");
+        assert!(production.contains(take), "taken out of the Launch once");
+        assert!(production.contains(consume), "consumed and wiped there");
     }
 
     #[test]

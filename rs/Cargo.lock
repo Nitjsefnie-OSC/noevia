@@ -2815,6 +2815,7 @@ dependencies = [
  "code-actions",
  "code-engine-relay",
  "code-harness",
+ "code-harness-config",
  "code-net-guard",
  "code-pipeline",
  "code-verify",
@@ -5312,6 +5313,8 @@ dependencies = [
  "nix",
  "tempfile",
  "tokio",
+ "web-supervisor",
+ "zeroize",
 ]
 
 [[package]]

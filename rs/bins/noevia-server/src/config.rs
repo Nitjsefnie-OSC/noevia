@@ -407,6 +407,8 @@ pub struct Config {
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
     pub chat_saves: crate::chat_saves::Switch,
+    /// Owner-account loop Slice 1 (default-off; owner_loop.rs).
+    pub owner_loop: crate::owner_loop::Settings,
     /// Council p21-1: whether the native executor's hand-off names `routed-local`, so core hands off a
     /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
     /// A value it cannot read refuses startup.
@@ -581,7 +583,12 @@ impl Config {
         // inherited descriptor is read and closed immediately and every internal subsystem sees the
         // same secret without ever placing it into the process environment.
         let resolved_store_token = crate::store_token::resolve_store_token(&raw_get)?;
-        Self::from_lookup_with_preloaded(raw_get, resolved_store_token)
+        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        Self::from_lookup_with_preloaded_secrets(
+            raw_get,
+            resolved_store_token,
+            resolved_loop_secret,
+        )
     }
 
     /// Variant of [`Self::from_lookup`] taking a store token already read and closed at process
@@ -589,6 +596,21 @@ impl Config {
     pub fn from_lookup_with_preloaded(
         raw_get: impl Fn(&str) -> Option<String>,
         preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self, String> {
+        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        Self::from_lookup_with_preloaded_secrets(
+            raw_get,
+            preloaded_store_token,
+            resolved_loop_secret,
+        )
+    }
+
+    /// Variant of [`Self::from_lookup`] taking both the store token and the dedicated owner-loop
+    /// secret already read and closed at process start before Tokio spawns worker threads.
+    pub fn from_lookup_with_preloaded_secrets(
+        raw_get: impl Fn(&str) -> Option<String>,
+        preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
     ) -> Result<Self, String> {
         let has_resolved_token = preloaded_store_token.is_some();
         Self::from_lookup_with_token(
@@ -602,12 +624,14 @@ impl Config {
                 }
             },
             has_resolved_token,
+            preloaded_loop_secret,
         )
     }
 
     fn from_lookup_with_token(
         get: impl Fn(&str) -> Option<String>,
         has_resolved_token: bool,
+        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
     ) -> Result<Self, String> {
         check_strict_switches(&get)?;
         let host = get("UI_HOST")
@@ -1143,6 +1167,7 @@ impl Config {
                 .then(|| std::sync::Arc::new(crate::native_retrieval::Retrieval::forced_on(&get))),
             model_decider,
             chat_saves,
+            owner_loop: crate::owner_loop::Settings::from_lookup(&get, preloaded_loop_secret)?,
             chat_routed_local,
             chat_providers,
             chat_egress,

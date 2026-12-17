@@ -3,6 +3,8 @@
 //! gives to Rust and proxies every other request to Node ([`legacy_proxy`], deleted with Node).
 
 pub mod account_routes;
+pub mod loop_window;
+pub mod owner_loop;
 pub mod store_token;
 pub mod admin_user_routes;
 pub mod agent_schedules;
@@ -89,6 +91,7 @@ pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
+pub mod code_harness_routes;
 pub mod code_policy_routes;
 pub mod engine_devices_routes;
 pub mod export_routes;
@@ -635,6 +638,8 @@ pub const FEATURES: &[&str] = &[
     "project-store",
     // sbstndalton/noevia#4174: front reads NOEVIA_PROJECT_STORE_TOKEN_FD (and closes it at boot).
     "store-token-fd",
+    // Owner-account loop Slice 1: front reads NOEVIA_OWNER_LOOP_SECRET_FD (and closes it at boot).
+    "owner-loop-secret-fd",
     "rust-research",
     // Rust port track R4: POST /v1/retrieval/search on the store listener (native_retrieval.rs).
     "rust-retrieval-v1",
@@ -1308,6 +1313,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             return app.code_net.deny();
         }
     }
+    // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
+    // through the public listener (regardless of Host header or headers sent by the caller).
+    if owner_loop::is_internal_path(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(owner_loop::is_internal_path)
+    {
+        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
+    }
     // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
     // owned parts only: the body is not `Sync` and must not cross an await.
     if gateway::owns(&app, req.uri().path()) {
@@ -1404,6 +1418,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
                     | routes::Native::CodePolicy
+                    | routes::Native::CodeHarnesses
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1560,6 +1575,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::BrainHarness
             | routes::Native::EngineDevices
             | routes::Native::CodePolicy
+            | routes::Native::CodeHarnesses
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1627,6 +1643,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             }
         })
         .await;
+    }
+    // Owner-account loop Slice 1: admin-session enable/disable/clear-off/status routes.
+    // Dispatched before agents_routes so /api/admin/agents/owner-loop/* works regardless of
+    // NOEVIA_AGENTS_FEED and is never swallowed by agents_routes::serve.
+    if whatwg.as_deref().is_some_and(owner_loop::owns) {
+        let p = whatwg.unwrap_or_default();
+        return owner_loop::serve(&app, req, p).await;
     }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
@@ -1797,6 +1820,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             code_policy_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodeHarnesses) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_harness_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {
