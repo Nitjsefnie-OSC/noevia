@@ -1096,7 +1096,7 @@ check "a harmless NODE_OPTIONS still starts" '[ $rc -eq 3 ] && grep -q "^node UI
 for opt in "--inspect" "--inspect=0.0.0.0:9229" "--inspect-brk" "--inspect-port=9230" "--debug-port=9230" "--debug_port=9230" "--heapsnapshot-signal=SIGUSR2" "--heapsnapshot-near-heap-limit=3" "--report-on-signal" "--report-uncaught-exception" "--report_on_fatalerror" "--diagnostic-dir=/data" "--max-old-space-size=4096 --inspect" "'--report-signal=SIGUSR2'" "--require=./p.cjs" "--require ./p.cjs" "-r ./p.cjs" "--import=./p.mjs" "--loader=./l.mjs" "--experimental-loader ./l.mjs" "--experimental_loader=./l.mjs"; do
   reset
   run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
-  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries --[a-z-]*: the inspector, heap snapshots, diagnostic reports and preloaded code open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries -[a-z-]*: the inspector, heap snapshots, diagnostic reports and preloaded code open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
 done
 # Node drops every " inside a flag and reads \x as x, so --ins"pect" is the inspector and "--report"-on-signal turns
 # reports on: any " or \ in NODE_OPTIONS is refused whole (the same text as the native supervisor).

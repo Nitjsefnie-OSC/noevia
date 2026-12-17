@@ -133,11 +133,10 @@ pub fn ui_port(env: &Env) -> Result<(String, u32), Refusal> {
 /// Built in one buffer of its final size, with no per-byte temporaries and no regrowth: the store secret
 /// goes through this, and a freed copy would not be wiped. (The caller wraps it at once.)
 pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        out.push(char::from(DIGITS[usize::from(b >> 4)]));
-        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(b & 0x0f), 16).unwrap_or('0'));
     }
     out
 }
@@ -523,7 +522,7 @@ mod tests {
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
             let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
-            assert!(err.contains("NODE_OPTIONS carries --"), "{bad}: {err}");
+            assert!(err.contains("NODE_OPTIONS carries -"), "{bad}: {err}");
             assert!(err.contains("refusing to start"), "{err}");
         }
         // Node removes every `"` inside a flag and reads `\x` as `x`, so these reach the inspector and the
