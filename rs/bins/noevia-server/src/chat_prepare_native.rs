@@ -3556,7 +3556,12 @@ async fn serve(
                         ("role", JValue::Str(r.to_owned())),
                         (
                             "machine",
-                            JValue::Str(off["name"].as_str().unwrap_or_default().to_owned()),
+                            JValue::Str(
+                                off.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            ),
                         ),
                     ]),
                 ));

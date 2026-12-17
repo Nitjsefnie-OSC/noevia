@@ -450,8 +450,7 @@ impl SessionManager {
         let before = g.sessions.len();
         g.sessions
             .retain(|_, e| now_ms.saturating_sub(e.meta.last_active_at) < IDLE_TTL_MS);
-        let removed = before.saturating_sub(g.sessions.len());
-        removed
+        before.saturating_sub(g.sessions.len())
     }
 
     pub fn list_for_user(&self, owner_id: &str, now_ms: i64) -> Vec<BrowserSession> {
