@@ -914,7 +914,7 @@ fn heard(bodies: &[String]) -> String {
             if let Some(m) = messages.iter().rev().find(|m| m.get("role").as_str() == Some("tool")) {
                 let c = m.get("content");
                 let t = c.as_str().map(str::to_string).unwrap_or_else(|| text(c));
-                return t.replace('\n', " ").chars().take(110).collect();
+                return t.replace('\n', " ").chars().take(420).collect();
             }
         }
     }
