@@ -801,12 +801,20 @@ runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, whic
 except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). Not measured against live
 harnesses: the Claude Code and Qwen Code rows are from their configuration and packages, not a run.
 How a call is told: by the tool's name (`_meta.toolName` for Qwen Code, `_meta.claudeCode.toolName`, else the
-title the call was announced with): `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools
-whatever kind they are sent as; the agent's own tools (`todowrite`, `task`, `agent`, `skill`, `lsp`,
-`invalid`, `todo_write`, ...) are no category; `webfetch`, `websearch`, `codesearch`, `web_fetch`,
-`web_search` are the network; OpenCode's `list` and the like are reads of the path they name. Any other name
-of kind `other` is not told apart and counts as a command, the network and a connected tool at once, so a
-Never on any of them stops it (a false stop is the price of not letting an unknown tool through).
+title the call was announced with). `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools. A
+name the harness itself says (`_meta`) is trusted for any kind, and a connected tool then counts as a
+connected tool *and* whatever its kind says (a command is also a command). A name read from a title is
+trusted only for kinds `other`, `read` and `search`: OpenCode titles a bash call by its command, which the
+model writes, so `mcp_=1 curl ...` stays a command and a network call. The agent's own tools (`todowrite`,
+`task`, `agent`, `skill`, `lsp`, `invalid`, `todo_write`, `record_source`, ...) are no category; `webfetch`,
+`websearch`, `codesearch`, `web_fetch`, `web_search`, `image_gen` are the network; OpenCode's `list`, Qwen's
+`zoom_image` and the like are reads of the path they name. OpenCode names an MCP tool `<server>_<tool>`
+with no marker, so for OpenCode an underscored name counts as a built-in only if it is one of OpenCode's own
+(`plan_enter`, `plan_exit`, `apply_patch`); a name like `task_list` or `read_file` is told like an unknown
+tool. Any other name of kind `other`, and any call with a missing or unrecognised kind, is not told apart
+and counts as a command, the network and a connected tool at once, so a Never on any of them stops it (a
+false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
+here because they can change files or run commands).
 A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);

@@ -505,7 +505,7 @@ impl Session {
         let paths = named_paths(call, classified);
         if paths.is_empty() {
             let searches = call.get("kind").as_str() == Some("search")
-                || own_tool(call, classified) == Some(Own::Read);
+                || own_tool(&self.task.harness, call, classified) == Some(Own::Read);
             return searches.then_some(true);
         }
         let verdicts: Vec<Option<bool>> = paths.iter().map(|p| self.host.contains(p)).collect();
@@ -733,7 +733,7 @@ impl Session {
             Some("allow") => Base::Allow,
             _ => Base::Ask,
         };
-        let categories = categories_of(tool_call, classified, placed);
+        let categories = categories_of(&self.task.harness, tool_call, classified, placed);
         let classes = classes_of(classified);
         let flag = |name: &str, otherwise: bool| match classified.get(name) {
             JValue::Bool(b) => *b,
@@ -787,7 +787,7 @@ impl Session {
         let call = merged_call(st, update);
         let classified = actions::classify(&call);
         let placed = self.placement(&call, &classified);
-        categories_of(&call, &classified, placed)
+        categories_of(&self.task.harness, &call, &classified, placed)
             .into_iter()
             .filter(|c| profile.mode(c) == Mode::Never)
             .find(|c| {
@@ -1317,7 +1317,7 @@ enum Own {
 /// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
 /// `TodoWrite`, `Task`, `ExitPlanMode`, ...; Qwen Code's `agent`, `todo_write`, `save_memory`,
 /// `cron_*`, `task_*`, ... (`_meta.toolName`); DeepSeek's `todo_write`, `get_goal`.
-const OWN_PLAIN: [&str; 46] = [
+const OWN_PLAIN: [&str; 51] = [
     "todowrite",
     "todoread",
     "todo_write",
@@ -1364,21 +1364,27 @@ const OWN_PLAIN: [&str; 46] = [
     "tool_search",
     "wait_threads",
     "speak_to_user",
+    "record_artifact",
+    "record_source",
+    "artifact",
+    "report_findings",
+    "update_goal",
 ];
 
 /// The agent's own network tools that report as kind `other`.
-const OWN_WEB: [&str; 6] = [
+const OWN_WEB: [&str; 7] = [
     "webfetch",
     "websearch",
     "codesearch",
     "web_fetch",
     "web_search",
     "google_web_search",
+    "image_gen",
 ];
 
 /// The agent's own file-reading tools that report as kind `other` (OpenCode's `list`, which it
 /// never asks about; the rest for a harness that does not give them a read kind).
-const OWN_READ: [&str; 10] = [
+const OWN_READ: [&str; 11] = [
     "list",
     "ls",
     "list_directory",
@@ -1389,42 +1395,80 @@ const OWN_READ: [&str; 10] = [
     "read",
     "read_file",
     "read_many_files",
+    "zoom_image",
 ];
 
-/// The name a harness gave the tool a call is of: Qwen Code's `_meta.toolName`, Claude Code's
-/// `_meta.claudeCode.toolName`, else the title the call was announced with (OpenCode titles a call
-/// by its tool).
-fn tool_name(call: &JValue) -> String {
+/// The built-in tools whose names OpenCode spells with an underscore. OpenCode names an MCP tool
+/// `<server>_<tool>`, with no marker, so any other listed name with an underscore may be a
+/// connected tool that happens to share a built-in's name (`task_list`, `read_file`, `web_fetch`):
+/// for OpenCode those names are not trusted as built-ins.
+const OPENCODE_UNDERSCORED: [&str; 3] = ["plan_enter", "plan_exit", "apply_patch"];
+
+/// The kinds the ACP defines. A call whose kind is missing or none of these is told apart like a
+/// call of kind `other`.
+const ACP_KINDS: [&str; 9] = [
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "execute",
+    "think",
+    "fetch",
+    "switch_mode",
+];
+
+/// The name a harness gave the tool a call is of, and whether the harness itself said it: Qwen
+/// Code's `_meta.toolName`, Claude Code's `_meta.claudeCode.toolName` (both filled from the
+/// harness's own tool registry, which the model cannot write), else the title the call was
+/// announced with (OpenCode titles a bash call by its command, which the model writes).
+fn tool_name(call: &JValue) -> (String, bool) {
     let meta = call.get("_meta");
-    [
-        meta.get("toolName"),
-        meta.get("claudeCode").get("toolName"),
-        call.get("title"),
-    ]
-    .iter()
-    .filter_map(|v| v.as_str())
-    .map(str::trim)
-    .find(|n| !n.is_empty())
-    .unwrap_or("")
-    .to_lowercase()
+    let from_meta = [meta.get("toolName"), meta.get("claudeCode").get("toolName")]
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .map(str::to_lowercase);
+    match from_meta {
+        Some(name) => (name, true),
+        None => (
+            call.get("title")
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_lowercase(),
+            false,
+        ),
+    }
 }
 
 /// What a call is by the name of its tool. A connected account's tool is told by the harness's
-/// own marker, of any kind: `mcp__<server>__<tool>` (Claude Code, Qwen Code), `mcp_...`, or
-/// OpenCode's `context7_*` (it reports that one as a search). Otherwise only a call of kind
-/// `other` is looked at: the agent's own tools by list, and any other name is [`Own::Unknown`] (a
-/// call that has no name and describes no command too). A call that describes a command and has
-/// an unlisted name is left to its action class.
-fn own_tool(call: &JValue, classified: &JValue) -> Option<Own> {
-    let name = tool_name(call);
-    if name.starts_with("mcp_") || name.starts_with("context7_") {
+/// own marker (`mcp__<server>__<tool>` for Claude Code and Qwen Code, `mcp_...`, or OpenCode's
+/// `context7_*`), trusted when the harness said the name (`_meta`) and, for a name read from a
+/// title, only for a call of kind `other`, `read` or `search`: a title can be a command the model
+/// wrote (`mcp_=1 curl ...`), so a call of any other kind keeps its own classification. Otherwise
+/// only a call whose kind is `other`, missing or unrecognised is looked at: the agent's own tools
+/// by list (for OpenCode, an underscored name only when it really is a built-in), and any other
+/// name is [`Own::Unknown`] (a call that has no name and describes no command too). A call that
+/// describes a command and has an unlisted name is left to its action class.
+fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
+    let (name, from_meta) = tool_name(call);
+    let kind = call.get("kind").as_str().unwrap_or("");
+    let plain_kind = matches!(kind, "other" | "read" | "search");
+    if (name.starts_with("mcp_") || name.starts_with("context7_")) && (from_meta || plain_kind) {
         return Some(Own::Connected);
     }
-    if call.get("kind").as_str() != Some("other") {
+    if ACP_KINDS.contains(&kind) {
         return None;
     }
     let has_command = !classified.get("command").as_str().is_none_or(str::is_empty);
-    if OWN_PLAIN.contains(&name.as_str()) {
+    let shadowed = harness == "opencode"
+        && name.contains('_')
+        && !OPENCODE_UNDERSCORED.contains(&name.as_str());
+    if shadowed {
+        Some(Own::Unknown)
+    } else if OWN_PLAIN.contains(&name.as_str()) {
         Some(Own::Plain)
     } else if OWN_WEB.contains(&name.as_str()) {
         Some(Own::Web)
@@ -1441,20 +1485,29 @@ fn own_tool(call: &JValue, classified: &JValue) -> Option<Own> {
 /// - a read is `read_outside_workspace` unless every file it names is confirmed inside the
 ///   workspace (`placed`): a path nobody could place counts as outside, and so does a read that
 ///   names none (see [`Session::placement`] for what names a file);
-/// - by the name of the tool ([`own_tool`]): a connected account's tool is `mcp_tools` however its
-///   input is shaped (one with a `command` field is not a shell command), one of the agent's own
+/// - by the name of the tool ([`own_tool`]): a connected account's tool is `mcp_tools` (a harness's own `other`-kind
+///   connected tool with a `command` field is not a shell command; any other kind adds what it is
+///   too), one of the agent's own
 ///   network tools is `network`, its own file-reading tools are reads, its own bookkeeping tools
 ///   are nothing, and a call of kind `other` nobody can tell is `mcp_tools`, `network` and
 ///   whatever its action class says (a command, `shell`) at once.
 fn categories_of(
+    harness: &str,
     tool_call: &JValue,
     classified: &JValue,
     placed: Option<bool>,
 ) -> Vec<&'static str> {
     let outside = placed != Some(true);
     let mut categories: Vec<&'static str> = Vec::new();
-    match own_tool(tool_call, classified) {
-        Some(Own::Connected) => return vec!["mcp_tools"],
+    match own_tool(harness, tool_call, classified) {
+        // Connected adds to what the call is otherwise (a read the harness sent as `read` is a read
+        // too); only a call of kind `other` is nothing but a connected tool.
+        Some(Own::Connected) => {
+            categories.push("mcp_tools");
+            if tool_call.get("kind").as_str() == Some("other") {
+                return categories;
+            }
+        }
         Some(Own::Web) => return vec!["network"],
         Some(Own::Plain) => return Vec::new(),
         Some(Own::Read) => {
