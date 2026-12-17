@@ -45,6 +45,10 @@ export interface ProviderStatusModel {
   /** Backend gap (S3c): the engine could not load this model; `failedReason` says why. Absent on today's server. */
   failed?: boolean;
   failedReason?: string;
+  /** #4074: true when a chat may pick this model directly. */
+  pickable?: boolean;
+  /** Legacy #4074 compatibility flag. */
+  plainChat?: boolean;
 }
 
 export interface ProviderStatusEntry {
@@ -55,6 +59,8 @@ export interface ProviderStatusEntry {
   version?: string;
   /** Backend gap (S3c): a short note when this version has a known problem or an update (T3 version advisory). */
   versionAdvisory?: string;
+  /** #4074: non-local chat source id ("cli:<rowId>" or "provider:<rowId>") when a chat may pick this provider directly. */
+  chatSource?: string;
   models: ProviderStatusModel[];
   error?: string;
 }

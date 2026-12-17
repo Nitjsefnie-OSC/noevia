@@ -20,21 +20,30 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
+import { FilePreview, canPreview } from '../components/FilePreview';
+
 export { UploadList } from '../components/UploadList';
 import { UploadList } from '../components/UploadList';
 
-function FileLine({ row, onAsk, busy, skill }: { row: FileRow; onAsk: (r: FileRow) => void; busy: boolean; skill?: boolean }) {
+function FileLine({ row, onAsk, onView, busy, skill }: { row: FileRow; onAsk: (r: FileRow) => void; onView: (r: FileRow) => void; busy: boolean; skill?: boolean }) {
   const t = useT();
   const Icon = row.kind === 'image' ? ImageIcon : FileText;
+  // A hidden word, not an aria-label: the button's name keeps the file's status.
+  const words = (prefix?: string) => (
+    <>
+      {prefix && <span className="sr-only">{prefix} </span>}
+      <span className="truncate" title={row.name}>{row.name}</span>
+      <span className="truncate text-xs text-fg-subtle">{skill && !row.unreadable ? t('projects.files.skillFile') : row.status}</span>
+    </>
+  );
   return (
     <li className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
       {row.imageSrc
         ? <img src={row.imageSrc} alt="" loading="lazy" className="size-8 shrink-0 rounded-sm object-cover bg-field" />
         : <Icon className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate" title={row.name}>{row.name}</span>
-        <span className="truncate text-xs text-fg-subtle">{skill && !row.unreadable ? t('projects.files.skillFile') : row.status}</span>
-      </span>
+      {canPreview(row)
+        ? <button type="button" data-file-preview="" onClick={() => onView(row)} className="relative flex min-w-0 flex-1 flex-col justify-center rounded-sm text-left hover:bg-hover phone:min-h-touch">{words(t('projects.files.previewPrefix'))}</button>
+        : <span className="flex min-w-0 flex-1 flex-col">{words()}</span>}
       {row.originalHref && <Button asChild variant="ghost" size="icon-sm"><a href={row.originalHref} download aria-label={t('projects.files.download', { label: row.label })}><Download /></a></Button>}
       {row.action !== 'none'
         ? <Button variant="ghost" size="sm" disabled={busy} aria-label={t(row.action === 'delete' ? 'projects.files.deleteLabel' : 'projects.files.removeLabel', { label: row.label })} onClick={() => onAsk(row)}>{row.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>
@@ -53,6 +62,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
   const [over, setOver] = useState(false);
   const [asking, setAsking] = useState<FileRow | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [viewing, setViewing] = useState<FileRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { rows, readable, unreadable } = fileRows(project);
   const normal = rows.filter((r) => !r.unreadable);
@@ -124,15 +134,16 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
       )}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {rows.length === 0 && uploads.rows.length === 0 && !uploads.folder && <span className="text-sm text-fg-subtle">{t('projects.files.none')}</span>}
-      {normal.length > 0 && <ul aria-label={t('projects.files.projectFiles')} className="flex flex-col">{normal.map((r) => <FileLine key={r.key} row={r} busy={removing} onAsk={setAsking} skill={skillFiles.includes(r.path)} />)}</ul>}
+      {normal.length > 0 && <ul aria-label={t('projects.files.projectFiles')} className="flex flex-col">{normal.map((r) => <FileLine key={r.key} row={r} busy={removing} onAsk={setAsking} onView={setViewing} skill={skillFiles.includes(r.path)} />)}</ul>}
       {kept.length > 0 && (
         <div className="flex flex-col gap-1">
           <span className="text-xs font-medium text-fg-muted">{t('projects.files.keptUnread', { count: unreadable })}</span>
           <p className="text-xs text-fg-subtle">{t('projects.files.keptUnreadHint')}</p>
-          <ul aria-label={t('projects.files.unreadableList')} className="flex flex-col">{kept.map((r) => <FileLine key={r.key} row={r} busy={removing} onAsk={setAsking} />)}</ul>
+          <ul aria-label={t('projects.files.unreadableList')} className="flex flex-col">{kept.map((r) => <FileLine key={r.key} row={r} busy={removing} onAsk={setAsking} onView={setViewing} />)}</ul>
         </div>
       )}
       <LinkedFoldersSection project={project} onChanged={refresh} />
+      <FilePreview projectId={project.id} row={viewing} onClose={() => setViewing(null)} />
       <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !removing) setAsking(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>{copy?.title}</AlertDialogTitle><AlertDialogDescription>{copy?.body}</AlertDialogDescription></AlertDialogHeader>

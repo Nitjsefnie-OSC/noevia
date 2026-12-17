@@ -285,7 +285,12 @@ impl TurnRecord {
                 stats.push(("elapsedMs".into(), elapsed.into()));
                 self.stats = Some(JValue::Obj(stats));
             }
-            "error" => self.failed = true,
+            "error" => {
+                if ev.get("code").as_str() == Some("repetition_loop") {
+                    self.content = crate::repetition::trim_repeated_tail(&self.content);
+                }
+                self.failed = true;
+            }
             _ => {}
         }
     }
@@ -411,6 +416,11 @@ impl TurnRecord {
             self.tools.insert(i, slot);
             self.len = self.len.max(u64::from(i) + 1);
         }
+    }
+
+    /// The names of the tools this reply has called so far.
+    pub fn tool_names(&self) -> impl Iterator<Item = &str> {
+        self.tools.values().map(|c| c.name.as_str())
     }
 
     /// The tool calls with nothing left running or waiting (settleToolCalls in the client).

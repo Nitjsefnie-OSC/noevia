@@ -3949,6 +3949,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "noevia-inference-gate",
  "serde_json",
  "tokio",
 ]
@@ -4255,6 +4256,7 @@ name = "server-export"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chat-template-caps",
  "chrono",
  "crc32fast",
  "hex",
@@ -4282,6 +4284,7 @@ dependencies = [
 name = "server-projects"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
  "completeness-report",
  "document-read",
  "js-json",

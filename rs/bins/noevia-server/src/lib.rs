@@ -1040,7 +1040,7 @@ impl App {
         });
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
-        Arc::new(App {
+        let app = Arc::new(App {
             approvals,
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
@@ -1142,7 +1142,15 @@ impl App {
             version,
             code_net,
             config,
-        })
+        });
+        if let Some(agents) = app.agents.as_ref() {
+            agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
+            // After the loader: a run kept over the restart may need one.
+            if tokio::runtime::Handle::try_current().is_ok() {
+                agents.resume_waiting();
+            }
+        }
+        app
     }
 }
 

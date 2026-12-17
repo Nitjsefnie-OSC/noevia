@@ -49,8 +49,8 @@ test('typing "back" in the search box keeps focus in the box while the page swit
       assert.equal(d.w.document.activeElement, searchBox(d), `focus is still in the search box after "${typed}"`);
     }
     assert.equal(searchBox(d).value, 'back');
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Privacy & Data', 'the page followed the search');
-    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered inside Privacy & Data');
+    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Backups', 'the page followed the search');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'the Backups page is rendered');
   });
 });
 
@@ -105,8 +105,8 @@ test('opening Settings from code on a named page lands on that page with its hea
     await shell(d);
     const nav = await d.ssr('/src/v2/shell/settings-nav.ts');
     await d.act(async () => { nav.openSettingsPage('Integrations'); });
-    await d.waitFor(() => d.w.location.hash === '#/settings/accounts-ai#integrations', { what: 'redirected to Accounts & AI' });
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Accounts & AI');
-    assert.equal(d.q('[data-section-toggle="integrations"]')?.getAttribute('aria-expanded'), 'true', 'Integrations section expanded on deep link');
+    await d.waitFor(() => d.w.location.hash === '#/settings/integrations', { what: 'the Integrations page' });
+    await d.waitFor(() => d.q('[data-settings-section="integrations"]'), { what: 'its content' });
+    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Integrations');
   });
 });

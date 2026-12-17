@@ -45,6 +45,9 @@ const RECHECK_MS: i64 = 30 * 60 * 1000;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
 /// A logout command's limit.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The longest a request waits for the start-up version probes. Under the front's 10 s limit on a runner call, so
+/// that its "starting" answer arrives.
+const PROBE_WAIT: Duration = Duration::from_secs(8);
 /// The most a status command may print.
 const STATUS_MAX: usize = 64 * 1024;
 
@@ -273,10 +276,10 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     let probe = {
         let inner = Arc::clone(&inner);
         tokio::spawn(async move {
+            let _done = ProbesDone(Arc::clone(&inner));
             for cli in [Cli::Claude, Cli::Freebuff, Cli::Codex] {
                 inner.probe_version(cli).await;
             }
-            inner.probed.send_replace(true);
         })
     };
     let upkeep = {
@@ -297,6 +300,15 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         inner,
         tasks: vec![accept, probe, upkeep],
     })
+}
+
+/// Ends the wait for the version probes however their task ends, a panic included.
+struct ProbesDone(Arc<Inner>);
+
+impl Drop for ProbesDone {
+    fn drop(&mut self) {
+        self.0.probed.send_replace(true);
+    }
 }
 
 /// Which output of a short CLI run is read (`codex login status` reports on stderr).
@@ -468,8 +480,13 @@ impl Inner {
         let started = Instant::now();
         let hash = account_hash(&cap.user_id);
         // What takes a process slot waits for the version probes, so that just after start it is not refused as busy.
-        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh) {
-            let _ = self.probed.subscribe().wait_for(|done| *done).await;
+        // Sign-out and account deletion do not: they never need a slot (#4073), so they are not delayed or refused.
+        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh)
+            && !self.probed_within(PROBE_WAIT).await
+        {
+            write_line(&mut write, &Answer::refused(Refusal::Starting)).await;
+            log(&hash, cap.cli, op_name(cap.op), None, started, 0);
+            return;
         }
         if cap.op == Op::Events {
             self.events(&mut write, &hash, &cap, &req).await;
@@ -486,6 +503,13 @@ impl Inner {
         let answer = self.dispatch(&hash, &cap, req).await;
         log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
         write_line(&mut write, &answer).await;
+    }
+
+    /// `false`: the start-up version probes have not finished within `limit`.
+    async fn probed_within(&self, limit: Duration) -> bool {
+        let mut done = self.probed.subscribe();
+        let waited = tokio::time::timeout(limit, done.wait_for(|done| *done)).await;
+        waited.is_ok()
     }
 
     async fn dispatch(self: &Arc<Self>, hash: &str, cap: &Capability, req: Request) -> Answer {
@@ -1462,7 +1486,8 @@ impl Inner {
 
     /// The CLI's own logout, best effort (the home is deleted after it either way). It is what revokes the sign-in at
     /// the provider, so it never waits for, or is skipped for want of, a process slot: it counts in one if one is free.
-    /// The home is claimed, and a sign-out is one short run that a person asked for.
+    /// That also means it runs when memory admission (host or container) would refuse a new CLI process. The home is
+    /// claimed, and a sign-out is one short run that a person asked for.
     async fn cli_logout(&self, uid: u32, cli: Cli) {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
         if !dir.is_dir() || !is_executable(&self.cfg.bin(cli)) {
@@ -1754,6 +1779,28 @@ mod tests {
         inner.refresh(uid, Cli::Codex).await.unwrap();
         assert!(!account.exists());
         assert!(inner.known(uid, Cli::Codex).is_none());
+        runner.shutdown();
+    }
+
+    /// A probe that never finishes does not hold a request for ever: the wait ends, and the refusal says "starting".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_wait_for_the_version_probes_ends() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(30)).await);
+        inner.probed.send_replace(false);
+        assert!(!inner.probed_within(Duration::from_millis(50)).await);
+        // The probe task ending, however it ends, releases the waiters.
+        drop(ProbesDone(Arc::clone(&inner)));
+        assert!(inner.probed_within(Duration::from_millis(50)).await);
+        inner.probed.send_replace(false);
+        assert_eq!(
+            serde_json::to_string(&Refusal::Starting).unwrap(),
+            "\"starting\""
+        );
         runner.shutdown();
     }
 

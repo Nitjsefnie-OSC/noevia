@@ -42,7 +42,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, goPath, useFreshChatNonce, useSubroute } from '../shell/routes';
+import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
@@ -51,6 +51,7 @@ import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
+import { isExternalSource } from '../lib/chat-model-choice';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -477,7 +478,18 @@ function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
   if (control && e.currentTarget.contains(control)) e.preventDefault();
 }
 
+/**
+ * #4088: an assistant's conversation lives on the assistant's page, where a message goes to its runs with its instructions and tools. This
+ * screen's composer would send without them, so an address naming such a chat goes there.
+ */
 export function ChatSurface() {
+  const sub = useSubroute();
+  const assistantId = sub.startsWith(ASSISTANT_CHAT_PREFIX) ? sub.slice(ASSISTANT_CHAT_PREFIX.length) : null;
+  useEffect(() => { if (assistantId !== null) window.location.replace(`#/assistants/${encodeURIComponent(assistantId)}`); }, [assistantId]);
+  return assistantId === null ? <ChatScreen /> : null;
+}
+
+function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
   const { user } = useSession();
@@ -665,8 +677,8 @@ export function ChatSurface() {
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
   // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
   const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
-  const effectiveChatModel = modelChoice.choice ?? (row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
-  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && isCloudModel(effectiveChatModel.model);
+  const effectiveChatModel = modelChoice.choice ?? (row?.source && row.source !== 'local' && row.model ? { routing: 'manual' as const, source: row.source, model: row.model } : row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
+  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && (isCloudModel(effectiveChatModel.model) || isExternalSource(effectiveChatModel.source));
   const awaitingChatContext = (!!sub && !loaded) || (chatHome !== null && !attachProject);
   const usesDefaultLocalProvider = !awaitingChatContext && !selectedCloudModel && projectUsesDefaultProvider;
   const [inferenceDown, setInferenceDown] = useState(false);
@@ -710,29 +722,19 @@ export function ChatSurface() {
       </span>
     </div>
   ) : null;
-  const assistantId = sub?.startsWith(ASSISTANT_CHAT_PREFIX) ? sub.slice(ASSISTANT_CHAT_PREFIX.length) : null;
-  // #4079: an assistant's conversation that could not be read is not an empty one: it says it could not be loaded, like any chat.
-  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0 && !(assistantId && chat.historyFailed);
+  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
-  const title = row?.title || (empty && !(missing && assistantId) ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
+  const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
-          {/* #4079: an assistant's conversation is never in the chat lists; with nothing saved yet it is empty, not deleted. */}
-          {assistantId
-            ? <>
-                <p>{t('chat.assistantNoConversation')}</p>
-                <Button variant="secondary" onClick={() => goPath('assistants', assistantId)}>{t('chat.openAssistant')}</Button>
-              </>
-            : <>
-                <p>{t('chat.missing')}</p>
-                <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
-              </>}
+          <p>{t('chat.missing')}</p>
+          <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
         <div className="min-h-0 flex-1 overflow-y-auto">

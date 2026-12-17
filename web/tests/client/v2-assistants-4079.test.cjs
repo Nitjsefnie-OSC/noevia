@@ -1,5 +1,6 @@
 'use strict';
-// #4079: a new assistant's "Open the ongoing conversation" led to "may have been deleted", and New assistant offered no tools.
+// #4079 / #4088: a new assistant's "Open the ongoing conversation" led to "may have been deleted", New assistant offered no tools, and what
+// was said to an assistant was not shown again. The conversation is now on the assistant's page.
 // jsdom through Vite SSR with the in-memory world of v2-spaces-world.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,67 +25,84 @@ function talking(history) {
   };
   return { world, handler };
 }
-const openButton = (d) => d.byText('main button', 'Open the ongoing conversation');
 const at = (handler, hash) => ({ role: 'admin', hash, handler });
+const conversation = (d) => d.q('main ol[aria-label="Conversation"]');
+const said = (d) => [...conversation(d).querySelectorAll('li[data-role]')].map((li) => [li.getAttribute('data-role'), li.textContent]);
+const open = async (d) => { await mountShell(d); await d.settle(250); };
 
-test('an assistant with nothing said yet offers no conversation to open, and says so', async () => {
+test('an assistant with nothing said yet says so, and offers nothing that leads nowhere', async () => {
   const { handler } = talking(() => []);
   await withDom(server, at(handler, '#/assistants/cw1'), async (d) => {
-    await mountShell(d);
-    await d.settle(200);
-    assert.ok(!openButton(d));
-    assert.match(d.q('main').textContent, /There is no saved conversation yet\./);
+    await open(d);
+    assert.match(d.q('main').textContent, /No messages yet\./);
+    assert.ok(!conversation(d));
+    assert.ok(!d.byText('main button', 'Open the ongoing conversation'));
   });
 });
 
-for (const [name, history] of [['a saved message', () => [{ role: 'user', content: 'Hello.' }]], ['a read that fails', () => json({ error: 'boom' }, 500)]]) {
-  test(`the conversation is offered after ${name}`, async () => {
+test('the saved conversation is on the assistant page, with how a reply ended', async () => {
+  const { handler } = talking(() => [
+    { role: 'user', content: 'My cat is called Pim.' },
+    { role: 'assistant', content: 'Noted: **Pim**.' },
+    { role: 'user', content: 'Tell me a long story.' },
+    { role: 'assistant', content: 'Once', stopped: true },
+    { role: 'user', content: 'Again.' },
+    { role: 'assistant', content: '', error: true, failure: 'The model could not be reached.' },
+  ]);
+  await withDom(server, at(handler, '#/assistants/cw1'), async (d) => {
+    await open(d);
+    assert.equal(said(d).length, 6);
+    assert.deepEqual(said(d)[0], ['user', 'My cat is called Pim.']);
+    assert.ok(conversation(d).querySelector('.markdown-preview strong'), 'replies are drawn as Markdown');
+    assert.match(said(d)[3][1], /You stopped this reply\./);
+    assert.match(said(d)[5][1], /The model could not be reached\./);
+  });
+});
+
+test('a long conversation shows its newest messages, and earlier ones on request', async () => {
+  const { handler } = talking(() => Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `line ${i}` })));
+  await withDom(server, at(handler, '#/assistants/cw1'), async (d) => {
+    await open(d);
+    assert.equal(said(d).length, 40);
+    assert.equal(said(d)[0][1], 'line 10');
+    await d.click(d.byText('main button', 'Show earlier messages'));
+    assert.equal(said(d).length, 50);
+    assert.ok(!d.byText('main button', 'Show earlier messages'));
+  });
+});
+
+test('a conversation that cannot be read says so and can be tried again', async () => {
+  let fail = true;
+  const { handler } = talking(() => (fail ? json({ error: 'boom' }, 500) : [{ role: 'user', content: 'Hello.' }]));
+  await withDom(server, at(handler, '#/assistants/cw1'), async (d) => {
+    await open(d);
+    assert.match(d.q('main [role=alert]').textContent, /Could not load the conversation\./);
+    assert.doesNotMatch(d.q('main').textContent, /No messages yet/);
+    fail = false;
+    await d.click(d.byText('main button', 'Try again'));
+    await d.settle(200);
+    assert.match(conversation(d).textContent, /Hello\./);
+  });
+});
+
+test('the run on screen is not drawn twice from the saved copy', async () => {
+  const m = await server.ssrLoadModule('/src/v2/surfaces/AssistantConversation.tsx');
+  const saved = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }, { role: 'assistant', content: 'd' }];
+  assert.deepEqual(m.beforeRun(saved, null), saved);
+  assert.deepEqual(m.beforeRun(saved, ' c '), saved.slice(0, 2));
+  assert.deepEqual(m.beforeRun(saved, 'not saved yet'), saved);
+});
+
+for (const [name, history] of [['an empty', () => []], ['a saved', () => [{ role: 'user', content: 'Hello.' }]]]) {
+  test(`a direct link to ${name} assistant conversation opens the assistant, where messages reach it`, async () => {
     const { handler } = talking(history);
-    await withDom(server, at(handler, '#/assistants/cw1'), async (d) => {
-      await mountShell(d);
-      await d.settle(200);
-      assert.ok(openButton(d));
-      assert.doesNotMatch(d.q('main').textContent, /no saved conversation/);
-    });
-  });
-}
-
-test('a direct link to an empty assistant conversation points back to the assistant instead of saying it was deleted', async () => {
-  const { handler } = talking(() => []);
-  await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
-    await mountShell(d);
-    await d.settle(300);
-    assert.match(d.q('main').textContent, /There is no saved conversation here\./);
-    assert.doesNotMatch(d.q('main').textContent, /may have been deleted/);
-    await d.click(d.byText('main button', 'Open the assistant'));
-    await d.settle(200);
-    assert.equal(d.w.location.hash, '#/assistants/cw1');
-  });
-});
-
-for (const [status, body] of [[500, { error: 'boom' }], [422, { error: 'This chat cannot be opened.' }]]) {
-  test(`a direct link whose history read answers ${status} says it could not be loaded, never that nothing is saved`, async () => {
-    const { handler } = talking(() => json(body, status));
     await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
-      await mountShell(d);
-      await d.settle(300);
-      const main = d.q('main').textContent;
-      assert.match(main, /This chat could not be loaded\./);
-      assert.doesNotMatch(main, /no saved conversation|may have been deleted/);
-      assert.ok(d.q('main [inert] textarea'), 'nothing can be typed into a conversation that did not load');
+      await open(d);
+      assert.equal(d.w.location.hash, '#/assistants/cw1');
+      assert.doesNotMatch(d.q('main').textContent, /may have been deleted/);
     });
   });
 }
-
-test('the empty direct-link screen is not headed "New chat"', async () => {
-  const { handler } = talking(() => []);
-  await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
-    await mountShell(d);
-    await d.settle(300);
-    // The topbar title also names the tab.
-    assert.match(d.w.document.title, /^Chat · /);
-  });
-});
 
 const openNew = async (d) => {
   await mountShell(d);
@@ -128,7 +146,6 @@ test('choosing only a tool counts as an edit: closing asks before it is thrown a
     assert.match(d.q('[role=alertdialog]').textContent, /Discard/);
   });
 });
-
 
 test('a create refused while the tool list is being prepared says to try again in a moment', async () => {
   const world = makeWorld();

@@ -94,7 +94,7 @@ export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-dvh overflow-y-auto" data-flows-when={flow.id}>
+      <DialogContent data-flows-when={flow.id}>
         <DialogHeader>
           <DialogTitle>{t('agents.flows.when.title', { name: flow.name })}</DialogTitle>
           <DialogDescription>{t('agents.flows.when.hint')}</DialogDescription>
@@ -147,6 +147,7 @@ export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose
         <section className="flex flex-col gap-2 border-t border-border pt-3" aria-labelledby="flows-hook-heading">
           <h3 id="flows-hook-heading" className="text-sm font-medium">{t('agents.flows.hook.heading')}</h3>
           <p className="text-sm text-fg-muted">{flow.hasHook ? t('agents.flows.hook.set') : t('agents.flows.hook.none')}</p>
+          {flow.inputs.length > 0 && <p className="text-sm text-warning" data-flows-hook-inputs>{t('agents.flows.hook.inputs')}</p>}
           {made && (
             <dl className="flex flex-col gap-1 text-sm" data-flows-hook-made>
               <dt className="text-fg-muted">{t('agents.flows.hook.address')}</dt>

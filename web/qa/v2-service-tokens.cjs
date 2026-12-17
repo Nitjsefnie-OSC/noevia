@@ -109,7 +109,9 @@ async function walkAdmin(browser, size, scheme) {
   await pane.waitFor({ state: 'visible', timeout: 15000 });
   await pane.locator('[data-service-token-row="qa-n8n"]').waitFor({ state: 'visible', timeout: 15000 });
 
-  check(await settings.locator('[data-section-body="service-tokens"]').isVisible(), `${at}: the address opens the Service tokens section`);
+  // A phone opens the section inside Accounts & AI; a wide screen has a page for it.
+  const holder = size === 'mobile' ? '[data-section-body="service-tokens"]' : '[data-settings-section="service-tokens"]';
+  check(await settings.locator(holder).first().isVisible(), `${at}: the address opens Service tokens`);
   check((await pane.locator('[data-service-token-row="qa-hermes-seed"] [data-owner-priority-badge]').count()) === 1, `${at}: seeded owner token has Owner priority badge`);
   check((await pane.locator('[data-service-token-row="qa-n8n"] [data-owner-priority-badge]').count()) === 0, `${at}: ordinary token has no Owner priority badge`);
   check(!(await pane.innerText()).includes('nvs_'), `${at}: list does not leak token secret`);

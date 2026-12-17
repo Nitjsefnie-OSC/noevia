@@ -61,3 +61,18 @@ test('#3418 a chat row with no title takes its first prompt as the title',()=>{
  assert.equal(result.titleAfterSend('',[],undefined,'x'.repeat(120)),'x'.repeat(79)+'…');
  assert.equal(result.titleAfterSend('Custom name',[],undefined,'Plan the Q3 launch'),'Custom name');
 });
+
+// #4105: editing and re-running turn 1 must also update a server-generated auto title,
+// while still preserving a manually renamed chat title.
+test('#4105 turn-1 edit replaces server-generated auto title and preserves manual rename',()=>{
+ const first={role:'user',content:'What is the exact total cost across all rows in sample.csv?'};
+ const reply={role:'assistant',content:'Total is $12.50.'};
+ assert.equal(
+  result.titleAfterSend('Sample CSV Total Cost',[first,reply],[],'Which item has the highest quantity?','Sample CSV Total Cost'),
+  'Which item has the highest quantity?'
+ );
+ assert.equal(
+  result.titleAfterSend('My Custom Budget Chat',[first,reply],[],'Which item has the highest quantity?','Sample CSV Total Cost'),
+  'My Custom Budget Chat'
+ );
+});
