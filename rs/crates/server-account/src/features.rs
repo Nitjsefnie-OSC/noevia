@@ -395,6 +395,7 @@ mod tests {
             trust_proxy: false,
             data_dir: dir.path().to_path_buf(),
             dav_available: false,
+            owner_loop_user: None,
             dav: crate::DavEnv::default(),
         };
         let mut env = [None; 26];

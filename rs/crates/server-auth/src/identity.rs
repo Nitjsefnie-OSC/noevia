@@ -524,9 +524,12 @@ pub fn browser_only_path(pathname: &str, method: &str) -> bool {
 /// A service identity asking for anything its scopes do not allow ([`crate::service::allows`]).
 pub fn service_denied(authn: &Identity, pathname: &str, method: &str) -> bool {
     authn.is_service()
-        && !authn
-            .service_scopes()
-            .is_some_and(|scopes| crate::service::allows(&scopes, method, pathname))
+        && !authn.service_scopes().is_some_and(|scopes| {
+            crate::service::allows(&scopes, method, pathname)
+                // The owner loop's hold token works only while its account is an active administrator.
+                && (!scopes.contains(&crate::service::Scope::LoopHold)
+                    || authn.account_role == Role::Admin)
+        })
 }
 
 /// `requestAuth.browserOnly(authn, pathname, method)`.

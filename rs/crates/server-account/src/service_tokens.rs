@@ -5,7 +5,8 @@
 //! access token (`nvs_…`, no refresh token). server-auth restricts such a grant to the operations its
 //! scopes name (`chat`: `POST /api/chat`, `agent`: `POST /api/agents/runs`, `brain_read`:
 //! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here; `workspace:hermes`,
-//! always alone, opens only `/app/hermes/`), whether or not the
+//! always alone, opens only `/app/hermes/`; `loop:hold`, always alone and only for the owner account
+//! `NOEVIA_OWNER_LOOP_USER`, opens only `PUT`/`DELETE /api/agents/loop/hold`), whether or not the
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
@@ -27,6 +28,8 @@ pub const MAX_PER_ACCOUNT: i64 = 5;
 pub const MAX_DAYS: i64 = 90;
 /// The same for a `workspace:hermes` token: shorter, because it reaches whatever Hermes may run.
 pub const MAX_HERMES_DAYS: i64 = 30;
+/// The same for a `loop:hold` token: it can stop the owner's autonomous loop, so it is short-lived too.
+pub const MAX_LOOP_HOLD_DAYS: i64 = 30;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn reply(r: Reply) -> Result<Option<Outcome>, Fault> {
@@ -198,7 +201,7 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
-            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, workspace:hermes",
+            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, workspace:hermes, loop:hold",
         ));
     };
     scopes.sort_unstable();
@@ -209,6 +212,23 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             "workspace:hermes cannot be combined with other scopes",
         ));
     }
+    if scopes.contains(&Scope::LoopHold) {
+        if scopes.len() != 1 {
+            return reply(Reply::error(
+                400,
+                "loop:hold cannot be combined with other scopes",
+            ));
+        }
+        // Only the owner account, and only when one is configured: with NOEVIA_OWNER_LOOP_USER unset
+        // (the default) no loop:hold token can be made. The lane name is this token's label, which the
+        // hold route reads from the token, never from a request.
+        if acct.settings.owner_loop_user.as_deref() != Some(uid) {
+            return reply(Reply::error(
+                403,
+                "only the owner account can issue a loop:hold token",
+            ));
+        }
+    }
     if scopes.contains(&Scope::InferenceOwner)
         && !scopes.contains(&Scope::Inference)
         && !scopes.contains(&Scope::InferenceLocal)
@@ -218,7 +238,9 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             "inference:owner requires inference or inference:local",
         ));
     }
-    let longest = if scopes.contains(&Scope::WorkspaceHermes) {
+    let longest = if scopes.contains(&Scope::LoopHold) {
+        MAX_LOOP_HOLD_DAYS
+    } else if scopes.contains(&Scope::WorkspaceHermes) {
         MAX_HERMES_DAYS
     } else {
         MAX_DAYS

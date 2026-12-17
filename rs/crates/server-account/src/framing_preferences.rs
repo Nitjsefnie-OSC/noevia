@@ -386,6 +386,7 @@ mod tests {
             trust_proxy: false,
             data_dir: dir.path().to_path_buf(),
             dav_available: false,
+            owner_loop_user: None,
             dav: crate::DavEnv::default(),
         };
         let acct = Account::new(writer, auth, settings, switch, T0);

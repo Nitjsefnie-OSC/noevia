@@ -64,6 +64,7 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
         trust_proxy: true,
         data_dir: dir.path().to_path_buf(),
         dav_available: false,
+        owner_loop_user: None,
         dav,
     };
     // Real producer registration is now a prerequisite for device issuance.

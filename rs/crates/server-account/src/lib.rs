@@ -169,6 +169,9 @@ pub struct Settings {
     pub dav_available: bool,
     /// The COWORK_DAV_* environment Settings -> Sharing reads (dav-settings.cjs `configuration`).
     pub dav: DavEnv,
+    /// NOEVIA_OWNER_LOOP_USER: the one account that may mint a `loop:hold` service token (trimmed; `None`
+    /// when unset or empty, which mints none: default off).
+    pub owner_loop_user: Option<String>,
 }
 
 impl Settings {
@@ -181,6 +184,9 @@ impl Settings {
             data_dir,
             dav_available: port != 0.0 && !port.is_nan(),
             dav: DavEnv::from_lookup(&get),
+            owner_loop_user: get("NOEVIA_OWNER_LOOP_USER")
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()),
         }
     }
 }

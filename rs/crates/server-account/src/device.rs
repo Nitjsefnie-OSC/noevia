@@ -1317,6 +1317,7 @@ mod issuance_tests {
             trust_proxy: true,
             data_dir: dir.path().to_owned(),
             dav_available: false,
+            owner_loop_user: None,
             dav: crate::DavEnv::default(),
         };
         let acct = Account::new(writer, auth, settings, RustAuth::owned(), T0)

@@ -11,6 +11,7 @@
 //! | `brain_read` | `GET /api/brain/pages/<name>`            |
 //! | `inference`  | reserved: nothing generic (see below)    |
 //! | `workspace:hermes` | `/app/hermes/` (a phone app); held alone, by an administrator |
+//! | `loop:hold` | `PUT`/`DELETE /api/agents/loop/hold` (the owner loop's hold file); held alone, by the owner account |
 //!
 //! `inference` is for the inbound `/v1/*` gateway, which authorises itself with
 //! [`verify_service_bearer`]; no generic route accepts it, so a service token gets 403 on every `/v1/*`
@@ -51,10 +52,15 @@ pub enum Scope {
     /// `workspace_token.rs`). No generic route or gateway accepts it, it is never held beside another
     /// scope, and only an active administrator account may exercise it.
     WorkspaceHermes,
+    /// The owner-account loop's hold switch: `PUT`/`DELETE /api/agents/loop/hold` and nothing else
+    /// (spec section 6.4). Never held beside another scope; only the owner account can be given one
+    /// (server-account `service_tokens`), and only while that account is an active administrator. The
+    /// token's label is the lane name, never anything the request says.
+    LoopHold,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 9] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
@@ -63,6 +69,7 @@ impl Scope {
         Scope::InferenceOwner,
         Scope::InferenceSwap,
         Scope::WorkspaceHermes,
+        Scope::LoopHold,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -75,6 +82,7 @@ impl Scope {
             Scope::InferenceOwner => "inference:owner",
             Scope::InferenceSwap => "inference:swap",
             Scope::WorkspaceHermes => "workspace:hermes",
+            Scope::LoopHold => "loop:hold",
         }
     }
 
@@ -122,7 +130,9 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     scopes.dedup();
     // The workspace scope is a whole token of its own: a name that holds it beside anything else
     // holds nothing.
-    if scopes.contains(&Scope::WorkspaceHermes) && scopes.len() != 1 {
+    if (scopes.contains(&Scope::WorkspaceHermes) || scopes.contains(&Scope::LoopHold))
+        && scopes.len() != 1
+    {
         scopes.clear();
     }
     Some(ServiceName {
@@ -141,6 +151,12 @@ pub fn route_scope(method: &str, pathname: &str) -> Option<Scope> {
         "POST" => match pathname {
             "/api/chat" => Some(Scope::Chat),
             "/api/agents/runs" => Some(Scope::Agent),
+            _ => None,
+        },
+        // The owner loop's hold: exactly this path, exactly these two methods (no trailing slash, no query
+        // here: `pathname` is the parsed path).
+        "PUT" | "DELETE" => match pathname {
+            "/api/agents/loop/hold" => Some(Scope::LoopHold),
             _ => None,
         },
         "GET" => match pathname {
@@ -336,7 +352,8 @@ pub fn verify_service_bearer(
             }
             // Owner-class gateway and workspace tokens are valid only while their account is an admin.
             if (parsed.scopes.contains(&Scope::InferenceOwner)
-                || parsed.scopes.contains(&Scope::WorkspaceHermes))
+                || parsed.scopes.contains(&Scope::WorkspaceHermes)
+                || parsed.scopes.contains(&Scope::LoopHold))
                 && account_role != Role::Admin
             {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
@@ -580,6 +597,129 @@ mod tests {
             Err(ServiceTokenDenied::WrongScope)
         );
         assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
+    }
+
+    #[test]
+    fn the_loop_hold_scope_is_held_alone_by_an_admin_and_opens_only_the_hold_route() {
+        let f = fixture();
+        grant(
+            &f.node,
+            "g-h",
+            "u1",
+            "service:lane-a:loop:hold",
+            "nvs_h",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-hx",
+            "u1",
+            "service:mix:chat+loop:hold",
+            "nvs_hx",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-hy",
+            "u1",
+            "service:mix2:agent+loop:hold",
+            "nvs_hy",
+            FAR,
+        );
+        assert!(verify(&f, "nvs_h", Scope::LoopHold).is_ok());
+        assert_eq!(
+            parse_client_name("service:lane-a:loop:hold").unwrap().label,
+            "lane-a",
+            "the label is the lane name"
+        );
+        // Combined with anything it holds nothing: not the hold, not the other scope either.
+        for bad in ["nvs_hx", "nvs_hy"] {
+            assert_eq!(
+                verify(&f, bad, Scope::LoopHold),
+                Err(ServiceTokenDenied::WrongScope),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            verify(&f, "nvs_hx", Scope::Chat),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        assert_eq!(
+            verify(&f, "nvs_hy", Scope::Agent),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        // And the hold token opens no other scope.
+        for other in [
+            Scope::Chat,
+            Scope::Agent,
+            Scope::BrainRead,
+            Scope::Inference,
+            Scope::InferenceLocal,
+            Scope::InferenceOwner,
+            Scope::InferenceSwap,
+            Scope::WorkspaceHermes,
+        ] {
+            assert_eq!(
+                verify(&f, "nvs_h", other),
+                Err(ServiceTokenDenied::WrongScope),
+                "{other:?}"
+            );
+        }
+        // Route table: only PUT and DELETE on the exact path need the scope; the scope allows nothing else.
+        for m in ["PUT", "DELETE"] {
+            assert_eq!(
+                route_scope(m, "/api/agents/loop/hold"),
+                Some(Scope::LoopHold),
+                "{m}"
+            );
+            assert!(allows(&[Scope::LoopHold], m, "/api/agents/loop/hold"));
+        }
+        for (m, p) in [
+            ("POST", "/api/agents/loop/hold"),
+            ("GET", "/api/agents/loop/hold"),
+            ("HEAD", "/api/agents/loop/hold"),
+            ("PATCH", "/api/agents/loop/hold"),
+            ("PUT", "/api/agents/loop/hold/"),
+            ("PUT", "/api/agents/loop/holds"),
+            ("PUT", "/api/agents/loop/Hold"),
+            ("PUT", "/api/agents/loop"),
+            ("PUT", "/api/agents/loop/schedules"),
+            ("PUT", "/api/agents/runs"),
+            ("DELETE", "/api/agents/runs"),
+            ("POST", "/api/chat"),
+            ("POST", "/api/agents/runs"),
+            ("GET", "/api/inference/queue"),
+            ("GET", "/api/brain/pages/x"),
+            ("POST", "/api/agents/loop/schedules"),
+            ("PUT", "/internal/owner-loop/turn"),
+        ] {
+            assert!(!allows(&[Scope::LoopHold], m, p), "{m} {p}");
+        }
+        // Valid only while the account is an active admin.
+        f.node
+            .execute("UPDATE users SET role='member' WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            verify(&f, "nvs_h", Scope::LoopHold),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+    }
+
+    #[test]
+    fn an_expired_loop_hold_token_is_refused() {
+        let f = fixture();
+        grant(
+            &f.node,
+            "g-he",
+            "u1",
+            "service:lane-a:loop:hold",
+            "nvs_he",
+            NOW - 1,
+        );
+        assert_eq!(
+            verify(&f, "nvs_he", Scope::LoopHold),
+            Err(ServiceTokenDenied::Expired)
+        );
     }
 
     #[test]

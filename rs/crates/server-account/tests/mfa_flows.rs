@@ -56,6 +56,7 @@ fn world() -> World {
         trust_proxy: true,
         data_dir: dir.path().to_path_buf(),
         dav_available: false,
+        owner_loop_user: None,
         dav: server_account::DavEnv::default(),
     };
     let acct = Account::new(writer, auth, settings, switch, T0);

@@ -1213,3 +1213,186 @@ async fn get_service_tokens_lists_scopes_and_owner_class_without_leaking_secrets
     assert_eq!(t_own["ownerClass"], json!(true));
     assert!(t_own.get("token").is_none());
 }
+
+// ---- Owner loop slice 3b: the `loop:hold` scope --------------------------------------------------------------
+
+const ADMIN2: &str = "dddddddd-4444-4ddd-8ddd-dddddddddddd";
+const COOKIE_ADMIN2: &str = "cowork_session=qa-token-admin2; cowork_csrf=csrf";
+const HOLD: &str = "/api/agents/loop/hold";
+
+fn add_second_admin(db: &Connection) {
+    let n = now();
+    db.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic QA',?2,'x',?1,1,1)", [ADMIN2, "admin"]).unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+        (hex("qa-token-admin2"), ADMIN2, hex("csrf"), n, n + DAY),
+    )
+    .unwrap();
+}
+
+async fn mint_as(
+    addr: SocketAddr,
+    who: &str,
+    label: &str,
+    scopes: &[&str],
+    days: Option<i64>,
+) -> Reply {
+    let mut body = json!({"label": label, "scopes": scopes});
+    if let Some(d) = days {
+        body["days"] = json!(d);
+    }
+    send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, who),
+        &body.to_string(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_loop_hold_token_is_minted_only_by_the_owner_account_alone_and_for_at_most_30_days() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    add_second_admin(&db);
+
+    // No owner configured (the default): no administrator can mint one.
+    let (addr, stop) = start(d.path(), true).await;
+    for who in [COOKIE_ADMIN, COOKIE_ADMIN2] {
+        let r = mint_as(addr, who, "lane-a", &["loop:hold"], None).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    let _ = stop.send(());
+
+    // Owner = ADMIN2: the other administrator cannot; a member cannot; the owner can.
+    let (addr, stop) = start_with(d.path(), true, &[("NOEVIA_OWNER_LOOP_USER", ADMIN2)]).await;
+    let r = mint_as(addr, COOKIE_ADMIN, "lane-a", &["loop:hold"], None).await;
+    assert_eq!(r.status, 403, "non-owner admin: {}", r.body);
+    assert!(!r.body.contains("nvs_"));
+    let r = mint_as(addr, COOKIE_MEMBER, "lane-a", &["loop:hold"], None).await;
+    assert_eq!(r.status, 403, "member: {}", r.body);
+    // Never beside another scope, whoever asks.
+    for scopes in [
+        vec!["loop:hold", "chat"],
+        vec!["loop:hold", "agent"],
+        vec!["loop:hold", "workspace:hermes"],
+    ] {
+        let r = mint_as(addr, COOKIE_ADMIN2, "mix", &scopes, None).await;
+        assert_eq!(r.status, 400, "{scopes:?}: {}", r.body);
+    }
+    // The owner: 201, label is the lane name, 365 days asked is 30 days given, the list shows the scope.
+    let before = now();
+    let r = mint_as(addr, COOKIE_ADMIN2, "lane-a", &["loop:hold"], Some(365)).await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["label"], "lane-a");
+    assert_eq!(v["scopes"], json!(["loop:hold"]));
+    let exp = v["expiresAt"].as_f64().unwrap() as i64;
+    assert!(
+        exp <= now() + 30 * DAY && exp > before + 29 * DAY,
+        "expiresAt {exp}"
+    );
+    let default_days = mint_as(addr, COOKIE_ADMIN2, "lane-b", &["loop:hold"], None)
+        .await
+        .json();
+    let exp2 = default_days["expiresAt"].as_f64().unwrap() as i64;
+    assert!(
+        exp2 <= now() + 30 * DAY,
+        "the default is the 30-day maximum"
+    );
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN2),
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200);
+    assert!(
+        list.body.contains("loop:hold")
+            && list.body.contains("lane-a")
+            && !list.body.contains("nvs_")
+    );
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn a_loop_hold_token_reaches_only_put_and_delete_of_the_hold_route_and_dies_with_the_owners_admin_role(
+) {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start_with(d.path(), true, &[("NOEVIA_OWNER_LOOP_USER", ADMIN)]).await;
+    let hold_token = token_of(&issue(addr, "lane-a", &["loop:hold"]).await);
+    let chat_token = token_of(&issue(addr, "chatty", &["chat", "agent", "brain_read"]).await);
+
+    // The scope check lets exactly PUT and DELETE on the hold path through (to a handler, or here, with no
+    // hold route yet, to Node, which is dead: anything but 401/403 means it passed).
+    for m in ["PUT", "DELETE"] {
+        let r = status(addr, m, HOLD, &hold_token, "{}").await;
+        assert!(passed(&r), "{m} {HOLD}: {} {}", r.status, r.body);
+    }
+    // Everything else is the same 403, whatever the method or path.
+    for (m, p) in [
+        ("POST", HOLD),
+        ("GET", HOLD),
+        ("PATCH", HOLD),
+        ("PUT", "/api/agents/loop/hold/"),
+        ("PUT", "/api/agents/loop/schedules"),
+        ("POST", "/api/agents/loop/schedules"),
+        ("POST", "/api/agents/schedules"),
+        ("PUT", "/api/agents/runs"),
+        ("POST", "/api/agents/runs"),
+        ("POST", "/api/chat"),
+        ("GET", "/api/inference/queue"),
+        ("GET", "/api/brain/pages/x"),
+        ("GET", "/api/agents/runs"),
+        ("POST", "/internal/owner-loop/turn"),
+        ("GET", "/api/admin/service-tokens"),
+    ] {
+        let r = status(addr, m, p, &hold_token, "{}").await;
+        assert!(is_forbidden(&r), "{m} {p}: {} {}", r.status, r.body);
+    }
+    // And no other service token reaches the hold route.
+    for m in ["PUT", "DELETE"] {
+        let r = status(addr, m, HOLD, &chat_token, "{}").await;
+        assert!(
+            is_forbidden(&r),
+            "{m} with a chat/agent token: {} {}",
+            r.status,
+            r.body
+        );
+    }
+
+    // Demoted owner: the token stops working at once (the account is no longer an active administrator).
+    db.execute("UPDATE users SET role='member' WHERE id=?1", [ADMIN])
+        .unwrap();
+    for m in ["PUT", "DELETE"] {
+        let r = status(addr, m, HOLD, &hold_token, "{}").await;
+        assert!(!passed(&r), "demoted owner, {m}: {} {}", r.status, r.body);
+    }
+    db.execute("UPDATE users SET role='admin' WHERE id=?1", [ADMIN])
+        .unwrap();
+    let r = status(addr, "PUT", HOLD, &hold_token, "{}").await;
+    assert!(passed(&r), "restored admin: {} {}", r.status, r.body);
+
+    // Expired token: 401. A fresh token, expired before its first use (a verified token is not re-read
+    // on every request, so expiring the one used above would prove nothing).
+    let fresh = token_of(&issue(addr, "lane-b", &["loop:hold"]).await);
+    db.execute(
+        "UPDATE device_grants SET expires_at=?1 WHERE client_name LIKE 'service:lane-b:%'",
+        [now() - 1],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE device_tokens SET expires_at=?1 WHERE token_hash=?2",
+        (now() - 1, hex(&fresh)),
+    )
+    .unwrap();
+    // On a route the front owns the expired token is the usual 401. (PUT/DELETE on the hold path are
+    // not a front route until slice 3c: an unknown or expired bearer there is proxied on like any request
+    // to a route the front does not own, so 3c's handler must verify the token itself.)
+    let r = status(addr, "GET", "/api/brain/pages/x", &fresh, "").await;
+    assert_eq!(r.status, 401, "{}", r.body);
+}
