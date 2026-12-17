@@ -1080,6 +1080,19 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_gate_asks_for_a_read_outside_the_workspace() {
+        // #4220: a plain read is only plain inside the working directory.
+        assert!(DSH_GATE.contains(
+            "if (NO_ASK.has(exec.name) && (!READ.has(exec.name) || readConfined(exec))) return next();"
+        ));
+        assert!(DSH_GATE.contains("const READ = new Set([\"read\",\"read_image\",\"glob\",\"grep\"]);"));
+        // Every variant keeps the confinement, so a read the person left on Ask still asks outside.
+        for denied in [["read_workspace"], ["read_outside_workspace"]] {
+            assert!(dsh_gate_for(&denied).contains("readConfined(exec)"));
+        }
+    }
+
+    #[test]
     fn deepseek_gate_is_left_alone_unless_a_read_is_never() {
         // Commands, edits and the network already ask in its gate.
         assert_eq!(
