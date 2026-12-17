@@ -139,8 +139,8 @@ async fn run_as(
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &dirs.codex_home)
-        .env("CODEX_HOME", &dirs.codex_home)
+        .env("HOME", &dirs.cli_home)
+        .env("CODEX_HOME", &dirs.cli_home)
         .env("TMPDIR", &dirs.scratch)
         .env("HTTPS_PROXY", &base)
         .env("HTTP_PROXY", &base)
@@ -168,7 +168,7 @@ async fn run_as(
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    home::sweep_codex_home(&dirs.codex_home).unwrap();
+    home::sweep_codex_home(&dirs.cli_home).unwrap();
     Ran {
         events,
         seen,
