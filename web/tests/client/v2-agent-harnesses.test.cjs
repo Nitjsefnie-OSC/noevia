@@ -49,7 +49,7 @@ async function openPolicy(d) {
   await d.click(d.qa('[data-harness-policy] > button')[0]);
 }
 
-test('policy: "Always" is off for every write category, with "Writes always ask"; reads may be Always', async () => {
+test('policy: "Always" is off for every write category, with "Writes always ask", and for network and connected tools; only the two reads may be Always', async () => {
   await withDom(server, { handler: makeHandler() }, async (d) => {
     await openPolicy(d);
     await d.waitFor(() => d.qa('[data-policy-row]').length === 7, { what: 'seven policy rows' });
@@ -63,7 +63,12 @@ test('policy: "Always" is off for every write category, with "Writes always ask"
       assert.equal(d.qa(`[data-policy-row="${c}"] [data-policy-mode="ask"]`)[0].disabled, false);
       assert.equal(d.qa(`[data-policy-row="${c}"] [data-policy-mode="never"]`)[0].disabled, false);
     }
-    for (const c of ['read_workspace', 'network', 'read_outside_workspace', 'mcp_tools']) {
+    for (const c of ['network', 'mcp_tools']) {
+      assert.equal(always(c).disabled, true, `${c}: Always is off for now`);
+      assert.equal(d.qa(`[data-policy-row="${c}"] [data-policy-writes]`)[0].textContent, 'Always asks first, for now', `${c}: says why`);
+      assert.equal(d.qa(`[data-policy-row="${c}"] [data-policy-mode="never"]`)[0].disabled, false);
+    }
+    for (const c of ['read_workspace', 'read_outside_workspace']) {
       assert.equal(always(c).disabled, false, `${c}: Always can be chosen`);
       assert.equal(d.qa(`[data-policy-row="${c}"] [data-policy-writes]`).length, 0);
     }

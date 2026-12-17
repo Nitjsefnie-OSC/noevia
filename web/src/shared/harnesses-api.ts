@@ -85,9 +85,12 @@ export type PolicyProfile = Record<PolicyCategory, PolicyMode>;
 /** §3.3 invariant: these categories write (edits, process kill, package install, devices, commands), so they can never be `always`. */
 export const WRITE_CATEGORIES: ReadonlySet<PolicyCategory> = new Set<PolicyCategory>(['edit_workspace', 'shell', 'os_actions']);
 
-/** Whether `mode` is allowed for `category` (policy-leaves never returns Allow for a write). */
+/** Network use and connected tools are held back from Always too until their calls can be told apart with certainty (review of #4185). */
+export const HELD_CATEGORIES: ReadonlySet<PolicyCategory> = new Set<PolicyCategory>(['network', 'mcp_tools']);
+
+/** Whether `mode` is allowed for `category`: only the two read categories may be `always` (the server refuses the rest with a 400). */
 export function policyModeAllowed(category: PolicyCategory, mode: PolicyMode): boolean {
-  return !(mode === 'always' && WRITE_CATEGORIES.has(category));
+  return !(mode === 'always' && (WRITE_CATEGORIES.has(category) || HELD_CATEGORIES.has(category)));
 }
 
 /** Everything asks until the person chooses otherwise. */

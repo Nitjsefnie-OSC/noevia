@@ -32,7 +32,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
   Archive: 'archived chats restore unarchive threads old',
-  Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers ai',
+  Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers ai coding agents permissions what agents may do always ask never approve commands',
   Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
@@ -80,7 +80,7 @@ const sec = (page: SettingsPageName): SettingsSectionDef => ({
 export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] = [
   {
     id: 'accounts-ai',
-    keywords: 'accounts ai sign in login claude gemini chatgpt codex subscription providers local engine models api providers connectors storage agent providers account',
+    keywords: 'accounts ai sign in login claude gemini chatgpt codex subscription providers local engine models api providers connectors storage agent providers account coding agents permissions always ask never',
     sections: [sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
   },
   {
