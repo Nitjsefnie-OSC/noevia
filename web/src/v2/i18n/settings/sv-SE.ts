@@ -573,4 +573,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Ställ in manuellt",
   "settings.pm.wiz.manualHint": "Använd i stället en API-nyckel eller en adress.",
   "settings.pm.useInChatServiceHint": "Stäng av för att sluta använda den här tjänsten i chattar. Adressen och nyckeln finns kvar.",
+  "settings.pm.wiz.noSignInOff": "Inloggning med ett konto är inte påslagen här, så {provider} läggs till med en API-nyckel.",
+  "settings.pm.wiz.noSignInMissing": "Inloggning till {provider} är inte tillgänglig på den här servern (programmet är inte installerat). Lägg till den med en API-nyckel.",
+  "settings.pm.wiz.memberNote": "En administratör kan behöva godkänna adressen till en tjänst du lägger till. Om den här nekas, fråga en administratör.",
 };

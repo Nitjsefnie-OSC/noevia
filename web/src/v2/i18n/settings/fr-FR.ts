@@ -573,4 +573,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Configurer manuellement",
   "settings.pm.wiz.manualHint": "Utilisez plutôt une clé d’API ou une adresse.",
   "settings.pm.useInChatServiceHint": "Désactivez pour ne plus utiliser ce service dans les chats. Son adresse et sa clé restent enregistrées.",
+  "settings.pm.wiz.noSignInOff": "La connexion avec un compte n’est pas activée ici : {provider} s’ajoute donc avec une clé d’API.",
+  "settings.pm.wiz.noSignInMissing": "La connexion à {provider} n’est pas disponible sur ce serveur (son programme n’est pas installé). Ajoutez-le avec une clé d’API.",
+  "settings.pm.wiz.memberNote": "Un administrateur peut devoir approuver l’adresse d’un service que vous ajoutez. Si celle-ci est refusée, demandez-le à un administrateur.",
 };

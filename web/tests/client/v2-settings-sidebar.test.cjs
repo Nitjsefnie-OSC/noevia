@@ -188,6 +188,8 @@ test('#4127: adding an AI service is one click from the top of Providers', async
     const add = await d.waitFor(() => d.q('[data-add-service]'), { what: 'the button at the top' });
     assert.equal(d.q('[data-add-wizard]'), null);
     await d.click(add);
-    await d.waitFor(() => d.q('[data-add-wizard] [data-wizard-tile]'), { what: 'the first step of Add provider' });
+    const first = await d.waitFor(() => d.q('[data-add-wizard] [data-wizard-tile]'), { what: 'the first step of Add provider' });
+    await d.waitFor(() => d.q('[data-add-wizard]').contains(d.w.document.activeElement), { what: 'the cursor in the steps' });
+    assert.equal(d.w.document.activeElement, first, 'on the first tile');
   });
 });

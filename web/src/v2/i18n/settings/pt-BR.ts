@@ -573,4 +573,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Configurar manualmente",
   "settings.pm.wiz.manualHint": "Use uma chave de API ou um endereço.",
   "settings.pm.useInChatServiceHint": "Desative para parar de usar este serviço nos chats. O endereço e a chave continuam salvos.",
+  "settings.pm.wiz.noSignInOff": "Entrar com uma conta não está ativado aqui, então {provider} é adicionado com uma chave de API.",
+  "settings.pm.wiz.noSignInMissing": "Entrar no {provider} não está disponível neste servidor (o programa não está instalado). Adicione-o com uma chave de API.",
+  "settings.pm.wiz.memberNote": "Um administrador pode precisar aprovar o endereço de um serviço que você adicionar. Se este for recusado, peça a um administrador.",
 };

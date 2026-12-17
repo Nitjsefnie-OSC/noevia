@@ -573,4 +573,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Handmatig instellen",
   "settings.pm.wiz.manualHint": "Gebruik in plaats daarvan een API-sleutel of een adres.",
   "settings.pm.useInChatServiceHint": "Zet uit om deze dienst niet meer in chats te gebruiken. Het adres en de sleutel blijven bewaard.",
+  "settings.pm.wiz.noSignInOff": "Inloggen met een account staat hier niet aan, dus {provider} voeg je toe met een API-sleutel.",
+  "settings.pm.wiz.noSignInMissing": "Inloggen bij {provider} is op deze server niet beschikbaar (het programma is niet geïnstalleerd). Voeg het toe met een API-sleutel.",
+  "settings.pm.wiz.memberNote": "Een beheerder moet het adres van een dienst die je toevoegt misschien goedkeuren. Wordt dit adres geweigerd, vraag het dan aan een beheerder.",
 };

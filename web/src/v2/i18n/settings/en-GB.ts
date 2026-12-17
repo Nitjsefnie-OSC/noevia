@@ -572,5 +572,8 @@ export const EN_GB_SETTINGS = {
   "settings.pm.wiz.manual": "Configure manually",
   "settings.pm.wiz.manualHint": "Use an API key or an address instead.",
   "settings.pm.useInChatServiceHint": "Turn off to stop using this service in chats. Its address and key stay saved.",
+  "settings.pm.wiz.noSignInOff": "Signing in with an account is not turned on here, so {provider} is added with an API key.",
+  "settings.pm.wiz.noSignInMissing": "Signing in to {provider} is not available on this server (its program is not installed), so add it with an API key.",
+  "settings.pm.wiz.memberNote": "An administrator may need to approve the address of a service you add. If this one is refused, ask an administrator.",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

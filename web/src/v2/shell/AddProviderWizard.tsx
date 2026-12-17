@@ -3,7 +3,8 @@
 //   2 Identity: the name it will have in the list (and, for an administrator, whether everyone on the server may use it).
 //   3 Config: "Sign in to X" starts the program's own official sign-in, exactly as the account card does (nothing here talks to
 //     the account itself); "Configure manually" is the address and key of an OpenAI-style service, tested and then saved with the
-//     same requests as before (POST /api/providers/test, then POST /api/providers). A key is typed into a password box, sent once and cleared.
+//     requests as before, in the order the server allows (POST /api/providers, then POST /api/providers/test by the new id; a service that does not answer is
+//     taken out again). A key is typed into a password box, sent once and cleared. Escape goes back a step, or out of the steps from the first.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cloud, Plug, Server } from 'lucide-react';
 import type { CliName, CliProvider } from '../../shared/cli-providers-api';
@@ -59,9 +60,11 @@ function TileIcon({ tile }: { tile: Tile }) {
   return <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-field text-fg-muted"><Icon strokeWidth={1.75} className="size-5" /></span>;
 }
 
-export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConnected, onSignIn }: {
+export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCancel, onConnected, onSignIn }: {
   allowShared: boolean;
   cliProviders: CliProvider[];
+  /** Whether this server offers subscription sign-ins at all; off, the Claude, ChatGPT and Gemini tiles are key-only. */
+  signInsOn: boolean;
   onCancel: () => void;
   onConnected: (created: Provider) => void;
   /** Opens that account's own sign-in (or its card, when it is already signed in). */
@@ -81,6 +84,7 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
   const [error, setError] = useState('');
   const box = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
+  const sending = useRef(false);
   // After a step changes, the cursor goes to that step's first control (the grid tile you came from when you go back), so a keyboard
   // or screen-reader user is not left on a button that has just left the page.
   useEffect(() => {
@@ -91,6 +95,8 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
       : root.querySelector<HTMLElement>('input:not([type=checkbox]), [data-wizard-signin]');
     target?.focus({ preventScroll: true });
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The cursor starts on the first tile, so the keyboard is in the steps as soon as they open.
+  useEffect(() => { box.current?.querySelector<HTMLElement>('[data-wizard-tile]')?.focus({ preventScroll: true }); }, []);
 
   const presets = providerPresets();
   const tiles: Tile[] = [
@@ -102,10 +108,19 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
   const tile = tiles.find((x) => x.id === tileId) ?? null;
   const cliRow = tile?.cli ? cliProviders.find((p) => p.cli === tile.cli) : undefined;
   const signedIn = cliRow?.state === 'signed_in';
+  // A sign-in only leads somewhere when the server offers sign-ins, the program is there and it can start one (or the account is already in).
+  const canSignIn = (x: Tile | null) => {
+    if (!x?.cli || !signInsOn) return false;
+    const row = cliProviders.find((p) => p.cli === x.cli);
+    return !!row && (row.state === 'signed_in' || (row.installed && row.state !== 'not_installed' && row.canSignIn !== false));
+  };
+  const signInUsable = canSignIn(tile);
 
   const pick = (x: Tile) => {
     moved.current = true;
-    setTileId(x.id); setName(x.name); setBaseUrl(x.url); setError(''); setChoice(x.cli ? null : 'manual'); setStep(2);
+    // Nothing typed for one service follows the person to another: a key meant for one host is never sent to the next.
+    setTileId(x.id); setName(x.name); setBaseUrl(x.url); setApiKey(''); setModel(''); setContext(''); setShared(false);
+    setError(''); setChoice(canSignIn(x) ? null : 'manual'); setStep(2);
   };
   const back = () => { moved.current = true; setError(''); setStep((s) => (s > 1 ? ((s - 1) as Step) : s)); };
   const next = () => {
@@ -113,25 +128,37 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
     setError(''); setStep(3);
   };
   const connect = async () => {
-    if (busy) return;
+    if (busy || sending.current) return;
     const problem = providerProblem({ label: name, baseUrl, apiKey, defaultModel: model, contextTokens: context });
     if (problem) { setError(problem); return; }
-    setBusy(true); setError('');
+    sending.current = true; setBusy(true); setError('');
     try {
       const created = await connectProvider({ label: name, baseUrl, apiKey, model, context, shared: allowShared && shared });
       setApiKey('');
       onConnected(created);
     } catch (e) { setError(plainError(e, providerFailure('connect'))); }
-    finally { setBusy(false); }
+    finally { sending.current = false; setBusy(false); }
   };
 
   const stepName = (n: Step) => t(n === 1 ? 'settings.pm.wiz.step1' : n === 2 ? 'settings.pm.wiz.step2' : 'settings.pm.wiz.step3');
 
   return (
-    <div ref={box} data-add-wizard="" data-wizard-step={step} className="flex min-w-0 flex-col gap-4">
+    <div
+      ref={box}
+      data-add-wizard=""
+      data-handles-escape=""
+      data-wizard-step={step}
+      className="flex min-w-0 flex-col gap-4"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+        e.preventDefault(); e.stopPropagation();
+        if (busy) return;
+        if (step > 1) back(); else onCancel();
+      }}
+    >
       <header className="flex flex-col gap-1">
         <h2 className="text-base font-medium text-fg">{t('settings.pm.addTitle')}</h2>
-        <ol aria-label={t('settings.pm.wiz.stepsAria')} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
+        <ol aria-label={t('settings.pm.wiz.stepsAria')} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
           {([1, 2, 3] as Step[]).map((n) => (
             <li key={n} aria-current={n === step ? 'step' : undefined} className={cn('flex items-center gap-1.5', n === step && 'font-medium text-fg')}>
               <span aria-hidden className={cn('size-1.5 rounded-full', n <= step ? 'bg-brand' : 'bg-fg-subtle')} />
@@ -150,7 +177,6 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
                 <button
                   type="button"
                   data-wizard-tile={x.id}
-                  aria-pressed={tileId === x.id}
                   onClick={() => pick(x)}
                   className={cn(
                     'flex min-h-touch w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg bg-surface p-2.5 text-left outline-none transition-colors duration-instant hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand',
@@ -160,12 +186,13 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
                   <TileIcon tile={x} />
                   <span className="flex min-w-0 flex-col">
                     <span className="break-words text-sm font-medium leading-snug text-fg">{x.label}</span>
-                    <span className="break-words text-xs leading-snug text-fg-muted">{x.cli ? t('settings.pm.wiz.subSignIn') : x.id === 'custom' ? t('settings.pm.wiz.subCustom') : LOCAL_KINDS.has(x.id) ? t('settings.pm.wiz.subLocal') : t('settings.pm.wiz.subKey')}</span>
+                    <span className="break-words text-xs leading-snug text-fg-muted">{x.cli && canSignIn(x) ? t('settings.pm.wiz.subSignIn') : x.id === 'custom' ? t('settings.pm.wiz.subCustom') : LOCAL_KINDS.has(x.id) ? t('settings.pm.wiz.subLocal') : t('settings.pm.wiz.subKey')}</span>
                   </span>
                 </button>
               </li>
             ))}
           </ul>
+          <div className="flex flex-wrap gap-2"><Button type="button" variant="ghost" onClick={onCancel}>{t('common.cancel')}</Button></div>
         </div>
       )}
 
@@ -175,7 +202,7 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
             <Input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoFocus />
           </Field>
           {allowShared && (
-            <label className="flex items-start gap-2 text-sm">
+            <label className="flex min-h-touch items-start gap-2 py-1 text-sm">
               <input type="checkbox" className="mt-1" checked={shared} onChange={(e) => setShared(e.target.checked)} />
               <span>{t('account.prov.share')}<span className="block text-xs text-fg-subtle">{t('account.prov.shareHint')}</span></span>
             </label>
@@ -190,7 +217,8 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
 
       {step === 3 && tile && (
         <div className="flex flex-col gap-3">
-          {tile.cli && (
+          {tile.cli && !signInUsable && <p className={note}>{t(signInsOn ? 'settings.pm.wiz.noSignInMissing' : 'settings.pm.wiz.noSignInOff', { provider: tile.label })}</p>}
+          {tile.cli && signInUsable && (
             <div className="flex flex-col gap-2">
               <p className={note}>{t('settings.pm.wiz.signInHint')}</p>
               <div className="flex flex-wrap gap-2">
@@ -216,6 +244,7 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
               <Field label={t('account.prov.model')} hint={t('account.prov.modelHint')}><Input value={model} onChange={(e) => setModel(e.target.value)} /></Field>
               <Field label={t('account.prov.context')} hint={t('account.prov.contextHint')}><Input inputMode="numeric" value={context} onChange={(e) => { setContext(e.target.value); setError(''); }} /></Field>
               {isNvidiaHost(baseUrl) && <p className={note}>{t('account.prov.nvidia')}</p>}
+              {!allowShared && <p className={note}>{t('settings.pm.wiz.memberNote')}</p>}
               {error && <p role="alert" className="text-xs text-danger">{error}</p>}
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="brand" disabled={busy || !baseUrl.trim()}>{busy ? t('account.devices.connecting') : t('account.prov.connect')}</Button>

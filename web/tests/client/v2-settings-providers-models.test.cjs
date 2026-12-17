@@ -29,8 +29,15 @@ const CLI = [
   { cli: 'freebuff', title: 'Freebuff', via: 'terminal only', installed: false, version: null, state: 'not_installed', plan: null, email: null, checkedAt: null, canSignIn: false, enabled: true, loginId: null },
 ];
 
+const refuse = (status, error) => new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } });
+// provider_probe.rs: a typed address is tested only when it is loopback, private or a registered machine's; a saved row's own address is always tested.
+const isPublic = (u) => { try { const h = new URL(u).hostname; return !(h === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h.startsWith('machine-')); } catch { return true; } };
+const NOT_ALLOWED = 'This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider\u2019s own address.';
+const NOT_APPROVED = 'Provider origin is not approved for member connections; contact an administrator.';
+
 function makeHandler(calls, opts = {}) {
   const cli = CLI.map((p) => ({ ...p }));
+  const admin = (opts.role ?? 'admin') === 'admin';
   const off = new Set();
   const svc = [
     { id: 'p1', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…abcd', defaultModel: 'gpt-x', enabled: true },
@@ -45,7 +52,7 @@ function makeHandler(calls, opts = {}) {
     health: { services: {}, machines: { local: 'up', 'm-1': 'up' } },
   });
   return (rel, method, body) => {
-    if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true, agents: true, codeHarness: true } };
+    if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: opts.signIns !== false, agents: true, codeHarness: true } };
     if (rel === '/api/cli-providers') return { providers: cli };
     const parsed = typeof body === 'string' ? JSON.parse(body || 'null') : body;
     const sw = /^\/api\/cli-providers\/(\w+)\/enabled$/.exec(rel);
@@ -56,10 +63,21 @@ function makeHandler(calls, opts = {}) {
       row.enabled = parsed.enabled;
       return { cli: row.cli, enabled: row.enabled };
     }
-    if (rel === '/api/providers/test' && method === 'POST') { calls.push(`${method} ${rel}`); return { ok: true }; }
+    if (rel === '/api/providers/test' && method === 'POST') {
+      calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
+      // The server's order: no row, no member (403); the member's origin must be approved (400); a typed public address is never tested (400).
+      const saved = parsed.providerId ? svc.find((r) => r.id === parsed.providerId) : null;
+      const owned = !!saved && new URL(saved.baseUrl).origin === new URL(parsed.baseUrl).origin;
+      if (!admin && !owned) return refuse(403, 'administrator required');
+      if (!owned && isPublic(parsed.baseUrl)) return refuse(400, NOT_ALLOWED);
+      if (/unreachable/.test(parsed.baseUrl)) return refuse(502, 'fetch failed');
+      return { ok: true, models: [] };
+    }
     if (rel === '/api/providers' && method === 'POST') {
       calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
-      const row = { id: `new${svc.length}`, label: parsed.label, baseUrl: parsed.baseUrl, defaultModel: parsed.defaultModel, enabled: true };
+      if (parsed.shared && !admin) return refuse(403, 'administrator required for shared providers');
+      if (!admin && !(opts.approved ?? []).includes(new URL(parsed.baseUrl).origin)) return refuse(400, NOT_APPROVED);
+      const row = { id: `new${svc.length}`, label: parsed.label, baseUrl: parsed.baseUrl, defaultModel: parsed.defaultModel, enabled: true, shared: !!parsed.shared };
       svc.push(row);
       return row;
     }
@@ -161,7 +179,7 @@ test('Add provider is three steps: a two-column grid of providers, then a name, 
   });
 });
 
-test('a service set up by hand is tested, saved with the same two requests as before, and then shown in the list', async () => {
+test('a service set up by hand is saved, then tested by its own id, and then shown in the list', async () => {
   const calls = [];
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
     await mount(d);
@@ -175,9 +193,10 @@ test('a service set up by hand is tested, saved with the same two requests as be
     assert.ok(url, 'the address is filled in from the preset');
     await d.click(button(d, /^Connect this service$/));
     await d.waitFor(() => d.q('[data-pm-row="api:new2"]'), { what: 'the new service in the list' });
-    assert.equal(calls[0].startsWith('POST /api/providers/test'), true);
-    assert.equal(calls[1].startsWith('POST /api/providers {'), true);
-    assert.match(calls[1], /"label":"Ollama"/);
+    assert.equal(calls[0].startsWith('POST /api/providers {'), true, 'kept first');
+    assert.match(calls[0], /"label":"Ollama"/);
+    assert.match(calls[1], /^POST \/api\/providers\/test .*"providerId":"new2"/, 'then tested by the new row');
+    assert.equal(calls.length, 2);
     assert.deepEqual(rowIds(d).filter((r) => r.startsWith('api:')), ['api:p1', 'api:p2', 'api:new2']);
   });
 });
@@ -361,5 +380,214 @@ test('the cursor follows the steps: the name box, the sign-in button, and back t
     await d.click(button(d, /^Back$/));
     await d.click(button(d, /^Back$/));
     await d.waitFor(() => step(d) === '1' && tile(d, 'cli:agy') === d.w.document.activeElement, { what: 'the cursor back on the Gemini tile' });
+  });
+});
+
+
+// ---- S5 r2: against the real server's rules --------------------------------------------------------------------------------------------
+
+async function toConfig(d, tileId, name) {
+  await d.click(d.q('[data-add-service]'));
+  await d.click(await d.waitFor(() => tile(d, tileId), { what: `the ${tileId} tile` }));
+  await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+  if (name) await d.setValue(d.q('[data-add-wizard] input'), name);
+  await d.click(button(d, /^Continue$/));
+  await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+}
+const field = (d, re) => d.qa('[data-add-wizard] label').find((l) => re.test(l.textContent))?.querySelector('input');
+const keyBox = (d) => d.q('[data-add-wizard] input[name="provider-key"]');
+const pressEscape = (d, el) => d.act(async () => { el.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+
+test('a public key service (OpenRouter) saves for an administrator: kept first, tested by its id, listed (the real server refuses a typed public address)', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'openrouter');
+    await d.setValue(keyBox(d), 'sk-or-secret');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-pm-row="api:new2"]'), { what: `the new service in the list (calls ${JSON.stringify(calls)}, error ${d.q('[data-add-wizard] [role="alert"]')?.textContent})` });
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], /^POST \/api\/providers \{.*"baseUrl":"https:\/\/openrouter\.ai/);
+    assert.match(calls[1], /^POST \/api\/providers\/test .*"providerId":"new2"/);
+    assert.ok(!d.requests.some((r) => r.method === 'DELETE'), 'a service that answers is kept');
+  });
+});
+
+test('a service that does not answer is taken out of the list again; the error shows, Connect works again and the key is still typed', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'custom', 'Dead end');
+    await d.setValue(field(d, /Web address/), 'https://unreachable.example/v1');
+    await d.setValue(keyBox(d), 'sk-keep-me');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-add-wizard] [role="alert"]'), { what: 'the error' });
+    assert.match(calls.join('\n'), /POST \/api\/providers \{[\s\S]*POST \/api\/providers\/test [\s\S]*"providerId":"new2"/);
+    assert.ok(d.requests.some((r) => r.method === 'DELETE' && r.url === '/api/providers/new2'), 'the saved row is removed again');
+    assert.equal(rowIds(d).includes('api:new2'), false, 'and it is not listed');
+    assert.equal(button(d, /^Connect this service$/).disabled, false, 'Connect works again');
+    assert.equal(keyBox(d).value, 'sk-keep-me', 'the key stays so it can be tried again');
+  });
+});
+
+test('a member adding an address the administrator has not approved is told so, and nothing is tested or left behind', async () => {
+  const calls = [];
+  await withDom(server, { role: 'member', hash: '#/settings/providers', handler: makeHandler(calls, { role: 'member', approved: [] }) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'openrouter');
+    assert.equal(d.q('[data-add-wizard] input[type="checkbox"]'), null, 'no Share box for a member');
+    assert.match(d.q('[data-add-wizard]').textContent, /administrator may need to approve/i, 'said up front');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-add-wizard] [role="alert"]'), { what: 'the refusal' });
+    assert.match(d.q('[data-add-wizard] [role="alert"]').textContent, /not approved for member connections/);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^POST \/api\/providers \{/);
+    assert.doesNotMatch(calls[0], /"shared":true/);
+    assert.ok(!d.requests.some((r) => r.method === 'DELETE'), 'nothing was saved, so nothing is deleted');
+  });
+});
+
+test('a member adding an approved address saves it for themselves (shared:false) and it is tested by id', async () => {
+  const calls = [];
+  await withDom(server, { role: 'member', hash: '#/settings/providers', handler: makeHandler(calls, { role: 'member', approved: ['https://openrouter.ai'] }) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'openrouter');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-pm-row="api:new2"]'), { what: 'the new service in the list' });
+    assert.match(calls[0], /"shared":false/);
+    assert.match(calls[1], /"providerId":"new2"/);
+  });
+});
+
+test('an administrator can share a new service with everyone: the box is on step 2, and shared is sent only when it is ticked', async () => {
+  for (const tick of [false, true]) {
+    const calls = [];
+    await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+      await mount(d);
+      await d.click(d.q('[data-add-service]'));
+      await d.click(await d.waitFor(() => tile(d, 'ollama'), { what: 'the Ollama tile' }));
+      await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+      const box = d.q('[data-add-wizard] input[type="checkbox"]');
+      assert.ok(box, 'the admin sees the Share box');
+      assert.ok(box.closest('label').className.includes('min-h-touch'), 'a row of at least 44px');
+      if (tick) await d.click(box);
+      await d.click(button(d, /^Continue$/));
+      await d.click(await d.waitFor(() => button(d, /^Connect this service$/), { what: 'Connect' }));
+      await d.waitFor(() => d.q('[data-pm-row="api:new2"]'), { what: 'the new service' });
+      assert.match(calls[0], tick ? /"shared":true/ : /"shared":false/);
+    });
+  }
+});
+
+test('nothing typed for one service follows the person to the next one: key, model, context length and Share are cleared when the tile changes', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'openrouter');
+    await d.setValue(keyBox(d), 'sk-or-secret');
+    await d.setValue(field(d, /Model to use/), 'some/model');
+    await d.setValue(field(d, /Context length/), '32000');
+    await d.click(button(d, /^Back$/));
+    await d.click(d.q('[data-add-wizard] input[type="checkbox"]'));
+    await d.click(button(d, /^Back$/));
+    await d.waitFor(() => step(d) === '1', { what: 'the grid' });
+    await d.click(tile(d, 'ollama'));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    assert.equal(d.q('[data-add-wizard] input[type="checkbox"]').checked, false, 'Share is off again');
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+    assert.equal(keyBox(d).value, '');
+    assert.equal(field(d, /Model to use/).value, '');
+    assert.equal(field(d, /Context length/).value, '');
+    assert.match(field(d, /Web address/).value, /11434/);
+  });
+});
+
+test('with sign-ins off, Claude, ChatGPT and Gemini are key-only: no Sign in button, and the page says why', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([], { signIns: false }) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.waitFor(() => tile(d, 'cli:claude'), { what: 'the Claude tile' });
+    assert.doesNotMatch(tile(d, 'cli:claude').textContent, /Sign in/, 'its line no longer promises a sign-in');
+    await d.click(tile(d, 'cli:claude'));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+    assert.equal(d.q('[data-wizard-signin]'), null);
+    assert.match(d.q('[data-add-wizard]').textContent, /not turned on here/);
+    assert.ok(field(d, /Web address/), 'the key form is already open');
+    assert.match(field(d, /Web address/).value, /api\.anthropic\.com/);
+  });
+});
+
+test('a sign-in whose program is not installed says so and goes straight to the key form', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'cli:codex');
+    assert.equal(d.q('[data-wizard-signin]'), null, 'no Sign in that would lead nowhere');
+    assert.match(d.q('[data-add-wizard]').textContent, /not installed/);
+    assert.ok(field(d, /Web address/), 'the key form is open');
+  });
+});
+
+test('Cancel is on every step, Enter on step 2 goes on, and Escape goes back a step (and out from the first) without closing Settings', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    for (const stopAt of [1, 2, 3]) {
+      await d.click(d.q('[data-add-service]'));
+      await d.waitFor(() => step(d) === '1', { what: 'step 1' });
+      if (stopAt > 1) { await d.click(tile(d, 'ollama')); await d.waitFor(() => step(d) === '2', { what: 'step 2' }); }
+      if (stopAt > 2) { await d.click(button(d, /^Continue$/)); await d.waitFor(() => step(d) === '3', { what: 'step 3' }); }
+      assert.ok(button(d, /^Cancel$/), `Cancel on step ${stopAt}`);
+      await d.click(button(d, /^Cancel$/));
+      await d.waitFor(() => !d.q('[data-add-wizard]'), { what: `the steps closed from step ${stopAt}` });
+    }
+    // Enter on step 2 is Continue.
+    await d.click(d.q('[data-add-service]'));
+    await d.click(await d.waitFor(() => tile(d, 'ollama'), { what: 'the tile' }));
+    await d.waitFor(() => step(d) === '2', { what: 'step 2' });
+    await d.act(async () => { d.q('[data-add-wizard] form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
+    await d.waitFor(() => step(d) === '3', { what: 'Enter went on' });
+    // Escape: 3 -> 2 -> 1 -> closed.
+    await pressEscape(d, d.q('[data-add-wizard] input'));
+    await d.waitFor(() => step(d) === '2', { what: 'Escape went back to step 2' });
+    await pressEscape(d, d.q('[data-add-wizard] input'));
+    await d.waitFor(() => step(d) === '1', { what: 'Escape went back to the grid' });
+    await pressEscape(d, tile(d, 'ollama'));
+    await d.waitFor(() => !d.q('[data-add-wizard]'), { what: 'Escape from the grid closed the steps' });
+    assert.ok(d.q('[data-providers-models]'), 'the page is still there');
+  });
+});
+
+test('the cursor starts on the first tile, a tile is a plain button (it goes somewhere, so it is not a toggle), and Connect cannot be sent twice', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.waitFor(() => d.q('[data-add-wizard] [data-wizard-tile]') === d.w.document.activeElement, { what: 'the cursor on the first tile' });
+    assert.equal(tile(d, 'ollama').hasAttribute('aria-pressed'), false);
+    await d.click(tile(d, 'ollama'));
+    await d.waitFor(() => step(d) === '2', { what: 'step 2' });
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => step(d) === '3', { what: 'step 3' });
+    const form = d.q('[data-add-wizard] form[aria-label="Configure manually"]');
+    await d.act(async () => {
+      form.dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await d.waitFor(() => d.q('[data-pm-row="api:new2"]'), { what: 'the service' });
+    assert.equal(calls.filter((c) => c.startsWith('POST /api/providers {')).length, 1, 'one service, not two');
+  });
+});
+
+test('an address that is not http(s) is refused before anything is sent', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'custom', 'Files');
+    await d.setValue(field(d, /Web address/), 'ftp://files.example/v1');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-add-wizard] [role="alert"]'), { what: 'the refusal' });
+    assert.match(d.q('[data-add-wizard] [role="alert"]').textContent, /http:\/\/ or https:\/\//);
+    assert.deepEqual(calls, []);
   });
 });

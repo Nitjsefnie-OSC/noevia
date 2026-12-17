@@ -573,4 +573,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Manuell einrichten",
   "settings.pm.wiz.manualHint": "Stattdessen einen API-Schlüssel oder eine Adresse verwenden.",
   "settings.pm.useInChatServiceHint": "Ausschalten, um diesen Dienst nicht mehr in Chats zu verwenden. Adresse und Schlüssel bleiben gespeichert.",
+  "settings.pm.wiz.noSignInOff": "Die Anmeldung mit einem Konto ist hier nicht eingeschaltet, daher wird {provider} mit einem API-Schlüssel hinzugefügt.",
+  "settings.pm.wiz.noSignInMissing": "Die Anmeldung bei {provider} ist auf diesem Server nicht verfügbar (das Programm ist nicht installiert). Füge es mit einem API-Schlüssel hinzu.",
+  "settings.pm.wiz.memberNote": "Die Adresse eines Dienstes, den du hinzufügst, muss eventuell von einer Administration freigegeben werden. Wird sie abgelehnt, frage dort nach.",
 };

@@ -32,13 +32,25 @@ const Field = ({ label, hint, children }: { label: string; hint?: string; childr
   <label className="flex min-w-0 flex-col gap-1.5 text-sm"><span className="text-xs text-fg-muted">{label}</span>{children}{hint && <span className={note}>{hint}</span>}</label>
 );
 
-/** Prove the connection, then keep it: the same two requests the add form always sent (shared by the form and the Add provider steps). */
+/**
+ * Keep the service, then prove the connection by the saved row's own id, and take the row away again if the proof fails. The server tests
+ * a typed public address for nobody (400) and any address with no row for a member (403), but it tests a saved row's own address, so the
+ * test has to come second. A row that could not be saved is refused before anything is tested (a member's address must be approved).
+ * Shared by the add form and the Add provider steps.
+ */
 export async function connectProvider({ label, baseUrl, apiKey, model, context, shared }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<Provider> {
   const ctx = parseContextInput(context);
   const url = baseUrl.trim();
   const key = apiKey.trim();
-  await testProvider({ baseUrl: url, apiKey: key || undefined });
-  return createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
+  const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
+  try {
+    await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
+  } catch (e) {
+    // A service that does not answer is not left in the list. If it cannot be taken away now, it shows on the next reload to remove by hand.
+    await deleteProvider(created.id).catch(() => undefined);
+    throw e;
+  }
+  return created;
 }
 
 export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void }) {
@@ -76,7 +88,6 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
         setApiKey('');
         onSaved(saved);
       } else {
-        // Same order as classic: prove the connection first, then keep it.
         const created = await connectProvider({ label, baseUrl, apiKey, model, context, shared: allowShared && shared });
         setApiKey('');
         onSaved(created);

@@ -133,7 +133,10 @@ export function isNvidiaHost(baseUrl: string): boolean {
 
 /** scheme://host:port, or null for an address that is not one. A saved key never follows a provider to another origin. */
 export function originOf(url: string): string | null {
-  try { return new URL(url.trim()).origin; } catch { return null; }
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch { return null; }
 }
 
 export interface ProviderDraft { label: string; baseUrl: string; apiKey: string; defaultModel: string; contextTokens: string }

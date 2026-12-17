@@ -573,4 +573,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.pm.wiz.manual": "Sett opp manuelt",
   "settings.pm.wiz.manualHint": "Bruk i stedet en API-nøkkel eller en adresse.",
   "settings.pm.useInChatServiceHint": "Slå av for å slutte å bruke denne tjenesten i chatter. Adressen og nøkkelen forblir lagret.",
+  "settings.pm.wiz.noSignInOff": "Innlogging med en konto er ikke slått på her, så {provider} legges til med en API-nøkkel.",
+  "settings.pm.wiz.noSignInMissing": "Innlogging til {provider} er ikke tilgjengelig på denne serveren (programmet er ikke installert). Legg det til med en API-nøkkel.",
+  "settings.pm.wiz.memberNote": "En administrator må kanskje godkjenne adressen til en tjeneste du legger til. Blir denne avvist, spør en administrator.",
 };
