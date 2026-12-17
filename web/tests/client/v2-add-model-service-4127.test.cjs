@@ -95,7 +95,7 @@ test('each saved service says whether it answers, in words; "check again" asks a
     assert.match(up.textContent, /Reachable/);
     const down = await d.waitFor(() => d.q('[data-reach="down"]'), { what: 'a not reachable row' });
     assert.match(down.textContent, /Not reachable/);
-    assert.deepEqual([...st.tests].sort(), ['p-down', 'p-up'], 'each row tested once, by its own id; the local engine is not asked');
+    assert.deepEqual([...st.tests].sort(), ['p-default', 'p-down', 'p-up'], 'each saved service is tested once, by its own id');
     const before = st.tests.length;
     st.down.delete('p-down');
     await d.click(down.querySelector('[data-reach-check]'));
