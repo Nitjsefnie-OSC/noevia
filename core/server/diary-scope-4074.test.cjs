@@ -1,0 +1,53 @@
+'use strict';
+// noevia#4074: the Diary scope helper, and the mark the one tool executor leaves in a chat a Diary tool ran in.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const scope = require('./diary-scope.cjs');
+const { createToolboxes } = require('./toolboxes.cjs');
+
+const tmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-scope-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+
+test('isDiaryScope: the space, the Diary project by either name, or a diary chat id', () => {
+  const { PROJECT_ID } = require('./diary-extras.cjs');
+  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
+    { projectId: 'cowork-chat-context-DIARY_x' }, { spaceId: 'free', chatId: 'diary-abc' }, { chatId: 'Diary_abc' }]) assert.equal(scope.isDiaryScope(yes), true, JSON.stringify(yes));
+  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
+    { projectId: 'cowork-chat-context-chat-1' }, { projectId: 'p-diary' }, { spaceId: 7, chatId: null, projectId: 3 }]) assert.equal(scope.isDiaryScope(no), false, JSON.stringify(no));
+});
+
+test('isDiaryTool and diaryToolIn match the Rust front\'s rule on the stored transcript shape', () => {
+  for (const name of ['diary_search', 'diary-read', 'Diary_append', 'diary', 'mcp__noevia_diary__search', 'noevia-diary.search', 'srv/diary_read']) assert.equal(scope.isDiaryTool(name), true, name);
+  for (const name of ['diaries_search', 'search_diary', 'dia', '', undefined, 'tavily_search']) assert.equal(scope.isDiaryTool(name), false, String(name));
+  assert.equal(scope.diaryToolIn([{ role: 'assistant', content: 'x', toolCalls: [{ name: 'diary_search', status: 'done' }] }]), true);
+  assert.equal(scope.diaryToolIn([{ role: 'assistant', content: 'x', branches: [[{ role: 'assistant', tool_calls: [{ function: { name: 'diary_read' } }] }]] }]), true);
+  assert.equal(scope.diaryToolIn([{ role: 'tool', name: 'diary_search', content: 'x' }]), true);
+  assert.equal(scope.diaryToolIn([{ role: 'user', content: 'diary_search' }, { role: 'assistant', toolCalls: [{ name: 'tavily_search' }] }]), false);
+  let deep = 'x'; for (let i = 0; i < 70; i++) deep = [deep];
+  assert.equal(scope.diaryToolIn(deep), true, 'nesting past the limit fails closed');
+});
+
+test('the tool executor marks the chat before a Diary tool runs, and the mark outlives the transcript', async (t) => {
+  const dir = tmp(t);
+  const ran = [];
+  const boxes = createToolboxes({ workspace: () => ({ dir }), executeMcp: async (name) => { ran.push(name); return 'ok'; } });
+  const run = (name, chatKey) => boxes.executeToolCall(null, name, '{}', null, undefined, {}, { chatKey, routes: [[name, 'srv']] });
+  await run('tavily_search', 'chat-1');
+  assert.equal(scope.diaryMarked(dir, 'chat-1'), false, 'another tool leaves no mark');
+  await run('diary_search', 'chat-1');
+  assert.equal(scope.diaryMarked(dir, 'chat-1'), true);
+  assert.equal(scope.diaryMarked(dir, 'chat-2'), false, 'only that chat');
+  assert.equal(await scope.diaryTouched({ workspace: { dir, transcripts: { read: async () => ({ history: [] }) } }, chatId: 'chat-1', history: [] }), true);
+  assert.equal(await scope.diaryTouched({ workspace: { dir, transcripts: { read: async () => ({ history: [] }) } }, chatId: 'chat-2', history: [] }), false);
+  await run('mcp__noevia_diary__diary_read', 'chat-3');
+  assert.equal(scope.diaryMarked(dir, 'chat-3'), true, 'a namespaced Diary tool counts');
+});
+
+test('a mark that cannot be written stops the Diary tool', async (t) => {
+  const dir = tmp(t);
+  fs.writeFileSync(path.join(dir, 'diary-touched'), 'not a directory');
+  let ran = false;
+  const boxes = createToolboxes({ workspace: () => ({ dir }), executeMcp: async () => { ran = true; return 'ok'; } });
+  await assert.rejects(() => boxes.executeToolCall(null, 'diary_search', '{}', null, undefined, {}, { chatKey: 'chat-1', routes: [['diary_search', 'srv']] }));
+  assert.equal(ran, false);
+});

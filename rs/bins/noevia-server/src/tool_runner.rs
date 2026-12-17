@@ -234,6 +234,10 @@ pub fn plan_with_mcp(
     if !facts.families.any() || !fits(run) {
         return Plan::Core;
     }
+    // noevia#4074: a Diary tool is always core's to run, which marks the chat before it does.
+    if crate::chat_graph::is_diary_tool(&run.name) {
+        return Plan::Core;
+    }
     // A grant handle that is not this front's is core's to take out. An approved project file edit
     // belongs to the in-app MCP server, so without the MCP family enabled it stays core's.
     if facts.grant == Some(false)
@@ -1387,6 +1391,21 @@ mod tests {
         assert!(note.contains("NOEVIA_RUST_CHAT_GRANTS=1"));
         let quiet = all.startup_note(true, true, true).unwrap();
         assert!(!quiet.contains("inert"));
+    }
+
+    #[test]
+    fn a_diary_tool_is_always_cores_to_run() {
+        // noevia#4074: core marks the chat before it runs one, so no family of this front takes it.
+        for name in ["diary_search", "Diary-read", "mcp__noevia_diary__search"] {
+            let mut routed = run(name, "{}");
+            routed.routes = vec![(name.to_owned(), "qa-srv".into())];
+            let names: HashSet<String> = [name.to_owned()].into_iter().collect();
+            assert_eq!(
+                plan_with_mcp(&routed, &ALL_WITH_MCP, Some(&names), |_| false),
+                Plan::Core,
+                "{name}"
+            );
+        }
     }
 
     #[test]

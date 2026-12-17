@@ -525,13 +525,13 @@ function createChatHandler({
       if (!project && body.projectId) return json(res, 404, { error: 'no such project' });
       // #1576: every project takes chats; there is no project-level Chat switch any more.
     }
-    // noevia#4074: a pick takes the request off this box, so wherever Diary text is in play it is refused: the Diary
-    // space, its extras, the Diary project (by either name) and a history holding Diary tool results. The same rule
-    // as #778's `hardLocal`. Before the Diary branch, which would otherwise ignore the pick.
-    if (pick && ((typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras.PROJECT_ID
-      || require('./routing-modes.cjs').hasDiaryContent(mappedHistory))) {
-      return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
-    }
+    // noevia#4074: a pick takes the request off this box, so wherever Diary text is in play it is refused: a Diary
+    // scope, or a chat a Diary tool has ever run in. The same two answers as #778's `hardLocal` below. Before the
+    // Diary branch, which would otherwise ignore the pick.
+    const diaryScope = require('./diary-scope.cjs').isDiaryScope({ spaceId, projectId: project?.id || projectId, chatId });
+    let diaryUsed = null; // read at most once, and only where a turn could leave this box
+    const diaryInChat = () => (diaryUsed ??= require('./diary-scope.cjs').diaryTouched({ workspace: chatWorkspace, chatId, history: [body.history, mappedHistory] }));
+    if (pick && (diaryScope || await diaryInChat())) return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
 
     let autoSkills = [];
     if (project) project = require('./instruction-skills.cjs').snapshot(project); // Pin reviewed skill bodies/config for this exchange.
@@ -1045,7 +1045,7 @@ function createChatHandler({
         const flags = rm.chatFlags({ chatId, list: listProjectId ? getProject(listProjectId)?.chats : freeChats() });
         const cloudRow = settings.cloud.providerId && settings.cloud.providerId !== DEFAULT_PROVIDER_ID ? getProvider(settings.cloud.providerId) : null;
         const hasCloud = !!(cloudRow && cloudRow.id === settings.cloud.providerId && rm.cloudModel(settings.cloud, 'smart'));
-        const hardLocal = (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras.PROJECT_ID || rm.hasDiaryContent(mappedHistory);
+        const hardLocal = diaryScope || await diaryInChat();
         const roles = autoRoles();
         if (settings.mode === 'cloud' && !hasCloud && !hardLocal && !flags.forceLocal) {
           return json(res, 409, { error: 'Cloud routing has no cloud provider and model yet. Choose them in Settings → Models & routing.' });
@@ -1148,7 +1148,9 @@ function createChatHandler({
         wire = [{ ...wire[0], content: wire[0].content.replace(timePart, () => zoneless) }, ...wire.slice(1)];
       }
     }
-    const egressRefused = egress.egressRefusal({ provider, spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID });
+    // `diaryScope` reads wider than the port's own two fields (a `diary…` chat and its context project), so it is
+    // handed on as the space.
+    const egressRefused = egress.egressRefusal({ provider, spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID });
     if (egressRefused) return json(res, 409, { error: egressRefused });
     let chatgptProvider = require('./chatgpt-oauth.cjs').isChatGptProvider(provider);
     // Rule 4 (#452): storage tools never reach the Diary folder through an external provider.
@@ -1191,7 +1193,7 @@ function createChatHandler({
         return json(res, 409, { error: `A chat on your ${subscription} starts fresh with each message, so there is nothing to compact.` });
       }
       // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
-      if ((typeof spaceId === 'string' && spaceId.startsWith('diary')) || (project?.id && project.id === diaryExtras.PROJECT_ID)) {
+      if (diaryScope || await diaryInChat()) {
         return json(res, 403, { error: `Your ${subscription} is not available in Diary chats. Choose another provider in the model popup.` });
       }
       const ownerId = authn?.user?.id || null;

@@ -461,6 +461,13 @@ function createToolboxes({
     try {
       // The fence is checked as the call is dispatched, and again at each delegated executor's outbound write.
       const fence = require('./tool-write-fence.cjs');
+      // noevia#4074: the chat is marked before a Diary tool runs, so no pick can carry its result off this box
+      // later. A mark that cannot be written stops the call.
+      const diary = require('./diary-scope.cjs');
+      if (options?.chatKey && diary.isDiaryTool(name)) {
+        const dir = workspace()?.dir;
+        if (dir) diary.markDiaryTouched(dir, options.chatKey);
+      }
       text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;

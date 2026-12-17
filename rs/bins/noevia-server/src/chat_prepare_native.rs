@@ -2240,7 +2240,10 @@ async fn serve(
         // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
         // project's own model is not what the chat chose), never a 400.
         Choice::Auto => roles.truthy(),
-        Choice::Source => unreachable!("a sourced pick is deferred above"),
+        Choice::Source => {
+            debug_assert!(false, "a sourced pick is deferred above");
+            return Outcome::Defer("provider");
+        }
         Choice::Manual(m) => {
             // The same guard, and the same 409, as a project's manual model.
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {

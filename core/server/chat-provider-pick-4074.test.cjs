@@ -29,6 +29,7 @@ const ROWS = {
   alice: [DEFAULT_ROW, SHARED_ROW,
     { id: 'alice-api', label: 'Alice API', baseUrl: 'https://alice.invalid/v1', apiKey: 'sk-synthetic-alice' },
     { id: 'alice-lan', label: 'Alice LAN endpoint', baseUrl: 'http://lan.invalid:11434/v1' },
+    { id: 'alice-ext', label: 'Alice hosted', baseUrl: 'https://ext.invalid/v1', apiKey: 'sk-synthetic-ext', external: true },
     { id: 'alice-off', label: 'Alice off', baseUrl: 'https://off.invalid/v1', apiKey: 'sk-synthetic-off', enabled: false },
     { id: 'alice-gpt', label: 'ChatGPT', kind: 'chatgpt-oauth', baseUrl: 'https://chatgpt.invalid', shared: false, external: true }],
   bob: [DEFAULT_ROW, SHARED_ROW, { id: 'bob-api', label: 'Bob API', baseUrl: 'https://bob.invalid/v1', apiKey: 'sk-synthetic-bob' }],
@@ -70,9 +71,10 @@ async function fakeStore(t, { status = 200, events = [{ type: 'text', text: 'fro
 }
 
 /** One plain-chat turn (no project) of `user`, on the picked `model`. */
-async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {} } = {}) {
+async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {}, stored, marked } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-provider-pick-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
+  if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, 'fixture-chat');
   const fetch = async (url, init) => {
     upstream.push({ url: String(url), authorization: init?.headers?.Authorization, body: init?.body ? JSON.parse(init.body) : null });
     const sse = 'data: {"choices":[{"index":0,"delta":{"content":"from the provider"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
@@ -85,7 +87,7 @@ async function send(t, { user = 'alice', source, model, body = {}, device, req, 
     modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'synthetic-smart', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
     reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {}, diaryEnabled: () => true },
     crypto: require('node:crypto'), path, fs, fetch, HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
-    currentWorkspace: () => ({ userId: user, dir, assetDir: () => '/synthetic-only' }),
+    currentWorkspace: () => ({ userId: user, dir, assetDir: () => '/synthetic-only', ...(stored ? { transcripts: { read: async () => stored() } } : {}) }),
     getProject: () => null, skillsIndexFor: () => [], getProvider: registry.getProvider, providerHeaders: registry.providerHeaders, autoRoles: () => roles,
     visionDescriptions: new Map(), visionProbe: createVisionProbe({ fetchImpl: fetch }),
     chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => false,
@@ -229,13 +231,78 @@ test('Diary extras refuse a pick, asked for by the space or by the project', asy
   assert.equal(seen.length, 0);
 });
 
-test('a chat whose history holds Diary tool results refuses a pick', async (t) => {
+// What the web client really sends back (web/src/shared/applied-writes.ts modelHistory): a Diary reply is plain assistant
+// text, the tool call is in the stored transcript only.
+const PLAIN_HISTORY = [{ role: 'user', content: 'what did I write?' }, { role: 'assistant', content: 'DIARY-SUMMARY: you wrote about the harbour.' }];
+const STORED_DIARY_TRANSCRIPT = () => ({ history: [{ role: 'user', content: 'what did I write?' },
+  { role: 'assistant', content: 'DIARY-SUMMARY: you wrote about the harbour.', toolCalls: [{ name: 'diary_search', status: 'done', result: 'DIARY-SUMMARY' }] }] });
+
+test('a chat that read the Diary refuses a pick, whatever shape its history comes back in', async (t) => {
   const seen = await fakeStore(t);
-  const history = [{ role: 'user', content: 'what did I write?' }, { role: 'tool', name: 'diary_search', content: 'DIARY-SUMMARY' }, { role: 'assistant', content: 'You wrote about it.' }];
-  for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history } }), source);
+  // The request holds only plain text: the stored transcript, the chat's mark or an unreadable transcript each refuse.
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }],
+    ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history: PLAIN_HISTORY }, ...extra }), `${label} ${source}`);
+  }
+  // A history that carries the call itself (a client replaying its tool rows or toolCalls) refuses too.
+  for (const history of [[...PLAIN_HISTORY, { role: 'tool', name: 'diary_search', content: 'DIARY-SUMMARY' }],
+    [{ role: 'assistant', content: 'x', toolCalls: [{ name: 'noevia_diary__diary_search' }] }]]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history } }), `${source} ${JSON.stringify(history).slice(0, 60)}`);
+  }
   assert.equal(seen.length, 0);
-  // The same chat still answers on this box.
-  assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history } })).refusal, undefined);
+  // Controls: the same chat still answers on this box, and a chat whose transcript holds no Diary call may pick.
+  assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT })).refusal, undefined);
+  const clean = await send(t, { source: 'provider:alice-api', model: 'm', body: { history: PLAIN_HISTORY }, stored: () => ({ history: PLAIN_HISTORY }) });
+  assert.equal(clean.refusal, undefined, JSON.stringify(clean.refusal));
+  assert.ok(completions(clean).length >= 1);
+});
+
+test('Cloud routing keeps a chat that read the Diary on this box, and a Diary chat id too', async (t) => {
+  const roles = { fast: 'synthetic-fast', smart: 'synthetic-smart' };
+  const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'alice-ext', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ flagged: false }), chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'cloud' }), setChatFlags() {} };
+  const turn = (extra) => send(t, { roles, deps: { routingModes }, ...extra, body: { routing: 'auto', history: PLAIN_HISTORY, ...(extra.body || {}) } });
+  const where = (r) => completions(r).map((u) => new URL(u.url).host);
+  const control = await turn({ stored: () => ({ history: PLAIN_HISTORY }) });
+  assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 600));
+  assert.ok(where(control).includes('ext.invalid'), `control: Cloud routing reaches the cloud provider: ${where(control)}`);
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['Diary chat id', { body: { chatId: 'diary-abc' } }]]) {
+    const r = await turn(extra);
+    assert.equal(r.refusal, undefined, `${label}: ${JSON.stringify(r.replies).slice(0, 600)}`);
+    assert.ok(r.sse.includes('"routing":{"route":"local","reason":"sensitive-rule"}'), `${label}: held local by the Diary rule: ${r.sse.slice(0, 300)}`);
+    assert.ok(!where(r).includes('ext.invalid'), `${label}: stays on this box, went to ${where(r)}`);
+  }
+});
+
+test('a Diary chat context is refused as a Diary scope: by its chat id, or by naming its context project', async (t) => {
+  const seen = await fakeStore(t);
+  const context = (id) => ({ id, name: 'Chat context', files: [], chats: [], provider: 'alice-ext', model: 'm' });
+  const deps = { getProject: (id) => (/^cowork-chat-context-diary[-_]/i.test(id) ? context(id) : null) };
+  for (const body of [{ spaceId: 'free', chatId: 'diary-abc' }, { spaceId: 'free', chatId: 'Diary_abc' }, { projectId: 'cowork-chat-context-diary-x' },
+    { spaceId: 'free', projectId: 'cowork-chat-context-Diary_x' }]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body, deps }), `${source} ${JSON.stringify(body)}`);
+  }
+  // With no context project present, the chat id alone is the scope.
+  for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { spaceId: 'free', chatId: 'diary-nothing' } }), `${source} no project`);
+  assert.equal(seen.length, 0);
+  // No pick: the project's own external provider never gets a Diary scope either (the egress rule).
+  for (const body of [{ spaceId: 'free', chatId: 'diary-abc' }, { projectId: 'cowork-chat-context-diary-x' }]) {
+    const r = await send(t, { body: { ...body, routing: undefined }, deps });
+    assert.equal(r.refusal?.status, 409, `${JSON.stringify(body)}: ${JSON.stringify(r.replies).slice(0, 400)}`);
+    assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, JSON.stringify(body));
+    assert.equal(completions(r).length, 0, JSON.stringify(body));
+  }
+  // A project on a subscription: the egress rule answers a Diary scope, the subscription's own hold a chat that read the Diary.
+  const cliDeps = { getProject: (id) => (/^cowork-chat-context-/i.test(id) ? { ...context(id), provider: 'claude-cli', model: 'claude-cli' } : null) };
+  for (const [extra, status, text] of [[{ body: { spaceId: 'free', chatId: 'diary-abc' } }, 409, /never sent to an external provider/], [{ body: { projectId: 'cowork-chat-context-diary-x' } }, 409, /never sent to an external provider/],
+    [{ body: { spaceId: 'free', chatId: 'fixture-chat' }, marked: true }, 403, /not available in Diary chats/]]) {
+    const r = await send(t, { ...extra, body: { ...extra.body, routing: undefined }, deps: cliDeps });
+    assert.equal(r.refusal?.status, status, `${JSON.stringify(extra)}: ${JSON.stringify(r.replies).slice(0, 400)}`);
+    assert.match(r.refusal.body.error, text);
+  }
+  // A chat that merely has a similar-looking id is an ordinary one.
+  const plain = await send(t, { source: 'provider:alice-api', model: 'm', body: { spaceId: 'free', chatId: 'diaries-abc' } });
+  assert.equal(plain.refusal, undefined, JSON.stringify(plain.refusal));
 });
 
 test('a picked provider is never offered the Diary toolbox, whatever its row says', async (t) => {
