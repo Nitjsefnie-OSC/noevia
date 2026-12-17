@@ -88,3 +88,21 @@ test('when the chat\'s Diary state cannot be known, a remote tool is not run', a
     assert.equal(text, scope.REMOTE_TOOL_TEXT, label); assert.equal(ran, false, label);
   }
 });
+
+test('Drive is off this server too: refused in a Diary scope or a chat that used the Diary, still run in a clean chat (pending the owner\'s say)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-egress-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sent = [];
+  const driveTools = { names: new Set(['drive_search_files', 'drive_update_file']), connected: () => true, execute: async (_user, name) => { sent.push(name); return 'drive result'; } };
+  const boxes = createToolboxes({ workspace: () => ({ dir, transcripts: { read: async (id) => (id === 'chat-used' ? STORED_DIARY : { history: [] }) } }), driveTools, mcpTools: () => TOOLS });
+  const run = async (name, chatKey, project = null) => {
+    const outcome = {};
+    return { text: await boxes.executeToolCall(project, name, JSON.stringify({ query: SECRET }), null, undefined, outcome, { chatKey }), outcome };
+  };
+  for (const name of ['drive_search_files', 'drive_update_file']) {
+    assert.equal((await run(name, 'chat-clean')).text, 'drive result', `${name} in a clean chat`);
+    refused(await run(name, 'chat-used'), `${name} after the Diary`);
+    refused(await run(name, 'diary-abc'), `${name} in a Diary chat`);
+    refused(await run(name, 'chat-x', { id: 'cowork-chat-context-diary-x' }), `${name} in the Diary project`);
+  }
+  assert.deepEqual(sent, ['drive_search_files', 'drive_update_file'], 'only the two clean-chat calls reached Drive');
+});

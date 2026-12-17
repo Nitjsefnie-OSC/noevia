@@ -691,6 +691,48 @@ async fn a_chat_that_used_the_diary_has_its_mcp_calls_run_by_core() {
     assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
 }
 
+/// noevia#4159: a Drive tool is off this server too. In a chat whose transcript holds a Diary tool call it is core's, which
+/// refuses it; in a clean chat this front runs it (the control that shows the call is a Drive plan at all).
+#[tokio::test]
+async fn a_chat_that_used_the_diary_has_its_drive_calls_run_by_core() {
+    let w = McpWorld::new(
+        "notes|http://127.0.0.1:9|none",
+        &[("NOEVIA_RUST_DRIVE_TOOLS", "1")],
+    )
+    .await;
+    let ask = |w: &McpWorld| {
+        let x = w.exchange();
+        w.call(
+            A,
+            w.tool("drive_read_file", json!({"fileId": "f1"}), None, &x),
+            None,
+            false,
+            Arc::new(|| false),
+        )
+    };
+    let write = |text: &str| {
+        let h = match js_json::wtf16::parse(text).unwrap() {
+            js_json::JValue::Arr(items) => items,
+            _ => panic!("an array"),
+        };
+        server_projects::transcript::write(
+            w.dir.path(),
+            A,
+            CHAT,
+            &h,
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+    };
+    write(r#"[{"role":"user","content":"hi"}]"#);
+    assert!(tool_runner::run(ask(&w)).await.is_some());
+    write(
+        r#"[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search","status":"done"}]}]"#,
+    );
+    assert!(tool_runner::run(ask(&w)).await.is_none());
+}
+
 #[tokio::test]
 async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let stub = start_stub_mcp(

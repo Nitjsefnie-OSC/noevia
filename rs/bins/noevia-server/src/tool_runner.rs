@@ -582,9 +582,9 @@ pub async fn run(call: Call) -> Option<Ended> {
         facts.mcp_ready = false;
         ((), plan(&call.run, &facts))
     };
-    // noevia#4159: an MCP call in a chat that has used the Diary is core's, which refuses the ones that send their request
-    // off this server. A transcript that cannot be read counts as having used it.
-    if matches!(plan, Plan::Mcp { .. }) {
+    // noevia#4159: an MCP or Drive call in a chat that has used the Diary is core's, which refuses the ones that send their
+    // request off this server. A transcript that cannot be read counts as having used it.
+    if matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. }) {
         if let Some(chat) = call.run.chat_key.as_deref().filter(|k| !k.is_empty()) {
             if crate::chat_graph::history_tainted(&call.data_dir, &call.user, chat).await {
                 return None;

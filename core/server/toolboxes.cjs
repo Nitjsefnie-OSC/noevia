@@ -457,11 +457,13 @@ function createToolboxes({
   // "ERROR from tool: "), matched exactly and case-sensitively, so a successful
   // result that merely begins with the word "Error" is never a failure.
   /** Whether `name` goes to an MCP server that answers off this server, by the route the offer gave or the server that
-   *  offers the name. A built-in, a Kiwix or Drive tool, or an unknown name is not one. */
+   *  offers the name. A Drive tool is one; a built-in, a Kiwix tool or an unknown name is not. */
   function remoteMcp(name, options) {
     const route = options?.routes instanceof Map ? options.routes.get(name) : undefined;
     if (typeof route === 'string' && route) return serverRemote(route) === true;
-    if (kiwixTools?.names.has(name) || driveTools?.names.has(name)) return false;
+    if (kiwixTools?.names.has(name)) return false;
+    // The owner's Google account is off this server: Drive is held back like any remote tool (pending the owner's confirmation).
+    if (driveTools?.names.has(name)) return true;
     const offered = mcpTools().get(name);
     return !!offered && serverRemote(offered.serverId) === true;
   }
