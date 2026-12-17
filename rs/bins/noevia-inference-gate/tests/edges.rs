@@ -122,19 +122,19 @@ async fn a_session_generation_whose_client_left_is_never_cut_and_its_resume_coun
         let gate = Arc::clone(&gate);
         tokio::spawn(async move { chat(&gate, SMART, 2, 20, None).await })
     };
-    // The page comes back and resumes its answer through the gate.
+    // noevia#4178: /v1/stream is not exposed through the gate (403); the detached generation still
+    // finishes cleanly without being cut before the waiting route is served.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let resumed = client()
         .get(gate.url("/v1/stream?conv_id=conv-synthetic-1&from=1"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resumed.status().as_u16(), 200);
-    let text = resumed.text().await.unwrap();
-    assert!(text.contains("[DONE]"), "the resumed answer ends: {text}");
+    assert_eq!(resumed.status().as_u16(), 403);
+    assert_eq!(json_of(resumed).await["error"]["code"], "path_not_allowed");
     assert_eq!(b.await.unwrap().0, 200);
     assert!(router.cuts().is_empty(), "{:?}", router.events());
-    assert!(router.events().contains(&Event::Resume(CODE.into())));
+    assert!(!router.events().contains(&Event::Resume(CODE.into())));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
@@ -291,7 +291,7 @@ async fn unknown_models_downloads_and_requests_that_cannot_load_never_switch() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 404);
     assert_eq!(json_of(r).await["error"]["code"], "model_not_found");
-    // A download passes to the router as is.
+    // A download with a valid {model} passes to the router without switching models.
     let r = client()
         .post(gate.url("/models"))
         .body(r#"{"model":"org/synthetic-repo:Q4"}"#)
@@ -303,6 +303,10 @@ async fn unknown_models_downloads_and_requests_that_cannot_load_never_switch() {
         404,
         "the fake has no downloads: its own answer"
     );
+    // Body-less POST /models is always refused with 403.
+    let r = client().post(gate.url("/models")).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     // A generation that asks the router not to load a model that is not resident.
     let r = client()
         .post(gate.url("/v1/chat/completions?autoload=false"))
@@ -397,14 +401,18 @@ async fn the_gate_frames_forwarded_bodies_itself() {
     let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(4_990));
     assert_eq!(body.len(), 5_000);
     let request = format!(
-        "POST /echo HTTP/1.1\r\nhost: gate\r\nexpect: 100-continue\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "POST /v1/embeddings?echo=1 HTTP/1.1\r\nhost: gate\r\nexpect: 100-continue\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let answer = raw(gate.addr, request.as_bytes(), 2_000).await;
     assert!(answer.contains("200 OK"), "{answer}");
     assert!(answer.ends_with(&body), "the whole body, byte for byte");
     let seen = router.state.lock().unwrap().seen_headers.clone();
-    let (_, headers) = seen.iter().rev().find(|(p, _)| p == "/echo").unwrap();
+    let (_, headers) = seen
+        .iter()
+        .rev()
+        .find(|(p, _)| p == "/v1/embeddings")
+        .unwrap();
     assert!(headers.get("expect").is_none(), "expect is the gate's own");
     assert_eq!(headers["content-length"], "5000");
 }

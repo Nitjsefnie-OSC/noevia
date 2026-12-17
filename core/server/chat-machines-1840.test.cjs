@@ -161,7 +161,7 @@ test('#1840 a Fast turn on a machine streams its reply from that machine, same r
   assert.equal(out.engine.health, 0);
   const ctx = out.events.find((e) => e.type === 'context');
   assert.equal(ctx.limit, 16384, 'the context comes from the machine\'s /props, not this machine\'s engine');
-  assert.ok(fake.seen.some((s) => s.url === `/props?model=${REMOTE_MODEL}`));
+  assert.ok(fake.seen.some((s) => s.url === `/props?model=${REMOTE_MODEL}&autoload=false`));
   assert.ok(fake.seen.some((s) => s.url === '/health'), 'the shared health probe ran');
 });
 

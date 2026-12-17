@@ -274,8 +274,16 @@ impl model_pull::Host for FrontPull {
         let raw = self
             .rt
             .block_on(async move {
+                let extra = router.gate_admin_extra();
                 router
-                    .send_text(reqwest::Method::POST, "/models", body, None, &[], timeout)
+                    .send_text(
+                        reqwest::Method::POST,
+                        "/models",
+                        body,
+                        None,
+                        &extra,
+                        timeout,
+                    )
                     .await
             })
             .map_err(|_| failed())?;

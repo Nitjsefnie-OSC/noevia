@@ -1,7 +1,8 @@
 # noevia#2115: the inference gate on a separate inference machine (docs/deployment.md "Inference
 # gate"). Use it with that machine's own Compose files, where the chat router is the `llama` service
 # on a `models` network and publishes the address web and Diary use for it:
-#   docker compose -f <the machine's Compose files> -f inference-gate.override.yml config --quiet
+#   docker compose -f <the machine's Compose files> -f inference-gate.override.yml config --format json \
+#     | python3 deploy/tools/check-inference-gate-publish.py
 # The gate takes over that address (INFERENCE_GATE_PUBLISH), so web and Diary need no change; the
 # router keeps no host port and is reachable only on `models`: through the gate, and directly by the
 # model manager for presets and for backend restart, test and benchmark, which bypass the gate
@@ -28,6 +29,7 @@ services:
       INFERENCE_GATE_DEFAULT_CLASS: ${INFERENCE_GATE_DEFAULT_CLASS:-}
       INFERENCE_GATE_SLOTS: ${INFERENCE_GATE_SLOTS:-}
       INFERENCE_GATE_MAX_BACKGROUND_WAIT_S: ${INFERENCE_GATE_MAX_BACKGROUND_WAIT_S:-}
+      INFERENCE_GATE_REQUIRE_TOKEN: ${INFERENCE_GATE_REQUIRE_TOKEN:-}
       GATE_CHAT_SLOTS: ${GATE_CHAT_SLOTS:-}
       GATE_EXEMPT_MODELS: ${GATE_EXEMPT_MODELS:-}
       GATE_MAX_WAIT_SECONDS: ${GATE_MAX_WAIT_SECONDS:-}

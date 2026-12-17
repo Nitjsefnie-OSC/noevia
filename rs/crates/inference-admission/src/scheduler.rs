@@ -57,6 +57,10 @@ pub enum Refusal {
     HoldUnknown,
     /// The maintenance hold header is not valid.
     InvalidHold,
+    /// The method/path (or auto-loading metadata read) is not in the gate's client allow-list.
+    PathNotAllowed,
+    /// Strict lane-token mode (`INFERENCE_GATE_REQUIRE_TOKEN`) refused a request without a valid token.
+    TokenRequired,
 }
 
 impl Refusal {
@@ -85,6 +89,8 @@ impl Refusal {
             Self::MaintenanceHeld => "maintenance_held",
             Self::HoldUnknown => "maintenance_hold_unknown",
             Self::InvalidHold => "invalid_hold",
+            Self::PathNotAllowed => "path_not_allowed",
+            Self::TokenRequired => "token_required",
         }
     }
 
@@ -109,7 +115,8 @@ impl Refusal {
             Self::ModelNotFound => 404,
             Self::BodyTooLarge => 413,
             Self::BodyTimeout => 408,
-            Self::AdminRequired => 403,
+            Self::AdminRequired | Self::PathNotAllowed => 403,
+            Self::TokenRequired => 401,
         }
     }
 
@@ -154,6 +161,8 @@ impl Refusal {
             Self::MaintenanceHeld => "Model settings are being changed or measured. Try again shortly.",
             Self::HoldUnknown => "The maintenance hold has ended. Take a new one before changing models.",
             Self::InvalidHold => "The maintenance hold header is not valid.",
+            Self::PathNotAllowed => "This endpoint is not exposed through the inference gate.",
+            Self::TokenRequired => "A valid inference lane token is required.",
         }
     }
 }

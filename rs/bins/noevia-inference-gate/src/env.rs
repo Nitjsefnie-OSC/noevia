@@ -148,6 +148,14 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
     let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
     let hermes_agent_token = lane_token("INFERENCE_GATE_HERMES_AGENT_TOKEN")?;
+    let require_token = match read("INFERENCE_GATE_REQUIRE_TOKEN") {
+        None => false,
+        Some(v) => match v.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => return Err("INFERENCE_GATE_REQUIRE_TOKEN must be 1/true or 0/false".into()),
+        },
+    };
     // Every credential is its own secret. One value for two of them would let the holder of one
     // use the other: an agent the user lane, any lane the admin surface (sent as the admin
     // header); and the Hermes instance could no longer be revoked, or told apart, alone. The
@@ -220,6 +228,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         user_token,
         agent_token,
         hermes_agent_token,
+        require_token,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -562,5 +571,29 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!((ok.max_body_bytes, ok.max_buffered_bytes), (4097, 10240));
+    }
+
+    #[test]
+    fn require_token_flag_parses_strictly() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(!from_env(env(&[base])).unwrap().require_token);
+        for off in ["0", "false", "FALSE", "no", "off", ""] {
+            assert!(
+                !from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", off)]))
+                    .unwrap()
+                    .require_token,
+                "{off}"
+            );
+        }
+        for on in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(
+                from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", on)]))
+                    .unwrap()
+                    .require_token,
+                "{on}"
+            );
+        }
+        let err = from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", "maybe")])).unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_REQUIRE_TOKEN"), "{err}");
     }
 }

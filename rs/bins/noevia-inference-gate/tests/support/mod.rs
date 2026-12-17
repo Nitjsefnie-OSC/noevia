@@ -115,6 +115,8 @@ pub struct FakeConfig {
     pub listing_ms: u64,
     /// A listing read answers with this status (and no listing).
     pub listing_status: Option<u16>,
+    /// When true, `POST /models` returns 200 instead of 404 (and always records its body).
+    pub download_ok: bool,
 }
 
 /// How the fake's session lookup answers.
@@ -149,6 +151,7 @@ impl Default for FakeConfig {
             resume_status: None,
             listing_ms: 0,
             listing_status: None,
+            download_ok: false,
         }
     }
 }
@@ -159,6 +162,7 @@ pub struct State {
     pub stuck: bool,
     pub cfg: FakeConfig,
     pub seen_headers: Vec<(String, hyper::HeaderMap)>,
+    pub download_bodies: Vec<String>,
     /// Conversation id to (model, instance, chunks still to send) of a session generation.
     pub sessions: BTreeMap<String, (String, u64, u64)>,
     /// Conversation ids whose session generation reached its end.
@@ -210,6 +214,7 @@ impl FakeRouter {
             stuck: false,
             cfg,
             seen_headers: Vec::new(),
+            download_bodies: Vec::new(),
             sessions: BTreeMap::new(),
             done_sessions: Default::default(),
             lookups: 0,
@@ -557,7 +562,7 @@ async fn route(
         .push((path.clone(), headers.clone()));
     let reload = query.get("reload").is_some_and(|v| !v.is_empty());
     match (method.as_str(), path.as_str()) {
-        ("GET", "/models" | "/v1/models") if reload => {
+        ("GET" | "HEAD", "/models" | "/v1/models") if reload => {
             // The router's reload: after a while it restarts every running model (as if every
             // preset had changed), cutting whatever runs on them, then answers.
             let reload_ms = {
@@ -581,7 +586,7 @@ async fn route(
             }
             json(200, serde_json::json!({ "success": true }))
         }
-        ("GET", "/models") => {
+        ("GET" | "HEAD", "/models") => {
             let (delay, status) = {
                 let mut s = state.lock().unwrap();
                 s.listings += 1;
@@ -685,7 +690,7 @@ async fn route(
                 .unwrap_or_default();
             json(200, serde_json::Value::Array(rows))
         }
-        ("GET", "/v1/models") => {
+        ("GET" | "HEAD", "/v1/models") => {
             let s = state.lock().unwrap();
             let data: Vec<_> = s
                 .models
@@ -694,10 +699,18 @@ async fn route(
                 .collect();
             json(200, serde_json::json!({ "object": "list", "data": data }))
         }
-        ("GET", "/health") => json(200, serde_json::json!({ "status": "ok" })),
-        ("GET", "/props" | "/metrics" | "/slots") => {
+        ("GET" | "HEAD", "/health") => json(200, serde_json::json!({ "status": "ok" })),
+        ("GET" | "HEAD", "/models/sse") => full(200, "data: {}\n\n", "text/event-stream"),
+        ("GET" | "HEAD", "/props" | "/metrics" | "/slots") => {
             let Some(name) = query.get("model").cloned() else {
-                return error(400, "model is required");
+                return match path.as_str() {
+                    "/props" => json(
+                        200,
+                        serde_json::json!({ "build_info": "fake-router", "model_alias": "llama-server" }),
+                    ),
+                    "/metrics" => full(200, "engine_router_up 1\n", "text/plain"),
+                    _ => error(400, "model is required"),
+                };
             };
             let Some(model) = resolve(&state.lock().unwrap(), &name) else {
                 return error(400, "model is not found");
@@ -732,6 +745,19 @@ async fn route(
                     200,
                     serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 }, "total_slots": 1 }),
                 ),
+            }
+        }
+        ("POST", "/models") => {
+            let ok = {
+                let mut s = state.lock().unwrap();
+                s.download_bodies
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                s.cfg.download_ok
+            };
+            if ok {
+                json(200, serde_json::json!({ "status": "downloading" }))
+            } else {
+                error(404, "not found")
             }
         }
         ("POST", "/models/load") => {
@@ -784,6 +810,26 @@ async fn route(
                 .push(Event::Delete(model.clone()));
             stop(&state, &changed, &model);
             json(200, serde_json::json!({ "success": true }))
+        }
+        ("POST", "/v1/embeddings") if query.contains_key("echo") => {
+            full(200, body, "application/octet-stream")
+        }
+        ("POST", "/tokenize") => {
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let name = value
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !name.is_empty() {
+                let Some(model) = resolve(&state.lock().unwrap(), &name) else {
+                    return error(400, "model is not found");
+                };
+                if let Err(e) = ensure_loaded(&state, &changed, &model).await {
+                    return error(400, &e);
+                }
+            }
+            json(200, serde_json::json!({ "tokens": [1, 2, 3, 4] }))
         }
         ("POST", "/v1/chat/completions" | "/v1/embeddings" | "/v1/completions") => {
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();

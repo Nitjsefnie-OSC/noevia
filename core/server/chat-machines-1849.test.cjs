@@ -284,7 +284,7 @@ test('#1850 a machine model whose template cannot take tools is sent none, read 
   const [chat] = fake.chats();
   assert.equal(chat.body.tools, undefined, 'no tools offered to a template that cannot take them');
   assert.ok(out.warnings.includes(templateCaps.TOOLS_OFF_NOTICE));
-  assert.ok(fake.seen.some((s) => s.url === `/props?model=${REMOTE_MODEL}`));
+  assert.ok(fake.seen.some((s) => s.url === `/props?model=${REMOTE_MODEL}&autoload=false`));
   assert.deepEqual(out.engine.props, [], 'this machine\'s engine was not asked');
 });
 

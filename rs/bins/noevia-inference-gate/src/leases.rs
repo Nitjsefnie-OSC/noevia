@@ -121,6 +121,10 @@ fn release(gate: &Arc<Gate>, token: &str) -> Response {
 /// queued leaves the queue.
 async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let headers = request.headers().clone();
+    if gate.cfg.require_token && !gate.has_valid_token(&headers) {
+        gate.count_refusal(Refusal::TokenRequired);
+        return respond::refusal(Refusal::TokenRequired);
+    }
     let body = match tokio::time::timeout(
         gate.cfg.body_timeout,
         http_body_util::Limited::new(request.into_body(), LEASE_BODY_LIMIT).collect(),

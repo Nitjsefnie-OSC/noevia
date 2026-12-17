@@ -49,6 +49,8 @@ pub enum Class {
     },
     /// The router re-reads its presets (`GET /models?reload=...` or `/v1/models?reload=...`).
     Reload,
+    /// Starts a model download (`POST /models` with a strict `{model}` checkpoint): loads nothing.
+    Download { model: String },
     /// Refused before anything is forwarded.
     Invalid(Refusal),
 }
@@ -67,11 +69,38 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
     <&RawValue>::deserialize(d).map(Some)
 }
 
+/// Whether `(method, path)` is in the gate's client allow-list (noevia#4178).
+///
+/// Everything outside this exact set (including `/slots*`, `POST /props`, `POST /models`,
+/// `DELETE /models`, `/completion`, and unknown paths) is refused with `403 path_not_allowed`
+/// before its request body is buffered or forwarded.
+pub fn allowed_method_path(method: &str, path: &str) -> bool {
+    matches!(
+        (method, path),
+        (
+            "GET" | "HEAD",
+            "/health" | "/models" | "/v1/models" | "/models/sse" | "/props" | "/metrics"
+        ) | ("DELETE", "/models")
+            | (
+                "POST",
+                "/v1/chat/completions"
+                    | "/v1/embeddings"
+                    | "/tokenize"
+                    | "/models"
+                    | "/models/load"
+                    | "/models/unload"
+            )
+    )
+}
+
 /// Classifies a request. `query` is the raw query string without `?`; `body` is the complete body
 /// of a POST/PUT/PATCH (other methods' bodies are not read).
 pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8]>) -> Class {
     if !valid_path(path) {
         return Class::Invalid(Refusal::InvalidPath);
+    }
+    if !allowed_method_path(method, path) {
+        return Class::Invalid(Refusal::PathNotAllowed);
     }
     let params = match query.map(first_params) {
         None => Vec::new(),
@@ -84,68 +113,62 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
     };
-    match method {
-        "GET" | "HEAD" => {
-            if matches!(path, "/models" | "/v1/models")
-                && param("reload").is_some_and(|v| !v.is_empty())
-            {
-                return Class::Reload;
+    match (method, path) {
+        ("GET" | "HEAD", "/models" | "/v1/models") => {
+            if param("reload").is_some_and(|v| !v.is_empty()) {
+                Class::Reload
+            } else {
+                Class::Passthrough
             }
-            if path == "/v1/stream" {
-                return Class::Resume {
-                    conv_id: param("conv_id")
-                        .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
-                        .map(str::to_owned),
-                };
-            }
-            let autoload = autoload_loads(param("autoload"));
+        }
+        ("GET" | "HEAD", "/health" | "/models/sse") => Class::Passthrough,
+        ("GET" | "HEAD", "/props" | "/metrics") => {
+            // Plain GET /props (e.g. build_info) and GET /metrics pass through. Per-model reads
+            // must explicitly disable autoload so metadata probes can never load or swap a model.
             match param("model") {
-                // Answered by the child without waking it, and cannot load with autoload off.
-                Some(_) if !autoload && matches!(path, "/props" | "/metrics") => Class::Passthrough,
-                Some(model) => model_class(model, false, autoload),
                 None => Class::Passthrough,
+                Some(model) if !autoload_loads(param("autoload")) => {
+                    if valid_model_id(model) {
+                        Class::Passthrough
+                    } else {
+                        Class::Invalid(Refusal::InvalidModel)
+                    }
+                }
+                Some(_) => Class::Invalid(Refusal::PathNotAllowed),
             }
         }
-        "DELETE" => {
-            if path == "/v1/stream" {
-                return match param("conv_id")
-                    .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
-                {
-                    Some(conv_id) => Class::Stop {
-                        conv_id: conv_id.to_owned(),
-                    },
-                    None => Class::Passthrough,
-                };
-            }
-            if path != "/models" {
-                return Class::Passthrough;
-            }
-            match param("model") {
-                Some(model) if valid_model_id(model) => Class::Unload {
-                    model: model.to_owned(),
-                    force: matches!(param("force"), Some("true" | "1")),
-                    delete: true,
-                },
-                _ => Class::Invalid(Refusal::InvalidModel),
-            }
-        }
-        "POST" | "PUT" | "PATCH" => classify_body(
+        ("DELETE", "/models") => match param("model") {
+            Some(model) if valid_model_id(model) => Class::Unload {
+                model: model.to_owned(),
+                force: matches!(param("force"), Some("true" | "1")),
+                delete: true,
+            },
+            _ => Class::Invalid(Refusal::InvalidModel),
+        },
+        (
+            "POST",
+            "/v1/chat/completions"
+            | "/v1/embeddings"
+            | "/tokenize"
+            | "/models"
+            | "/models/load"
+            | "/models/unload",
+        ) => classify_body(
             path,
             body.unwrap_or_default(),
             autoload_loads(param("autoload")),
         ),
-        _ => Class::Passthrough,
+        _ => Class::Invalid(Refusal::PathNotAllowed),
     }
 }
 
 fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
-    // A download of a new model: loads nothing.
-    if path == "/models" {
-        return Class::Passthrough;
-    }
-    let management = matches!(path, "/models/load" | "/models/unload");
+    let management = matches!(path, "/models" | "/models/load" | "/models/unload");
     if body.iter().all(u8::is_ascii_whitespace) {
-        return if management {
+        return if path == "/models" {
+            // noevia#4178: refuse body-less POST /models with 403.
+            Class::Invalid(Refusal::PathNotAllowed)
+        } else if management {
             Class::Invalid(Refusal::InvalidModel)
         } else {
             Class::Passthrough
@@ -190,9 +213,60 @@ fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
                 delete: false,
             }
         }
+        "/models" => {
+            // noevia#4178: POST /models must carry ONLY `model` (no extra router fields) and
+            // must match the strict HF checkpoint shape `^[\w.-]+/[\w.-]+(?::[\w.-]+)?$`.
+            let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_slice::<serde_json::Value>(body)
+            else {
+                return Class::Invalid(Refusal::InvalidJson);
+            };
+            if map.len() != 1 || !map.contains_key("model") {
+                return Class::Invalid(Refusal::InvalidModel);
+            }
+            if valid_download_checkpoint(&model) {
+                Class::Download { model }
+            } else {
+                Class::Invalid(Refusal::InvalidModel)
+            }
+        }
         "/models/load" => model_class(&model, true, true),
         _ => model_class(&model, false, autoload),
     }
+}
+
+/// Strict Hugging Face checkpoint id for `POST /models` downloads (noevia#4178):
+/// `^[\w.-]+/[\w.-]+(?::[\w.-]+)?$` (ASCII word/dot/hyphen segments, no traversal or spaces),
+/// bounded by [`crate::config::MAX_MODEL_ID_BYTES`].
+pub fn valid_download_checkpoint(model: &str) -> bool {
+    if !valid_model_id(model) {
+        return false;
+    }
+    let Some((owner, rest)) = model.split_once('/') else {
+        return false;
+    };
+    if rest.contains('/') {
+        return false;
+    }
+    let (repo, quant) = match rest.split_once(':') {
+        Some((r, q)) => {
+            if q.contains(':') {
+                return false;
+            }
+            (r, Some(q))
+        }
+        None => (rest, None),
+    };
+    let valid_seg = |seg: &str| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && !seg.contains("..")
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    valid_seg(owner) && valid_seg(repo) && quant.is_none_or(valid_seg)
 }
 
 fn model_class(model: &str, explicit_load: bool, autoload: bool) -> Class {
