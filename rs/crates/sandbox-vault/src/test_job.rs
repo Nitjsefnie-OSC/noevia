@@ -3,7 +3,8 @@
 //! writes a verdict into a results folder. Neither side follows the other's links.
 //!
 //! The runner is a process of its own that adopts and kills everything a test starts, also what
-//! left the process group or the session, and hands the test none of its environment.
+//! left the process group or the session, hands the test none of its environment, and is not
+//! dumpable, so a test of the same user can neither trace it nor read or write its memory.
 //!
 //! A verdict is only a regression guard, not a security boundary: agent code can print `pass`.
 
@@ -71,18 +72,20 @@ impl Tester for Jobs {
 /// One pass of the runner: run every ready job that has no result yet.
 ///
 /// Call this only from a dedicated process with no other children, inside the walled runner
-/// container: the process becomes the reaper of everything a test starts, and kills all of it.
+/// container: the process becomes the reaper of everything a test starts, and SIGKILLs all of its
+/// descendants, also ones it did not start through this call. It also stays non-dumpable.
 /// Run as the container's first process, a test cannot stop or kill it either.
 ///
 /// # Errors
-/// When the process cannot adopt orphans, or something a test started would not die. The runner
-/// must stop then.
+/// When the process cannot shield itself or adopt orphans, or something a test started would not
+/// die. The runner must stop then.
 pub fn run_ready_jobs(
     jobs: &Path,
     results: &Path,
     scratch: &Path,
     timeout: Duration,
 ) -> io::Result<()> {
+    shield()?;
     adopt_orphans()?;
     let Ok(ids) = tree::sub_directories(jobs) else {
         return Ok(());
@@ -106,6 +109,18 @@ pub fn run_ready_jobs(
         }
     }
     Ok(())
+}
+
+/// A test runs as the runner's user. Non-dumpable, the runner's memory, environment and open
+/// files are closed to it, so it cannot plant code that would outlive its own job. The runner
+/// calls this before it reads anything, and [`run_ready_jobs`] again before it runs anything.
+///
+/// # Errors
+/// When the process cannot be made non-dumpable; always outside Linux.
+#[cfg(target_os = "linux")]
+pub fn shield() -> io::Result<()> {
+    use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+    Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
 }
 
 #[cfg(target_os = "linux")]
@@ -189,6 +204,15 @@ fn adopt_orphans() -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "self-tests run on Linux only",
     ))
+}
+
+/// Without a way to shield the runner no agent code is run at all.
+///
+/// # Errors
+/// Always.
+#[cfg(not(target_os = "linux"))]
+pub fn shield() -> io::Result<()> {
+    adopt_orphans()
 }
 
 #[cfg(not(target_os = "linux"))]
