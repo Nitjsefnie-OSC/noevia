@@ -174,6 +174,7 @@ impl World {
                 approved_at: None,
             }),
             stopped: Arc::new(|| false),
+            diary_turn: false,
         }
     }
 
