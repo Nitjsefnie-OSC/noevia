@@ -54,14 +54,23 @@ const FORBIDDEN_NODE_FLAGS: &[&str] = &[
 ];
 
 /// Flags (exact names, after `_` is read as `-`; the value follows after `=` or as the next token) that load
-/// code into Core before its own: a preload can open the inspector itself (`require('inspector').open()`),
-/// whatever the list above says. Nothing in the web image uses one.
+/// code into Core before its own, or replace it: a preload can open the inspector itself
+/// (`require('inspector').open()`), whatever the list above says; `--snapshot-blob` runs the snapshot's own main
+/// function **instead of Core's entry script**; `--openssl-config` (like the `OPENSSL_CONF` variable, refused
+/// separately) can make OpenSSL load a native library. Nothing in the web image uses one. Only `NODE_OPTIONS`,
+/// Core's argv and `OPENSSL_CONF` are checked; the rest of the environment (`NODE_PATH`, `NODE_DEBUG`, ...) is
+/// trusted operator input.
 const FORBIDDEN_NODE_PRELOADS: &[&str] = &[
     "-r",
     "--require",
     "--import",
     "--loader",
     "--experimental-loader",
+    "--snapshot-blob",
+    "--build-snapshot",
+    "--build-snapshot-config",
+    "--openssl-config",
+    "--openssl-shared-config",
 ];
 
 /// True when a `NODE_OPTIONS` value holds a `"` or a `\`, which Node reads inside a flag name (it removes every
@@ -162,6 +171,13 @@ pub fn plan(
             "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start".to_owned(),
         ));
     }
+    // An OpenSSL config can load a provider or engine shared object into Core, so a set OPENSSL_CONF is refused
+    // like the flag `--openssl-config` (set but empty is not a config).
+    if !env.get("OPENSSL_CONF").is_empty() {
+        return Err(Refusal(
+            "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start".to_owned(),
+        ));
+    }
     // (Core's own argv is fixed today, so the second entry is a guard for the day it is configurable.)
     for (what, text) in [
         ("NODE_OPTIONS", env.get("NODE_OPTIONS").to_owned()),
@@ -169,7 +185,7 @@ pub fn plan(
     ] {
         if let Some(flag) = forbidden_node_flag(&text) {
             return Err(Refusal(format!(
-                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots, diagnostic reports and preloaded code open a way into Core's memory; refusing to start"
+                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core's memory; refusing to start"
             )));
         }
     }
@@ -519,6 +535,14 @@ mod tests {
             "--loader=./l.mjs",
             "--experimental-loader ./l.mjs",
             "--experimental_loader=./l.mjs",
+            "--snapshot-blob=./s.blob",
+            "--snapshot-blob ./s.blob",
+            "--snapshot_blob=./s.blob",
+            "--build-snapshot",
+            "--build-snapshot-config=./c.json",
+            "--openssl-config=./o.cnf",
+            "--openssl-config ./o.cnf",
+            "--openssl-shared-config=x",
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
             let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
@@ -554,8 +578,19 @@ mod tests {
         }
         assert_eq!(forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"), None);
         assert_eq!(forbidden_node_flag("--required-thing"), None, "preloads are matched by exact name");
+        assert_eq!(forbidden_node_flag("--snapshot-blobby"), None, "and so are snapshot and OpenSSL flags");
         assert_eq!(forbidden_node_flag("--max-old-space-size=1 -r x").as_deref(), Some("-r"));
         assert_eq!(forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(), Some("--report-dir"));
+    }
+
+    #[test]
+    fn a_set_openssl_conf_is_refused_and_an_empty_one_is_not() {
+        let set = Env::from_pairs([("OPENSSL_CONF", "/etc/ssl/evil.cnf")]);
+        let err = plan(&set, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+        assert!(err.contains("OPENSSL_CONF is set") && err.contains("refusing to start"), "{err}");
+        assert!(!err.contains("evil.cnf"), "the value is not printed: {err}");
+        let empty = Env::from_pairs([("OPENSSL_CONF", "")]);
+        assert!(plan(&empty, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok());
     }
 
     #[test]

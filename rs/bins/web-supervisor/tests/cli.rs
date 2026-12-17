@@ -169,6 +169,27 @@ fn refusals_exit_2_before_anything_starts() {
             "\"--report\"-on-signal",
             "NODE_OPTIONS carries a double quote or a backslash",
         ),
+        // A startup snapshot replaces Core's entry script; an OpenSSL config can load a native library.
+        (
+            "NODE_OPTIONS",
+            "--snapshot-blob=./s.blob",
+            "NODE_OPTIONS carries --snapshot-blob",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--build-snapshot",
+            "NODE_OPTIONS carries --build-snapshot",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--openssl-config=./o.cnf",
+            "NODE_OPTIONS carries --openssl-config",
+        ),
+        (
+            "OPENSSL_CONF",
+            "/etc/ssl/openssl.cnf",
+            "OPENSSL_CONF is set",
+        ),
         // A preload can open the inspector itself.
         (
             "NODE_OPTIONS",

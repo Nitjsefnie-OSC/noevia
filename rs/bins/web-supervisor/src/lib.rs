@@ -236,7 +236,9 @@ pub fn run() -> i32 {
     run_with(harden_process_memory)
 }
 
-/// [`run`] with the hardening step given, so a test can make it fail.
+/// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
+/// may call it with a step that can succeed without hardening.
+#[doc(hidden)]
 pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
     // First, before the environment is read or any secret exists. Fail closed.
     if let Err(msg) = harden() {
