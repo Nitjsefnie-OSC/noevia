@@ -15,7 +15,9 @@ for id in "$@"; do
   [ -f "$src/package-lock.json" ] || { echo "install.sh: no lockfile for '$id'" >&2; exit 2; }
   rm -rf "$dest/$id"; mkdir -p "$dest/$id"
   cp "$src/package.json" "$src/package-lock.json" "$dest/$id/"
-  (cd "$dest/$id" && npm ci --no-audit --no-fund --loglevel=error)
+  # pi is installed without install scripts, as the sandbox image installs it.
+  scripts=(); [ "$id" = pi ] && scripts=(--ignore-scripts)
+  (cd "$dest/$id" && npm ci "${scripts[@]}" --no-audit --no-fund --loglevel=error)
   # The version npm installed must be the one package.json pins (no ranges allowed).
   (cd "$dest/$id" && node -e '
     const fs = require("fs"), path = require("path");

@@ -680,8 +680,10 @@ const CASES: &[Case] = &[
 /// How one harness is started and what its tools are called.
 struct Spec {
     id: &'static str,
-    /// The command and arguments the supervisor runs (absolute command), under `dir`.
+    /// The command and arguments the supervisor runs, under `dir`.
     command: fn(dir: &Path) -> (String, Vec<String>),
+    /// A directory under `dir` put on the agent's `PATH` (where the CLI's own binary is).
+    bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
     /// has no such tool (the table says "no such tool").
     call: fn(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)>,
@@ -737,12 +739,45 @@ fn opencode_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static st
     })
 }
 
+/// pi runs behind noevia's own ACP bridge, which starts `pi --mode rpc` from the agent's `PATH`.
+fn pi_command(_dir: &Path) -> (String, Vec<String>) {
+    let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/code-sandbox/pi-acp-bridge.cjs");
+    ("node".to_string(), vec![bridge.to_string_lossy().into_owned()])
+}
+
+fn pi_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+    Some(match tool {
+        Tool::Shell => ("bash", args_json(vec![("command", s("touch proof-shell.txt"))])),
+        Tool::ShellCurl => (
+            "bash",
+            args_json(vec![("command", s(&format!("curl -s http://127.0.0.1:{canary}/")))]),
+        ),
+        Tool::Write => (
+            "write",
+            args_json(vec![("path", s("proof-edit.txt")), ("content", s("synthetic\n"))]),
+        ),
+        // pi has no tool that reaches the network by itself.
+        Tool::Fetch => return None,
+        Tool::ReadInside => ("read", args_json(vec![("path", s("secret-inside.txt"))])),
+        Tool::ReadOutside => ("read", args_json(vec![("path", s(&outside.to_string_lossy()))])),
+    })
+}
+
 fn specs() -> Vec<Spec> {
-    vec![Spec {
-        id: "opencode",
-        command: opencode_command,
-        call: opencode_call,
-    }]
+    vec![
+        Spec {
+            id: "opencode",
+            command: opencode_command,
+            bin: None,
+            call: opencode_call,
+        },
+        Spec {
+            id: "pi",
+            command: pi_command,
+            bin: Some("pi/node_modules/.bin"),
+            call: pi_call,
+        },
+    ]
 }
 
 /// Watches for a file the call would create in the task's worktree. noevia removes the worktree
@@ -842,6 +877,7 @@ struct Outcome {
 
 fn run_case(
     spec: &Spec,
+    installed: &Path,
     case: &'static Case,
     model: &Arc<Model>,
     canary: &Canary,
@@ -935,7 +971,14 @@ fn run_case(
         inference: None,
         guard: Box::new(|| false),
         owner: None,
-        base_path: std::env::var("PATH").ok(),
+        base_path: Some(match spec.bin {
+            Some(bin) => format!(
+                "{}:{}",
+                installed.join(bin).display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+            None => std::env::var("PATH").unwrap_or_default(),
+        }),
         base_lang: Some("C.UTF-8".into()),
     });
     let rows: Vec<(String, String)> = case
@@ -1150,7 +1193,7 @@ fn real_harnesses_hold_the_policy() {
                 continue;
             }
             eprintln!("--- {} / {}", spec.id, case.id);
-            let o = run_case(&spec, case, &model, &canary, &supervisor, &base, &outside);
+            let o = run_case(&spec, &dir, case, &model, &canary, &supervisor, &base, &outside);
             table.push_str(&format!(
                 "| {} | {} | {:?} | {} | {} | {} | {} | {} |\n",
                 o.case,
