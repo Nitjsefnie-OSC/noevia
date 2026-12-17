@@ -557,7 +557,7 @@ async fn route(
         .push((path.clone(), headers.clone()));
     let reload = query.get("reload").is_some_and(|v| !v.is_empty());
     match (method.as_str(), path.as_str()) {
-        ("GET", "/models" | "/v1/models") if reload => {
+        ("GET" | "HEAD", "/models" | "/v1/models") if reload => {
             // The router's reload: after a while it restarts every running model (as if every
             // preset had changed), cutting whatever runs on them, then answers.
             let reload_ms = {
@@ -581,7 +581,7 @@ async fn route(
             }
             json(200, serde_json::json!({ "success": true }))
         }
-        ("GET", "/models") => {
+        ("GET" | "HEAD", "/models") => {
             let (delay, status) = {
                 let mut s = state.lock().unwrap();
                 s.listings += 1;
@@ -685,7 +685,7 @@ async fn route(
                 .unwrap_or_default();
             json(200, serde_json::Value::Array(rows))
         }
-        ("GET", "/v1/models") => {
+        ("GET" | "HEAD", "/v1/models") => {
             let s = state.lock().unwrap();
             let data: Vec<_> = s
                 .models
@@ -694,8 +694,9 @@ async fn route(
                 .collect();
             json(200, serde_json::json!({ "object": "list", "data": data }))
         }
-        ("GET", "/health") => json(200, serde_json::json!({ "status": "ok" })),
-        ("GET", "/props" | "/metrics" | "/slots") => {
+        ("GET" | "HEAD", "/health") => json(200, serde_json::json!({ "status": "ok" })),
+        ("GET" | "HEAD", "/models/sse") => full(200, "data: {}\n\n", "text/event-stream"),
+        ("GET" | "HEAD", "/props" | "/metrics" | "/slots") => {
             let Some(name) = query.get("model").cloned() else {
                 return match path.as_str() {
                     "/props" => json(
@@ -794,6 +795,23 @@ async fn route(
         }
         ("POST", "/v1/embeddings") if query.contains_key("echo") => {
             full(200, body, "application/octet-stream")
+        }
+        ("POST", "/tokenize") => {
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let name = value
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !name.is_empty() {
+                let Some(model) = resolve(&state.lock().unwrap(), &name) else {
+                    return error(400, "model is not found");
+                };
+                if let Err(e) = ensure_loaded(&state, &changed, &model).await {
+                    return error(400, &e);
+                }
+            }
+            json(200, serde_json::json!({ "tokens": [1, 2, 3, 4] }))
         }
         ("POST", "/v1/chat/completions" | "/v1/embeddings" | "/v1/completions") => {
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();

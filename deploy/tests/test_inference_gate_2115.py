@@ -73,6 +73,16 @@ LANE_KEYS = ('INFERENCE_GATE_AGENT_TOKEN', 'INFERENCE_GATE_USER_TOKEN', 'INFEREN
              'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S', 'INFERENCE_GATE_REQUIRE_TOKEN')
 
 
+def valid_gate_publish(value: str) -> bool:
+    """True iff INFERENCE_GATE_PUBLISH names an explicit non-wildcard IP and port (noevia#4178)."""
+    m = re.fullmatch(r'(?:\[([0-9a-fA-F:]+)\]|([0-9]+(?:\.[0-9]+){3})):([1-9][0-9]{0,4})', (value or '').strip())
+    if not m:
+        return False
+    ip = (m.group(1) or m.group(2) or '').lower()
+    port = int(m.group(3))
+    return 1 <= port <= 65535 and ip not in {'0.0.0.0', '::', '0:0:0:0:0:0:0:0'}
+
+
 def gate_problems(text):
     """What is wrong with one copy's inference-gate service, as messages."""
     found = []
@@ -253,6 +263,17 @@ class RenderedComposeTests(unittest.TestCase):
         result = compose(STUB_MACHINE, SPLIT, env={'MODEL_MANAGER_VERSION': 'stub'})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('INFERENCE_GATE_PUBLISH', result.stderr)
+
+    def test_inference_gate_publish_validator_rejects_bare_port_and_wildcards(self):
+        # noevia#4178: a bare port or wildcard (0.0.0.0 / [::]) exposes the gate on all interfaces.
+        for bad in ['18000', ':18000', '0.0.0.0:18000', '[::]:18000', '*:18000', '']:
+            self.assertFalse(valid_gate_publish(bad), bad)
+        for good in ['192.0.2.10:18000', '127.0.0.1:18000', '[2001:db8::1]:18000']:
+            self.assertTrue(valid_gate_publish(good), good)
+        result = compose(STUB_MACHINE, SPLIT, env={'INFERENCE_GATE_PUBLISH': '192.0.2.10:18000', 'MODEL_MANAGER_VERSION': 'stub'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [port] = json.loads(result.stdout)['services']['inference-gate']['ports']
+        self.assertTrue(valid_gate_publish(f"{port.get('host_ip', '')}:{port['published']}"))
 
 
 OVERLAY = ROOT / 'deploy/examples/overlay-release.sh'

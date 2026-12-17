@@ -122,19 +122,19 @@ async fn a_session_generation_whose_client_left_is_never_cut_and_its_resume_coun
         let gate = Arc::clone(&gate);
         tokio::spawn(async move { chat(&gate, SMART, 2, 20, None).await })
     };
-    // The page comes back and resumes its answer through the gate.
+    // noevia#4178: /v1/stream is not exposed through the gate (403); the detached generation still
+    // finishes cleanly without being cut before the waiting route is served.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let resumed = client()
         .get(gate.url("/v1/stream?conv_id=conv-synthetic-1&from=1"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resumed.status().as_u16(), 200);
-    let text = resumed.text().await.unwrap();
-    assert!(text.contains("[DONE]"), "the resumed answer ends: {text}");
+    assert_eq!(resumed.status().as_u16(), 403);
+    assert_eq!(json_of(resumed).await["error"]["code"], "path_not_allowed");
     assert_eq!(b.await.unwrap().0, 200);
     assert!(router.cuts().is_empty(), "{:?}", router.events());
-    assert!(router.events().contains(&Event::Resume(CODE.into())));
+    assert!(!router.events().contains(&Event::Resume(CODE.into())));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
@@ -291,13 +291,20 @@ async fn unknown_models_downloads_and_requests_that_cannot_load_never_switch() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 404);
     assert_eq!(json_of(r).await["error"]["code"], "model_not_found");
-    // noevia#4178: POST /models (download trigger) is refused with 403 before reaching the router.
+    // A download with a valid {model} passes to the router without switching models.
     let r = client()
         .post(gate.url("/models"))
         .body(r#"{"model":"org/synthetic-repo:Q4"}"#)
         .send()
         .await
         .unwrap();
+    assert_eq!(
+        r.status().as_u16(),
+        404,
+        "the fake has no downloads: its own answer"
+    );
+    // Body-less POST /models is always refused with 403.
+    let r = client().post(gate.url("/models")).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 403);
     assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     // A generation that asks the router not to load a model that is not resident.

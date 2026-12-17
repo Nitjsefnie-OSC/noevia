@@ -373,9 +373,10 @@ The model manager image can stay, since its default command is unchanged.
   restrict it on the host firewall to the real peers only.
 - Unpublishing the router closes the router's direct port. It does not restrict the gate's port.
 - The gate always enforces a strict client path allow-list (`403 path_not_allowed` for `/slots*`,
-  `POST /props`, `POST /models`, `DELETE /models`, and any non-allow-listed path). Once every
-  caller carries a lane token, set `INFERENCE_GATE_REQUIRE_TOKEN=1` to require a valid lane token
-  (or admin token) for any request that can load, unload, reload, lease, or run a model (`401`).
+  `POST /props`, body-less `POST /models`, `/v1/stream`, `/completion`, and any non-allow-listed
+  path). Once every caller carries a lane token, set `INFERENCE_GATE_REQUIRE_TOKEN=1` to require a
+  valid lane token (or admin token) for any request that can load, unload, reload, download, lease,
+  or run a model (`401`).
 - As part of this release, add port 18000 to the host's model-port firewall script, beside the
   other model ports it already restricts. The rule is a `DOCKER-USER` rule that rejects new
   connections to that published address and port from any source but the web host. For example,

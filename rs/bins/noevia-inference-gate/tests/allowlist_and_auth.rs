@@ -48,7 +48,8 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         "/metrics?model=route-code",
         "/metrics?model=route-smart&autoload=1",
         "/lora-adapters?model=route-code&autoload=false",
-        "/models/sse",
+        "/v1/stream",
+        "/v1/stream?conv_id=abc&from=1",
         "/",
         "/v1/chat/completions",
     ];
@@ -71,9 +72,10 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         ("/slots/ssd-kv/purge", "{}"),
         ("/props", r#"{"default_generation_settings":{}}"#),
         ("/models", ""),
-        ("/models", r#"{"model":"org/repo:Q4"}"#),
+        ("/models", "   "),
         ("/completion", r#"{"prompt":"hi"}"#),
         ("/v1/completions", r#"{"model":"route-code","prompt":"hi"}"#),
+        ("/apply-template", r#"{"messages":[]}"#),
         ("/health", ""),
     ];
     for (path, body) in blocked_posts {
@@ -87,13 +89,27 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     }
 
-    let del = client()
-        .delete(gate.url("/models?model=route-code"))
+    // DELETE /v1/stream is dropped (403).
+    let del_stream = client()
+        .delete(gate.url("/v1/stream?conv_id=abc"))
         .send()
         .await
         .unwrap();
-    assert_eq!(del.status().as_u16(), 403);
-    assert_eq!(json_of(del).await["error"]["code"], "path_not_allowed");
+    assert_eq!(del_stream.status().as_u16(), 403);
+    assert_eq!(
+        json_of(del_stream).await["error"]["code"],
+        "path_not_allowed"
+    );
+
+    // Non-empty POST /models with invalid/missing model returns 400 (never passthrough).
+    let bad_pull = client()
+        .post(gate.url("/models"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pull.status().as_u16(), 400);
+    assert_eq!(json_of(bad_pull).await["error"]["code"], "invalid_model");
 
     assert_eq!(router.loads_of(SMART), 0);
     for p in [
@@ -102,6 +118,8 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         "/slots/ssd-kv/purge",
         "/completion",
         "/v1/completions",
+        "/apply-template",
+        "/v1/stream",
     ] {
         assert!(!router_saw_path(&router, p), "router saw {p}");
     }
@@ -110,7 +128,151 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
+async fn raw_http_method_case_trailing_slash_absolute_form_and_override_are_handled() {
+    let router = FakeRouter::start(&[(CODE, St::Loaded, false)], FakeConfig::default()).await;
+    let gate = start_gate(test_config(router.url())).await;
+
+    for (label, req, want) in [
+        (
+            "lowercase get",
+            "get /models HTTP/1.1\r\nhost: gate\r\nconnection: close\r\n\r\n",
+            "403",
+        ),
+        (
+            "mixed case Get",
+            "Get /models HTTP/1.1\r\nhost: gate\r\nconnection: close\r\n\r\n",
+            "403",
+        ),
+        (
+            "lowercase post",
+            "post /v1/chat/completions HTTP/1.1\r\nhost: gate\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            "403",
+        ),
+        (
+            "mixed case Post",
+            "Post /v1/chat/completions HTTP/1.1\r\nhost: gate\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            "403",
+        ),
+        (
+            "trailing slash chat",
+            "POST /v1/chat/completions/ HTTP/1.1\r\nhost: gate\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            "400",
+        ),
+        (
+            "trailing slash slots",
+            "GET /slots/ HTTP/1.1\r\nhost: gate\r\nconnection: close\r\n\r\n",
+            "400",
+        ),
+    ] {
+        let answer = raw(gate.addr, req.as_bytes(), 2_000).await;
+        let line = answer.lines().next().unwrap_or("");
+        assert!(line.contains(want), "{label}: expected {want}, got {line}");
+    }
+
+    // Absolute-form URI (forward proxy probe): refused or never reaches router /slots.
+    let abs = raw(
+        gate.addr,
+        b"GET http://evil.example/slots HTTP/1.1\r\nhost: evil.example\r\nconnection: close\r\n\r\n",
+        2_000,
+    )
+    .await;
+    let abs_line = abs.lines().next().unwrap_or("");
+    assert!(
+        abs_line.contains("400") || abs_line.contains("403"),
+        "absolute-form URI: {abs_line}"
+    );
+    assert!(!router_saw_path(&router, "/slots"));
+
+    // X-HTTP-Method-Override cannot turn GET /models into DELETE /models.
+    let r = client()
+        .get(gate.url("/models?model=route-code"))
+        .header("x-http-method-override", "DELETE")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(
+        !router
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Delete(_))),
+        "override must not delete model"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strict_off_allows_head_metrics_downloads_tokenize_load_unload_and_delete() {
+    let router = FakeRouter::start(
+        &[(CODE, St::Loaded, false), (SMART, St::Unloaded, false)],
+        FakeConfig::default(),
+    )
+    .await;
+    let gate = start_gate(test_config(router.url())).await;
+
+    // HEAD on allow-listed GET endpoints + plain GET /metrics.
+    for path in [
+        "/health",
+        "/models",
+        "/v1/models",
+        "/models/sse",
+        "/props",
+        "/metrics",
+        "/props?model=route-code&autoload=false",
+        "/metrics?model=route-code&autoload=false",
+    ] {
+        let r = client().head(gate.url(path)).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200, "HEAD {path}");
+    }
+    let m = client().get(gate.url("/metrics")).send().await.unwrap();
+    assert_eq!(m.status().as_u16(), 200);
+    let sse = client().get(gate.url("/models/sse")).send().await.unwrap();
+    assert_eq!(sse.status().as_u16(), 200);
+
+    // POST /tokenize works for calibration/autotune.
+    let tok = client()
+        .post(gate.url("/tokenize"))
+        .body(format!(r#"{{"model":"{CODE}","content":"hello world"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok.status().as_u16(), 200);
+    assert_eq!(json_of(tok).await["tokens"].as_array().unwrap().len(), 4);
+
+    // POST /models with valid {model} passes through (download, no switch).
+    let pull = client()
+        .post(gate.url("/models"))
+        .body(r#"{"model":"org/synthetic:Q4"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pull.status().as_u16(), 404, "forwarded to FakeRouter");
+
+    // POST /models/unload + POST /models/load + DELETE /models?model= work with strict off.
+    let u = client()
+        .post(gate.url("/models/unload"))
+        .body(format!(r#"{{"model":"{CODE}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(u.status().as_u16(), 200);
+    let l = client()
+        .post(gate.url("/models/load"))
+        .body(format!(r#"{{"model":"{SMART}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(l.status().as_u16(), 200);
+    let d = client()
+        .delete(gate.url(&format!("/models?model={SMART}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(d.status().as_u16(), 200);
+    assert!(router.events().contains(&Event::Delete(SMART.into())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn require_token_refuses_unauthenticated_before_buffering_and_counts_refusals() {
     let router = FakeRouter::start(
         &[(CODE, St::Loaded, false), (SMART, St::Unloaded, false)],
         FakeConfig::default(),
@@ -120,23 +282,15 @@ async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
     cfg.user_token = Some(USER_SECRET.into());
     cfg.agent_token = Some(AGENT_SECRET.into());
     cfg.hermes_agent_token = Some(HERMES_SECRET.into());
+    cfg.max_body_bytes = 512;
     cfg.require_token = true;
     let gate = start_gate(cfg).await;
 
-    // Unauthenticated requests that can load, unload, reload, lease, resume, stop, or run a model -> 401.
+    // LOW 8: oversized unauthenticated POST is rejected 401 BEFORE read_body (never 413).
+    let big_body = format!(r#"{{"model":"{CODE}","pad":"{}"}}"#, "x".repeat(2048));
     let r = client()
         .post(gate.url("/v1/chat/completions"))
-        .body(chat_body(CODE, 1, 10))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status().as_u16(), 401);
-    assert_eq!(json_of(r).await["error"]["code"], "token_required");
-
-    // Body without a model on POST /v1/chat/completions is still refused 401.
-    let r = client()
-        .post(gate.url("/v1/chat/completions"))
-        .body("{}")
+        .body(big_body)
         .send()
         .await
         .unwrap();
@@ -163,19 +317,25 @@ async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
     assert_eq!(r.status().as_u16(), 401);
 
     for (method, path, body) in [
+        ("POST", "/v1/chat/completions", "{}"),
         (
             "POST",
             "/v1/embeddings",
             r#"{"model":"route-code","input":"hi"}"#,
         ),
+        (
+            "POST",
+            "/tokenize",
+            r#"{"model":"route-code","content":"hi"}"#,
+        ),
+        ("POST", "/models", r#"{"model":"org/synthetic:Q4"}"#),
+        ("GET", "/models/sse", ""),
         ("POST", "/models/load", r#"{"model":"route-smart"}"#),
         ("POST", "/models/unload", r#"{"model":"route-code"}"#),
+        ("DELETE", "/models?model=route-code", ""),
         ("POST", "/gate/v1/leases", r#"{"model":"route-smart"}"#),
         ("GET", "/models?reload=1", ""),
         ("GET", "/v1/models?reload=1", ""),
-        ("GET", "/v1/stream?conv_id=abc", ""),
-        ("DELETE", "/v1/stream?conv_id=abc", ""),
-        ("DELETE", "/v1/stream", ""),
     ] {
         let req = match method {
             "POST" => client().post(gate.url(path)).body(body.to_owned()),
@@ -192,8 +352,17 @@ async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
     }
     assert_eq!(router.loads_of(SMART), 0);
     assert!(!router_saw_path(&router, "/v1/chat/completions"));
+    assert!(!router_saw_path(&router, "/tokenize"));
     assert!(!router_saw_path(&router, "/models/load"));
     assert!(!router_saw_path(&router, "/models/unload"));
+    assert!(!router_saw_path(&router, "/models/sse"));
+
+    // Verify 401 refusal counter is surfaced on /gate/v1/status.
+    let st = status(&gate).await;
+    assert!(
+        st["gate_refusals"]["token_required"].as_u64().unwrap_or(0) >= 14,
+        "expected token_required counter in status: {st}"
+    );
 
     // Read-only allow-listed routes stay reachable without a lane token.
     for path in [
@@ -201,6 +370,7 @@ async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
         "/v1/models",
         "/models",
         "/props",
+        "/metrics",
         "/props?model=route-code&autoload=false",
         "/metrics?model=route-code&autoload=false",
         "/gate/v1/health",
@@ -225,8 +395,21 @@ async fn require_token_refuses_unauthenticated_loads_runs_reloads_and_leases() {
             .unwrap();
         assert_eq!(r.status().as_u16(), 200, "{hdr}");
     }
-
-    // Valid token allows POST /gate/v1/leases too.
+    let tok = client()
+        .post(gate.url("/tokenize"))
+        .header("x-noevia-gate-admin", ADMIN)
+        .body(format!(r#"{{"model":"{CODE}","content":"hi"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok.status().as_u16(), 200);
+    let sse = client()
+        .get(gate.url("/models/sse"))
+        .header("x-noevia-gate-admin", ADMIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status().as_u16(), 200);
     let lease_resp = client()
         .post(gate.url("/gate/v1/leases"))
         .header("x-noevia-class-token", USER_SECRET)

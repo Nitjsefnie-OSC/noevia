@@ -31,6 +31,7 @@ fn reads_that_cannot_load_pass_through() {
         ("/props", Some("model=route-code&autoload=no")),
         ("/props", None),
         ("/metrics", None),
+        ("/models/sse", None),
         // An empty reload value is no reload for the router.
         ("/models", Some("reload=")),
     ] {
@@ -39,7 +40,16 @@ fn reads_that_cannot_load_pass_through() {
             Class::Passthrough,
             "{path}?{query:?}"
         );
+        assert_eq!(
+            classify("HEAD", path, query, None),
+            Class::Passthrough,
+            "HEAD {path}?{query:?}"
+        );
     }
+    assert_eq!(
+        classify("POST", "/models", None, Some(br#"{"model":"org/repo:Q4"}"#)),
+        Class::Download
+    );
 }
 
 #[test]
@@ -53,15 +63,11 @@ fn disallowed_paths_and_methods_are_refused_with_403() {
         ("POST", "/props", None, Some(&b"{}"[..])),
         ("PUT", "/props", None, Some(&b"{}"[..])),
         ("POST", "/models", None, None),
-        (
-            "POST",
-            "/models",
-            None,
-            Some(&br#"{"model":"org/repo:Q4"}"#[..]),
-        ),
-        ("DELETE", "/models", None, None),
-        ("DELETE", "/models", Some("model=route-code"), None),
-        ("GET", "/models/sse", None, None),
+        ("POST", "/models", None, Some(&b"   "[..])),
+        ("GET", "/v1/stream", None, None),
+        ("GET", "/v1/stream", Some("conv_id=abc&from=1"), None),
+        ("DELETE", "/v1/stream", None, None),
+        ("DELETE", "/v1/stream", Some("conv_id=abc"), None),
         (
             "GET",
             "/lora-adapters",
@@ -95,21 +101,15 @@ fn disallowed_paths_and_methods_are_refused_with_403() {
 }
 
 #[test]
-fn stream_resumes_run_on_their_session() {
+fn v1_stream_is_not_exposed_and_returns_403() {
+    // noevia#4178: /v1/stream has no in-repo/Hermes/pi-gate caller and is dropped.
     assert_eq!(
         classify("GET", "/v1/stream", Some("conv_id=abc&from=3"), None),
-        Class::Resume {
-            conv_id: Some("abc".into())
-        }
+        Class::Invalid(Refusal::PathNotAllowed)
     );
     assert_eq!(
-        classify("GET", "/v1/stream", None, None),
-        Class::Resume { conv_id: None }
-    );
-    let long = format!("conv_id={}", "c".repeat(300));
-    assert_eq!(
-        classify("GET", "/v1/stream", Some(&long), None),
-        Class::Resume { conv_id: None }
+        classify("DELETE", "/v1/stream", Some("conv_id=abc"), None),
+        Class::Invalid(Refusal::PathNotAllowed)
     );
 }
 
@@ -245,11 +245,20 @@ fn posts_without_a_model_pass_through() {
         );
         assert_eq!(
             classify("POST", "/tokenize", None, Some(body)),
-            Class::Invalid(Refusal::PathNotAllowed),
+            Class::Passthrough,
             "{:?}",
             std::str::from_utf8(body)
         );
     }
+    assert_eq!(
+        classify(
+            "POST",
+            "/tokenize",
+            None,
+            Some(br#"{"model":"route-code","content":"hi"}"#)
+        ),
+        model("route-code", false)
+    );
 }
 
 #[test]
@@ -282,7 +291,11 @@ fn unloads_deletes_and_reloads_are_recognised() {
     );
     assert_eq!(
         classify("DELETE", "/models", Some("model=route-code"), None),
-        Class::Invalid(Refusal::PathNotAllowed)
+        Class::Unload {
+            model: "route-code".into(),
+            force: false,
+            delete: true
+        }
     );
     assert_eq!(
         classify("GET", "/models", Some("reload=1"), None),
@@ -373,7 +386,11 @@ fn hostile_bodies_are_refused() {
     );
     assert_eq!(
         classify("DELETE", "/models", None, None),
-        Class::Invalid(Refusal::PathNotAllowed)
+        Class::Invalid(Refusal::InvalidModel)
+    );
+    assert_eq!(
+        classify("POST", "/models", None, Some(br#"{}"#)),
+        Class::Invalid(Refusal::InvalidModel)
     );
 }
 
@@ -411,26 +428,11 @@ fn hostile_paths_are_refused() {
 }
 
 #[test]
-fn an_explicit_stream_stop_is_a_stop_of_its_session() {
-    // Loads nothing and is not counted: forwarded as is, it only ends the session hold.
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id=abc"), None),
-        Class::Stop {
-            conv_id: "abc".into()
-        }
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id=conv-synthetic"), None),
-        Class::Stop {
-            conv_id: "conv-synthetic".into()
-        }
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", None, None),
-        Class::Passthrough
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id="), None),
-        Class::Passthrough
-    );
+fn explicit_stream_stop_is_refused_with_403() {
+    for q in [Some("conv_id=abc"), Some("conv_id="), None] {
+        assert_eq!(
+            classify("DELETE", "/v1/stream", q, None),
+            Class::Invalid(Refusal::PathNotAllowed)
+        );
+    }
 }

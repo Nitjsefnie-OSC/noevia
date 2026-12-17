@@ -49,6 +49,8 @@ pub enum Class {
     },
     /// The router re-reads its presets (`GET /models?reload=...` or `/v1/models?reload=...`).
     Reload,
+    /// Starts a model download (`POST /models` with a valid `{model}`): loads nothing.
+    Download,
     /// Refused before anything is forwarded.
     Invalid(Refusal),
 }
@@ -77,11 +79,16 @@ pub fn allowed_method_path(method: &str, path: &str) -> bool {
         (method, path),
         (
             "GET" | "HEAD",
-            "/health" | "/models" | "/v1/models" | "/props" | "/metrics" | "/v1/stream"
-        ) | ("DELETE", "/v1/stream")
+            "/health" | "/models" | "/v1/models" | "/models/sse" | "/props" | "/metrics"
+        ) | ("DELETE", "/models")
             | (
                 "POST",
-                "/v1/chat/completions" | "/v1/embeddings" | "/models/load" | "/models/unload"
+                "/v1/chat/completions"
+                    | "/v1/embeddings"
+                    | "/tokenize"
+                    | "/models"
+                    | "/models/load"
+                    | "/models/unload"
             )
     )
 }
@@ -114,7 +121,7 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
                 Class::Passthrough
             }
         }
-        ("GET" | "HEAD", "/health") => Class::Passthrough,
+        ("GET" | "HEAD", "/health" | "/models/sse") => Class::Passthrough,
         ("GET" | "HEAD", "/props" | "/metrics") => {
             // Plain GET /props (e.g. build_info) and GET /metrics pass through. Per-model reads
             // must explicitly disable autoload so metadata probes can never load or swap a model.
@@ -130,34 +137,38 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
                 Some(_) => Class::Invalid(Refusal::PathNotAllowed),
             }
         }
-        ("GET" | "HEAD", "/v1/stream") => Class::Resume {
-            conv_id: param("conv_id")
-                .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
-                .map(str::to_owned),
+        ("DELETE", "/models") => match param("model") {
+            Some(model) if valid_model_id(model) => Class::Unload {
+                model: model.to_owned(),
+                force: matches!(param("force"), Some("true" | "1")),
+                delete: true,
+            },
+            _ => Class::Invalid(Refusal::InvalidModel),
         },
-        ("DELETE", "/v1/stream") => {
-            match param("conv_id").filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES) {
-                Some(conv_id) => Class::Stop {
-                    conv_id: conv_id.to_owned(),
-                },
-                None => Class::Passthrough,
-            }
-        }
-        ("POST", "/v1/chat/completions" | "/v1/embeddings" | "/models/load" | "/models/unload") => {
-            classify_body(
-                path,
-                body.unwrap_or_default(),
-                autoload_loads(param("autoload")),
-            )
-        }
+        (
+            "POST",
+            "/v1/chat/completions"
+            | "/v1/embeddings"
+            | "/tokenize"
+            | "/models"
+            | "/models/load"
+            | "/models/unload",
+        ) => classify_body(
+            path,
+            body.unwrap_or_default(),
+            autoload_loads(param("autoload")),
+        ),
         _ => Class::Invalid(Refusal::PathNotAllowed),
     }
 }
 
 fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
-    let management = matches!(path, "/models/load" | "/models/unload");
+    let management = matches!(path, "/models" | "/models/load" | "/models/unload");
     if body.iter().all(u8::is_ascii_whitespace) {
-        return if management {
+        return if path == "/models" {
+            // noevia#4178: refuse body-less POST /models with 403.
+            Class::Invalid(Refusal::PathNotAllowed)
+        } else if management {
             Class::Invalid(Refusal::InvalidModel)
         } else {
             Class::Passthrough
@@ -200,6 +211,13 @@ fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
                 model,
                 force,
                 delete: false,
+            }
+        }
+        "/models" => {
+            if valid_model_id(&model) {
+                Class::Download
+            } else {
+                Class::Invalid(Refusal::InvalidModel)
             }
         }
         "/models/load" => model_class(&model, true, true),

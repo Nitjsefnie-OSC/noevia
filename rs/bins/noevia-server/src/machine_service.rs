@@ -965,7 +965,7 @@ async fn script(app: &Arc<App>, id: &str, target: &Value) -> Result<Value, regis
     let props = fetch(
         &client,
         &format!(
-            "{base}/props?model={}",
+            "{base}/props?model={}&autoload=false",
             url::form_urlencoded::byte_serialize(registry::text(&model).as_bytes())
                 .collect::<String>()
         ),

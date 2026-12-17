@@ -61,6 +61,14 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     if !inference_admission::classify::allowed_method_path(parts.method.as_str(), &path) {
         return refuse(&gate, Refusal::PathNotAllowed);
     }
+    // noevia#4178: in strict mode, reject unauthenticated POST/DELETE and download-SSE before
+    // buffering any request body so unauthenticated callers cannot consume gate body buffers.
+    if gate.cfg.require_token
+        && (matches!(parts.method, Method::POST | Method::DELETE) || path == "/models/sse")
+        && !gate.has_valid_token(&parts.headers)
+    {
+        return refuse(&gate, Refusal::TokenRequired);
+    }
     let buffered = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let (outgoing, permit) = if buffered {
         match read_body(&gate, body, &parts.headers).await {
@@ -79,18 +87,19 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     if let Class::Invalid(refusal) = class {
         return refuse(&gate, refusal);
     }
-    if gate.cfg.require_token {
-        let needs_token = matches!(
+    if gate.cfg.require_token
+        && matches!(
             class,
             Class::Model { .. }
                 | Class::Resume { .. }
                 | Class::Stop { .. }
                 | Class::Unload { .. }
                 | Class::Reload
-        ) || matches!(parts.method, Method::POST | Method::DELETE);
-        if needs_token && !gate.has_valid_token(&parts.headers) {
-            return refuse(&gate, Refusal::TokenRequired);
-        }
+                | Class::Download
+        )
+        && !gate.has_valid_token(&parts.headers)
+    {
+        return refuse(&gate, Refusal::TokenRequired);
     }
     // The maintenance hold the request carries (its holder's work), checked for every class that
     // the hold affects.
@@ -105,7 +114,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     };
     match class {
         Class::Invalid(refusal) => refuse(&gate, refusal),
-        Class::Passthrough => send(&gate, &parts, outgoing, None, permit).await,
+        Class::Passthrough | Class::Download => send(&gate, &parts, outgoing, None, permit).await,
         Class::Model {
             model, autoload, ..
         } => {
