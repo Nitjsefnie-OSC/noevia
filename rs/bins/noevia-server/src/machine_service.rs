@@ -627,19 +627,10 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
                 registry::assignment(&s, &registry::text(&body["service"]))
             }
         }
-        "urlFor" => {
-            if registry::chat(&registry::text(&body["service"])) || body["service"] == "embedding" {
-                return Ok(Value::Null);
-            }
-            let a = registry::assignment(&s, &registry::text(&body["service"]));
-            registry::machine(&s, &registry::text(&a["machine"]))
-                .map(|m| Value::from(format!("{}:{}", registry::text(&m["address"]), a["port"])))
-                .unwrap_or(Value::Null)
-        }
-        "rerankTarget" => {
-            let a = registry::assignment(&s, "reranker");
-            registry::machine(&s,&registry::text(&a["machine"])).map(|m|json!({"url":format!("{}:{}",registry::text(&m["address"]),a["port"]),"protocol":a["protocol"]})).unwrap_or(Value::Null)
-        }
+        // A machine an administrator has switched off is not an address Node may use for OCR, documents,
+        // decision, sensitivity or reranking either (the same rule as a chat role).
+        "urlFor" => registry::url_for(&s, &registry::text(&body["service"])),
+        "rerankTarget" => registry::rerank_target(&s),
         "rerankProtocol" => s["assignments"]["reranker"]["protocol"].clone(),
         _ => {
             return Err(registry::fail(
@@ -836,6 +827,16 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         ));
     }
     let s = read(app).await?;
+    let assigned = registry::assignment(&s, &service);
+    if registry::machine(&s, &registry::text(&assigned["machine"]))
+        .is_some_and(|m| !registry::enabled(m))
+    {
+        return Err(registry::fail(
+            409,
+            "machineDisabled",
+            "That machine is turned off. Turn it on to measure it.",
+        ));
+    }
     let target = registry::target(&s, role);
     if target.is_null() {
         return Err(registry::fail(
@@ -1190,6 +1191,14 @@ fn validate_derived(
             }
         }
     }
+    if action == "enable" && body["enabled"] == false && e["machine"] == registry::text(&body["id"])
+    {
+        return Err(registry::fail(
+            409,
+            "embeddingOnMachine",
+            "Embeddings run on this machine. Move them to another machine first, then turn it off.",
+        ));
+    }
     if action == "remove" {
         let target_id = registry::text(&body["id"]);
         let merged_engine = registry::is_merged_engine_machine(s, &target_id, &|k| {
@@ -1401,6 +1410,12 @@ fn audit_detail(
                 value["needsConfirm"] = json!(recheck)
             }
             value
+        }
+        Some("enable") => {
+            let m = registry::machine(after, &registry::text(&body["id"]))
+                .cloned()
+                .unwrap_or(Value::Null);
+            json!({"id":m["id"],"name":m["name"],"enabled":body["enabled"]})
         }
         Some("remove") => {
             let old = registry::machine(before, &registry::text(&body["id"]))

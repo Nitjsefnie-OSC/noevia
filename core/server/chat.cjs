@@ -429,6 +429,11 @@ function createChatHandler({
     const modelChoice = require('./chat-model-choice.cjs');
     let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
+    // noevia#4074: the chat picked another source's model (`source` "cli:<row>" or "provider:<row>", with `model`),
+    // not one served on this box.
+    const pick = chatChoice.pick || null;
+    // The chat's own effort (noevia#4074), kept even where the model choice below changes.
+    const turnEffort = chatChoice.effort || null;
     // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
     const chatSampling = require('./chat-sampling.cjs');
     const reqSampling = chatSampling.parse(body);
@@ -520,6 +525,13 @@ function createChatHandler({
       if (!project && body.projectId) return json(res, 404, { error: 'no such project' });
       // #1576: every project takes chats; there is no project-level Chat switch any more.
     }
+    // noevia#4074: a pick takes the request off this box, so in a Diary scope it is refused. A chat a Diary tool has
+    // ever run in refuses the picks that leave this box too, once the row is known (below). Before the Diary branch,
+    // which would otherwise ignore the pick.
+    const diaryScope = require('./diary-scope.cjs').isDiaryScope({ spaceId, projectId: project?.id || projectId, chatId });
+    let diaryUsed = null; // read at most once, and only where a turn could leave this box
+    const diaryInChat = () => (diaryUsed ??= require('./diary-scope.cjs').diaryTouched({ workspace: chatWorkspace, chatId, spaceId, history: [body.history, mappedHistory] }));
+    if (pick && diaryScope) return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
 
     let autoSkills = [];
     if (project) project = require('./instruction-skills.cjs').snapshot(project); // Pin reviewed skill bodies/config for this exchange.
@@ -991,7 +1003,7 @@ function createChatHandler({
     // (`model_gone`, as the native path does). An unreadable catalogue cannot say it is gone, so the model stays. An
     // embedding/reranking model is not "gone": it keeps its 409 below.
     let chatGone = null;
-    if (chatChoice.kind === 'manual') {
+    if (chatChoice.kind === 'manual' && !pick) {
       let cat = null;
       try { cat = await servedCatalogue(); } catch { cat = null; }
       if (Array.isArray(cat)) {
@@ -1006,8 +1018,9 @@ function createChatHandler({
       }
     }
     // Projects without a provider field use the configured default provider.
-    // A chat's own model or Auto runs on this box's engine, whatever provider its project names.
-    const projectProvider = chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
+    // A chat's own model or Auto runs on this box's engine, whatever provider its project names; a chat's provider
+    // pick runs on that provider, under every rule a project on it has.
+    const projectProvider = pick ? pick.rowId : chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
     // Auto is the default, so Auto without Fast/Smart roles behaves as Manual rather than refusing.
     //
     // A free chat (no project at all — nobody has opened its per-chat model popup yet, so there
@@ -1032,7 +1045,7 @@ function createChatHandler({
         const flags = rm.chatFlags({ chatId, list: listProjectId ? getProject(listProjectId)?.chats : freeChats() });
         const cloudRow = settings.cloud.providerId && settings.cloud.providerId !== DEFAULT_PROVIDER_ID ? getProvider(settings.cloud.providerId) : null;
         const hasCloud = !!(cloudRow && cloudRow.id === settings.cloud.providerId && rm.cloudModel(settings.cloud, 'smart'));
-        const hardLocal = (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras.PROJECT_ID || rm.hasDiaryContent(mappedHistory);
+        const hardLocal = diaryScope || await diaryInChat();
         const roles = autoRoles();
         if (settings.mode === 'cloud' && !hasCloud && !hardLocal && !flags.forceLocal) {
           return json(res, 409, { error: 'Cloud routing has no cloud provider and model yet. Choose them in Settings → Models & routing.' });
@@ -1117,6 +1130,18 @@ function createChatHandler({
     // External providers (#447, provider-egress.cjs): Diary text never goes to one, and a
     // ChatGPT connection is private to the account that made it and needs the feature flag.
     const egress = require('./provider-egress.cjs');
+    if (pick) {
+      const refused = modelChoice.pickRefusal({ pick, provider, defaultProviderId: DEFAULT_PROVIDER_ID, device: !!authn?.device, service: serviceTurn,
+        cliTurn: require('./cli-turn-client.cjs').isCliTurnProvider(provider),
+        signIn: require('./cli-turn-client.cjs').isCliTurnProvider(provider) || require('./chatgpt-oauth.cjs').isChatGptProvider(provider) });
+      if (refused) return json(res, refused.status, { error: refused.error });
+      // A picked provider is off this box whatever its row says: every external-provider rule applies (no Diary
+      // toolbox or tool, no project images). Only an Inference machine of the owner's stays on their network.
+      if (!provider.machine) {
+        if (await diaryInChat()) return json(res, 409, { error: modelChoice.PICK_DIARY_CHAT_TEXT });
+        provider = { ...provider, external: true };
+      }
+    }
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
@@ -1126,7 +1151,16 @@ function createChatHandler({
         wire = [{ ...wire[0], content: wire[0].content.replace(timePart, () => zoneless) }, ...wire.slice(1)];
       }
     }
-    const egressRefused = egress.egressRefusal({ provider, spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID });
+    // `diaryScope` reads wider than the port's own two fields (a `diary…` chat and its context project), so it is
+    // handed on as the space.
+    const egressArgs = { provider, spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
+    let egressRefused = egress.egressRefusal(egressArgs);
+    // A chat that has read the Diary never sends anything to an external provider either, however the provider was
+    // chosen (a project's own, the default, an Auto route). Read only where the provider is external.
+    if (!egressRefused && !diaryScope) {
+      const asDiary = egress.egressRefusal({ ...egressArgs, spaceId: 'diary' });
+      if (asDiary && await diaryInChat()) egressRefused = asDiary;
+    }
     if (egressRefused) return json(res, 409, { error: egressRefused });
     let chatgptProvider = require('./chatgpt-oauth.cjs').isChatGptProvider(provider);
     // Rule 4 (#452): storage tools never reach the Diary folder through an external provider.
@@ -1169,7 +1203,7 @@ function createChatHandler({
         return json(res, 409, { error: `A chat on your ${subscription} starts fresh with each message, so there is nothing to compact.` });
       }
       // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
-      if ((typeof spaceId === 'string' && spaceId.startsWith('diary')) || (project?.id && project.id === diaryExtras.PROJECT_ID)) {
+      if (diaryScope) {
         return json(res, 403, { error: `Your ${subscription} is not available in Diary chats. Choose another provider in the model popup.` });
       }
       const ownerId = authn?.user?.id || null;
@@ -1291,7 +1325,7 @@ function createChatHandler({
     // caveat in src/model-guidance.ts).
     // A chat's own model that is served here (or by a chat role's machine, #1849) must be a chat model, or the turn is
     // refused with a fixed code; one that is not served never gets here (it fell back to Auto above).
-    if (chatChoice.kind === 'manual') {
+    if (chatChoice.kind === 'manual' && !pick) {
       let catalogue = null;
       try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
@@ -1549,14 +1583,15 @@ function createChatHandler({
     const upstreamHeaders = providerHeaders(provider);
     // #1788: an Automatic turn routed Fast (after any move to a tool-capable role above) runs at Low, but only when the
     // effort is the account default: a project's own reasoningEffort is an explicit choice and is kept.
-    const resolvedEffort = reasoningEffort.resolveEffort(project, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
-    const effort = reasoningEffort.validEffort(project?.reasoningEffort) ? resolvedEffort
+    const effortFrom = turnEffort ? { ...project, reasoningEffort: turnEffort } : project;
+    const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
+    const effort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
       : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null);
     // #1788 reopen: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
     // Automatic turn routed Fast at the account-default effort runs with thinking OFF on the local engine, through the
     // template switch the describe call uses (enable_thinking: false; gemma-4 and Qwen3/3.5 templates read it, others
     // ignore it). An explicit project effort, Smart, Code and explicit picks keep their thinking.
-    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: project?.reasoningEffort })
+    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort })
       && ((provider.id === DEFAULT_PROVIDER_ID && typeof reasoningEffort.localEngine === 'function' && reasoningEffort.localEngine(provider)) || !!provider.machine);
     const thinkingOffFields = fastThinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {};
     // Task-aware sampling presets (issue #194): applied only when the operator has not turned

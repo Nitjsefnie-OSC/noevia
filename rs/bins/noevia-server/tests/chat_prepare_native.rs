@@ -4500,6 +4500,49 @@ async fn per_request_sampling_precedence_and_project_unchanged() {
     assert!(sent2.get("seed").is_none());
 }
 
+/// noevia#4074: a chat's subscription or provider pick (`source` + `model`) is core's turn, which runs it under the project
+/// provider's rules or refuses it. It is never answered here by another model, and no routing mode holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_pick_goes_to_node_and_never_falls_back_to_auto() {
+    const PICKS: [&str; 3] = [
+        r#"{"source":"provider:remote","model":"vendor/m-1"}"#,
+        r#"{"routing":"manual","source":"cli:claude-cli","model":"claude-cli","effort":"high"}"#,
+        r#"{"source":"provider:gone","model":"good"}"#,
+    ];
+    let on = per_chat_front(true).await;
+    for project in [None, Some("pb")] {
+        for fields in PICKS {
+            let r = deferred_turn(&on, project, "{}", fields).await;
+            assert_eq!(r.choice_header.as_deref(), Some("1"), "{project:?} {fields}");
+            let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
+            assert_eq!(r.body["model"], sent["model"], "{project:?} {fields}");
+            assert_eq!(r.body["source"], sent["source"], "{project:?} {fields}");
+            assert!(
+                on.engine.chat_requests.lock().unwrap().is_empty(),
+                "{project:?} {fields}: the engine here answered"
+            );
+        }
+    }
+    // Under a mode that may route to the cloud a gone local model is refused (noevia#3556); a provider pick is not
+    // a local model, so it is relayed.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        for fields in PICKS {
+            on.node.hits.lock().unwrap().clear();
+            let (st, body) = per_chat_turn(&on, Some("prm"), fields).await;
+            assert_eq!(st, 503, "{mode} {fields}: {body}");
+            assert!(!on.node.hits.lock().unwrap().is_empty(), "{mode} {fields}");
+        }
+    }
+    // Switch off: the field is not read, and the turn is answered here as it always was.
+    let off = per_chat_front(false).await;
+    off.node.hits.lock().unwrap().clear();
+    let (st, sse) = per_chat_turn(&off, None, PICKS[0]).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(off.node.hits.lock().unwrap().is_empty());
+    assert_eq!(streamed_model(&off), "good");
+}
+
 /// #4104 / #4118 end-to-end native hysteresis & manual-precedence integration test:
 /// - Warm Smart absorbs Auto Fast precheck (kills removing the native hysteresis call).
 /// - Explicit manual pick always wins over the warm opposite model.
@@ -4655,4 +4698,55 @@ async fn auto_routing_warm_hysteresis_and_manual_precedence_4104() {
         Some("qwen-smart"),
         "strong System One margin (0.80 >= 0.35) must reach hysteresis and swap to Smart"
     );
+}
+
+/// A chat role on a machine an administrator switched off answers on the local engine, and the turn's meta frame says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
+        [r#"{"version":1,"machines":[{"id":"m1","name":"Rock","address":"http://machine-a","enabled":false}],"assignments":{"chatSmart":{"machine":"m1","port":8080,"model":"synthetic-27b"}}}"#],
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","code":"good"}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-smart","message":"QA synthetic: explain step by step why the sky is blue","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""machineOff":{"role":"smart","machine":"Rock"}"#),
+        "{sse}"
+    );
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "answered here, not on Node or the machine"
+    );
+    // A role that is not on the machine says nothing.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-fast","message":"QA synthetic: hello there","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"fast""#), "{sse}");
+    assert!(!sse.contains("machineOff"), "{sse}");
 }

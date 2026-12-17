@@ -1247,6 +1247,19 @@ async fn the_claude_subscription_row_is_its_signed_in_owner_s_only_with_both_fla
     assert_eq!(row["shared"], false);
     assert_eq!(row["interactiveOnly"], true);
     assert_eq!(row["class"], "cloud_frontier");
+    // noevia#4074: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(row.get("chatSource").is_none(), "{row}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    assert_eq!(
+        claude_rows(per_chat, MEMBER).await[0]["chatSource"],
+        "cli:claude-cli"
+    );
     assert!(
         row.get("baseUrl").is_none() && row.get("apiKeyMasked").is_none(),
         "{row}"
@@ -1697,4 +1710,209 @@ async fn the_legacy_shared_token_never_reaches_a_sign_in() {
     // The same routes still work for a person at a browser.
     let r = call(addr, "GET", "/api/cli-providers", ADMIN, "").await;
     assert_eq!(r.status, 200, "{}", r.body);
+}
+
+// ---- S4a: the account's switch for each subscription sign-in ----
+
+async fn cli_list(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/cli-providers", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["providers"].as_array().unwrap().clone()
+}
+
+fn switch_of(list: &[Value], cli: &str) -> Value {
+    list.iter().find(|p| p["cli"] == cli).unwrap()["enabled"].clone()
+}
+
+async fn signed_in_to_claude(addr: std::net::SocketAddr) {
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+}
+
+const SWITCH: &str = "/api/cli-providers/claude/enabled";
+
+/// A sign-in the account switched off is out of the picker and takes no turn (browser or Node's internal path),
+/// while the sign-in itself is untouched: still signed in, same credentials, and switching back on needs no new
+/// sign-in. Another account's switch is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switched_off_sign_in_takes_no_turns_and_is_not_listed_but_stays_signed_in() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    signed_in_to_claude(on).await;
+    let canary = w.token(FIRST_UID, "claude");
+    let internal = format!(r#"{{"userId":"{B}","prompt":"again"}}"#);
+
+    // On until someone switches it.
+    let list = cli_list(on, MEMBER).await;
+    for cli in ["claude", "codex", "agy", "freebuff"] {
+        assert_eq!(switch_of(&list, cli), true, "{cli}");
+    }
+    assert_eq!(claude_rows(on, MEMBER).await.len(), 1);
+
+    // Off.
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({"cli": "claude", "enabled": false})
+    );
+    assert!(
+        claude_rows(on, MEMBER).await.is_empty(),
+        "not offered as a model source"
+    );
+    let r = call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["code"], "provider_disabled", "{}", r.body);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("provider_disabled"), "{body}");
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "no turn reached the runner"
+    );
+    // The sign-in itself is untouched: listed as off, still signed in, same credentials.
+    let list = cli_list(on, MEMBER).await;
+    assert_eq!(switch_of(&list, "claude"), false);
+    assert_eq!(
+        switch_of(&list, "codex"),
+        true,
+        "each sign-in has its own switch"
+    );
+    let claude = list.iter().find(|p| p["cli"] == "claude").unwrap();
+    assert_eq!(claude["state"], "signed_in", "{claude}");
+    assert_eq!(w.token(FIRST_UID, "claude"), canary, "credentials kept");
+    // Signing out and in again stay open while it is off (a person can still repair or remove it).
+    assert!(
+        call(
+            on,
+            "POST",
+            "/api/cli-providers/claude/refresh",
+            MEMBER,
+            "{}"
+        )
+        .await
+        .status
+            < 300
+    );
+
+    // Another account's switch is its own.
+    assert_eq!(switch_of(&cli_list(on, ADMIN).await, "claude"), true);
+
+    // Back on: no new sign-in; the row and the turn are back.
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(claude_rows(on, MEMBER).await.len(), 1);
+    let r = call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("echo:hello"), "{}", r.body);
+    assert_eq!(w.token(FIRST_UID, "claude"), canary);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_takes_exactly_a_bool_from_a_signed_in_browser_for_a_cli_that_runs_turns() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let off = front(&w, false).await;
+    // Same order as the other routes: 401, then CSRF, then the flag.
+    assert_eq!(
+        call(on, "PUT", SWITCH, ANON, r#"{"enabled":false}"#)
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        raw(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#, false)
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        call(off, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#)
+            .await
+            .status,
+        404
+    );
+    // Not a CLI that runs turns, and the wrong method.
+    assert_eq!(
+        call(
+            on,
+            "PUT",
+            "/api/cli-providers/freebuff/enabled",
+            MEMBER,
+            r#"{"enabled":false}"#
+        )
+        .await
+        .status,
+        404
+    );
+    let r = call(on, "GET", SWITCH, MEMBER, "").await;
+    assert_eq!(r.status, 405);
+    assert!(r.headers.contains("allow: put"), "{}", r.headers);
+    // Exactly {"enabled": true|false}.
+    for bad in [
+        r#"{}"#,
+        r#"{"enabled":"no"}"#,
+        r#"{"enabled":0}"#,
+        r#"{"enabled":null}"#,
+        r#"{"enabled":false,"extra":1}"#,
+        r#"[false]"#,
+        r#"not json"#,
+    ] {
+        let r = call(on, "PUT", SWITCH, MEMBER, bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(
+        switch_of(&cli_list(on, MEMBER).await, "claude"),
+        true,
+        "nothing changed"
+    );
+    assert!(!w
+        .data
+        .join("users")
+        .join(B)
+        .join("cli-provider-prefs.json")
+        .exists());
+}
+
+/// A switch file that cannot be read turns every sign-in off for that read and is never replaced, so damage can
+/// never quietly turn a switched-off sign-in back on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_switch_file_fails_closed_and_is_kept() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    signed_in_to_claude(on).await;
+    let file = w.data.join("users").join(B).join("cli-provider-prefs.json");
+    std::fs::write(&file, "not json").unwrap();
+    assert!(claude_rows(on, MEMBER).await.is_empty());
+    assert_eq!(
+        call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#)
+            .await
+            .status,
+        409
+    );
+    let internal = format!(r#"{{"userId":"{B}","prompt":"again"}}"#);
+    assert_eq!(
+        internal_turn(&router, Some(STORE_TOKEN), &internal).await.0,
+        409
+    );
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["code"], "switches_unreadable");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
 }

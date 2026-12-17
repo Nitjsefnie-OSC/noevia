@@ -219,6 +219,13 @@ fn cat(parts: &[&[u16]]) -> Vec<u16> {
     parts.iter().flat_map(|p| p.iter().copied()).collect()
 }
 
+/// `/^cowork-chat-context-diary[-_]/i`.
+fn diary_context_project(id: &[u16]) -> bool {
+    let id = String::from_utf16_lossy(id).to_ascii_lowercase();
+    id.strip_prefix("cowork-chat-context-diary")
+        .is_some_and(|rest| rest.starts_with(['-', '_']))
+}
+
 /// `egressRefusal({ provider, spaceId, projectId, diaryProjectId })`.
 pub fn egress_refusal(
     provider: Option<&Provider>,
@@ -231,7 +238,9 @@ pub fn egress_refusal(
     }
     let diary_space = matches!(space_id, Value::Str(s) if starts_with(s, "diary"));
     let diary_project = truthy(diary_project_id) && strict_eq(project_id, diary_project_id);
-    if !(diary_space || diary_project) {
+    // noevia#4074: a `diary…` chat's context project holds Diary text too (multimodal-rag.cjs `diaryProject`).
+    let diary_context = matches!(project_id, Value::Str(s) if diary_context_project(s));
+    if !(diary_space || diary_project || diary_context) {
         return None;
     }
     let label = match provider {
@@ -967,6 +976,32 @@ mod tests {
             Some(storage),
         )
         .map(|u| s(&u))
+    }
+
+    #[test]
+    fn a_diary_chat_context_project_is_diary_text() {
+        let refused = |project: &str| {
+            egress_refusal(
+                Some(&chatgpt()),
+                &Value::Str(units("free")),
+                &Value::Str(units(project)),
+                &Value::Str(units("cowork-diary-extras")),
+            )
+        };
+        for diary in [
+            "cowork-chat-context-diary-abc",
+            "cowork-chat-context-Diary_abc",
+        ] {
+            assert!(refused(diary).is_some(), "{diary}");
+        }
+        for plain in [
+            "cowork-chat-context-abc",
+            "cowork-chat-context-diaries-abc",
+            "cowork-chat-context-diary",
+            "p-diary",
+        ] {
+            assert_eq!(refused(plain), None, "{plain}");
+        }
     }
 
     #[test]

@@ -190,6 +190,39 @@ pub fn public_https(url: &str) -> bool {
                 .any(|end| host.ends_with(end)))
 }
 
+/// The input's name, when the whole address is that one input.
+pub(crate) fn whole_input(url: &str) -> Option<&str> {
+    let inner = url.strip_prefix("{{")?.strip_suffix("}}")?;
+    if inner.contains(['{', '}']) {
+        return None;
+    }
+    match template::references(url).ok()?.as_slice() {
+        [template::Reference::Input(name)] => Some(name),
+        _ => None,
+    }
+}
+
+/// The host, when the address's own text settles it whatever is filled in later.
+pub(crate) fn fixed_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = rest.get(..end)?;
+    // Nothing filled in, no `user@` in front, and not the empty authority of `https:////host`.
+    if authority.is_empty()
+        || authority.contains(['{', '}', '@'])
+        || authority.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let origin = format!("https://{authority}/");
+    if !public_https(&origin) {
+        return None;
+    }
+    ssrf_policy::check_url(&origin, ssrf_policy::Mode::Fetch, false)
+        .ok()
+        .map(|accepted| accepted.host)
+}
+
 fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 40
@@ -216,6 +249,14 @@ fn needs_of(steps: &[Step], index: usize) -> Vec<&str> {
 impl Definition {
     /// Checks everything and returns the order to run in (indexes into `steps`).
     pub fn check(&self) -> Result<Vec<usize>, Invalid> {
+        let order = self.check_shape()?;
+        self.check_defaults()?;
+        Ok(order)
+    }
+
+    /// Everything but the addresses offered as defaults, which drafting takes out itself
+    /// (`draft::vet`) so the person can be told what was there.
+    pub(crate) fn check_shape(&self) -> Result<Vec<usize>, Invalid> {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME {
             return Err(no(format!(
@@ -335,17 +376,7 @@ impl Definition {
                 }
             }
             Action::Http { method, url, body } => {
-                // A templated address is checked again, filled in, when it runs.
-                if !url.starts_with("{{") && !url.starts_with("https://") {
-                    return Err(no(format!(
-                        "\"{label}\": only https:// addresses can be used."
-                    )));
-                }
-                if !url.contains("{{") && !public_https(url) {
-                    return Err(no(format!(
-                        "\"{label}\": that address is not a public web address."
-                    )));
-                }
+                self.check_address(url.trim(), label)?;
                 if *method == Method::Get && !body.is_empty() {
                     return Err(no(format!("\"{label}\": a GET request has no body.")));
                 }
@@ -361,6 +392,65 @@ impl Definition {
                 }
             }
             Action::Condition { .. } | Action::SystemCheck => {}
+        }
+        Ok(())
+    }
+
+    /// Who a request goes to is written in the workflow, or is one input the person gives. A
+    /// step's result can never choose it.
+    fn check_address(&self, url: &str, label: &str) -> Result<(), Invalid> {
+        let private = || {
+            no(format!(
+                "\"{label}\": that address is not a public web address."
+            ))
+        };
+        // An input's value is checked again, filled in, when it runs.
+        if whole_input(url).is_some() {
+            return Ok(());
+        }
+        let fixed = || {
+            no(format!(
+                "\"{label}\": the url must be a full https:// address with a fixed host, or exactly \
+                 one input such as {{{{input.url}}}}."
+            ))
+        };
+        if url.starts_with("{{") {
+            return Err(fixed());
+        }
+        if !url.starts_with("https://") {
+            return Err(no(format!(
+                "\"{label}\": only https:// addresses can be used."
+            )));
+        }
+        if !url.contains("{{") && !public_https(url) {
+            return Err(private());
+        }
+        if fixed_host(url).is_none() {
+            return Err(fixed());
+        }
+        Ok(())
+    }
+
+    fn check_defaults(&self) -> Result<(), Invalid> {
+        for step in &self.steps {
+            let Action::Http { url, .. } = &step.action else {
+                continue;
+            };
+            let Some(name) = whole_input(url.trim()) else {
+                continue;
+            };
+            let default = self
+                .inputs
+                .iter()
+                .find(|i| i.name == name)
+                .map_or("", |i| i.default.trim());
+            // An empty one is asked for when it runs.
+            if !default.is_empty() && !public_https(default) {
+                return Err(no(format!(
+                    "\"{}\": that address is not a public web address.",
+                    step.name.trim()
+                )));
+            }
         }
         Ok(())
     }

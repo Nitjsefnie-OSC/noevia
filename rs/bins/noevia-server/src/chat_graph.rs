@@ -259,7 +259,7 @@ fn is_diary_word(s: &str) -> bool {
 /// starts `diary_` / `diary-`, or names the Diary's MCP server (`noevia_diary...`, as in hermes-gateway
 /// `mcp__<server>__<tool>`). The in-app Diary box stores bare `diary_*` names (core mcp-toolbox-manifest.cjs);
 /// the prefixed forms come from the agent paths (hermes-gateway egress.rs, the code harness's `mcp__*`).
-fn is_diary_tool(name: &str) -> bool {
+pub(crate) fn is_diary_tool(name: &str) -> bool {
     name.split("__")
         .flat_map(|part| part.split(['.', '/', ':']))
         .any(|seg| {
