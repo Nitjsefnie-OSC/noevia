@@ -52,6 +52,9 @@ test('an Inference machine row is one with a machine id on the row machine:<id>;
     assert.equal(isMachine(row({ machine })), false, JSON.stringify(machine));
     assert.deepEqual(diaryView(row({ machine }), 'default'), { ...row({ machine }), external: true }, JSON.stringify(machine));
   }
+  // An empty id on the row machine: (what an empty machine id would build), and an array that carries an `id` property, are no machine.
+  assert.equal(isMachine({ id: 'machine:', baseUrl: 'http://box.invalid:8080/v1', machine: { id: '' } }), false);
+  assert.equal(isMachine({ id: 'machine:box', baseUrl: 'http://box.invalid:8080/v1', machine: Object.assign([], { id: 'box' }) }), false);
   // The row's id must be the machine's: a custom row that merely carries a machine object is not that machine.
   assert.equal(isMachine({ id: 'custom', baseUrl: 'https://api.example.com/v1', machine: { id: 'box', name: 'Box' } }), false);
   assert.equal(isMachine({ id: 'machine:other', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } }), false);
