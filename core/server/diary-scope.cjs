@@ -45,15 +45,19 @@ function diaryMarked(dir, chatKey) {
   try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) { return e.code !== 'ENOENT'; }
 }
 
+/** The key a Diary tool's mark is written under, and read from: the chat's id, else its space, else none (the
+ *  executor's own `chatKey`). A turn with neither shares one mark with every other such turn. */
+const markKey = ({ chatId, spaceId } = {}) => chatId || spaceId || '-';
+
 /** Whether this chat has used the Diary: the request's history, the chat's mark, or its stored transcript. The
  *  web client replays a Diary reply as plain assistant text, so the history alone does not show it. A mark or
  *  transcript that cannot be read counts as yes. */
-async function diaryTouched({ workspace, chatId, history }) {
+async function diaryTouched({ workspace, chatId, spaceId, history }) {
   if (diaryToolIn(history)) return true;
+  if (!workspace?.dir || diaryMarked(workspace.dir, markKey({ chatId, spaceId }))) return true;
   if (!chatId) return false;
-  if (workspace?.dir && diaryMarked(workspace.dir, chatId)) return true;
   if (typeof workspace?.transcripts?.read !== 'function') return false;
   try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
 }
 
-module.exports = { isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched };
+module.exports = { isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };

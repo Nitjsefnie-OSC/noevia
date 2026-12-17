@@ -30,6 +30,7 @@ const ROWS = {
     { id: 'alice-api', label: 'Alice API', baseUrl: 'https://alice.invalid/v1', apiKey: 'sk-synthetic-alice' },
     { id: 'alice-lan', label: 'Alice LAN endpoint', baseUrl: 'http://lan.invalid:11434/v1' },
     { id: 'alice-ext', label: 'Alice hosted', baseUrl: 'https://ext.invalid/v1', apiKey: 'sk-synthetic-ext', external: true },
+    { id: 'alice-box', label: 'Alice machine', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } },
     { id: 'alice-off', label: 'Alice off', baseUrl: 'https://off.invalid/v1', apiKey: 'sk-synthetic-off', enabled: false },
     { id: 'alice-gpt', label: 'ChatGPT', kind: 'chatgpt-oauth', baseUrl: 'https://chatgpt.invalid', shared: false, external: true }],
   bob: [DEFAULT_ROW, SHARED_ROW, { id: 'bob-api', label: 'Bob API', baseUrl: 'https://bob.invalid/v1', apiKey: 'sk-synthetic-bob' }],
@@ -74,7 +75,7 @@ async function fakeStore(t, { status = 200, events = [{ type: 'text', text: 'fro
 async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {}, stored, marked } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-provider-pick-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
-  if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, 'fixture-chat');
+  if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, marked === true ? 'fixture-chat' : marked);
   const fetch = async (url, init) => {
     upstream.push({ url: String(url), authorization: init?.headers?.Authorization, body: init?.body ? JSON.parse(init.body) : null });
     const sse = 'data: {"choices":[{"index":0,"delta":{"content":"from the provider"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
@@ -215,9 +216,9 @@ test('a turned-off row, a malformed pick and a Diary chat send nothing', async (
 const PICKS = [['provider:alice-api', 'm'], ['provider:alice-lan', 'm'], ['cli:claude-cli', 'claude-cli']];
 
 /** Nothing was sent anywhere and the Diary sentence was the answer. */
-function assertDiaryRefused(r, label) {
+function assertDiaryRefused(r, label, text = choice.PICK_DIARY_TEXT) {
   assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies)}`);
-  assert.equal(r.refusal.body.error, choice.PICK_DIARY_TEXT, label);
+  assert.equal(r.refusal.body.error, text, label);
   assert.equal(r.upstream.length, 0, `${label}: ${JSON.stringify(r.upstream)}`);
 }
 
@@ -242,14 +243,20 @@ test('a chat that read the Diary refuses a pick, whatever shape its history come
   // The request holds only plain text: the stored transcript, the chat's mark or an unreadable transcript each refuse.
   for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }],
     ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
-    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history: PLAIN_HISTORY }, ...extra }), `${label} ${source}`);
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history: PLAIN_HISTORY }, ...extra }), `${label} ${source}`, choice.PICK_DIARY_CHAT_TEXT);
   }
   // A history that carries the call itself (a client replaying its tool rows or toolCalls) refuses too.
   for (const history of [[...PLAIN_HISTORY, { role: 'tool', name: 'diary_search', content: 'DIARY-SUMMARY' }],
     [{ role: 'assistant', content: 'x', toolCalls: [{ name: 'noevia_diary__diary_search' }] }]]) {
-    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history } }), `${source} ${JSON.stringify(history).slice(0, 60)}`);
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history } }), `${source} ${JSON.stringify(history).slice(0, 60)}`, choice.PICK_DIARY_CHAT_TEXT);
   }
+  // A chat with no id is keyed by its space: the mark a Diary tool left there refuses a pick on the next such turn.
+  for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, marked: 'free', body: { chatId: undefined, spaceId: 'free', history: PLAIN_HISTORY } }), `${source} no chat id`, choice.PICK_DIARY_CHAT_TEXT);
   assert.equal(seen.length, 0);
+  // An Inference machine of the owner's stays on their network, so a chat that read the Diary may pick it.
+  const box = await send(t, { source: 'provider:alice-box', model: 'm', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT });
+  assert.equal(box.refusal, undefined, JSON.stringify(box.refusal));
+  assert.ok(completions(box).some((u) => u.url.startsWith('http://box.invalid')), 'the machine answered');
   // Controls: the same chat still answers on this box, and a chat whose transcript holds no Diary call may pick.
   assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT })).refusal, undefined);
   const clean = await send(t, { source: 'provider:alice-api', model: 'm', body: { history: PLAIN_HISTORY }, stored: () => ({ history: PLAIN_HISTORY }) });

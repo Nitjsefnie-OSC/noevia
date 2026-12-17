@@ -525,13 +525,13 @@ function createChatHandler({
       if (!project && body.projectId) return json(res, 404, { error: 'no such project' });
       // #1576: every project takes chats; there is no project-level Chat switch any more.
     }
-    // noevia#4074: a pick takes the request off this box, so wherever Diary text is in play it is refused: a Diary
-    // scope, or a chat a Diary tool has ever run in. The same two answers as #778's `hardLocal` below. Before the
-    // Diary branch, which would otherwise ignore the pick.
+    // noevia#4074: a pick takes the request off this box, so in a Diary scope it is refused. A chat a Diary tool has
+    // ever run in refuses the picks that leave this box too, once the row is known (below). Before the Diary branch,
+    // which would otherwise ignore the pick.
     const diaryScope = require('./diary-scope.cjs').isDiaryScope({ spaceId, projectId: project?.id || projectId, chatId });
     let diaryUsed = null; // read at most once, and only where a turn could leave this box
-    const diaryInChat = () => (diaryUsed ??= require('./diary-scope.cjs').diaryTouched({ workspace: chatWorkspace, chatId, history: [body.history, mappedHistory] }));
-    if (pick && (diaryScope || await diaryInChat())) return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
+    const diaryInChat = () => (diaryUsed ??= require('./diary-scope.cjs').diaryTouched({ workspace: chatWorkspace, chatId, spaceId, history: [body.history, mappedHistory] }));
+    if (pick && diaryScope) return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
 
     let autoSkills = [];
     if (project) project = require('./instruction-skills.cjs').snapshot(project); // Pin reviewed skill bodies/config for this exchange.
@@ -1137,7 +1137,10 @@ function createChatHandler({
       if (refused) return json(res, refused.status, { error: refused.error });
       // A picked provider is off this box whatever its row says: every external-provider rule applies (no Diary
       // toolbox or tool, no project images). Only an Inference machine of the owner's stays on their network.
-      if (!provider.machine) provider = { ...provider, external: true };
+      if (!provider.machine) {
+        if (await diaryInChat()) return json(res, 409, { error: modelChoice.PICK_DIARY_CHAT_TEXT });
+        provider = { ...provider, external: true };
+      }
     }
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).

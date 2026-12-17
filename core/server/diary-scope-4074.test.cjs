@@ -43,11 +43,32 @@ test('the tool executor marks the chat before a Diary tool runs, and the mark ou
   assert.equal(scope.diaryMarked(dir, 'chat-3'), true, 'a namespaced Diary tool counts');
 });
 
-test('a mark that cannot be written stops the Diary tool', async (t) => {
+test('a Diary tool that cannot be marked is not run', async (t) => {
+  const blocked = tmp(t);
+  fs.writeFileSync(path.join(blocked, 'diary-touched'), 'not a directory');
+  for (const [label, workspace] of [['mark not writable', () => ({ dir: blocked })], ['no folder', () => ({})], ['no workspace', () => null], ['workspace throws', () => { throw new Error('no scope'); }]]) {
+    let ran = false;
+    const boxes = createToolboxes({ workspace, executeMcp: async () => { ran = true; return 'ok'; } });
+    const outcome = {};
+    const text = await boxes.executeToolCall(null, 'diary_search', '{}', null, undefined, outcome, { chatKey: 'chat-1', routes: [['diary_search', 'srv']] });
+    assert.equal(ran, false, label);
+    assert.match(text, /^ERROR: The Diary tool was not run/, label);
+    assert.equal(outcome.failed, true, label);
+    assert.equal(outcome.notRun, true, label);
+  }
+});
+
+test('a Diary tool run with no chat id is marked under the space, or under no key, and that is the key a turn checks', async (t) => {
   const dir = tmp(t);
-  fs.writeFileSync(path.join(dir, 'diary-touched'), 'not a directory');
-  let ran = false;
-  const boxes = createToolboxes({ workspace: () => ({ dir }), executeMcp: async () => { ran = true; return 'ok'; } });
-  await assert.rejects(() => boxes.executeToolCall(null, 'diary_search', '{}', null, undefined, {}, { chatKey: 'chat-1', routes: [['diary_search', 'srv']] }));
-  assert.equal(ran, false);
+  const boxes = createToolboxes({ workspace: () => ({ dir }), executeMcp: async () => 'ok' });
+  const run = (chatKey) => boxes.executeToolCall(null, 'diary_search', '{}', null, undefined, {}, { chatKey, routes: [['diary_search', 'srv']] });
+  const touched = (turn) => scope.diaryTouched({ workspace: { dir }, history: [], ...turn });
+  assert.equal(await touched({ spaceId: 'free' }), false);
+  await run('free'); // chatKey is chatId || spaceId
+  assert.equal(await touched({ spaceId: 'free' }), true, 'the space the call ran in');
+  assert.equal(await touched({ chatId: 'chat-9', spaceId: 'free' }), false, 'another chat of it is its own');
+  assert.equal(await touched({}), false);
+  await run(null);
+  assert.equal(await touched({}), true, 'a call with no key at all');
+  assert.equal(await scope.diaryTouched({ workspace: {}, history: [], chatId: 'chat-9' }), true, 'no folder to read the mark from fails closed');
 });
