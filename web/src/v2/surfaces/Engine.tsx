@@ -49,6 +49,7 @@ import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
 import { holdInView } from '../lib/hold-in-view';
 import { scrollPaneTo } from '../lib/scroll-pane';
+import { requestAddService } from '../lib/add-service-request';
 import { useSlotsAvailable } from './SlotEditor';
 import { Later, lazyNamed } from '../shell/lazy';
 
@@ -876,6 +877,11 @@ function JumpNav({ admin, defaults, onOpenGet }: { admin: boolean; defaults: boo
           {t(key)}
         </button>
       ))}
+      {/* The one action among the places to jump to: adding a service is a thing to do, not a part of the page to read, so it looks like one. */}
+      <button type="button" data-engine-add-service="" onClick={() => requestAddService(false)} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-brand px-3 text-xs font-medium text-brand-fg transition-colors duration-instant hover:bg-brand/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
+        <Plus className="size-3.5" strokeWidth={2} aria-hidden />
+        {t('engine.jump.addService')}
+      </button>
     </nav>
   );
 }

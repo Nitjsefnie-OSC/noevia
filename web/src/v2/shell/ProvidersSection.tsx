@@ -1,9 +1,10 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { scrollPaneTo } from '../lib/scroll-pane';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Check, Loader2, Pencil, Plus, RefreshCw, TriangleAlert, Trash2 } from 'lucide-react';
 import { createProvider, deleteProvider, fetchProviders, testProvider, updateProvider } from '../../shared/api';
 import type { Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
+import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { SecretInput } from '../components/SecretInput';
 import { Input } from '../components/ui/input';
@@ -135,8 +136,26 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftB
   );
 }
 
+type Reach = 'checking' | 'ok' | 'down';
+
+/** Whether a saved service's address answered: in words (never by colour alone), with a button to ask again. */
+function ReachChip({ state, name, onCheck }: { state: Reach | undefined; name: string; onCheck: () => void }) {
+  const t = useT();
+  if (!state) return null;
+  const words = state === 'checking' ? t('account.prov.checking') : state === 'ok' ? t('account.prov.reachable') : t('account.prov.unreachable');
+  return (
+    <span data-reach={state} className="flex shrink-0 items-center gap-1">
+      <span role="status" className={cn('inline-flex items-center gap-1 text-xs', state === 'down' ? 'text-danger' : 'text-fg-muted')}>
+        {state === 'checking' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : state === 'ok' ? <Check className="size-3.5" aria-hidden /> : <TriangleAlert className="size-3.5" aria-hidden />}
+        {words}
+      </span>
+      {state !== 'checking' && <Button size="icon-sm" variant="ghost" data-reach-check="" aria-label={t('account.prov.checkAgainName', { name })} title={t('account.prov.checkAgain')} onClick={onCheck}><RefreshCw /></Button>}
+    </span>
+  );
+}
+
 /** Settings > Integrations > AI services: list, add, change and remove. */
-export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external, addRequest = 0 }: {
+export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external, addRequest = 0, onAddHandled, checkReachability = false }: {
   onChanged?: () => void;
   /** Models & connections shows this list under its own heading, without the providers its account cards already show. */
   title?: string; hint?: string; addLabel?: string; only?: (rows: Provider[]) => Provider[]; reloadKey?: number;
@@ -144,6 +163,10 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   external?: { providers: Provider[] | null; error: string; onRetry: () => void };
   /** Counts up each time a control elsewhere on the page asks for the add form: it opens and is brought into view. */
   addRequest?: number;
+  /** The form opened for that ask. */
+  onAddHandled?: () => void;
+  /** Each saved service says whether its address answers (checked once as the list shows, again on request). */
+  checkReachability?: boolean;
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
@@ -162,9 +185,10 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
     const frame = requestAnimationFrame(() => {
       if (addBox.current) scrollPaneTo(addBox.current);
       addBox.current?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true });
+      onAddHandled?.();
     });
     return () => cancelAnimationFrame(frame);
-  }, [addRequest]);
+  }, [addRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   const managedExternally = external !== undefined;
   useEffect(() => {
     if (managedExternally) return;
@@ -180,6 +204,24 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;
   const canEdit = (p: Provider) => !p.isDefault && !p.managed && (!p.shared || isAdmin);
+  // Whether each saved service's address answers: asked once for each service (and each address it is changed to) as the list shows, one
+  // at a time so a list of unreachable addresses is not a burst of requests, and again when the person asks.
+  const [reach, setReach] = useState<Record<string, Reach>>({});
+  const asked = useRef(new Set<string>());
+  const check = async (p: Provider) => {
+    asked.current.add(`${p.id}|${p.baseUrl}`);
+    setReach((r) => ({ ...r, [p.id]: 'checking' }));
+    try { await testProvider({ baseUrl: p.baseUrl, providerId: p.id }); setReach((r) => ({ ...r, [p.id]: 'ok' })); }
+    catch { setReach((r) => ({ ...r, [p.id]: 'down' })); }
+  };
+  useEffect(() => {
+    if (!checkReachability || !providers) return;
+    const todo = rows.filter((p) => !asked.current.has(`${p.id}|${p.baseUrl}`));
+    if (todo.length === 0) return;
+    let live = true;
+    void (async () => { for (const p of todo) { if (!live) return; await check(p); } })();
+    return () => { live = false; };
+  }, [checkReachability, providers]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove = async (p: Provider) => {
     setStatus('');
     try { await deleteProvider(p.id); setStatus(t('account.prov.removed', { name: p.label })); onChanged?.(); refresh(); }
@@ -194,6 +236,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         <div key={p.id} className="flex flex-col gap-2">
           <Row label={p.label} hint={[isAdmin ? p.baseUrl : '', p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '', p.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ') || undefined}>
             {p.defaultModel && <span className="hidden min-w-0 max-w-40 truncate text-xs text-fg-subtle sm:inline">{p.defaultModel}</span>}
+            {checkReachability && <ReachChip state={reach[p.id]} name={p.label} onCheck={() => void check(p)} />}
             {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.change', { name: p.label })} aria-expanded={editing === p.id} onClick={() => setEditing(editing === p.id ? null : p.id)}><Pencil /></Button>}
             {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.removeLabel', { name: p.label })} onClick={() => setRemoving(p)}><Trash2 /></Button>}
           </Row>

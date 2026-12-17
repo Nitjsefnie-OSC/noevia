@@ -18,6 +18,7 @@ import type { AutoRoles } from '../../shared/api';
 import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, rolesServedBy, type AccountPreset, type AccountProvider } from '../lib/provider-accounts';
 import { parseContextInput, providerFailure, providerProblem } from '../lib/connections-model';
 import { connectProvider, ProviderKept, ProvidersSection } from '../shell/ProvidersSection';
+import { addServiceHandled, useAddServiceRequest } from '../lib/add-service-request';
 import { SlotEditor } from './SlotEditor';
 import { Subscriptions } from './EngineSubscriptions';
 import { ChatGptCard } from '../shell/ChatGptSection';
@@ -420,6 +421,8 @@ export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles,
     return () => { live = false; };
   }, [tick]);
   const reload = () => setTick((n) => n + 1);
+  // The Models panel and the page's own chip ask for the add form; it opens here (see lib/add-service-request.ts).
+  const addRequest = useAddServiceRequest();
   return (
     <div className="flex flex-col gap-8 max-sm:gap-6">
       {/* Members see who answers each kind of work (slots, read only); nothing when the server has no slots. */}
@@ -439,6 +442,9 @@ export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles,
             external={{ providers, error, onRetry: reload }}
             reloadKey={tick}
             onChanged={reload}
+            addRequest={addRequest}
+            onAddHandled={addServiceHandled}
+            checkReachability
           />
           {isAdmin && <MachinesPanel onFailed={setMachinesFailed} onChanged={(v) => { setMachines(v); onMachines?.(v); }} />}
         </div>

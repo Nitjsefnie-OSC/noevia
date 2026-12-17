@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Cpu, SlidersHorizontal, X } from 'lucide-react';
+import { Cpu, Plus, SlidersHorizontal, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -32,6 +32,7 @@ import type { InstalledModel } from '../../shared/types';
 import { buildRolesBody, parseRolesReply, type RolesReply } from '../lib/auto-roles';
 import { plainError } from '../lib/errors';
 import { go } from '../shell/routes';
+import { requestAddService } from '../lib/add-service-request';
 import { useShell } from '../shell/shell-context';
 import { SessionContext } from '../data/session';
 import { activeLocale, useT } from '../i18n';
@@ -353,6 +354,11 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     onOpenChange(false);
     go('engine');
   };
+  // Adding a service is why most people open Models settings, so it is one tap here: the page opens with the add form in view.
+  const openAddService = () => {
+    onOpenChange(false);
+    requestAddService();
+  };
 
   const statusHeadline = stats == null
     ? t('engine.tel.reading')
@@ -666,16 +672,26 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         </section>
       </div>
 
-      {/* 3. Sticky bottom CTA -> full Models & connections page */}
-      <div className="shrink-0 border-t border-border bg-surface p-3">
+      {/* 3. Sticky bottom actions -> the full Models & connections page: adding a service first, the page itself second */}
+      <div className="flex shrink-0 flex-wrap gap-2 border-t border-border bg-surface p-3">
         <Button
           type="button"
-          className="w-full"
+          variant="outline"
+          className="min-w-0 flex-1 phone:min-h-touch"
+          data-engine-drawer-add-service=""
+          onClick={openAddService}
+        >
+          <Plus className="mr-2 size-4 shrink-0" strokeWidth={1.75} aria-hidden />
+          <span className="truncate">{t('engine.drawer.addService')}</span>
+        </Button>
+        <Button
+          type="button"
+          className="min-w-0 flex-1 phone:min-h-touch"
           data-engine-drawer-settings=""
           onClick={openFullSettings}
         >
-          <SlidersHorizontal className="mr-2 size-4" strokeWidth={1.75} aria-hidden />
-          {t('engine.drawer.modelSettings')}
+          <SlidersHorizontal className="mr-2 size-4 shrink-0" strokeWidth={1.75} aria-hidden />
+          <span className="truncate">{t('engine.drawer.modelSettings')}</span>
         </Button>
       </div>
     </div>
