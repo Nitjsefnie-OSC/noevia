@@ -101,8 +101,8 @@ test('there is a Tools button and no Web chip; a turn sends webMode auto, no web
   }
 });
 
-test('the sheet lists the standard tools with switches (not core, code or unavailable ones) and the personal tools apart, off by default', async () => {
-  await withDom(server, { hash: '#/chat/f1', handler: world().handler }, async (d) => {
+test('the sheet lists the standard tools with switches inside a project (not core, code or unavailable ones) and the personal tools apart, off by default', async () => {
+  await withDom(server, { hash: '#/chat/c1', handler: world().handler }, async (d) => {
     await mountChat(d);
     const sheet = await openSheet(d);
     await d.waitFor(() => d.qa('[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"]').length === 1, { what: 'the standard switches' });
@@ -175,7 +175,7 @@ test('an older saved web opt-out (tools.off has web-search) shows as Off for a c
 
 test('M1: two quick taps keep both switches; each moves at once and the saves go one after another from the latest state', async () => {
   const w = world({ extra: [box('offline-wikipedia', 'Offline Wikipedia')], hold: true });
-  await withDom(server, { hash: '#/chat/f1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await mountChat(d);
     await openSheet(d);
     const sw = (id) => d.q(`[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"][data-tool="${id}"]`);
@@ -201,7 +201,7 @@ test('M1: two quick taps keep both switches; each moves at once and the saves go
 
 test('M1: a save that fails puts the switch back and says so', async () => {
   const w = world({ failPut: true });
-  await withDom(server, { hash: '#/chat/f1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await mountChat(d);
     const sheet = await openSheet(d);
     const sw = () => d.q('[data-tools-sheet] button[role="switch"][data-tool="project-docs"]');
@@ -321,4 +321,36 @@ test('the old Web chip UI module is gone from the build and webChip only exists 
   walk(path.join(ROOT, 'src'));
   assert.deepEqual(uiHits, []);
   assert.deepEqual(fieldHits.sort(), ['src/shared/api.ts', 'src/v2/data/chat-tools.ts']);
+});
+
+test('#4121: free chat Tools popover hides Project documents and empty Standard tools, keeps non-project standard tools, and does not light Tools on project-docs opt-out', async () => {
+  // 1. Free chat (#/chat and #/chat/f1) with only project-docs in standard boxes: Project documents & empty Standard section are hidden
+  for (const hash of ['#/chat', '#/chat/f1']) {
+    const w = world({ tools: { personal: [], off: ['project-docs'] } });
+    await withDom(server, { hash, handler: w.handler }, async (d) => {
+      await mountChat(d);
+      assert.equal(d.q('button[data-control="tools"]').className.includes(' on'), false, `${hash}: project-docs opt-out does not light Tools button in free chat`);
+      const sheet = await openSheet(d);
+      await d.waitFor(() => sheet.querySelector('section[aria-label="Personal tools"] button[data-tool="diary"]'), { what: 'personal tools loaded' });
+      assert.equal(sheet.querySelector('[data-tool="project-docs"]'), null, `${hash}: Project documents is not shown outside a project`);
+      assert.equal(sheet.querySelector('section[aria-label="Standard tools"]'), null, `${hash}: empty Standard tools section is hidden`);
+    });
+  }
+
+  // 2. Free chat with another standard tool (Offline Wikipedia): Standard tools shows Offline Wikipedia only, never Project documents
+  await withDom(server, { hash: '#/chat', handler: world({ extra: [box('offline-wikipedia', 'Offline Wikipedia')] }).handler }, async (d) => {
+    await mountChat(d);
+    const sheet = await openSheet(d);
+    await d.waitFor(() => sheet.querySelector('[data-tool="offline-wikipedia"]'), { what: 'Offline Wikipedia switch' });
+    assert.equal(sheet.querySelector('[data-tool="project-docs"]'), null, 'Project documents still hidden in free chat');
+    const labels = [...sheet.querySelectorAll('section[aria-label="Standard tools"] button[role="switch"]')].map((el) => el.getAttribute('aria-label'));
+    assert.deepEqual(labels, ['Offline Wikipedia']);
+  });
+
+  // 3. Pure helper check: sheetBoxes(BOXES, false) excludes project-docs while sheetBoxes(BOXES, true) includes it
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    const mod = await d.ssr('/src/v2/data/chat-tools.ts');
+    assert.deepEqual(mod.sheetBoxes(BOXES, false).standard.map((b) => b.id), []);
+    assert.deepEqual(mod.sheetBoxes(BOXES, true).standard.map((b) => b.id), ['project-docs']);
+  });
 });

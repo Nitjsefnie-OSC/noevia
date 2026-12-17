@@ -95,14 +95,12 @@ async function runViewport(browser, opts) {
   await tap(p.locator('.composer button[data-control="tools"]'));
   const sheet = p.locator('[data-tools-sheet]');
   await sheet.waitFor({ state: 'visible', timeout: 10000 });
-  await sheet.locator('section[aria-label="Standard tools"] button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
+  await sheet.locator('section[aria-label="Personal tools"] button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
   const standard = await sheet.locator('section[aria-label="Standard tools"] button[role="switch"]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
-  check(standard.length >= 1 && standard.every(([, on]) => on === 'true'), `${tag} standard tools are on: ${JSON.stringify(standard)}`);
-  check(!standard.some(([label]) => /core/i.test(label || '')), `${tag} core is not listed`);
-  check(!standard.some(([label]) => /web search/i.test(label || '')), `${tag} Web search is the one choice above, not a second switch`);
+  check(standard.length === 0, `${tag} free chat hides Project documents and empty Standard tools (#4121): ${JSON.stringify(standard)}`);
+  check(await sheet.locator('[data-tool="project-docs"]').count() === 0, `${tag} free chat never shows Project documents switch (#4121)`);
   const personal = await sheet.locator('section[aria-label="Personal tools"] button[role="switch"]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
   check(JSON.stringify(personal) === JSON.stringify([['Diary', 'false'], ['Files', 'false']]), `${tag} the Diary and Files are personal tools and are off: ${JSON.stringify(personal)}`);
-  check(JSON.stringify(standard) === JSON.stringify([['Project documents', 'true']]), `${tag} the standard tools are Project documents only: ${JSON.stringify(standard)}`);
   check(await sheet.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="auto"][aria-checked="true"]').count() === 1, `${tag} web search is Auto for this chat`);
   check(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${tag} the sheet does not scroll sideways`);
   await shot(p, `fix-7b-tools-sheet-${tag}`);
