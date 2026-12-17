@@ -132,14 +132,18 @@ pub fn harden_process_memory() -> Result<(), String> {
     nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0)
         .map_err(|e| format!("cannot disable core dumps (RLIMIT_CORE=0): {e}"))?;
     #[cfg(target_os = "linux")]
-    nix::sys::prctl::set_dumpable(false).map_err(|e| format!("cannot set PR_SET_DUMPABLE=0: {e}"))?;
+    nix::sys::prctl::set_dumpable(false)
+        .map_err(|e| format!("cannot set PR_SET_DUMPABLE=0: {e}"))?;
     Ok(())
 }
 
 /// What the kernel says about this process now (read back, not assumed), for `--check` and the tests.
 pub fn memory_hardening_state() -> String {
     let core = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_CORE)
-        .map_or_else(|e| format!("unknown ({e})"), |(soft, hard)| format!("{soft}/{hard}"));
+        .map_or_else(
+            |e| format!("unknown ({e})"),
+            |(soft, hard)| format!("{soft}/{hard}"),
+        );
     #[cfg(target_os = "linux")]
     let dumpable = nix::sys::prctl::get_dumpable().map_or_else(
         |e| format!("unknown ({e})"),
@@ -188,9 +192,18 @@ pub fn prepare(
         env,
     };
     let paired = pairing::check(env, &bin, &features, &core, warn)?;
-    // The secret's raw bytes are wiped when this scope ends; the hex form lives in the Launch's StoreToken.
+    // The secrets' raw bytes are wiped when this scope ends; the hex forms live in Launch's StoreTokens.
     let token_bytes = zeroize::Zeroizing::new(random(32));
-    let launch = plan::plan(env, &bin, &paired, &token_bytes, &random(16))?;
+    let loop_bytes =
+        (env.get("NOEVIA_OWNER_LOOP") == "1").then(|| zeroize::Zeroizing::new(random(32)));
+    let launch = plan::plan_with_loop_secret(
+        env,
+        &bin,
+        &paired,
+        &token_bytes,
+        &random(16),
+        loop_bytes.as_deref().map(Vec::as_slice),
+    )?;
     for w in &launch.warnings {
         warn(w.clone());
     }
@@ -200,7 +213,12 @@ pub fn prepare(
 /// The secret-free summary `--check` prints: what each child would be told, never the store
 /// secret or the start id.
 pub fn describe(launch: &plan::Launch) -> String {
-    const SECRET: &[&str] = &["NOEVIA_PROJECT_STORE_TOKEN", "NOEVIA_START_ID"];
+    const SECRET: &[&str] = &[
+        "NOEVIA_PROJECT_STORE_TOKEN",
+        "NOEVIA_OWNER_LOOP_SECRET",
+        "NOEVIA_OWNER_LOOP_SECRET_FD",
+        "NOEVIA_START_ID",
+    ];
     let mut out = String::from("web-supervisor: pair ok\n");
     for (name, spec) in [("node", &launch.node), ("front", &launch.front)] {
         out.push_str(format!("{name} {} {}", spec.program, spec.args.join(" ")).trim_end());

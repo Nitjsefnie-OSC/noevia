@@ -275,11 +275,24 @@ fn main() -> ExitCode {
     std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FD_ENV);
     std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FILE_ENV);
     std::env::remove_var(noevia_server::store_token::STORE_TOKEN_ENV);
+    // Owner-account loop Slice 1: consume and close NOEVIA_OWNER_LOOP_SECRET_FD before Tokio
+    // starts, and scrub all loop-secret env keys while single-threaded.
+    let preloaded_loop_secret =
+        match noevia_server::owner_loop::resolve_loop_secret_from_fd(&|k| std::env::var(k).ok()) {
+            Ok(secret) => secret,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV);
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV);
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV);
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(server_main(preloaded_store_token)),
+        Ok(runtime) => runtime.block_on(server_main(preloaded_store_token, preloaded_loop_secret)),
         Err(e) => {
             eprintln!("noevia-server: runtime: {e}");
             ExitCode::FAILURE
@@ -287,7 +300,10 @@ fn main() -> ExitCode {
     }
 }
 
-async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) -> ExitCode {
+async fn server_main(
+    preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+    preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+) -> ExitCode {
     // sbstndalton/noevia#4174: hand every post-boot subsystem (config, budget_watch, etc.) the
     // preloaded store token via this wrapper rather than raw std::env::var (the env var is never
     // set under the FD supervisor and was removed above).
@@ -300,9 +316,10 @@ async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) 
             std::env::var(k).ok()
         }
     };
-    let config = match Config::from_lookup_with_preloaded(
+    let config = match Config::from_lookup_with_preloaded_secrets(
         |k| std::env::var(k).ok(),
         preloaded_store_token.clone(),
+        preloaded_loop_secret,
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -914,7 +931,7 @@ mod tests {
     #[test]
     fn server_main_binds_mcp_internal_before_project_store_and_warm() {
         let src = include_str!("main.rs");
-        let main_body = src.split("async fn server_main()").nth(1).unwrap();
+        let main_body = src.split("async fn server_main(").nth(1).unwrap();
         let bind_pos = main_body.find("mcp_internal_server::start").unwrap();
         let store_pos = main_body.find("project_store::serve_with_context").unwrap();
         let warm_pos = main_body.find("mcp_discovery_backend::warm").unwrap();

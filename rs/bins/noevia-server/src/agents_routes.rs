@@ -227,7 +227,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return match (m, rest) {
             (Method::GET, []) => admin_get(svc).await,
             (Method::PUT, []) => admin_put(svc, user, body).await,
-            (Method::POST, ["stop"]) => admin_stop(svc, user).await,
+            (Method::POST, ["stop"]) => admin_stop(app, svc, user).await,
             (Method::GET, ["browser", "allowlist"]) => browser_allowlist_get(app).await,
             (Method::PUT, ["browser", "allowlist"]) => browser_allowlist_put(app, body).await,
             _ => not_found(),
@@ -2294,8 +2294,15 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
     }
 }
 
-async fn admin_stop(svc: Arc<Service>, admin: String) -> Response<Body> {
-    match blocking(move || svc.stop_all(&admin)).await {
+async fn admin_stop(app: &Arc<App>, svc: Arc<Service>, admin: String) -> Response<Body> {
+    let owner_loop = app.config.owner_loop.clone();
+    match blocking(move || {
+        // Spec §6.5: the existing Agents kill switch also sets the sticky owner-loop off-flag.
+        let _ = owner_loop.set_sticky_off(crate::owner_loop::REASON_OFF);
+        svc.stop_all(&admin)
+    })
+    .await
+    {
         Ok(n) => ok(json!({"ok": true, "cancelled": n})),
         Err(r) => *r,
     }

@@ -1,0 +1,914 @@
+//! Owner-account loop — Slice 1 (default-off; Spec v2.1).
+//!
+//! Responsibilities in Slice 1:
+//! - Dedicated per-start loop secret handoff over an inherited read-only pipe FD
+//!   (`NOEVIA_OWNER_LOOP_SECRET_FD`, never env/argv/files/logs, closed immediately after read).
+//! - Strip any client-supplied `x-noevia-owner-loop*` header on forwarded and relayed traffic
+//!   (AT-1) and refuse public access to `/internal/owner-loop*` (AT-45).
+//! - Positive enable marker (`<state_dir>/enabled`, outside `UI_DATA_DIR`/backups; mode 0600 is
+//!   hygiene only — same-UID processes in the container are not separated by file modes, Spec v2.2)
+//!   created ONLY by an explicit CSRF-protected browser admin-session action (AT-44).
+//! - Sticky off-flag (`<state_dir>/off`, `O_NOFOLLOW`, any error other than `ENOENT` treated as
+//!   off) surviving restarts and container recreates, cleared ONLY by an explicit CSRF-protected
+//!   browser admin-session action (AT-31).
+//! - Zero model calls or runner execution in Slice 1.
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderName, Method, Request, Response, StatusCode};
+use axum::response::IntoResponse;
+use nix::errno::Errno;
+use nix::fcntl::{open, OFlag};
+use nix::sys::stat::{fstat, Mode, SFlag};
+use rand_core::{OsRng, RngCore};
+use serde_json::json;
+use server_auth::{Credential, Role};
+use zeroize::Zeroizing;
+
+use crate::{identity, reply, App};
+
+pub const SWITCH_ENV: &str = "NOEVIA_OWNER_LOOP";
+pub const USER_ENV: &str = "NOEVIA_OWNER_LOOP_USER";
+pub const STATE_DIR_ENV: &str = "NOEVIA_OWNER_LOOP_STATE_DIR";
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/noevia-owner-loop";
+
+pub const OWNER_LOOP_SECRET_FD_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET_FD";
+pub const OWNER_LOOP_SECRET_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET";
+pub const OWNER_LOOP_SECRET_FILE_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET_FILE";
+
+pub const HEADER_PREFIX: &str = "x-noevia-owner-loop";
+pub const SECRET_HEADER: &str = "x-noevia-owner-loop-secret";
+pub const TURN_PATH: &str = "/internal/owner-loop/turn";
+pub const INTERNAL_PREFIX: &str = "/internal/owner-loop";
+pub const ADMIN_PREFIX: &str = "/api/admin/agents/owner-loop";
+
+const MAX_MARKER_BYTES: u64 = 4096;
+const MAX_OFF_BYTES: u64 = 256;
+
+/// Frozen Slice-1 refusal reason codes (Spec §9).
+pub const REASON_DISABLED: &str = "disabled";
+pub const REASON_NOT_ENABLED: &str = "not-enabled";
+pub const REASON_OFF: &str = "off";
+pub const REASON_ACCOUNT: &str = "account";
+pub const REASON_SECRET: &str = "secret";
+pub const REASON_UNTRUSTED_PROCESS: &str = "untrusted-process";
+
+/// Removes every `x-noevia-owner-loop*` header (case-insensitive) from `headers`.
+/// Called on all client-facing forwarded and relayed traffic so a client-supplied marker header
+/// can never reach Core on `/internal/chat/turn` or any other path (AT-1).
+pub fn strip_owner_loop_headers(headers: &mut HeaderMap) {
+    let to_remove: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            name.as_str()
+                .to_ascii_lowercase()
+                .starts_with(HEADER_PREFIX)
+        })
+        .cloned()
+        .collect();
+    for name in to_remove {
+        headers.remove(name);
+    }
+}
+
+/// True for any `/internal/owner-loop` path that must never be reachable from the public listener.
+pub fn is_internal_path(path: &str) -> bool {
+    path == INTERNAL_PREFIX
+        || path
+            .strip_prefix(INTERNAL_PREFIX)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// True for `/api/admin/agents/owner-loop` and its sub-paths.
+pub fn owns(path: &str) -> bool {
+    path == ADMIN_PREFIX
+        || path
+            .strip_prefix(ADMIN_PREFIX)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// True when Code is configured in local spawn mode (`CODE_HARNESS_COMMAND` set without
+/// `CODE_HARNESS_ENDPOINT`). The Owner-account loop is unconditionally refused in spawn mode
+/// (Spec §1.4 item 5, AT-3).
+pub fn is_code_spawn_mode(get: &impl Fn(&str) -> Option<String>) -> bool {
+    let cmd = get("CODE_HARNESS_COMMAND").unwrap_or_default();
+    let endpoint = get("CODE_HARNESS_ENDPOINT").unwrap_or_default();
+    !cmd.trim().is_empty() && endpoint.trim().is_empty()
+}
+
+/// Consumes the dedicated per-start loop secret strictly from `NOEVIA_OWNER_LOOP_SECRET_FD`.
+/// Closes the inherited FD unconditionally; NEVER falls back to env vars or files (Spec §1.4).
+pub fn resolve_loop_secret_from_fd(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let Some(raw_fd) = get(OWNER_LOOP_SECRET_FD_ENV).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    crate::store_token::read_secret_from_fd_named(OWNER_LOOP_SECRET_FD_ENV, &raw_fd).map(Some)
+}
+
+fn parse_strict_switch(raw: Option<String>) -> Result<bool, String> {
+    match raw.as_deref().map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{SWITCH_ENV} must be 0 or 1")),
+    }
+}
+
+/// Lexically normalizes an absolute path (collapsing `.` and `..` without touching the filesystem).
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => out.push(Path::new("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            Component::Prefix(p) => out.push(p.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Canonicalizes `path` if it exists, or canonicalizes the deepest existing ancestor and appends
+/// the remaining normalized components.
+fn canonicalize_deepest(path: &Path) -> PathBuf {
+    let norm = normalize_lexical(path);
+    if let Ok(real) = fs::canonicalize(&norm) {
+        return real;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = norm.as_path();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(real_parent) = fs::canonicalize(parent) {
+            let mut out = real_parent;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    norm
+}
+
+/// True if `candidate` equals `base` or is a descendant of `base` (checked both lexically and
+/// through canonicalized existing ancestors).
+fn is_same_or_inside(candidate: &Path, base: &Path) -> bool {
+    let c_lex = normalize_lexical(candidate);
+    let b_lex = normalize_lexical(base);
+    if c_lex == b_lex || c_lex.starts_with(&b_lex) {
+        return true;
+    }
+    let c_real = canonicalize_deepest(candidate);
+    let b_real = canonicalize_deepest(base);
+    c_real == b_real || c_real.starts_with(&b_real)
+}
+
+fn resolve_state_dir(raw_state: Option<String>, raw_data_dir: Option<String>) -> Option<PathBuf> {
+    let raw = raw_state
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_STATE_DIR.to_owned());
+    if raw.contains('\0') {
+        return None;
+    }
+    let candidate = PathBuf::from(&raw);
+    if !candidate.is_absolute() {
+        return None;
+    }
+    if let Some(data_raw) = raw_data_dir
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        let data_path = PathBuf::from(data_raw);
+        if data_path.is_absolute() && is_same_or_inside(&candidate, &data_path) {
+            return None;
+        }
+    }
+    Some(normalize_lexical(&candidate))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StickyOffState {
+    Clear,
+    Off(String),
+}
+
+impl StickyOffState {
+    pub fn is_off(&self) -> bool {
+        matches!(self, Self::Off(_))
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Clear => None,
+            Self::Off(r) => Some(r.as_str()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Settings {
+    pub enabled_switch: bool,
+    pub owner_user: Option<String>,
+    pub state_dir: Option<PathBuf>,
+    pub code_spawn_mode: bool,
+    secret: Option<Zeroizing<String>>,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Settings")
+            .field("enabled_switch", &self.enabled_switch)
+            .field("owner_user", &self.owner_user)
+            .field("state_dir", &self.state_dir)
+            .field("code_spawn_mode", &self.code_spawn_mode)
+            .field("has_secret", &self.secret.is_some())
+            .finish()
+    }
+}
+
+impl Settings {
+    pub fn from_lookup(
+        get: &impl Fn(&str) -> Option<String>,
+        preloaded_secret: Option<Zeroizing<String>>,
+    ) -> Result<Self, String> {
+        let enabled_switch = parse_strict_switch(get(SWITCH_ENV))?;
+        let owner_user = get(USER_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let state_dir = resolve_state_dir(get(STATE_DIR_ENV), get("UI_DATA_DIR"));
+        let code_spawn_mode = is_code_spawn_mode(get);
+        Ok(Self {
+            enabled_switch,
+            owner_user,
+            state_dir,
+            code_spawn_mode,
+            secret: preloaded_secret,
+        })
+    }
+
+    pub fn has_secret(&self) -> bool {
+        self.secret.is_some()
+    }
+
+    pub fn secret_str(&self) -> Option<&str> {
+        self.secret.as_deref().map(String::as_str)
+    }
+
+    fn verified_existing_state_dir(&self) -> Result<Option<&Path>, &'static str> {
+        let Some(dir) = self.state_dir.as_deref() else {
+            return Err("invalid-state-dir");
+        };
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err("state-dir-untrusted");
+                }
+                Ok(Some(dir))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("state-dir-unreadable"),
+        }
+    }
+
+    fn ensure_state_dir(&self) -> Result<&Path, String> {
+        let Some(dir) = self.state_dir.as_deref() else {
+            return Err("owner-loop state directory is invalid or inside UI_DATA_DIR".into());
+        };
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err("owner-loop state directory must be a real directory".into());
+                }
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect owner-loop state directory: {e}")),
+        }
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create owner-loop state directory: {e}"))?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|e| format!("cannot verify owner-loop state directory: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("owner-loop state directory must be a real directory".into());
+        }
+        Ok(dir)
+    }
+
+    /// Reads `<state_dir>/off` with `O_NOFOLLOW | O_CLOEXEC`. Any error other than `ENOENT`
+    /// fails closed as `StickyOffState::Off` (Spec §6.5).
+    pub fn check_sticky_off(&self) -> StickyOffState {
+        let dir = match self.verified_existing_state_dir() {
+            Ok(Some(d)) => d,
+            Ok(None) => return StickyOffState::Clear,
+            Err(why) => return StickyOffState::Off(why.to_owned()),
+        };
+        let off_path = dir.join("off");
+        match open(
+            &off_path,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let mut buf = Vec::new();
+                let _ = File::from(fd).take(MAX_OFF_BYTES).read_to_end(&mut buf);
+                let text = String::from_utf8_lossy(&buf).trim().to_owned();
+                let reason = if text.is_empty() {
+                    REASON_OFF.to_owned()
+                } else {
+                    text
+                };
+                StickyOffState::Off(reason)
+            }
+            Err(Errno::ENOENT) => StickyOffState::Clear,
+            Err(_) => StickyOffState::Off("off-unreadable".to_owned()),
+        }
+    }
+
+    /// Returns `true` only when `<state_dir>/enabled` exists as a non-symlink regular file with
+    /// non-empty bounded contents and expected mode `0600` (hygiene check only; same-UID processes
+    /// are not separated by file modes — Spec v2.2 §1).
+    pub fn check_enable_marker(&self) -> bool {
+        let Ok(Some(dir)) = self.verified_existing_state_dir() else {
+            return false;
+        };
+        let enabled_path = dir.join("enabled");
+        let Ok(fd) = open(
+            &enabled_path,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return false;
+        };
+        let Ok(stat) = fstat(&fd) else {
+            return false;
+        };
+        let file_type = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
+        if file_type != SFlag::S_IFREG || (stat.st_mode & 0o077) != 0 {
+            return false;
+        }
+        let size = u64::try_from(stat.st_size).unwrap_or(0);
+        (1..=MAX_MARKER_BYTES).contains(&size)
+    }
+
+    fn write_private_file_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut nonce = [0u8; 8];
+        OsRng.fill_bytes(&mut nonce);
+        let mut hex = String::with_capacity(16);
+        for b in nonce {
+            hex.push_str(&format!("{b:02x}"));
+        }
+        let tmp_path = dir.join(format!(".{filename}.tmp.{hex}"));
+        let final_path = dir.join(filename);
+        let fd = open(
+            &tmp_path,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::from_bits_truncate(0o600),
+        )
+        .map_err(|e| format!("cannot create temporary state file: {e}"))?;
+        let mut file = File::from(fd);
+        let write_res = (|| -> Result<(), String> {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("cannot set 0600 mode on state file: {e}"))?;
+            file.write_all(bytes)
+                .map_err(|e| format!("cannot write state file: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("cannot sync state file: {e}"))?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        if let Err(e) = fs::rename(&tmp_path, &final_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("cannot publish state file: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Writes the sticky `<state_dir>/off` file (mode 0600). Survives restarts and recreates.
+    pub fn set_sticky_off(&self, reason: &str) -> Result<(), String> {
+        let dir = self.ensure_state_dir()?;
+        let clean = reason.trim();
+        let line = if clean.is_empty() {
+            format!("{REASON_OFF}\n")
+        } else {
+            format!("{clean}\n")
+        };
+        Self::write_private_file_atomic(dir, "off", line.as_bytes())
+    }
+
+    /// Removes the sticky `<state_dir>/off` file. Does NOT create the enable marker.
+    pub fn clear_sticky_off(&self) -> Result<(), String> {
+        let Some(dir) = self
+            .verified_existing_state_dir()
+            .map_err(|e| format!("cannot access owner-loop state directory: {e}"))?
+        else {
+            return Ok(());
+        };
+        let off_path = dir.join("off");
+        match fs::remove_file(&off_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot clear sticky off-flag: {e}")),
+        }
+    }
+
+    /// Writes the positive `<state_dir>/enabled` marker (mode 0600).
+    pub fn create_enable_marker(&self, admin_id: &str) -> Result<(), String> {
+        let dir = self.ensure_state_dir()?;
+        let payload = json!({
+            "v": 1,
+            "enabledAt": identity::now_ms(),
+            "enabledBy": admin_id,
+        });
+        let mut bytes =
+            serde_json::to_vec(&payload).map_err(|e| format!("cannot encode marker: {e}"))?;
+        bytes.push(b'\n');
+        Self::write_private_file_atomic(dir, "enabled", &bytes)
+    }
+
+    /// Removes `<state_dir>/enabled` if present.
+    pub fn remove_enable_marker(&self) -> Result<(), String> {
+        let Some(dir) = self
+            .verified_existing_state_dir()
+            .map_err(|e| format!("cannot access owner-loop state directory: {e}"))?
+        else {
+            return Ok(());
+        };
+        let enabled_path = dir.join("enabled");
+        match fs::remove_file(&enabled_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot remove enable marker: {e}")),
+        }
+    }
+}
+
+/// Live active-admin check for `NOEVIA_OWNER_LOOP_USER` against `cowork.db`.
+pub fn is_active_admin_owner(store: &server_store::Store, owner_id: &str) -> Result<bool, String> {
+    let owner = owner_id.trim();
+    if owner.is_empty() {
+        return Ok(false);
+    }
+    let row = store
+        .read(|r| {
+            r.row(
+                "SELECT role, disabled_at FROM users WHERE id = ?1",
+                [owner],
+                |row| {
+                    let role: Option<String> = row.get(0)?;
+                    let disabled_at: Option<i64> = row.get(1)?;
+                    Ok((role, disabled_at))
+                },
+            )
+        })
+        .map_err(|e| format!("cannot read user record: {e}"))?;
+    Ok(matches!(row, Some((Some(role), None)) if role == "admin"))
+}
+
+fn effective_block_reason(
+    settings: &Settings,
+    owner_is_active_admin: bool,
+) -> Option<&'static str> {
+    if !settings.enabled_switch {
+        return Some(REASON_DISABLED);
+    }
+    if settings.code_spawn_mode {
+        return Some(REASON_UNTRUSTED_PROCESS);
+    }
+    if settings.check_sticky_off().is_off() {
+        return Some(REASON_OFF);
+    }
+    if !settings.check_enable_marker() {
+        return Some(REASON_NOT_ENABLED);
+    }
+    if !owner_is_active_admin {
+        return Some(REASON_ACCOUNT);
+    }
+    if !settings.has_secret() {
+        return Some(REASON_SECRET);
+    }
+    None
+}
+
+/// Serves `/api/admin/agents/owner-loop/{status,enable,disable,clear-off}`.
+///
+/// Requires a CSRF-valid browser admin session (`Credential::Session` + `Role::Admin`).
+/// Non-admin accounts receive 404; device/service/legacy tokens receive 403; missing/invalid CSRF
+/// on POST receives 403 from `identity::gate_current_blocking`.
+pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    if req.uri().path() != path {
+        return identity::Rejection::BadUrl.into_response();
+    }
+    let (parts, _body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    let layer = Arc::clone(&app.identity);
+    let gate_path = path.clone();
+    let authn =
+        match tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, &gate_path))
+            .await
+        {
+            Ok(Ok(id)) => id,
+            Ok(Err(r)) => return r.into_response(),
+            Err(_) => return identity::Rejection::Unavailable.into_response(),
+        };
+
+    // Hide admin route from non-admin accounts.
+    if authn.account_role != Role::Admin {
+        return reply::error(StatusCode::NOT_FOUND, "not found", true);
+    }
+    // Browser admin session ONLY (never device token, service token, or legacy bearer token).
+    if !matches!(authn.credential, Credential::Session { .. }) || authn.user.role != Role::Admin {
+        return reply::error(
+            StatusCode::FORBIDDEN,
+            "Browser admin session required.",
+            true,
+        );
+    }
+
+    let suffix = path.strip_prefix(ADMIN_PREFIX).unwrap_or("");
+    let settings = app.config.owner_loop.clone();
+    let admin_id = authn.user.id.clone();
+
+    match (parts.method, suffix) {
+        (Method::GET, "" | "/status") => {
+            let layer = Arc::clone(&app.identity);
+            let owner_id = settings.owner_user.clone();
+            let owner_ok = match owner_id {
+                Some(id) => tokio::task::spawn_blocking(move || {
+                    let store = layer.store_blocking().map_err(|e| e.to_string())?;
+                    is_active_admin_owner(&store, &id)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(false),
+                None => false,
+            };
+            let sticky = settings.check_sticky_off();
+            let marker = settings.check_enable_marker();
+            let reason = effective_block_reason(&settings, owner_ok);
+            reply::json(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "switchEnabled": settings.enabled_switch,
+                    "enableMarker": marker,
+                    "stickyOff": sticky.is_off(),
+                    "stickyOffReason": sticky.reason(),
+                    "codeSpawnMode": settings.code_spawn_mode,
+                    "ownerConfigured": settings.owner_user.is_some(),
+                    "ownerActiveAdmin": owner_ok,
+                    "hasSecret": settings.has_secret(),
+                    "ready": reason.is_none(),
+                    "reason": reason,
+                }),
+                true,
+            )
+        }
+        (Method::POST, "/enable") => {
+            if !settings.enabled_switch {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_DISABLED }),
+                    true,
+                );
+            }
+            if settings.code_spawn_mode {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_UNTRUSTED_PROCESS }),
+                    true,
+                );
+            }
+            if !settings.has_secret() {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_SECRET }),
+                    true,
+                );
+            }
+            if settings.check_sticky_off().is_off() {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_OFF }),
+                    true,
+                );
+            }
+            let Some(owner_id) = settings.owner_user.clone() else {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_ACCOUNT }),
+                    true,
+                );
+            };
+            let layer = Arc::clone(&app.identity);
+            let owner_ok = tokio::task::spawn_blocking(move || {
+                let store = layer.store_blocking().map_err(|e| e.to_string())?;
+                is_active_admin_owner(&store, &owner_id)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+            if !owner_ok {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_ACCOUNT }),
+                    true,
+                );
+            }
+            let s_clone = settings.clone();
+            let created =
+                tokio::task::spawn_blocking(move || s_clone.create_enable_marker(&admin_id)).await;
+            match created {
+                Ok(Ok(())) => reply::json(
+                    StatusCode::OK,
+                    &json!({
+                        "ok": true,
+                        "enableMarker": true,
+                        "stickyOff": false,
+                    }),
+                    true,
+                ),
+                _ => reply::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not write owner-loop enable marker.",
+                    true,
+                ),
+            }
+        }
+        (Method::POST, "/disable") => {
+            let s_clone = settings.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let _ = s_clone.remove_enable_marker();
+                s_clone.set_sticky_off(REASON_OFF)
+            })
+            .await;
+            match res {
+                Ok(Ok(())) => reply::json(
+                    StatusCode::OK,
+                    &json!({
+                        "ok": true,
+                        "enableMarker": false,
+                        "stickyOff": true,
+                        "reason": REASON_OFF,
+                    }),
+                    true,
+                ),
+                _ => reply::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not set owner-loop off-flag.",
+                    true,
+                ),
+            }
+        }
+        (Method::POST, "/clear-off") => {
+            let s_clone = settings.clone();
+            let res = tokio::task::spawn_blocking(move || s_clone.clear_sticky_off()).await;
+            match res {
+                Ok(Ok(())) => reply::json(
+                    StatusCode::OK,
+                    &json!({
+                        "ok": true,
+                        "stickyOff": false,
+                        "enableMarker": settings.check_enable_marker(),
+                    }),
+                    true,
+                ),
+                _ => reply::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not clear owner-loop off-flag.",
+                    true,
+                ),
+            }
+        }
+        (_, "" | "/status" | "/enable" | "/disable" | "/clear-off") => {
+            reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true)
+        }
+        _ => reply::error(StatusCode::NOT_FOUND, "not found", true),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use std::collections::HashMap;
+    use std::os::fd::IntoRawFd;
+
+    const VALID_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static FD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    #[test]
+    fn strip_owner_loop_headers_removes_every_prefixed_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-noevia-owner-loop", HeaderValue::from_static("1"));
+        headers.insert(
+            "x-noevia-owner-loop-secret",
+            HeaderValue::from_static(VALID_SECRET),
+        );
+        headers.insert(
+            "x-noevia-owner-loop-run",
+            HeaderValue::from_static("run-123"),
+        );
+        headers.insert("x-other-header", HeaderValue::from_static("keep"));
+        strip_owner_loop_headers(&mut headers);
+        assert!(headers.get("x-noevia-owner-loop").is_none());
+        assert!(headers.get("x-noevia-owner-loop-secret").is_none());
+        assert!(headers.get("x-noevia-owner-loop-run").is_none());
+        assert_eq!(
+            headers.get("x-other-header").and_then(|v| v.to_str().ok()),
+            Some("keep")
+        );
+    }
+
+    #[test]
+    fn strict_switch_defaults_off_and_rejects_bad_values() {
+        let off = Settings::from_lookup(&env_map(&[]), None).unwrap();
+        assert!(!off.enabled_switch);
+        let zero = Settings::from_lookup(&env_map(&[(SWITCH_ENV, "0")]), None).unwrap();
+        assert!(!zero.enabled_switch);
+        let on = Settings::from_lookup(&env_map(&[(SWITCH_ENV, "1")]), None).unwrap();
+        assert!(on.enabled_switch);
+        for bad in ["true", "yes", "2", "on"] {
+            assert!(
+                Settings::from_lookup(&env_map(&[(SWITCH_ENV, bad)]), None).is_err(),
+                "bad switch {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn state_dir_inside_ui_data_dir_is_rejected_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("ui-data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let inside = data_dir.join("owner-loop");
+        fs::create_dir_all(&inside).unwrap();
+
+        let s_same = Settings::from_lookup(
+            &env_map(&[
+                (SWITCH_ENV, "1"),
+                ("UI_DATA_DIR", data_dir.to_str().unwrap()),
+                (STATE_DIR_ENV, data_dir.to_str().unwrap()),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert!(s_same.state_dir.is_none());
+        assert!(s_same.check_sticky_off().is_off());
+        assert!(!s_same.check_enable_marker());
+
+        let s_inside = Settings::from_lookup(
+            &env_map(&[
+                (SWITCH_ENV, "1"),
+                ("UI_DATA_DIR", data_dir.to_str().unwrap()),
+                (STATE_DIR_ENV, inside.to_str().unwrap()),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert!(s_inside.state_dir.is_none());
+        assert!(s_inside.check_sticky_off().is_off());
+        assert!(s_inside.create_enable_marker("u1").is_err());
+
+        // Relative path also refused.
+        let s_rel = Settings::from_lookup(
+            &env_map(&[(SWITCH_ENV, "1"), (STATE_DIR_ENV, "relative/state")]),
+            None,
+        )
+        .unwrap();
+        assert!(s_rel.state_dir.is_none());
+        assert!(s_rel.check_sticky_off().is_off());
+    }
+
+    #[test]
+    fn sticky_off_survives_restart_and_symlinks_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("ui-data");
+        let state_dir = dir.path().join("owner-loop-state");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let s1 = Settings::from_lookup(
+            &env_map(&[
+                (SWITCH_ENV, "1"),
+                ("UI_DATA_DIR", data_dir.to_str().unwrap()),
+                (STATE_DIR_ENV, state_dir.to_str().unwrap()),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s1.check_sticky_off(), StickyOffState::Clear);
+        assert!(!s1.check_enable_marker());
+
+        s1.create_enable_marker("admin-1").unwrap();
+        assert!(s1.check_enable_marker());
+        let mode = fs::metadata(state_dir.join("enabled"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Set sticky off and simulate full restart / recreate with a fresh Settings instance.
+        s1.set_sticky_off("account").unwrap();
+        let s2 = Settings::from_lookup(
+            &env_map(&[
+                (SWITCH_ENV, "1"),
+                ("UI_DATA_DIR", data_dir.to_str().unwrap()),
+                (STATE_DIR_ENV, state_dir.to_str().unwrap()),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            s2.check_sticky_off(),
+            StickyOffState::Off("account".to_owned())
+        );
+
+        // Clear sticky off.
+        s2.clear_sticky_off().unwrap();
+        assert_eq!(s2.check_sticky_off(), StickyOffState::Clear);
+
+        // Symlink as `off` MUST fail closed (O_NOFOLLOW -> ELOOP -> Off).
+        let target = dir.path().join("other");
+        fs::write(&target, "hi").unwrap();
+        std::os::unix::fs::symlink(&target, state_dir.join("off")).unwrap();
+        assert!(s2.check_sticky_off().is_off());
+        fs::remove_file(state_dir.join("off")).unwrap();
+
+        // Loose mode on `enabled` (0644) MUST be rejected.
+        fs::set_permissions(state_dir.join("enabled"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!s2.check_enable_marker());
+    }
+
+    #[test]
+    fn resolve_loop_secret_uses_fd_only_and_closes_it() {
+        let _guard = FD_LOCK.lock().unwrap();
+        // Env var alone is ignored (no env fallback!).
+        assert!(
+            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_ENV, VALID_SECRET)]))
+                .unwrap()
+                .is_none()
+        );
+        // Valid pipe FD is read once and closed.
+        let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
+        {
+            let mut w = File::from(w_fd);
+            w.write_all(VALID_SECRET.as_bytes()).unwrap();
+        }
+        let raw = r_fd.into_raw_fd();
+        let raw_str = raw.to_string();
+        let secret = resolve_loop_secret_from_fd(&env_map(&[
+            (OWNER_LOOP_SECRET_FD_ENV, &raw_str),
+            (OWNER_LOOP_SECRET_ENV, "wrong-env-ignored"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(secret.as_str(), VALID_SECRET);
+        // FD must already be closed.
+        assert!(nix::unistd::close(raw).is_err());
+    }
+
+    #[test]
+    fn debug_impl_redacts_secret() {
+        let s = Settings::from_lookup(
+            &env_map(&[(SWITCH_ENV, "1")]),
+            Some(Zeroizing::new(VALID_SECRET.to_owned())),
+        )
+        .unwrap();
+        let rendered = format!("{s:?}");
+        assert!(
+            !rendered.contains(VALID_SECRET),
+            "secret leaked: {rendered}"
+        );
+        assert!(rendered.contains("has_secret: true"));
+    }
+}

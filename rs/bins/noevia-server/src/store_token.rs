@@ -53,21 +53,20 @@ fn read_bounded(reader: impl Read, source: &str) -> Result<Zeroizing<String>, St
     validate_secret(source, &text)
 }
 
-/// Reads the store secret once from the inherited file descriptor `raw_fd` and closes `raw_fd`
+/// Reads a per-start secret once from the inherited file descriptor `raw_fd` and closes `raw_fd`
 /// unconditionally so it can never be inherited by child processes or read a second time.
-pub fn read_token_from_fd(raw_fd: &str) -> Result<Zeroizing<String>, String> {
+pub fn read_secret_from_fd_named(
+    env_name: &str,
+    raw_fd: &str,
+) -> Result<Zeroizing<String>, String> {
     if raw_fd.is_empty() || !raw_fd.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "{STORE_TOKEN_FD_ENV}: must be a file descriptor number >= 3"
-        ));
+        return Err(format!("{env_name}: must be a file descriptor number >= 3"));
     }
     let fd: i32 = raw_fd
         .parse()
-        .map_err(|_| format!("{STORE_TOKEN_FD_ENV}: must be a file descriptor number >= 3"))?;
+        .map_err(|_| format!("{env_name}: must be a file descriptor number >= 3"))?;
     if fd < 3 {
-        return Err(format!(
-            "{STORE_TOKEN_FD_ENV}: must be a file descriptor number >= 3"
-        ));
+        return Err(format!("{env_name}: must be a file descriptor number >= 3"));
     }
     // Workspace lints forbid `unsafe_code`, so `File::from_raw_fd` is unavailable; opening
     // `/proc/self/fd/{fd}` yields a safe `File` without `unsafe`, and `nix::unistd::close(fd)`
@@ -79,15 +78,19 @@ pub fn read_token_from_fd(raw_fd: &str) -> Result<Zeroizing<String>, String> {
 
     let open_res = File::open(&fd_path);
     let read_res = match open_res {
-        Ok(file) => read_bounded(file, STORE_TOKEN_FD_ENV),
-        Err(_) => Err(format!(
-            "{STORE_TOKEN_FD_ENV}: cannot open inherited descriptor {fd}"
-        )),
+        Ok(file) => read_bounded(file, env_name),
+        Err(_) => Err(format!("{env_name}: cannot open inherited descriptor {fd}")),
     };
     // Always close the inherited descriptor, even if reading or validation failed, so it never
     // lingers in /proc/<pid>/fd or leaks to children.
     let _ = nix::unistd::close(fd);
     read_res
+}
+
+/// Reads the store secret once from the inherited file descriptor `raw_fd` and closes `raw_fd`
+/// unconditionally so it can never be inherited by child processes or read a second time.
+pub fn read_token_from_fd(raw_fd: &str) -> Result<Zeroizing<String>, String> {
+    read_secret_from_fd_named(STORE_TOKEN_FD_ENV, raw_fd)
 }
 
 /// Reads the store secret from an absolute, owner-only (mode 0600 or stricter) regular file.
