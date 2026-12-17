@@ -549,6 +549,19 @@ async fn a_draft_is_checked_lists_where_it_sends_and_saves_nothing() {
     );
     assert_eq!(view["outbound"][0]["blocked"], Value::Null);
     assert_eq!(view["timeDropped"], false);
+    // The digest is of exactly this workflow and timetable, for this person.
+    let definition: Definition = serde_json::from_value(view["definition"].clone()).unwrap();
+    let zone = Some(("0 7 * * *", "Europe/Oslo"));
+    assert_eq!(view["digest"], svc.digest("u1", &definition, zone));
+    for other in [
+        svc.digest("u2", &definition, zone),
+        svc.digest("u1", &definition, None),
+        service(dir.path(), true, json!({}))
+            .0
+            .digest("u1", &definition, zone),
+    ] {
+        assert_ne!(view["digest"], other);
+    }
     assert!(svc.store.list("u1").unwrap().is_empty());
     let sent = seen.lock().unwrap();
     assert_eq!(sent.len(), 1);

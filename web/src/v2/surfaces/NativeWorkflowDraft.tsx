@@ -13,7 +13,7 @@ import {
   draftFlow,
   dryRunFlow,
   FlowsApiError,
-  setFlowSchedule,
+  reviewFlow,
   type FlowDefinition,
   type FlowDraft,
   type FlowDryRun,
@@ -31,7 +31,7 @@ const HEADING = 'text-sm font-medium';
 const FOOTER = 'sticky -bottom-6 -mx-6 -mb-6 flex-wrap items-center bg-popover px-6 py-4';
 
 /** The draft's text with each `{{…}}` given by name, as ‹Web address›. */
-function namer(definition: FlowDefinition) {
+export function namer(definition: FlowDefinition) {
   const inputs = new Map((definition.inputs ?? []).map((i) => [i.name, i.label || i.name]));
   const steps = new Map(definition.steps.map((s) => [s.id, s.name]));
   return (text: string) => text.replace(/\{\{\s*(today|input\.[a-z0-9_-]+|steps\.[a-z0-9_-]+)\s*\}\}/g, (whole: string, ref: string) => {
@@ -73,6 +73,7 @@ const BLOCKED = {
   placeholder: 'agents.flows.blocked.placeholder',
   private: 'agents.flows.blocked.private',
   missing: 'agents.flows.blocked.missing',
+  number: 'agents.flows.blocked.number',
 } as const;
 
 /** Why a request was not drafted. Those a workflow can never do say so; the rest ask for other words. */
@@ -155,11 +156,11 @@ function withAdded(draft: FlowDraft, added: Record<string, string>): FlowDraft {
 }
 
 /** The approval list: who it talks to, the address, and what goes with it. */
-function Leaves({ outbound, readable, added, onAdd }: {
+export function Leaves({ outbound, readable, added = {}, onAdd }: {
   outbound: FlowOutbound[];
   readable: (text: string) => string;
-  added: Record<string, string>;
-  onAdd: (key: string, value: string) => void;
+  added?: Record<string, string>;
+  onAdd?: (key: string, value: string) => void;
 }) {
   return (
     <section className="flex flex-col gap-2 rounded-lg bg-surface p-3" aria-labelledby="flows-out-heading" data-flows-out>
@@ -182,7 +183,7 @@ function Leaves({ outbound, readable, added, onAdd }: {
                   {outbound.findIndex((o) => o.blocked && slot(o) === slot(out)) === at && (
                     <label className="flex flex-col gap-1">
                       <span className="text-fg-muted">{t('agents.flows.blocked.add')}</span>
-                      <Input type="url" inputMode="url" placeholder="https://" value={added[slot(out)] ?? ''} onChange={(e) => onAdd(slot(out), e.target.value)} data-flows-blocked-add={slot(out)} />
+                      <Input type="url" inputMode="url" placeholder="https://" value={added[slot(out)] ?? ''} onChange={(e) => onAdd?.(slot(out), e.target.value)} data-flows-blocked-add={slot(out)} />
                       {added[slot(out)]?.trim() && !typed(added[slot(out)]) && <span className="text-xs text-fg-muted" data-flows-blocked-hint>{t('agents.flows.blocked.https')}</span>}
                     </label>
                   )}
@@ -192,6 +193,12 @@ function Leaves({ outbound, readable, added, onAdd }: {
                 out.url && !out.blocked && <code className="block break-all rounded-md bg-field p-2 text-xs" data-flows-out-url>{readable(out.url)}</code>
               ) : out.destination.default && (
                 <p className="break-all text-fg-muted">{t('agents.flows.out.askedDefault', { url: out.destination.default })}</p>
+              )}
+              {out.secret && (
+                <p className="flex items-start gap-1.5 text-warning" data-flows-out-secret>
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{t('agents.flows.out.secret')}</span>
+                </p>
               )}
               {out.sends.length > 0 && <p className="break-words text-fg-muted">{t('agents.flows.out.sends', { list: out.sends.map(sentWords).join(', ') })}</p>}
               {out.body && (
@@ -236,8 +243,7 @@ interface Props {
   onWrite: () => void;
   /** Take the draft to the editor, keeping its timetable. */
   onEdit: (draft: FlowDraft) => void;
-  /** Saved. `problem` is why its timetable was not set. */
-  onSaved: (name: string, problem: string) => void;
+  onSaved: (name: string) => void;
 }
 
 export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
@@ -288,17 +294,21 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
     setTried(await dryRunFlow(shown?.definition, { ...values, ...mine }, zone, signal));
   });
   const save = () => work('save', async () => {
-    if (!shown) return;
-    const id = await createFlow(shown.definition);
-    let problem = '';
-    if (shown.schedule) {
-      try {
-        await setFlowSchedule(id, shown.schedule.cron, shown.schedule.timezone);
-      } catch (err) {
-        problem = message(err);
+    if (!shown || !draft) return;
+    let approved = shown;
+    // An added address changes what was drafted: the server checks it before it can be saved.
+    if (shown !== draft) {
+      approved = await reviewFlow(shown.definition, shown.schedule);
+      // Something it found that the card did not say yet is shown first.
+      if (approved.outbound.some((o) => o.secret && !shown.outbound.find((s) => s.step === o.step)?.secret)) {
+        setDraft({ ...approved, timeDropped: draft.timeDropped });
+        setAdded({});
+        setTried(null);
+        return;
       }
     }
-    onSaved(shown.definition.name, problem);
+    await createFlow(approved);
+    onSaved(approved.definition.name);
   });
 
   const steps = shown?.definition.steps ?? [];

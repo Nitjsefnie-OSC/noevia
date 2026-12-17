@@ -20,7 +20,8 @@ function backend() {
   const handler = (rel, method, body) => {
     const path = rel.split('?')[0];
     if (path === '/api/flows' && method === 'GET') return { flows: state.flows };
-    if (path === '/api/flows' && method === 'POST') { state.saved = body.definition; return json({ id: ID }, 201); }
+    if (path === '/api/flows/review') return { definition: body.definition, schedule: body.schedule ? { ...body.schedule, nextRunAt: 1 } : null, outbound: state.reviewed ?? [], digest: 'reviewed' };
+    if (path === '/api/flows' && method === 'POST') { state.saved = body.definition; state.sent = body; return json({ id: ID }, 201); }
     if (path === '/api/flows/runs') return { runs: state.runs };
     if (path === `/api/flows/${ID}/schedule`) {
       state.scheduled = body;
@@ -258,7 +259,7 @@ test('a saved edit is sent once and closes the editor', async () => {
     await d.setValue(d.q('[data-flows-editor] textarea'), '{"name":"renamed","steps":[]}');
     await d.click(d.q('[data-flows-save]'));
     await d.waitFor(() => !d.q('[data-flows-editor]'), { what: 'the editor closed' });
-    assert.deepEqual(sent, { definition: { name: 'renamed', steps: [] } });
+    assert.deepEqual(sent, { definition: { name: 'renamed', steps: [] }, digest: 'reviewed' });
     assert.equal(d.requests.filter((r) => r.method === 'PUT').length, 1);
   });
 });
@@ -322,6 +323,7 @@ test('the web address warns that a caller chooses the inputs, and a removed time
 });
 
 const DRAFT = {
+  digest: 'drafted',
   definition: {
     name: 'Page points',
     description: 'Reads a page and leaves a note.',
@@ -372,9 +374,13 @@ test('a described workflow shows where it sends, can be tried, and is only saved
     assert.equal(state.tried.definition.name, 'Page points');
     assert.equal(state.saved, null, 'drafting and trying save nothing');
     await d.click(d.q('[data-flows-review-save]'));
-    await d.waitFor(() => state.scheduled, { what: 'the timetable' });
+    await d.waitFor(() => state.saved, { what: 'the save' });
     assert.equal(state.saved.name, 'Page points');
-    assert.deepEqual(state.scheduled, { cron: '30 7 * * 1-5', timezone: 'Europe/Oslo' });
+    // Saved as shown, in one call, timetable and all.
+    assert.equal(state.sent.digest, 'drafted');
+    assert.equal(state.sent.schedule.cron, '30 7 * * 1-5');
+    assert.equal(state.sent.schedule.timezone, 'Europe/Oslo');
+    assert.equal(d.requests.filter((r) => r.url.includes('/review') || r.url.includes('/schedule')).length, 0);
     await d.waitFor(() => !d.q('[data-flows-draft]'), { what: 'the dialog gone' });
     assert.match(d.q('[data-flows-notice]').textContent, /Saved Page points/);
   });
@@ -401,9 +407,20 @@ test('a refusal stays beside the typed words, and a draft taken to the editor ke
     await d.click(d.q('[data-flows-cancel]'));
     await d.waitFor(() => d.q('[data-flows-keep]'), { what: 'the question' });
     await d.click(d.q('[data-flows-keep]'));
+    // What it sends is shown again before the edited draft can be saved.
+    state.reviewed = DRAFT.outbound;
     await d.click(d.q('[data-flows-save]'));
-    await d.waitFor(() => state.scheduled, { what: 'the timetable' });
+    await d.waitFor(() => d.q('[data-flows-editor] [data-flows-out]'), { what: 'where it sends' });
+    assert.equal(state.saved, null);
+    await d.click(d.q('[data-flows-review-back]'));
+    await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the text again' });
+    await d.click(d.q('[data-flows-save]'));
+    await d.waitFor(() => d.q('[data-flows-editor] [data-flows-out]'), { what: 'where it sends' });
+    await d.click(d.q('[data-flows-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
     assert.equal(state.saved.name, 'Page points');
+    assert.equal(state.sent.digest, 'reviewed');
+    assert.equal(state.sent.schedule.cron, '30 7 * * 1-5');
   });
 });
 
@@ -437,6 +454,27 @@ test('an address taken out of a draft must be typed before it can be tried or sa
     await d.click(d.q('[data-flows-review-save]'));
     await d.waitFor(() => state.saved, { what: 'the save' });
     assert.equal(state.saved.steps[0].url, 'https://news.ycombinator.com/');
+    assert.equal(state.sent.digest, 'reviewed', 'the added address was checked by the server');
+  });
+});
+
+test('a key the server finds in an added address is said before anything is saved', async () => {
+  const { state, handler } = drafting();
+  state.draft = TAKEN;
+  state.reviewed = [{ ...DRAFT.outbound[0], url: 'https://news.ycombinator.com/?key=abc', secret: true }];
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Points from the news each weekday');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/?key=abc');
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => d.q('[data-flows-out-secret]'), { what: 'the warning' });
+    assert.equal(state.saved, null);
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.sent.digest, 'reviewed');
   });
 });
 

@@ -1,7 +1,7 @@
 //! A workflow written from a person's own words: what the model is told, how its answer is read,
 //! and the plain facts about where it would send things, shown before anything is saved.
 
-use crate::definition::{public_https, Action, Definition, Method, Op};
+use crate::definition::{fixed_host, public_https, whole_input, Action, Definition, Method, Op};
 use crate::request::{self, Refusal};
 use crate::template::{self, Reference};
 use serde::Serialize;
@@ -85,16 +85,7 @@ pub fn read(answer: &str) -> Result<Answer, String> {
     let inner = object.remove("definition").unwrap_or(value);
     let definition: Definition = serde_json::from_value(inner)
         .map_err(|e| format!("The workflow did not fit the shape: {e}."))?;
-    definition.check().map_err(|e| e.0)?;
-    if let Some(step) = outbound(&definition)
-        .into_iter()
-        .find(|o| o.destination == Destination::Decided)
-    {
-        return Err(format!(
-            "\"{}\": the url must be a full https:// address with a fixed host, or exactly one input such as {{{{input.url}}}}.",
-            step.name
-        ));
-    }
+    definition.check_shape().map_err(|e| e.0)?;
     let schedule = schedule
         .as_ref()
         .and_then(|s| s.as_str().or_else(|| s.get("cron").and_then(Value::as_str)))
@@ -136,6 +127,8 @@ pub enum Why {
     Private,
     /// A timetable needs an address and there is none.
     Missing,
+    /// A bare IP address, which the person has to add themselves.
+    Number,
 }
 
 /// An address the person has to add themselves before the workflow can use it.
@@ -169,6 +162,8 @@ pub struct Outbound {
     pub body: String,
     pub destination: Destination,
     pub sends: Vec<Sent>,
+    /// The address holds what looks like a key or password, kept as plain text.
+    pub secret: bool,
     /// Set by [`vet`].
     pub blocked: Option<Blocked>,
 }
@@ -241,7 +236,12 @@ pub fn outbound(definition: &Definition) -> Vec<Outbound> {
                     }
                 }
             }
+            let secret = holds_secret(match &destination {
+                Destination::Input { default, .. } => default,
+                _ => url,
+            });
             Some(Outbound {
+                secret,
                 step: step.id.clone(),
                 name: step.name.clone(),
                 method: *method,
@@ -281,6 +281,53 @@ fn placeholder(host: &str) -> bool {
             .any(|l| l.starts_with("your") || l.contains("placeholder"))
 }
 
+/// Whether a query parameter is named like a key or password and has its value written out.
+fn holds_secret(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
+    };
+    let query = query.split('#').next().unwrap_or_default();
+    query.split('&').any(|pair| {
+        let Some((name, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let name = name.to_ascii_lowercase();
+        let named = matches!(
+            name.as_str(),
+            "key"
+                | "token"
+                | "sig"
+                | "secret"
+                | "password"
+                | "passwd"
+                | "pwd"
+                | "auth"
+                | "signature"
+        ) || ["apikey", "_key", "-key", "token", "secret"]
+            .iter()
+            .any(|end| name.ends_with(end));
+        named && !value.is_empty() && !value.contains("{{")
+    })
+}
+
+/// A port other than the usual one has to be one the person wrote, with its host.
+fn odd_port_unnamed(address: &str, description: &str) -> bool {
+    let rest = address.strip_prefix("https://").unwrap_or_default();
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = rest.get(..end).unwrap_or_default().to_lowercase();
+    let Some((_, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if port.is_empty() || port == "443" {
+        return false;
+    }
+    let description = description.to_lowercase();
+    !description.match_indices(&authority).any(|(at, _)| {
+        let after = description.get(at + authority.len()..).unwrap_or_default();
+        !after.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
 /// Why this drafted address may not be used as it stands.
 fn refused(address: &str, description: &str) -> Option<Why> {
     if !address.contains("://") && !address.contains('.') {
@@ -293,10 +340,13 @@ fn refused(address: &str, description: &str) -> Option<Why> {
     let Ok(accepted) = ssrf_policy::check_url(address, ssrf_policy::Mode::Fetch, false) else {
         return Some(Why::Private);
     };
+    if accepted.kind == ssrf_policy::Kind::Ip {
+        return Some(Why::Number);
+    }
     let host = accepted.host;
     if placeholder(&host) {
         Some(Why::Placeholder)
-    } else if !names(description, &host) {
+    } else if !names(description, &host) || odd_port_unnamed(address, description) {
         Some(Why::Unnamed)
     } else {
         None
@@ -316,6 +366,7 @@ pub fn vet(definition: &mut Definition, description: &str, scheduled: bool) -> V
                     refused(default, description)
                 };
                 let Some(why) = why else { continue };
+                out.secret = false;
                 out.blocked = Some(Blocked {
                     why,
                     address: std::mem::take(default),
@@ -338,6 +389,7 @@ pub fn vet(definition: &mut Definition, description: &str, scheduled: bool) -> V
                 out.destination = Destination::Fixed {
                     host: String::new(),
                 };
+                out.secret = false;
                 for step in &mut definition.steps {
                     if step.id == out.step {
                         if let Action::Http { url, .. } = &mut step.action {
@@ -381,6 +433,21 @@ fn mend_bodies(definition: &mut Definition, description: &str) -> Result<(), (Re
     Ok(())
 }
 
+/// Whether a step's result is what a model said, directly or reshaped.
+fn from_model(definition: &Definition, id: &str, depth: usize) -> bool {
+    let Some(step) = definition.steps.iter().find(|s| s.id == id) else {
+        return false;
+    };
+    match &step.action {
+        Action::Model { .. } => true,
+        Action::Transform { input, .. } if depth > 0 => template::references(input)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|r| matches!(r, Reference::Step(next) if from_model(definition, next, depth - 1))),
+        _ => false,
+    }
+}
+
 /// Whether every condition compares a result with something the person can check, and a request
 /// that only wants something done sometimes is guarded.
 fn conditions(definition: &Definition, description: &str) -> Result<(), (Refusal, String)> {
@@ -407,24 +474,31 @@ fn conditions(definition: &Definition, description: &str) -> Result<(), (Refusal
                 step.name
             ));
         }
+        let other = other.trim().to_lowercase();
+        // A model's yes or no is its own opinion of a criterion nobody stated, and it always
+        // answers something, so neither can guard a step.
+        let judged = from.iter().any(|r| {
+            let Reference::Step(id) = r else { return false };
+            from_model(definition, id, definition.steps.len())
+        });
+        if judged
+            && (*op == Op::NotEmpty || matches!(other.as_str(), "yes" | "no" | "true" | "false"))
+        {
+            return no(format!(
+                "\"{}\": compare with a word or number from the request, not the model's yes or no.",
+                step.name
+            ));
+        }
         if *op == Op::NotEmpty {
             continue;
         }
-        let other = other.trim().to_lowercase();
-        // A judgement may be put to the model as a yes or no question; the status check says "down".
+        // The status check says "down".
         let answered = from.iter().any(|r| {
             let Reference::Step(id) = r else { return false };
             definition.steps.iter().any(|s| {
                 s.id == *id
-                    && match s.action {
-                        Action::Model { .. } => {
-                            matches!(other.as_str(), "yes" | "no" | "true" | "false")
-                        }
-                        Action::SystemCheck => {
-                            matches!(other.as_str(), "down" | "something is down" | "all good")
-                        }
-                        _ => false,
-                    }
+                    && matches!(s.action, Action::SystemCheck)
+                    && matches!(other.as_str(), "down" | "something is down" | "all good")
             })
         });
         if other.is_empty() || !(answered || words.contains(&other)) {
@@ -517,39 +591,6 @@ pub fn second_look(definition: &Definition, description: &str) -> Option<String>
                 i.name
             )
         })
-}
-
-/// The input's name when the address is that one input and nothing else.
-fn whole_input(url: &str) -> Option<&str> {
-    let inner = url.strip_prefix("{{")?.strip_suffix("}}")?;
-    if inner.contains(['{', '}']) {
-        return None;
-    }
-    match template::references(url).ok()?.as_slice() {
-        [Reference::Input(name)] => Some(name),
-        _ => None,
-    }
-}
-
-/// The host, when the address's own text settles it whatever is filled in later.
-fn fixed_host(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
-    let authority = rest.get(..end)?;
-    // Nothing filled in, no `user@` in front, and not the empty authority of `https:////host`.
-    if authority.is_empty()
-        || authority.contains(['{', '}', '@'])
-        || authority.contains(|c: char| c.is_whitespace() || c.is_control())
-    {
-        return None;
-    }
-    let origin = format!("https://{authority}/");
-    if !public_https(&origin) {
-        return None;
-    }
-    ssrf_policy::check_url(&origin, ssrf_policy::Mode::Fetch, false)
-        .ok()
-        .map(|accepted| accepted.host)
 }
 
 /// Whether `text` names this host, as a whole name rather than part of a longer one.
@@ -755,6 +796,90 @@ mod tests {
             if let Some(blocked) = &out[0].blocked {
                 assert_eq!(blocked.required, scheduled);
             }
+        }
+    }
+
+    #[test]
+    fn a_bare_ip_or_an_unnamed_port_is_left_for_the_person_to_add() {
+        for (url, words, why) in [
+            (
+                "https://93.184.216.34/x",
+                "read https://93.184.216.34/x",
+                Some(Why::Number),
+            ),
+            (
+                "https://news.ycombinator.com:8443/",
+                "read news.ycombinator.com",
+                Some(Why::Unnamed),
+            ),
+            (
+                "https://news.ycombinator.com:84/",
+                "read news.ycombinator.com:8443",
+                Some(Why::Unnamed),
+            ),
+            (
+                "https://news.ycombinator.com:8443/x",
+                "read https://News.ycombinator.com:8443/x",
+                None,
+            ),
+            (
+                "https://news.ycombinator.com:443/",
+                "read news.ycombinator.com",
+                None,
+            ),
+        ] {
+            let mut d = drafted(url, "");
+            let out = vet(&mut d, words, false);
+            assert_eq!(out[0].blocked.as_ref().map(|b| b.why), why, "{url}");
+            let mut d = drafted("{{input.url}}", url);
+            let out = vet(&mut d, words, false);
+            assert_eq!(out[0].blocked.as_ref().map(|b| b.why), why, "default {url}");
+        }
+    }
+
+    #[test]
+    fn a_key_written_into_an_address_is_said() {
+        for url in [
+            "https://a.org/x?key=abc123",
+            "https://a.org/x?q=1&access_token=abc#top",
+            "https://a.org/x?apiKey=abc",
+            "https://a.org/x?sig=abc",
+        ] {
+            assert!(one(url).secret, "{url}");
+            assert!(outbound(&drafted("{{input.url}}", url))[0].secret, "{url}");
+        }
+        for url in [
+            "https://a.org/x",
+            "https://a.org/x?monkey=banana",
+            "https://a.org/x?key=",
+            "https://a.org/x?key={{input.q}}",
+            "https://a.org/key=abc",
+        ] {
+            assert!(!one(url).secret, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_models_yes_or_no_cannot_guard_a_step() {
+        let words = "tell me only if something important happens, yes or no";
+        let run = |op: &str, other: &str, value: &str| {
+            judge(
+                &mut steps(&format!(
+                    r#"[{{"id":"ask","name":"Ask","kind":"model","prompt":"Important?"}},
+                        {{"id":"same","name":"Same","kind":"transform","op":"text","input":"{{{{steps.ask}}}}"}},
+                        {{"id":"is","name":"Is it","kind":"condition","value":"{{{{steps.{value}}}}}","op":"{op}","other":"{other}"}},
+                        {{"id":"n","name":"Note","kind":"notify","title":"t","body":"b","when":{{"step":"is","is":true}}}}]"#
+                )),
+                words,
+            )
+            .map_err(|e| e.0)
+        };
+        for value in ["ask", "same"] {
+            for (op, other) in [("contains", "yes"), ("equals", "no"), ("not_empty", "")] {
+                assert_eq!(run(op, other, value), Err(Refusal::Compare), "{value} {op}");
+            }
+            // A word the person gave is still something to compare with.
+            assert_eq!(run("contains", "important", value), Ok(()), "{value}");
         }
     }
 

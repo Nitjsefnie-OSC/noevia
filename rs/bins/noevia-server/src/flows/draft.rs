@@ -58,7 +58,22 @@ fn timetable(definition: &Definition, cron: Option<&str>, zone: &str) -> Result<
     Ok(json!({"cron": rule.as_str(), "timezone": zone, "nextRunAt": next}))
 }
 
+/// The cron and zone of a timetable as [`timetable`] gives it.
+fn timed(schedule: &Value) -> Option<(&str, &str)> {
+    Some((schedule["cron"].as_str()?, schedule["timezone"].as_str()?))
+}
+
 impl Service {
+    /// What a save must send back: the workflow and its timetable as this person was shown them.
+    pub fn digest(
+        &self,
+        user: &str,
+        definition: &Definition,
+        schedule: Option<(&str, &str)>,
+    ) -> String {
+        server_auth::js::digest(&json!([self.seal, user, definition, schedule]).to_string())
+    }
+
     /// Asks the local model for a workflow that does what `description` says, checks it, and says
     /// everywhere it would send something.
     pub async fn draft(
@@ -152,7 +167,9 @@ impl Service {
             .await
             .unwrap_or_else(|_| Err(NoDraft::Unavailable(BUSY_MODEL.into())))?;
         let outbound = draft::vet(&mut definition, description, cron.is_some());
+        let digest = self.digest(user, &definition, timed(&schedule));
         Ok(json!({
+            "digest": digest,
             "outbound": outbound,
             "definition": definition,
             "schedule": schedule,

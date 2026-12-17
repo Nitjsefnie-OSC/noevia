@@ -95,6 +95,8 @@ pub struct Service {
     model_turn: Semaphore,
     /// One draft or dry run at a time: someone is waiting on the answer.
     drafting: Semaphore,
+    /// Known to this process only: a save must carry what this server showed.
+    seal: String,
     lock_path: PathBuf,
     lock: Mutex<Option<File>>,
     may_run: MayRun,
@@ -181,6 +183,7 @@ impl Service {
             slots: Semaphore::new(RUN_SLOTS),
             model_turn: Semaphore::new(1),
             drafting: Semaphore::new(1),
+            seal: server_workflows::store::new_secret(),
             lock_path: dir.join(LOCK_FILE),
             lock: Mutex::new(None),
             may_run,

@@ -14,6 +14,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_workflows::definition::Definition;
+use server_workflows::draft;
 use server_workflows::store::{self, Workflow};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,10 +27,11 @@ const NEEDS_DEFAULTS: &str =
     "A timetable has nobody to ask: give every input a default value first.";
 
 /// The paths as routes.toml names them.
-const PATTERNS: [&str; 12] = [
+const PATTERNS: [&str; 13] = [
     "/api/flows",
     "/api/flows/draft",
     "/api/flows/dry-run",
+    "/api/flows/review",
     "/api/flows/runs",
     "/api/flows/runs/{runId}",
     "/api/flows/runs/{runId}/cancel",
@@ -50,6 +52,7 @@ pub(crate) enum Target<'a> {
     All,
     Draft,
     DryRun,
+    Review,
     Runs,
     OneRun(&'a str),
     CancelRun(&'a str),
@@ -73,6 +76,7 @@ fn target(path: &str) -> Option<Target<'_>> {
     match parts.as_slice() {
         ["draft"] => Some(Target::Draft),
         ["dry-run"] => Some(Target::DryRun),
+        ["review"] => Some(Target::Review),
         ["runs"] => Some(Target::Runs),
         ["runs", run] if id_shaped(run) => Some(Target::OneRun(run)),
         ["runs", run, "cancel"] if id_shaped(run) => Some(Target::CancelRun(run)),
@@ -88,6 +92,17 @@ fn target(path: &str) -> Option<Target<'_>> {
 #[derive(Deserialize)]
 struct Saved {
     definition: Value,
+    #[serde(default)]
+    schedule: Option<Timetable>,
+    /// From the draft or the review that showed this definition.
+    #[serde(default)]
+    digest: String,
+}
+
+#[derive(Deserialize)]
+struct Timetable {
+    cron: String,
+    timezone: String,
 }
 
 #[derive(Deserialize)]
@@ -173,15 +188,30 @@ fn unavailable(e: store::Error) -> Response<Body> {
     }
 }
 
-/// A definition that parses and passes every check.
-fn definition_of(body: &[u8]) -> Result<Definition, Box<Response<Body>>> {
+const UNREVIEWED: &str = "Check where it sends things, then save it again.";
+
+/// A definition that parses and passes every check, with what came with it.
+fn definition_of(body: &[u8]) -> Result<(Definition, Saved), Box<Response<Body>>> {
     let refuse = |message: &str| Box::new(err(StatusCode::BAD_REQUEST, message));
-    let saved: Saved =
+    let mut saved: Saved =
         serde_json::from_slice(body).map_err(|_| refuse("Send a workflow definition."))?;
-    let definition: Definition = serde_json::from_value(saved.definition)
+    let definition: Definition = serde_json::from_value(saved.definition.take())
         .map_err(|_| refuse("The workflow has a missing or unknown setting."))?;
     definition.check().map_err(|e| refuse(&e.0))?;
-    Ok(definition)
+    Ok((definition, saved))
+}
+
+/// A timetable that can be kept: the cron as written back, its zone and its first time.
+fn timetable(cron: &str, zone: &str) -> Result<(String, String, i64), Box<Response<Body>>> {
+    let refuse = |message: String| Box::new(err(StatusCode::BAD_REQUEST, &message));
+    let rule = agent_schedule::Cron::parse(cron)
+        .map_err(|e| refuse(format!("That schedule does not work: {e}.")))?;
+    if agent_schedule::parse_zone(zone).is_none() {
+        return Err(refuse("That time zone is not known.".into()));
+    }
+    let next = next_after(rule.as_str(), zone, now_ms())
+        .ok_or_else(|| refuse("That schedule never comes up.".into()))?;
+    Ok((rule.as_str().to_owned(), zone.to_owned(), next))
 }
 
 fn view(svc: &Service, user: &str, workflow: &Workflow) -> Value {
@@ -411,6 +441,18 @@ fn start_from_hook(
     if !workflow.enabled {
         return err(StatusCode::CONFLICT, "This workflow is switched off.");
     }
+    // Who it sends to was approved by a person; a caller with the secret does not change it.
+    let addresses = draft::address_inputs(&workflow.definition);
+    if request
+        .input
+        .keys()
+        .any(|name| addresses.contains(&name.as_str()))
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "A webhook cannot choose where the workflow sends. Set the address as the input's default.",
+        );
+    }
     eprintln!("{}", hook_audit(user, id, source));
     let zone = workflow.schedule.as_ref().map(|s| s.timezone.clone());
     started(svc.start(user, workflow, "webhook", &request.input, zone.as_deref()))
@@ -474,18 +516,72 @@ pub(crate) fn handle(
             }
             Err(e) => unavailable(e),
         },
-        (&Method::POST, Target::All) => {
-            let definition = match definition_of(body) {
+        (&Method::POST, Target::Review) => {
+            let (definition, asked) = match definition_of(body) {
                 Ok(d) => d,
                 Err(r) => return *r,
             };
-            match svc.store.create(user, &definition, None, now_ms()) {
-                Ok(id) => {
-                    audit("create", &id);
-                    json_resp(StatusCode::CREATED, &json!({ "id": id }))
+            let schedule = match asked.schedule {
+                None => None,
+                Some(_) if missing_default(&definition) => {
+                    return err(StatusCode::BAD_REQUEST, NEEDS_DEFAULTS)
                 }
-                Err(e) => unavailable(e),
+                Some(t) => match timetable(&t.cron, &t.timezone) {
+                    Ok(t) => Some(t),
+                    Err(r) => return *r,
+                },
+            };
+            let digest = svc.digest(
+                user,
+                &definition,
+                schedule.as_ref().map(|(c, z, _)| (c.as_str(), z.as_str())),
+            );
+            let schedule = schedule.map(
+                |(cron, zone, next)| json!({"cron": cron, "timezone": zone, "nextRunAt": next}),
+            );
+            json_resp(
+                StatusCode::OK,
+                &json!({
+                    "outbound": draft::outbound(&definition),
+                    "definition": definition,
+                    "schedule": schedule,
+                    "digest": digest,
+                }),
+            )
+        }
+        (&Method::POST, Target::All) => {
+            let (definition, saved) = match definition_of(body) {
+                Ok(d) => d,
+                Err(r) => return *r,
+            };
+            let asked = saved
+                .schedule
+                .as_ref()
+                .map(|t| (t.cron.as_str(), t.timezone.as_str()));
+            if saved.digest != svc.digest(user, &definition, asked) {
+                return err(StatusCode::CONFLICT, UNREVIEWED);
             }
+            let schedule = match asked.map(|(c, z)| timetable(c, z)).transpose() {
+                Ok(s) => s,
+                Err(r) => return *r,
+            };
+            let id = match svc.store.create(user, &definition, None, now_ms()) {
+                Ok(id) => id,
+                Err(e) => return unavailable(e),
+            };
+            audit("create", &id);
+            if let Some((cron, zone, next)) = &schedule {
+                audit("schedule", &id);
+                // Both or neither: it was approved as a workflow that runs on this timetable.
+                if let Err(e) =
+                    svc.store
+                        .set_schedule(user, &id, Some((cron, zone, *next)), now_ms())
+                {
+                    let _ = svc.store.delete(user, &id);
+                    return unavailable(e);
+                }
+            }
+            json_resp(StatusCode::CREATED, &json!({ "id": id }))
         }
         (&Method::GET, Target::One(id)) => match found(id) {
             Ok(w) => {
@@ -498,10 +594,14 @@ pub(crate) fn handle(
             Err(r) => *r,
         },
         (&Method::PUT, Target::One(id)) => {
-            let definition = match definition_of(body) {
+            let (definition, saved) = match definition_of(body) {
                 Ok(d) => d,
                 Err(r) => return *r,
             };
+            // An edit is reviewed like a new workflow; its timetable is set on its own.
+            if saved.digest != svc.digest(user, &definition, None) {
+                return err(StatusCode::CONFLICT, UNREVIEWED);
+            }
             if missing_default(&definition)
                 && matches!(svc.store.get(user, id), Ok(Some(w)) if w.schedule.is_some())
             {
@@ -581,7 +681,6 @@ pub(crate) fn handle(
                 Ok(w) => w,
                 Err(r) => return *r,
             };
-            let refuse = |message: String| err(StatusCode::BAD_REQUEST, &message);
             let Some(cron) = request.cron else {
                 audit("unschedule", id);
                 return changed(
@@ -590,24 +689,18 @@ pub(crate) fn handle(
                 );
             };
             if missing_default(&workflow.definition) {
-                return refuse(NEEDS_DEFAULTS.into());
+                return err(StatusCode::BAD_REQUEST, NEEDS_DEFAULTS);
             }
-            let rule = match agent_schedule::Cron::parse(&cron) {
-                Ok(rule) => rule,
-                Err(e) => return refuse(format!("That schedule does not work: {e}.")),
-            };
             let zone = request.timezone.unwrap_or_else(|| "UTC".into());
-            if agent_schedule::parse_zone(&zone).is_none() {
-                return refuse("That time zone is not known.".into());
-            }
-            let Some(next) = next_after(rule.as_str(), &zone, now_ms()) else {
-                return refuse("That schedule never comes up.".into());
+            let (cron, zone, next) = match timetable(&cron, &zone) {
+                Ok(t) => t,
+                Err(r) => return *r,
             };
             audit("schedule", id);
             changed(
                 svc.store
-                    .set_schedule(user, id, Some((rule.as_str(), &zone, next)), now_ms()),
-                json!({ "schedule": {"cron": rule.as_str(), "timezone": zone, "nextRunAt": next} }),
+                    .set_schedule(user, id, Some((&cron, &zone, next)), now_ms()),
+                json!({ "schedule": {"cron": cron, "timezone": zone, "nextRunAt": next} }),
             )
         }
         (&Method::POST, Target::Hook(id)) => {

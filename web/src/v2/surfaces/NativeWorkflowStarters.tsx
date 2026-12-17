@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import '../i18n/agents';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { createFlow } from '../data/flows-api';
+import { createFlow, reviewFlow } from '../data/flows-api';
 import { flowStarters, type FlowStarter } from '../data/flow-starters';
 import { message } from './native-workflow-error';
 
@@ -20,7 +20,8 @@ export function FlowStarters({ existing, onClose, onAdded }: { existing: string[
     setAdding(true);
     setError('');
     try {
-      await createFlow(starter.definition);
+      // Our own definitions: their addresses are inputs the person gives when running.
+      await createFlow(await reviewFlow(starter.definition));
       onAdded(starter.definition.name);
     } catch (err) {
       setError(message(err));

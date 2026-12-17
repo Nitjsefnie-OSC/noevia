@@ -141,6 +141,23 @@ fn definition() -> Value {
 ///       cargo test -p noevia-server --test flows -- --ignored --nocapture
 ///
 /// The file is `web/contracts/flow-starters.json` (give its full path).
+/// The same body carrying what the review of it returned, as the page sends a save.
+async fn reviewed(addr: SocketAddr, body: &Value) -> Value {
+    let (st, view) = send(
+        addr,
+        "POST",
+        "/api/flows/review",
+        Some(ADMIN),
+        Some(body),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200, "{view}");
+    let mut body = body.clone();
+    body["digest"] = view["digest"].clone();
+    body
+}
+
 #[tokio::test]
 #[ignore = "needs a model server"]
 async fn the_ready_made_workflows_run_on_a_real_model() {
@@ -168,7 +185,7 @@ async fn the_ready_made_workflows_run_on_a_real_model() {
     });
     let mut failed = 0;
     for definition in definitions {
-        let new = json!({ "definition": definition });
+        let new = reviewed(addr, &json!({ "definition": definition })).await;
         let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
         assert_eq!(st, 201, "{body}");
         let run = format!("/api/flows/{}/run", body["id"].as_str().unwrap());
@@ -215,7 +232,7 @@ async fn flows_are_admin_only_saved_run_and_kept_with_step_results() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let addr = front(dir.path(), Some("1")).await;
-    let new = definition();
+    let new = reviewed(addr, &definition()).await;
 
     assert_eq!(
         send(addr, "GET", "/api/flows", None, None, true).await.0,
@@ -364,7 +381,7 @@ async fn a_schedule_is_checked_and_a_webhook_runs_only_with_its_secret() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let addr = front(dir.path(), Some("1")).await;
-    let new = definition();
+    let new = reviewed(addr, &definition()).await;
     let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
     assert_eq!(st, 201, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
@@ -472,13 +489,14 @@ async fn timetables_need_defaults_secrets_are_digests_and_only_the_leader_answer
 
     let mut needy = definition();
     needy["definition"]["inputs"][0]["default"] = json!("");
+    let needy = reviewed(addr, &needy).await;
     let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&needy), true).await;
     assert_eq!(st, 201, "{body}");
     let item = format!("/api/flows/{}/schedule", body["id"].as_str().unwrap());
     let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&daily), true).await;
     assert_eq!(st, 400, "{body}");
 
-    let new = definition();
+    let new = reviewed(addr, &definition()).await;
     let (_, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
     let id = body["id"].as_str().unwrap().to_string();
     let item = format!("/api/flows/{id}");
@@ -540,7 +558,7 @@ async fn timetables_need_defaults_secrets_are_digests_and_only_the_leader_answer
 
 /// A workflow with a web address: its id and secret.
 async fn with_hook(addr: SocketAddr) -> (String, String) {
-    let new = definition();
+    let new = reviewed(addr, &definition()).await;
     let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
     assert_eq!(st, 201, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
@@ -692,6 +710,7 @@ async fn switching_back_on_drops_a_timetable_that_has_nobody_to_ask() {
     let addr = front(dir.path(), Some("1")).await;
     let mut needy = definition();
     needy["definition"]["inputs"][0]["default"] = json!("");
+    let needy = reviewed(addr, &needy).await;
     let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&needy), true).await;
     assert_eq!(st, 201, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
@@ -721,6 +740,122 @@ async fn switching_back_on_drops_a_timetable_that_has_nobody_to_ask() {
     );
     let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
     assert!(view["schedule"].is_null(), "{view}");
+}
+
+#[tokio::test]
+async fn only_what_was_reviewed_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let fetch = json!({"definition": {"name": "Page", "steps": [
+        {"id": "get", "name": "Get", "kind": "http", "method": "GET", "url": "https://news.ycombinator.com/?key=abc"}
+    ]}, "schedule": {"cron": "0 8 * * *", "timezone": "UTC"}});
+
+    for (cookie, csrf, status) in [
+        (None, true, 401),
+        (Some(MEMBER), true, 403),
+        (Some(ADMIN), false, 403),
+    ] {
+        assert_eq!(
+            send(
+                addr,
+                "POST",
+                "/api/flows/review",
+                cookie,
+                Some(&fetch),
+                csrf
+            )
+            .await
+            .0,
+            status
+        );
+    }
+    let (st, view) = send(
+        addr,
+        "POST",
+        "/api/flows/review",
+        Some(ADMIN),
+        Some(&fetch),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200, "{view}");
+    assert_eq!(
+        view["outbound"][0]["destination"]["host"],
+        "news.ycombinator.com"
+    );
+    assert_eq!(view["outbound"][0]["secret"], true);
+    assert!(view["schedule"]["nextRunAt"].as_i64().unwrap() > 0);
+
+    // A host a step's result would pick is never reviewed, and so never saved.
+    let steered = json!({"definition": {"name": "N", "steps": [
+        {"id": "a", "name": "A", "kind": "system_check"},
+        {"id": "b", "name": "B", "kind": "http", "method": "GET", "url": "https://{{steps.a}}/x"}
+    ]}});
+    let lan = json!({"definition": {"name": "N", "inputs": [{"name": "url", "default": "https://nas.lan/"}], "steps": [ // host-hygiene: allow local-hostname -- synthetic refused-address fixture
+        {"id": "a", "name": "A", "kind": "http", "method": "GET", "url": "{{input.url}}"}
+    ]}});
+    for bad in [&steered, &lan] {
+        for path in ["/api/flows/review", "/api/flows"] {
+            let (st, body) = send(addr, "POST", path, Some(ADMIN), Some(bad), true).await;
+            assert_eq!(st, 400, "{body}");
+        }
+    }
+
+    // No digest, another definition or another timetable than the reviewed one.
+    let mut saved = fetch.clone();
+    saved["digest"] = view["digest"].clone();
+    let mut other = saved.clone();
+    other["definition"]["steps"][0]["url"] = json!("https://example.org/");
+    let mut sooner = saved.clone();
+    sooner["schedule"]["cron"] = json!("0 * * * *");
+    let mut unscheduled = saved.clone();
+    unscheduled["schedule"] = Value::Null;
+    for wrong in [&fetch, &other, &sooner, &unscheduled] {
+        let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(wrong), true).await;
+        assert_eq!(st, 409, "{body}");
+    }
+    let (_, list) = send(addr, "GET", "/api/flows", Some(ADMIN), None, true).await;
+    assert_eq!(list["flows"], json!([]));
+
+    // What was reviewed is saved, timetable and all.
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&saved), true).await;
+    assert_eq!(st, 201, "{body}");
+    let item = format!("/api/flows/{}", body["id"].as_str().unwrap());
+    let (_, one) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert_eq!(one["schedule"]["cron"], "0 8 * * *", "{one}");
+
+    // An edit is reviewed again; the digest of the first save does not carry it.
+    let edit = json!({"definition": other["definition"], "digest": view["digest"]});
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&edit), true).await;
+    assert_eq!(st, 409, "{body}");
+    let edit = reviewed(addr, &json!({"definition": other["definition"]})).await;
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&edit), true).await;
+    assert_eq!(st, 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_webhook_cannot_choose_where_a_workflow_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let new = reviewed(addr, &json!({"definition": {"name": "Send", "inputs": [
+        {"name": "to", "default": "https://news.ycombinator.com/"}, {"name": "word", "default": "x"}
+    ], "steps": [
+        {"id": "post", "name": "Post", "kind": "http", "method": "POST", "url": "{{input.to}}", "body": "{{input.word}}"}
+    ]}})).await;
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+    assert_eq!(st, 201, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let hook = format!("/api/flows/{id}/hook");
+    let (_, body) = send(addr, "POST", &hook, Some(ADMIN), Some(&json!({})), true).await;
+    let secret = body["secret"].as_str().unwrap().to_string();
+
+    let elsewhere = r#"{"input":{"word":"y","to":"https://example.org/in"}}"#;
+    let (st, body) = call(addr, &id, Some(&secret), elsewhere).await;
+    assert_eq!(st, 400, "{body}");
+    let (_, runs) = send(addr, "GET", "/api/flows/runs", Some(ADMIN), None, true).await;
+    assert_eq!(runs["runs"], json!([]));
 }
 
 #[tokio::test]

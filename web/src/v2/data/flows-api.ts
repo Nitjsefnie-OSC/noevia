@@ -91,12 +91,19 @@ export async function readFlowDefinition(id: string): Promise<unknown> {
   return (await flowsFetch<{ definition: unknown }>(one(id))).definition;
 }
 
-export async function createFlow(definition: unknown): Promise<string> {
-  return (await flowsFetch<{ id: string }>('/api/flows', 'POST', { definition })).id;
+/** Has the server check a definition and say everywhere it sends. Its digest is what a save must carry. */
+export async function reviewFlow(definition: unknown, schedule?: FlowTimetable | null): Promise<FlowDraft> {
+  return flowsFetch('/api/flows/review', 'POST', { definition, schedule: schedule ?? undefined });
 }
 
-export async function saveFlow(id: string, definition: unknown): Promise<void> {
-  await flowsFetch(one(id), 'PUT', { definition });
+/** Saves what was reviewed, timetable and all. The server refuses anything else. */
+export async function createFlow(reviewed: Pick<FlowDraft, 'definition' | 'schedule' | 'digest'>): Promise<string> {
+  const { definition, schedule, digest } = reviewed;
+  return (await flowsFetch<{ id: string }>('/api/flows', 'POST', { definition, schedule: schedule ?? undefined, digest })).id;
+}
+
+export async function saveFlow(id: string, reviewed: Pick<FlowDraft, 'definition' | 'digest'>): Promise<void> {
+  await flowsFetch(one(id), 'PUT', { definition: reviewed.definition, digest: reviewed.digest });
 }
 
 export async function deleteFlow(id: string): Promise<void> {
@@ -161,13 +168,19 @@ export interface FlowOutbound {
   body: string;
   destination: { kind: 'host'; host: string } | { kind: 'input'; name: string; label: string; default: string } | { kind: 'decided' };
   sends: FlowSent[];
+  /** The address holds what looks like a key or password. */
+  secret?: boolean;
   /** Set when the address was taken out of the draft for the person to add. */
-  blocked: { why: 'unnamed' | 'placeholder' | 'private' | 'missing'; address: string; required: boolean } | null;
+  blocked: { why: 'unnamed' | 'placeholder' | 'private' | 'missing' | 'number'; address: string; required: boolean } | null;
 }
+
+export interface FlowTimetable { cron: string; timezone: string }
 
 export interface FlowDraft {
   definition: FlowDefinition;
-  schedule: { cron: string; timezone: string; nextRunAt: number } | null;
+  schedule: (FlowTimetable & { nextRunAt: number }) | null;
+  /** Ties a save to what the server showed. */
+  digest: string;
   outbound: FlowOutbound[];
   /** The model proposed a timetable the person's words did not ask for. */
   timeDropped?: boolean;
