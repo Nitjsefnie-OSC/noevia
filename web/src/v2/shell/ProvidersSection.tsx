@@ -234,7 +234,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
       {providers && rows.length === 0 && !only && <p className={note}>{t('account.prov.onlyLocal')}</p>}
       {rows.map((p) => (
         <div key={p.id} className="flex flex-col gap-2">
-          <Row label={p.label} hint={[isAdmin ? p.baseUrl : '', p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '', p.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ') || undefined}>
+          <Row wrap={checkReachability} label={p.label} hint={[isAdmin ? p.baseUrl : '', p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '', p.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ') || undefined}>
             {p.defaultModel && <span className="hidden min-w-0 max-w-40 truncate text-xs text-fg-subtle sm:inline">{p.defaultModel}</span>}
             {checkReachability && <ReachChip state={reach[p.id]} name={p.label} onCheck={() => void check(p)} />}
             {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.change', { name: p.label })} aria-expanded={editing === p.id} onClick={() => setEditing(editing === p.id ? null : p.id)}><Pencil /></Button>}

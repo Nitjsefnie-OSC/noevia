@@ -108,7 +108,7 @@ async function startStub() {
       // 3. Fill and connect; the new row says it answers.
       const inputs = form.locator('input:not([type="checkbox"]):not([type="password"])');
       await inputs.nth(0).fill('Garage engine');
-      await inputs.nth(1).fill('http://10.0.0.88:8000/v1');
+      await inputs.nth(1).fill('http://garage.qa.invalid:8000/v1');
       if (size.touch && size.height > 400) {
         // The on-screen keyboard: the page gets shorter while a field has the cursor; the field and the Connect button must stay reachable.
         await p.setViewportSize({ width: size.width, height: Math.round(size.height * 0.5) });

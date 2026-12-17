@@ -29,14 +29,14 @@ export function ResetIcon({ label, onReset }: { label: string; onReset: () => vo
   );
 }
 
-export function Row({ label, hint, children, isDefault = true, onReset }: { label: string; hint?: string; children: ReactNode; isDefault?: boolean; onReset?: () => void }) {
+export function Row({ label, hint, children, isDefault = true, onReset, wrap = false }: { label: string; hint?: string; children: ReactNode; isDefault?: boolean; onReset?: () => void; /** The controls drop under the text when the row is too narrow for both, instead of squeezing the text. */ wrap?: boolean }) {
   return (
-    <div className="flex min-h-touch items-center gap-3 rounded-lg bg-surface p-3">
-      <span className="flex min-w-0 flex-1 flex-col">
+    <div className={wrap ? 'flex min-h-touch flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-surface p-3' : 'flex min-h-touch items-center gap-3 rounded-lg bg-surface p-3'}>
+      <span className={wrap ? 'flex min-w-0 flex-1 basis-48 flex-col' : 'flex min-w-0 flex-1 flex-col'}>
         <span className="flex items-center gap-1.5 text-sm text-fg">{label}{onReset && !isDefault && <ResetIcon label={label} onReset={onReset} />}</span>
         {hint && <span className="break-words text-xs text-fg-subtle">{hint}</span>}
       </span>
-      {children}
+      {wrap ? <span className="ml-auto flex shrink-0 items-center gap-1">{children}</span> : children}
     </div>
   );
 }
