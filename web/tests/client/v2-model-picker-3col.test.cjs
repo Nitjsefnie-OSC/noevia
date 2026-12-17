@@ -1491,3 +1491,38 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     assert.equal(d.q('[data-fav-id="Synth-Failed-7B"]'), null, 'failed model excluded from pickable list');
   });
 });
+
+
+test('follow-up polish: rail tooltip pointer-events-none/disableHoverableContent, :root Radix vars use initial, listbox stars are aria-hidden non-interactive with S/F shortcut', async () => {
+  // 1. :root Radix popper fallback vars use initial (do not leak picker defaults globally)
+  const css = fs.readFileSync(path.resolve(__dirname, '../../src/v2/tokens.css'), 'utf8');
+  assert.match(css, /--radix-popover-content-available-height:\s*initial;/);
+  assert.match(css, /--radix-popover-content-transform-origin:\s*initial;/);
+
+  // 2. Rail TooltipProvider sets disableHoverableContent and TooltipContent uses pointer-events-none + side="left"
+  const pickerSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/components/ModelPicker.tsx'), 'utf8');
+  assert.match(pickerSrc, /<TooltipProvider[^>]*disableHoverableContent/);
+  assert.match(pickerSrc, /<TooltipContent[^>]*side="left"[^>]*data-rail-tooltip=""[^>]*className="pointer-events-none"/);
+
+  // 3. In role="listbox" (project-default scope), StarToggle is aria-hidden non-interactive span, never a button inside listbox, and S/F on the option row still toggles favourite
+  const proj = { id: 'p-lb', name: 'LB', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/projects/p-lb', handler: world({ project: proj }).handler }, async (d) => {
+    await openPicker(d, { project: proj, onChoose: null, userId: 'acct-lb' });
+    const listbox = d.q('[data-slot="popover-content"] [role="listbox"]');
+    assert.ok(listbox, 'project-default scope renders role="listbox"');
+    const starBtnsInsideListbox = listbox.querySelectorAll('button[data-star-toggle]');
+    assert.equal(starBtnsInsideListbox.length, 0, 'no nested star buttons inside role="listbox"');
+    const starSpan = listbox.querySelector('span[data-star-toggle="Synth-Think-35B"]');
+    assert.ok(starSpan, 'visual star indicator renders as span inside listbox');
+    assert.equal(starSpan.getAttribute('aria-hidden'), 'true', 'listbox star indicator is aria-hidden');
+    assert.equal(starSpan.getAttribute('tabindex'), null, 'listbox star indicator is not focusable');
+    // S key on the focused option row still toggles favourite
+    const opt = listbox.querySelector('[role="option"][data-fav-id="Synth-Think-35B"]');
+    opt.focus();
+    await d.act(async () => {
+      opt.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(listbox.querySelector('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true', 'S key toggles favourite in listbox scope');
+  });
+});

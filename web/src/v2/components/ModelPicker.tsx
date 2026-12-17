@@ -143,18 +143,45 @@ interface ShortcutTarget {
 
 function StarToggle({ id, name, starred, isMobile = false, inMenu = false, onToggle }: { id: string; name: string; starred: boolean; isMobile?: boolean; inMenu?: boolean; onToggle: (id: string) => void }) {
   const t = useT();
+  const label = t(starred ? 'chat.model.starRemove' : 'chat.model.starAdd', { name });
+  const classes = cn(
+    'model-picker-star inline-flex shrink-0 items-center justify-center rounded-md text-fg-subtle transition-opacity duration-instant hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    isMobile
+      ? cn('size-11 opacity-100', starred && 'text-fg')
+      : cn(
+        'h-6 overflow-hidden focus-visible:w-6 focus-visible:opacity-100',
+        starred ? 'w-6 opacity-100 text-fg' : 'w-0 opacity-0 group-hover:w-6 group-hover:opacity-100 group-focus-within:w-6 group-focus-within:opacity-100',
+      ),
+  );
+  // Inside role="listbox" (project-default / read-only scopes), keep the star non-interactive in the
+  // accessibility tree so only valid role="option" elements live inside the listbox; S/F on the focused
+  // option row and pointer clicks still toggle favourites.
+  if (!inMenu) {
+    return (
+      <span
+        aria-hidden="true"
+        data-tap={isMobile ? undefined : 'own'}
+        data-star-toggle={id}
+        data-starred={starred ? 'true' : 'false'}
+        title={label}
+        onClick={(e) => { e.stopPropagation(); onToggle(id); }}
+        className={cn(classes, 'cursor-pointer')}
+      >
+        <Star aria-hidden className={cn(isMobile ? 'size-4' : 'size-3.5', starred && 'fill-current')} />
+      </span>
+    );
+  }
   return (
     <button
       type="button"
-      role={inMenu ? 'menuitemcheckbox' : undefined}
-      aria-checked={inMenu ? starred : undefined}
-      aria-pressed={inMenu ? undefined : starred}
+      role="menuitemcheckbox"
+      aria-checked={starred}
       tabIndex={-1}
       data-tap={isMobile ? undefined : 'own'}
       data-star-toggle={id}
       data-starred={starred ? 'true' : 'false'}
-      aria-label={t(starred ? 'chat.model.starRemove' : 'chat.model.starAdd', { name })}
-      title={t(starred ? 'chat.model.starRemove' : 'chat.model.starAdd', { name })}
+      aria-label={label}
+      title={label}
       onClick={(e) => { e.stopPropagation(); onToggle(id); }}
       onKeyDown={(e) => {
         if (e.key === 'ArrowLeft') {
@@ -162,15 +189,7 @@ function StarToggle({ id, name, starred, isMobile = false, inMenu = false, onTog
           if (row) { e.preventDefault(); e.stopPropagation(); row.focus(); }
         }
       }}
-      className={cn(
-        'model-picker-star inline-flex shrink-0 items-center justify-center rounded-md text-fg-subtle transition-opacity duration-instant hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        isMobile
-          ? cn('size-11 opacity-100', starred && 'text-fg')
-          : cn(
-            'h-6 overflow-hidden focus-visible:w-6 focus-visible:opacity-100',
-            starred ? 'w-6 opacity-100 text-fg' : 'w-0 opacity-0 group-hover:w-6 group-hover:opacity-100 group-focus-within:w-6 group-focus-within:opacity-100',
-          ),
-      )}
+      className={classes}
     >
       <Star aria-hidden className={cn(isMobile ? 'size-4' : 'size-3.5', starred && 'fill-current')} />
     </button>
@@ -691,8 +710,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
   const handleListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const active = document.activeElement as HTMLElement | null;
-    if (e.key === 'ArrowRight' && active) {
-      const star = active.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[data-star-toggle]');
+    if (e.key === 'ArrowRight' && useMenuRoles && active) {
+      const star = active.closest('[data-model-row-group]')?.querySelector<HTMLElement>('button[data-star-toggle]');
       if (star && star !== active) {
         e.preventDefault();
         star.focus();
@@ -1246,7 +1265,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return (
       <Tooltip>
         <TooltipTrigger asChild>{btn}</TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8} data-rail-tooltip="">{tip}</TooltipContent>
+        <TooltipContent side="left" sideOffset={8} data-rail-tooltip="" className="pointer-events-none">{tip}</TooltipContent>
       </Tooltip>
     );
   };
@@ -1310,7 +1329,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         </div>
       </>
     );
-    return mobileRail ? inner : <TooltipProvider delayDuration={150}>{inner}</TooltipProvider>;
+    return mobileRail ? inner : <TooltipProvider delayDuration={150} disableHoverableContent>{inner}</TooltipProvider>;
   };
 
   if (isMobile) {
