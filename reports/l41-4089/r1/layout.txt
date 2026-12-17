@@ -1,0 +1,24 @@
+1-agents-closed 1280x720 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+2-panel-open 1280x720 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+3-saved-never 1280x720 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+4-write-row-locked-focus 1280x720 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+1-agents-closed 1280x720-light {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+2-panel-open 1280x720-light {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+choose 1280x720-light SKIPPED locator.waitFor: Timeout 6000ms exceeded.
+4-write-row-locked-focus 1280x720-light {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+1-agents-closed 1440x900 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+2-panel-open 1440x900 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+choose 1440x900 SKIPPED locator.waitFor: Timeout 6000ms exceeded.
+4-write-row-locked-focus 1440x900 {"sideways":false,"past":[],"shortButtons":1,"cut":[],"hash":"#/settings/providers#agent-providers"}
+1-agents-closed 390x844 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+2-panel-open 390x844 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+choose 390x844 SKIPPED locator.waitFor: Timeout 6000ms exceeded.
+4-write-row-locked-focus 390x844 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+1-agents-closed 568x320 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+2-panel-open 568x320 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+choose 568x320 SKIPPED locator.waitFor: Timeout 6000ms exceeded.
+4-write-row-locked-focus 568x320 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/accounts-ai#agent-providers"}
+1-agents-closed 820x1180 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/providers#agent-providers"}
+2-panel-open 820x1180 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/providers#agent-providers"}
+choose 820x1180 SKIPPED locator.waitFor: Timeout 6000ms exceeded.
+4-write-row-locked-focus 820x1180 {"sideways":false,"past":[],"shortButtons":0,"cut":[],"hash":"#/settings/providers#agent-providers"}
