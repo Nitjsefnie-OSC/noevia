@@ -5313,6 +5313,8 @@ dependencies = [
  "nix",
  "tempfile",
  "tokio",
+ "web-supervisor",
+ "zeroize",
 ]
 
 [[package]]
