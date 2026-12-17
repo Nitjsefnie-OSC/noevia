@@ -414,9 +414,17 @@ export function EnginePane() {
       <AutoRolesEditor />
       <Section title={t('settings.engine.thinking')} hint={admin ? t('settings.engine.thinkingHint') : t('settings.engine.thinkingMember')}>
         {reasoningError ? <LoadFailed /> : (
-          <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
-            onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
-            options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+          <>
+            <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
+              onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
+              options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+            <div className="flex flex-col gap-1">
+              <Choice label={t('settings.engine.maxEffort')} value={(reasoning?.maxEffort ?? 'high') as 'low' | 'default' | 'high'} disabled={!reasoning?.admin}
+                onChange={(v) => void put('/api/reasoning-settings', { maxEffort: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, maxEffort: v }); setStatus(t('settings.saved')); }).catch(fail)}
+                options={[['low', t('settings.engine.effortLow')], ['default', t('settings.engine.effortAuto')], ['high', t('settings.engine.effortHigh')]] as const} />
+              <p className="text-xs text-fg-subtle">{t('settings.engine.maxEffortHint')}</p>
+            </div>
+          </>
         )}
       </Section>
       <Section title={t('settings.engine.sampling')}>

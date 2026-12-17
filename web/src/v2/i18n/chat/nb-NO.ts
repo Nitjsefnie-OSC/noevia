@@ -235,6 +235,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.lowHint": "Raske svar",
   "chat.model.effort.highHint": "Tenker lenger",
   "chat.model.effortAdminOnly": "Bare en administrator kan endre standardinnsatsen.",
+  "chat.model.effortCapped": "Opptil {max} (satt av administrator)",
   "chat.model.effortFailed": "Kunne ikke endre innsatsen.",
   "chat.model.moreInEngine": "Flere modeller …",
   "chat.model.thisServer": "Denne serveren",

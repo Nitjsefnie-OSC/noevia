@@ -1248,6 +1248,20 @@ impl WriteTx<'_> {
         )?)
     }
 
+    /// Sets only the member reasoning maximum key under the same native capability (#4202).
+    pub fn set_reasoning_max(
+        &self,
+        _reasoning: RustReasoningSettings,
+        value: &str,
+    ) -> Result<usize, StoreError> {
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        Ok(self.conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('reasoning_effort_max',?1)",
+            [value],
+        )?)
+    }
+
     /// Advance the durable generation inside the writer's BEGIN IMMEDIATE transaction.
     /// Even an identical save or an already-empty reset invalidates every front's consumers.
     pub fn set_reranker_configuration(

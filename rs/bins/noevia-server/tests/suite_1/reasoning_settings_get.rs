@@ -184,7 +184,17 @@ async fn recorded_node_cases_through_the_front() {
             expected["status"].as_u64().unwrap(),
             "{name}: {reply}"
         );
-        assert_eq!(reply, expected["reply"].as_str().unwrap(), "{name}");
+        let mut got_v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        if status == 200 {
+            assert_eq!(
+                got_v.as_object_mut().and_then(|o| o.remove("maxEffort")),
+                Some(serde_json::json!("high")),
+                "{name}: default maxEffort is high"
+            );
+        }
+        let exp_v: serde_json::Value =
+            serde_json::from_str(expected["reply"].as_str().unwrap()).unwrap();
+        assert_eq!(got_v, exp_v, "{name}");
     }
     // Only environments the front refuses at startup are skipped (in production it never runs with them).
     assert!(ran >= 100, "ran {ran}, skipped {skipped:?}");
@@ -209,7 +219,8 @@ async fn the_get_is_always_the_fronts_and_the_gate_comes_first() {
     seed_database(d.path(), user, "member", Some("high"));
     let want = (
         200,
-        r#"{"default":"high","effort":"high","mode":"hint","admin":false}"#.to_string(),
+        r#"{"default":"high","effort":"high","mode":"hint","admin":false,"maxEffort":"high"}"#
+            .to_string(),
     );
     // NOEVIA_RUST_SETTINGS_ROUTES is retired: unset or any leftover value, the front answers.
     for extra in [
@@ -238,4 +249,99 @@ async fn the_get_is_always_the_fronts_and_the_gate_comes_first() {
         );
         let _ = stop.send(());
     }
+}
+
+#[tokio::test]
+async fn admin_max_effort_caps_member_and_refuses_member_writes_4202() {
+    use std::net::SocketAddr;
+    let admin_id = "aaaaaaaa-4444-4aaa-8aaa-aaaaaaaaaaaa";
+    let member_id = "bbbbbbbb-4444-4bbb-8bbb-bbbbbbbbbbbb";
+    let d = tempfile::tempdir().unwrap();
+    let db = Connection::open(d.path().join("cowork.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    let now = noevia_server::identity::now_ms();
+    for (uid, uname, role, tok) in [
+        (admin_id, "qa-admin", "admin", "admin-tok"),
+        (member_id, "qa-member", "member", "member-tok"),
+    ] {
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?2,?2,'Synthetic QA',?3,'x',?1,1,1)",
+            (uid, uname, role),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(tok), uid, hex("csrf"), now, now + 86_400_000),
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('reasoning_effort_default','high')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let (addr, stop) = start(d.path(), &[]).await.unwrap();
+    let admin_cookie = "cowork_session=admin-tok; cowork_csrf=csrf";
+    let member_cookie = "cowork_session=member-tok; cowork_csrf=csrf";
+
+    async fn put_json(addr: SocketAddr, cookie: &str, body: &str) -> (u16, serde_json::Value) {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "PUT /api/reasoning-settings HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nCookie: {cookie}\r\nX-CSRF-Token: csrf\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let (head, b) = text.split_once("\r\n\r\n").unwrap();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(b).unwrap())
+    }
+
+    // Member cannot change maxEffort -> 403
+    let (st, _) = put_json(addr, member_cookie, r#"{"maxEffort":"high"}"#).await;
+    assert_eq!(st, 403);
+
+    // Admin invalid maxEffort -> 400
+    let (st, _) = put_json(addr, admin_cookie, r#"{"maxEffort":"ultra"}"#).await;
+    assert_eq!(st, 400);
+
+    // Admin sets maxEffort = "default" (Auto)
+    let (st, body) = put_json(addr, admin_cookie, r#"{"maxEffort":"default"}"#).await;
+    assert_eq!(st, 200);
+    assert_eq!(body, serde_json::json!({"default": "high", "maxEffort": "default"}));
+
+    // Member GET sees maxEffort="default" and resolved effort capped from high -> default
+    let (st, raw) = call(addr, "GET", "/api/reasoning-settings", member_cookie).await;
+    assert_eq!(st, 200);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["maxEffort"], "default");
+    assert_eq!(v["effort"], "default");
+    assert_eq!(v["admin"], false);
+
+    // Admin GET still sees their uncapped effort="high" and maxEffort="default"
+    let (st, raw) = call(addr, "GET", "/api/reasoning-settings", admin_cookie).await;
+    assert_eq!(st, 200);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["maxEffort"], "default");
+    assert_eq!(v["effort"], "high");
+    assert_eq!(v["admin"], true);
+
+    // Admin tightens maxEffort = "low"
+    let (st, body) = put_json(addr, admin_cookie, r#"{"maxEffort":"low"}"#).await;
+    assert_eq!(st, 200);
+    assert_eq!(body, serde_json::json!({"default": "high", "maxEffort": "low"}));
+    let (st, raw) = call(addr, "GET", "/api/reasoning-settings", member_cookie).await;
+    assert_eq!(st, 200);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["effort"], "low");
+    assert_eq!(v["maxEffort"], "low");
+
+    let _ = stop.send(());
 }

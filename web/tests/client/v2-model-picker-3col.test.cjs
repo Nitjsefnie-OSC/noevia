@@ -265,10 +265,12 @@ test('no helper prose and non-admin effort lock (#4093 parity)', async () => {
     const pop = d.q('[data-slot="popover-content"]');
     assert.doesNotMatch(pop.textContent, /This choice applies to this chat only\./, 'no per-chat helper prose');
     assert.doesNotMatch(pop.textContent, /Default effort\. Changing it affects every chat\./, 'no effort helper prose');
-    assert.match(pop.textContent, /Only an administrator can change the default effort\./);
+    // #4202: members get per-chat Thinking level in plain chat (capped by maxEffort, default high)
+    assert.ok(pop.querySelector('[data-this-chat-effort-tag]'), 'member plain chat shows This chat effort tag');
+    assert.doesNotMatch(pop.textContent, /Only an administrator can change the default effort\./);
     const effortButtons = [...pop.querySelectorAll('[data-effort-option]')];
     assert.equal(effortButtons.length, 3);
-    assert.ok(effortButtons.every((b) => b.disabled), 'effort options disabled for non-admin in free chat');
+    assert.ok(effortButtons.every((b) => !b.disabled), 'effort options enabled for member in plain chat when uncapped');
   });
 });
 
@@ -1524,5 +1526,46 @@ test('follow-up polish: rail tooltip pointer-events-none/disableHoverableContent
     });
     await d.settle(50);
     assert.equal(listbox.querySelector('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true', 'S key toggles favourite in listbox scope');
+  });
+});
+
+test('#4202: member plain-chat Thinking level is per-chat and capped by admin maxEffort (desktop & mobile)', async () => {
+  const picks = [];
+  const wCapAuto = world({ reasoning: { default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false } });
+  await withDom(server, { role: 'member', hash: '#/chat', handler: wCapAuto.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
+    const col = d.q('[data-effort-column]');
+    assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'This chat tag shown for member');
+    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=default');
+    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'Auto allowed when maxEffort=default');
+    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=default');
+    assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Auto/);
+    await d.click(col.querySelector('[data-effort-option="low"]'));
+    await d.settle(80);
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
+    assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
+  });
+
+  const wCapLow = world({ reasoning: { default: 'high', maxEffort: 'low', effort: 'low', mode: 'real', admin: false } });
+  await withDom(server, { role: 'member', hash: '#/chat', handler: wCapLow.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
+    const col = d.q('[data-effort-column]');
+    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=low');
+    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, true, 'Auto disabled when maxEffort=low');
+    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=low');
+    assert.equal(col.querySelector('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true', 'displayed value clamped to Low');
+    assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Low/);
+  });
+
+  // Pure helper checks
+  await withDom(server, { hash: '#/chat', handler: wCapLow.handler }, async (d) => {
+    const st = await d.ssr('/src/v2/lib/model-picker-state.ts');
+    assert.equal(st.effortAllowed('low', 'low'), true);
+    assert.equal(st.effortAllowed('default', 'low'), false);
+    assert.equal(st.effortAllowed('high', 'default'), false);
+    assert.equal(st.effortAllowed('default', 'default'), true);
+    assert.equal(st.clampEffort('high', 'default'), 'default');
+    assert.equal(st.clampEffort('high', 'low'), 'low');
+    assert.equal(st.clampEffort('low', 'high'), 'low');
   });
 });

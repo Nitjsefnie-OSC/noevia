@@ -721,10 +721,46 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             let Ok(t) = serde_json::from_value::<TurnBody>(v) else {
                 return refused(Refusal::BadRequest);
             };
+            let capped_effort = if id.user.role == server_auth::Role::Admin {
+                t.effort
+            } else {
+                let max_effort = app
+                    .identity
+                    .store_blocking()
+                    .ok()
+                    .and_then(|st| {
+                        st.read(|r| {
+                            r.row(
+                                "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
+                                [server_reasoning_settings::MAX_KEY],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                        })
+                        .ok()
+                    })
+                    .flatten()
+                    .flatten()
+                    .unwrap_or_else(|| "high".into());
+                t.effort.and_then(|raw| {
+                    let mapped = match raw.as_str() {
+                        "low" => "low",
+                        "default" | "medium" => "default",
+                        _ => "high",
+                    };
+                    let clamped = server_reasoning_settings::cap_effort(mapped, &max_effort);
+                    if clamped == mapped {
+                        Some(raw)
+                    } else if clamped == "default" {
+                        None
+                    } else {
+                        Some(clamped.to_owned())
+                    }
+                })
+            };
             let turn = TurnRequest {
                 prompt: t.prompt,
                 model: t.model,
-                effort: t.effort,
+                effort: capped_effort,
             };
             if !turn.is_valid() {
                 return refused(Refusal::BadRequest);
