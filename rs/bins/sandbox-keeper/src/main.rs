@@ -98,7 +98,10 @@ async fn run_keeper() -> Result<(), String> {
         Vault::open(tools.clone(), root.clone(), &agent, Box::new(tester))
             .map_err(|_| "the vault cannot be opened".to_owned())
     };
-    let keeper = Arc::new(Keeper::new(open()?, open()?, token));
+    let writer = open()?;
+    // Once, before anything is replaced; the reader must never do this.
+    writer.recover();
+    let keeper = Arc::new(Keeper::new(writer, open()?, token));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|_| "cannot listen".to_owned())?;

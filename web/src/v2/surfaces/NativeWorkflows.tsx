@@ -1,4 +1,4 @@
-import { HeldHash, parseHash } from '../shell/routes';
+import { HeldHash, modelsModalHash, parseHash } from '../shell/routes';
 import { useIsMobile } from '../lib/use-mobile';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
@@ -164,7 +164,9 @@ export function NativeWorkflowsSurface() {
     if (!dirty) return;
     const stay = (event: HashChangeEvent) => {
       // Wider screens keep this page mounted under the Settings dialog, so going there and back loses nothing.
-      const to = parseHash(new URL(event.newURL).hash).surface;
+      const next = new URL(event.newURL).hash;
+      // On a wide screen an Engine or AI link opens the Settings dialog too.
+      const to = parseHash((isMobile ? null : modelsModalHash(next)) ?? next).surface;
       const from = parseHash(new URL(event.oldURL).hash).surface;
       if ((!isMobile || held) && (to === 'settings' || to === 'workflows')) return;
       event.stopImmediatePropagation();

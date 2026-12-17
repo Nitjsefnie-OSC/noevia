@@ -49,7 +49,8 @@ function classNames(tag) {
   return [...rest.slice(0, end).matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]).join(' ');
 }
 // The Settings dialog is larger than the others and scrolls its own pane; its height is checked in the browser with a keyboard up.
-const OWN_SIZE = { 'shell/SettingsDialog.tsx': ['h-settings', 'overflow-hidden'] };
+// overflow-clip, not hidden: a clip box cannot be scrolled by focus or scrollIntoView, so its header and Close stay put (S3).
+const OWN_SIZE = { 'shell/SettingsDialog.tsx': ['h-settings', 'overflow-clip'] };
 
 test('the guardrail reads a whole opening tag, not its first line', () => {
   const source = '<DialogContent\n  onOpenAutoFocus={(e) => e.preventDefault()}\n  className={cn("a", wide && \'max-h-screen\')}\n>\n  <p className="h-4" />';

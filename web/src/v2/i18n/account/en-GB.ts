@@ -677,5 +677,17 @@ export const EN_GB_ACCOUNT = {
   "account.serviceTokens.errScopes": "Select at least one scope.",
   "account.serviceTokens.errOwnerRule": "Owner priority (inference:owner) requires inference or inference:local.",
   "account.serviceTokens.errDays": "Expiry must be a whole number of days from 1 to 90.",
+  "account.hermesApp.title": "Hermes phone app",
+  "account.hermesApp.summaryNone": "No app token yet",
+  "account.hermesApp.summaryCount": "App tokens: {count}",
+  "account.hermesApp.intro": "Use the Hermes Agent app on your phone with this server. Its token opens Hermes and nothing else.",
+  "account.hermesApp.stepGateway": "In the app, set Gateway to the address below.",
+  "account.hermesApp.stepSignIn": "Set Sign In to Token. Do not choose Browser.",
+  "account.hermesApp.stepToken": "Create an app token and paste it as the session token.",
+  "account.hermesApp.gateway": "Gateway address",
+  "account.hermesApp.sessionToken": "Session token",
+  "account.hermesApp.tokens": "App tokens",
+  "account.hermesApp.create": "Create app token",
+  "account.hermesApp.validity": "Works for {days} days. Revoke it here at any time.",
 };
 export type AccountKey = keyof typeof EN_GB_ACCOUNT;

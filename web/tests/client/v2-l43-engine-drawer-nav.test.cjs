@@ -10,7 +10,7 @@
 //       remote-machine optional role guard (judgePicker parity), and Manual-mode hint;
 //       routing buttons disabled until loaded (null initial state) + load error alert on failure;
 //       per-model Load/Unload list hides sidecarProtected rows, uses modelErrorText, avoids double refresh;
-//       member authz; Esc & outside-click close; bottom CTA navigates to #/engine.
+//       member authz; Esc & outside-click close; bottom CTA opens the Models page.
 // - D5: switching to Hermes/n8n auto-collapses sidebar and restores user's saved preference on return.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -232,9 +232,9 @@ test('L43 D1/D2/D3: single mode row with Make, no waveform icon, QuickToggles ar
     await d.click(d.q('[data-effort-option="high"]'));
     await d.waitFor(() => calls.effort.includes('high'), { what: 'effort updated to high' });
 
-    // Bottom Model settings CTA closes drawer and opens #/engine
+    // Bottom Model settings CTA closes drawer and opens the Models page in the Settings dialog
     await d.click(d.q('[data-engine-drawer-settings]'));
-    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'navigated to #/engine' });
+    await d.waitFor(() => d.w.location.hash === '#/settings/engine', { what: 'the Models page' });
     assert.equal(d.q('[data-engine-drawer]'), null, 'drawer closed after clicking Model settings');
   });
 });

@@ -7,11 +7,11 @@
 # check_for_update_on_startup=false).
 # A CLI whose pin is empty is simply not in the image (its row reads "Not installed").
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-# The rs/ subtree of one commit of this repo (Codex turns, #4063), staged by stage-rs-pins.sh as
+# The rs/ subtree of one commit of this repo (Codex and Gemini turns, #4063/#4150), staged by stage-rs-pins.sh as
 # `git archive --prefix=noevia-rs-<ref>/ <ref>:rs` at that commit's time; NOEVIA_RS_SHA256 is that tar's sha256.
-ARG NOEVIA_RS_REF=9bb77b3c78b64f6ed72046765e9f9bd88471709d
+ARG NOEVIA_RS_REF=8e4e1c8550199db485570be9f2dd844e07ca472b
 ARG NOEVIA_RS_SUBTREE=rs
-ARG NOEVIA_RS_SHA256=425036eec5be50050fc3fdcb430a2caac09c8aea8d7bf53a1de982b689eb7975
+ARG NOEVIA_RS_SHA256=17957ccdbc4a6e9b46cb5e41dc70a7a48f89949b86a1f1e6b5c8228f5b75fb28
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \

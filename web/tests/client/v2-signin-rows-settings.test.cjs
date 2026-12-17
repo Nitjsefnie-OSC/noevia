@@ -13,6 +13,7 @@ const ROWS = [
   { id: 'default', label: 'This server', isDefault: true, managed: true },
   { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', interactiveOnly: true, shared: false },
   { id: 'codex-cli', kind: 'codex-cli', label: 'ChatGPT via Codex (your subscription)', interactiveOnly: true, shared: false },
+  { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', interactiveOnly: true, shared: false },
   { id: 'chatgpt-oauth', kind: 'chatgpt-oauth', label: 'ChatGPT sign-in', shared: false },
   { id: 'mine', label: 'Synthetic service', baseUrl: 'https://service.example/v1', shared: false },
 ];
@@ -29,6 +30,6 @@ test('subscription rows are not listed, not counted, and get no change or remove
     assert.doesNotMatch(text, /your subscription|ChatGPT sign-in/);
     const labels = d.qa('button[aria-label]').map((b) => b.getAttribute('aria-label')).join(' | ');
     assert.match(labels, /Synthetic service/);
-    assert.doesNotMatch(labels, /Claude|ChatGPT/);
+    assert.doesNotMatch(labels, /Claude|ChatGPT|Gemini/);
   });
 });

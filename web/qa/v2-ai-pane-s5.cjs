@@ -56,6 +56,8 @@ async function signIn(p, base, user) {
 }
 /** Opens #/ai and the Models tab by its button. On main the button leaves for #/engine, so the tab never shows: returns whether it came. */
 async function openModels(p, base) {
+  // From a blank page, so the dialog opens over Chat and not over whatever this window last showed.
+  await p.goto('about:blank');
   await p.goto(`${base}/ui-v2.html#/ai`);
   await p.waitForSelector('[data-ai-tab="models"]', { timeout: 15000 });
   await p.click('[data-ai-tab="models"]');
@@ -107,7 +109,10 @@ async function paste(p, text) {
 }
 async function approve(p, repo, quant) {
   await row(p, repo, quant).locator('[data-quant-download]').click();
-  return came(p.waitForSelector('[data-approve-download] [data-approve-where]', { timeout: 8000 }));
+  const there = await came(p.waitForSelector('[data-approve-download] [data-approve-where]', { timeout: 8000 }));
+  // The folder's path is read when the dialog opens and arrives just after it.
+  await p.waitForFunction(() => /Goes to \//.test(document.querySelector('[data-approve-where]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => undefined);
+  return there;
 }
 
 async function adminFlow(browser, base) {
@@ -117,7 +122,7 @@ async function adminFlow(browser, base) {
   const tab = await openModels(p, base);
   check(tab, 'the Models tab opens inside the AI pane');
   if (!tab) { await shot(p, 's5-missing-models-tab'); await ctx.close(); return; }
-  check(new URL(p.url()).hash === '#/ai/models', `the address stays in the AI pane (${new URL(p.url()).hash})`);
+  check(new URL(p.url()).hash === '#/settings/engine#ai-models', `the address is the dialog's Models page, on the AI models part (${new URL(p.url()).hash})`);
   check(/^On MODELHOST \(\d+\)$/.test(norm(await p.locator('[data-models-view="installed"]').innerText())), 'the installed view is named for MODELHOST with its count');
 
   // Search, then expand a quant.
@@ -204,6 +209,13 @@ async function adminFlow(browser, base) {
   await ctx.close();
 }
 
+/** Narrows the window to a phone. A dialog that was open gives way to the phone's own page, which starts afresh. */
+async function narrow(p) {
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForFunction(() => !location.hash.startsWith('#/settings'), null, { timeout: 8000 });
+  await p.waitForSelector('[data-ai-models]', { timeout: 10000 });
+}
+
 /** #317: Available also takes what the Engine "Get a model" section takes: a pasted repository link or id, and a direct file link. */
 async function pasteFlow(p, base, scheme) {
   await p.setViewportSize({ width: 1280, height: 860 });
@@ -214,11 +226,12 @@ async function pasteFlow(p, base, scheme) {
   check(files && await p.locator('[data-hub-result]').count() === 1, `${scheme}: a pasted repository link opens that repository's files (and only it)`);
   await paste(p, 'synthetic/Big-GGUF:Q8_0');
   check(await came(p.waitForSelector('[data-hub-result="synthetic/Big-GGUF"] [data-quant-row="Q8_0"][data-wanted]', { timeout: 10000 })), `${scheme}: the pasted quant is marked`);
-  for (const [w, h] of [[1280, 860], [390, 844]]) {
-    await p.setViewportSize({ width: w, height: h });
-    await p.locator('[data-quant-row="Q8_0"]').scrollIntoViewIfNeeded();
-    await shot(p, `s5-paste-repo-${w}-${scheme}`);
-  }
+  await p.locator('[data-quant-row="Q8_0"]').scrollIntoViewIfNeeded();
+  await shot(p, `s5-paste-repo-1280-${scheme}`);
+  await narrow(p);
+  await paste(p, 'synthetic/Big-GGUF:Q8_0');
+  await p.locator('[data-quant-row="Q8_0"]').scrollIntoViewIfNeeded();
+  await shot(p, `s5-paste-repo-390-${scheme}`);
   await p.setViewportSize({ width: 1280, height: 860 });
   const asked = [];
   const onReq = (r) => { if (r.method() === 'POST' && /\/api\/model-manager\/downloads$/.test(new URL(r.url()).pathname)) asked.push(r.url()); };
@@ -227,7 +240,16 @@ async function pasteFlow(p, base, scheme) {
   const dlg = await came(p.waitForSelector('[data-approve-download] [data-approve-from]', { timeout: 8000 }));
   check(dlg && /From files\.example\.net/.test(norm(await p.locator('[data-approve-download]').innerText())), `${scheme}: a pasted file link opens the approve dialog naming its host`);
   await p.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => undefined);
-  for (const [w, h] of [[1280, 860], [390, 844]]) { await p.setViewportSize({ width: w, height: h }); await shot(p, `s5-paste-file-${w}-${scheme}`); }
+  await shot(p, `s5-paste-file-1280-${scheme}`);
+  await p.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // Back through the dialog, then narrowed: the approve dialog works on the phone's page too.
+  await p.setViewportSize({ width: 1280, height: 860 });
+  check(await openModels(p, base), `${scheme}: the Models tab opens again`);
+  await narrow(p);
+  await paste(p, 'https://files.example.net/models/Direct-Q4_K_M.gguf');
+  check(await came(p.waitForSelector('[data-approve-download] [data-approve-from]', { timeout: 8000 })), `${scheme} 390: the approve dialog opens on a phone`);
+  await p.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => undefined);
+  await shot(p, `s5-paste-file-390-${scheme}`);
   await p.getByRole('button', { name: 'Cancel', exact: true }).click();
   await p.waitForTimeout(300);
   check(asked.length === 0, `${scheme}: nothing downloads from a paste without the click`);
@@ -249,10 +271,14 @@ async function looks(browser, base) {
     await p.locator('[data-quant-row="Q4_K_M"]').first().scrollIntoViewIfNeeded();
     await shot(p, `s5-tray-open-1280-${scheme}`);
     for (const [w, h] of [[1280, 860], [768, 1000], [390, 844]]) {
-      await p.setViewportSize({ width: w, height: h });
+      // Narrowed to a phone, the dialog gives way to the phone's own page: search again there.
+      if (w === 390) { await narrow(p); check(await search(p) && await expand(p, 'synthetic/Big-GGUF', 'Q4_K_M'), `${scheme} 390: the files are found on the phone's page`); }
+      else await p.setViewportSize({ width: w, height: h });
       await p.waitForSelector('[data-quant-row="Q4_K_M"] [data-fit]');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(overflow <= 0, `${scheme} ${w}: no horizontal page scroll (${overflow})`);
+      // The dialog eases to its new width; read the tray once it is there.
+      await p.waitForFunction((width) => { const r = document.querySelector('[data-downloads-tray]')?.getBoundingClientRect(); return !!r && r.x >= 0 && r.right <= width; }, w, { timeout: 5000 }).catch(() => undefined);
       const tray = await p.locator('[data-downloads-tray]').boundingBox();
       check(!!tray && tray.x >= 0 && tray.x + tray.width <= w, `${scheme} ${w}: the tray stays on screen (${tray && Math.round(tray.x)}+${tray && Math.round(tray.width)})`);
       await p.locator('[data-quant-row="Q4_K_M"]').scrollIntoViewIfNeeded();

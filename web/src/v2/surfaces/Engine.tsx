@@ -227,8 +227,8 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
         <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-fast', open && 'rotate-180')} />
       </button>
       {open && (
-        <div id={panel} className="flex flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
+        <div id={panel} className="@container flex min-w-0 flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:@md:grid-cols-4">
             <div><dt className="text-fg-subtle">{t('engine.col.status')}</dt><dd className={cn('text-fg', loadFailed && 'text-danger')}>{loadFailed ? t('engine.st.failedLoadTitle') : modelState(model, 'engine.st.failedLoad')}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.size')}</dt><dd className="tabular-nums text-fg">{gb(model.sizeGB)}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.context')}</dt><dd className="tabular-nums text-fg">{model.maxContext != null ? t('engine.row.tokens', { n: ctxLabel(model.maxContext) }) : '—'}</dd></div>
@@ -567,13 +567,15 @@ function UsageBody({ aggregate }: { aggregate: boolean }) {
           {data.aggregate.unreadableAccounts > 0 ? ` · ${t.plural('engine.use.unreadableAccounts', data.aggregate.unreadableAccounts)}` : ''}
         </p>
       )}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="@container">
+      <div className="grid grid-cols-2 gap-4 md:@lg:grid-cols-4">
         {tiles.map((tile) => (
           <div key={tile.label} className="min-w-0">
             <div className="text-xs text-fg-subtle">{tile.label}</div>
             <div className="truncate text-lg font-heading tabular-nums">{tile.value}</div>
           </div>
         ))}
+      </div>
       </div>
       {data.allTime.replies === 0 && <p className="text-sm text-fg-subtle">{t('engine.use.noReplies')}</p>}
       <div className="flex flex-col gap-2 border-t border-border pt-4">
@@ -742,7 +744,8 @@ function TelemetryStrip({
     : (engineHost ? t('engine.tel.hostDown', { host: engineHost }) : t('engine.tel.down'));
   const noReadings = gpuPct == null && stats.vramGb == null && stats.memoryGb == null;
   return (
-    <div className="grid gap-3 rounded-lg bg-surface p-3 md:grid-cols-3">
+    <div className="@container">
+    <div className="grid gap-3 rounded-lg bg-surface p-3 md:@xl:grid-cols-telemetry">
       <div className="flex flex-col justify-center gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {statusHeadline}
@@ -778,11 +781,12 @@ function TelemetryStrip({
         </div>
       </div>
       {noReadings
-        ? <p className="flex items-center text-xs text-fg-subtle md:col-span-2">{t('engine.tel.noReadings')}</p>
+        ? <p className="flex items-center text-xs text-fg-subtle md:@xl:col-span-2">{t('engine.tel.noReadings')}</p>
         : gpuPct != null
           ? cell(t('engine.tel.gpu'), `${Math.round(gpuPct)}%`, gpuPct)
           : cell(t('engine.tel.gpu'), t('engine.tel.gpuNotMeasured'), null, t('engine.tel.gpuNotMeasuredTip'))}
       {!noReadings && cell(t('engine.tel.memory'), stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${formatSizeGB(stats.vramGb)}` : null, stats.memoryGb != null ? `RAM ${formatSizeGB(stats.memoryGb)}` : null].filter(Boolean).join(' · ') : '—', null)}
+    </div>
     </div>
   );
 }
@@ -790,7 +794,12 @@ function TelemetryStrip({
 /** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model. */
 const ALIASES: Record<string, string> = { downloads: 'get' };
 /** The deep links that are plain parts of the page. The older "connections" link is about accounts, so it lands on the API keys. */
-const SECTION_FOR: Record<string, string> = { roles: 'roles', connections: 'keys', machines: 'machines' };
+export const SECTION_FOR: Record<string, string> = { models: 'models', roles: 'roles', connections: 'keys', machines: 'machines' };
+/** Which tab of Provider details an address names: `#ai-models` the model library, `#ai-who` and `#who` the routing slots, anything else (`#models`, `#get`, none) the providers. */
+export function providerPart(section: string): string {
+  const ai = /^ai(-|$)/.test(section) ? section.slice(3) : null;
+  return ai ?? (section === 'who' ? 'who' : '');
+}
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
@@ -837,17 +846,21 @@ function CapabilitiesCard() {
 }
 
 /** The page's parts, one tap away. Scrolls inside the page: the address bar keeps its own deep links. */
-function JumpNav({ admin }: { admin: boolean }) {
+function JumpNav({ admin, defaults, onOpenGet }: { admin: boolean; defaults: boolean; onOpenGet?: () => void }) {
   const t = useT();
   const items: [string, V2Key][] = [
+    ...(defaults ? [['defaults', 'settings.engine.routingTitle'] as [string, V2Key]] : []),
     ...(admin ? [['roles', 'engine.jump.roles'] as [string, V2Key]] : []),
     ['models', 'engine.jump.models'],
+    // In the Settings dialog, getting a model is one chip: it opens the Get a model panel and brings it into view.
+    ...(admin && defaults && onOpenGet ? [['get', 'engine.tab.get'] as [string, V2Key]] : []),
     ['subscriptions', 'engine.jump.subs'],
     ['keys', 'engine.jump.keys'],
     ['machines', 'engine.jump.services'],
     ['advanced', 'engine.jump.more'],
   ];
   const jump = (id: string) => {
+    if (id === 'get') { onOpenGet?.(); return; }
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
     if (!section) return;
@@ -856,7 +869,8 @@ function JumpNav({ admin }: { admin: boolean }) {
     section.focus({ preventScroll: true });
   };
   return (
-    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className="sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 overflow-x-auto bg-bg px-2 py-2">
+    // In the Settings dialog the chips wrap onto a second row, so none is cut off at the edge; the full page (and a phone) scrolls one row.
+    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className={cn('sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 bg-bg px-2 py-2', defaults ? 'flex-wrap' : 'overflow-x-auto')}>
       {items.map(([id, key]) => (
         <button key={id} type="button" data-jump={id} onClick={() => jump(id)} className="min-h-8 shrink-0 rounded-full bg-surface px-3 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
           {t(key)}
@@ -893,7 +907,10 @@ function UnifiedDisclosure({
   );
 }
 
-export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
+/** In the Settings dialog: the part the address asks for (its fragment) and what goes above the server's sections. */
+export interface EngineEmbed { section: string; lead: React.ReactNode }
+
+export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?: string; embedded?: EngineEmbed } = {}) {
   const t = useT();
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -901,7 +918,11 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
   const [engineHost, setEngineHost] = useState<string | null>(null);
-  const raw = useSubroute();
+  const urlSub = useSubroute();
+  // `ai`, `ai-models` and `ai-who` are what `#/ai`, `#/ai/models` and `#/ai/who` were.
+  const aiPart = embedded && /^ai(-|$)/.test(embedded.section) ? embedded.section.slice(3) : null;
+  const defaultTab = aiPart !== null ? 'ai' : routeTab;
+  const raw = embedded ? (aiPart ?? embedded.section) : urlSub;
   const sub = ALIASES[raw] ?? raw;
   const session = useContext(SessionContext);
   const shell = useContext(ShellContext);
@@ -971,21 +992,35 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
     holdInView('[data-engine-disclosure="ai"]', '[data-engine-unified]');
   } : undefined;
 
-  const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
-  const openLive = liveOn
-    ? (shell?.setEngineDrawerOpen ? () => shell.setEngineDrawerOpen!(true) : () => go('engine', 'live'))
-    : undefined;
-  const openFullLive = liveOn && shell?.setEngineDrawerOpen ? () => go('engine', 'live') : undefined;
+  // The "Get a model" chip: the address names the part (its deep link opens the panel). When it already does, no hashchange
+  // follows (the panel may have been hidden since), so open the panel and bring it into view here.
+  const openGet = embedded && isAdmin ? () => {
+    if (sub !== 'get') { go('engine', 'get'); return; }
+    setGetOpen(true);
+    holdInView('[data-engine-section="models"]', '[data-engine-unified]');
+  } : undefined;
 
-  return (
-    <SurfaceLayout title={t('engine.page.title')}>
-      <Column width="page" className="py-10 max-sm:py-4">
+  const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
+  // Inside the Settings dialog the live view opens in the page: the side drawer would be a second dialog on top.
+  const drawer = embedded ? undefined : shell?.setEngineDrawerOpen;
+  const openLive = liveOn
+    ? (drawer ? () => drawer(true) : () => go('engine', 'live'))
+    : undefined;
+  const openFullLive = liveOn && drawer ? () => go('engine', 'live') : undefined;
+
+  const headed = embedded === undefined;
+  const isMember = isAdmin === false;
+  const countsOnly = counts !== null || isMember;
+  const body = (
         <div data-engine-unified="" className="flex flex-col gap-8 max-sm:gap-6">
-        <header className="flex flex-col gap-2">
-          <h1 className="display h1">{t('engine.page.title')}</h1>
-          <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
-          {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
-        </header>
+        {/* The Settings page has its own heading, so only what it does not say is repeated there. */}
+        {(countsOnly || headed) && (
+          <header className="flex flex-col gap-2">
+            {headed && <h1 className="display h1">{t('engine.page.title')}</h1>}
+            {(headed || isMember) && <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>}
+            {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
+          </header>
+        )}
 
         {!showLiveView && <TelemetryStrip engineHost={engineHost} liveOn={liveOn} isAdmin={isAdmin} onOpenLive={openLive} onOpenFullLive={openFullLive} />}
 
@@ -996,7 +1031,8 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           </div>
         ) : (
           <>
-            <JumpNav admin={isAdmin} />
+            <JumpNav admin={isAdmin} defaults={!!embedded} onOpenGet={openGet} />
+            {embedded && <section data-engine-section="defaults" className="flex scroll-mt-14 flex-col gap-6">{embedded.lead}</section>}
             {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
             <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined}>
               <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex scroll-mt-14 flex-col gap-4 border-t border-border pt-6">
@@ -1071,7 +1107,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
                   open={aiOpen}
                   onToggle={() => setAiOpen((v) => !v)}
                 >
-                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
+                  <div data-engine-ai-tab=""><AiSurface embedded sub={embedded ? providerPart(embedded.section) : undefined} /></div>
                 </UnifiedDisclosure>
               )}
               <CapabilitiesCard />
@@ -1079,7 +1115,12 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           </>
         )}
         </div>
-      </Column>
+  );
+
+  if (embedded) return body;
+  return (
+    <SurfaceLayout title={t('engine.page.title')}>
+      <Column width="page" className="py-10 max-sm:py-4">{body}</Column>
     </SurfaceLayout>
   );
 }

@@ -4542,3 +4542,160 @@ async fn a_provider_pick_goes_to_node_and_never_falls_back_to_auto() {
     assert!(off.node.hits.lock().unwrap().is_empty());
     assert_eq!(streamed_model(&off), "good");
 }
+
+/// #4104 / #4118 end-to-end native hysteresis & manual-precedence integration test:
+/// - Warm Smart absorbs Auto Fast precheck (kills removing the native hysteresis call).
+/// - Explicit manual pick always wins over the warm opposite model.
+/// - System One `decision_scores` reach `apply_warm_hysteresis` natively: borderline scores
+///   (`smart: 0.58, fast: 0.42`) stay on warm Fast, while strong scores (`smart: 0.90, fast: 0.10`)
+///   swap to Smart (kills passing `None` for `decision_scores`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_routing_warm_hysteresis_and_manual_precedence_4104() {
+    // Mock Laya System One service returning configurable `(selected, scores)` over the offered ids.
+    let next_scores: Arc<Mutex<(String, f64, f64)>> =
+        Arc::new(Mutex::new(("smart".to_owned(), 0.42, 0.58)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decision_addr = listener.local_addr().unwrap();
+    let scores_ref = Arc::clone(&next_scores);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let scores_ref = Arc::clone(&scores_ref);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let scores_ref = Arc::clone(&scores_ref);
+                    async move {
+                        let raw = req.collect().await.unwrap().to_bytes();
+                        let v: serde_json::Value =
+                            serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+                        let (sel, fast_s, smart_s) = scores_ref.lock().unwrap().clone();
+                        let mut score_map = serde_json::Map::new();
+                        if let Some(opts) = v.get("options").and_then(|o| o.as_array()) {
+                            for opt in opts {
+                                if let Some(id) = opt.get("id").and_then(|i| i.as_str()) {
+                                    let val = match id {
+                                        "fast" => fast_s,
+                                        "smart" => smart_s,
+                                        _ => 0.0,
+                                    };
+                                    score_map.insert(id.to_owned(), serde_json::json!(val));
+                                }
+                            }
+                        }
+                        let reply = serde_json::json!({
+                            "selected": sel,
+                            "scores": score_map,
+                        })
+                        .to_string();
+                        Ok::<_, std::io::Error>(json_res(200, reply))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let decision_url = format!("http://{decision_addr}");
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("COWORK_DECISION_URL", decision_url.as_str()),
+        ],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen-smart".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-fast".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast","smart":"qwen-smart"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"qa-hyst-auto","name":"QA Hyst Auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]},
+          {"id":"qa-hyst-manual","name":"QA Hyst Manual","routing":"manual","model":"qwen-fast","toolsMode":"manual","toolboxes":[],"files":[]}
+        ]}"#,
+    )
+    .unwrap();
+
+    // 1. Warm Smart + Auto simple precheck ("tell me a joke") -> stays on warm qwen-smart.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-1","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "Auto turn must stay native");
+    let absorbed_req = streamed_request(&f);
+    assert_eq!(
+        absorbed_req["model"].as_str(),
+        Some("qwen-smart"),
+        "warm Smart must absorb Auto Fast precheck instead of cold-swapping"
+    );
+    // #4118 M4: trivial Fast turn absorbed onto warm Smart keeps thinking off.
+    assert!(
+        !body.contains("thinkingCap"),
+        "absorbed trivial Fast turn on warm Smart must keep thinking off: {body}"
+    );
+
+    // 2. Explicit manual pick (qwen-fast) ALWAYS wins even while qwen-smart is warm.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-manual","chatId":"qa-hyst-2","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-fast"),
+        "explicit manual model pick must never be overridden by warm hysteresis"
+    );
+
+    // 3. Warm Fast + System One borderline score (smart 0.58 vs fast 0.42) -> stays on warm Fast.
+    *f.engine.served.lock().unwrap() = "qwen-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-smart".to_owned()];
+    f.engine.load_requests.lock().unwrap().clear();
+    *next_scores.lock().unwrap() = ("smart".to_owned(), 0.42, 0.58);
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-3","message":"QA synthetic: compare two short historical timelines cleanly","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-fast"),
+        "borderline System One margin (0.16 < 0.35) must stay on warm Fast"
+    );
+
+    // 4. Warm Fast + System One strong score (smart 0.90 vs fast 0.10) -> swaps to Smart.
+    *next_scores.lock().unwrap() = ("smart".to_owned(), 0.10, 0.90);
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-4","message":"QA synthetic: compare two short historical timelines cleanly","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-smart"),
+        "strong System One margin (0.80 >= 0.35) must reach hysteresis and swap to Smart"
+    );
+}

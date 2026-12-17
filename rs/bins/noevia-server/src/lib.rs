@@ -89,7 +89,6 @@ pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
-pub mod missions_routes;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -145,6 +144,7 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
+pub mod missions_routes;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;
@@ -154,6 +154,7 @@ pub mod model_facts_native;
 pub(crate) mod model_files_fit;
 pub mod model_library;
 pub mod workspace_proxy;
+mod workspace_token;
 /// Seams for the integration tests of noevia#3551 only.
 #[doc(hidden)]
 pub mod model_files_fit_testing {
@@ -868,6 +869,8 @@ pub struct App {
     pub statics: static_files::StaticFiles,
     pub version: Option<String>,
     pub code_net: Arc<code_net::CodeNetGuard>,
+    /// `/app/hermes/` token counters (workspace_token.rs).
+    pub(crate) hermes_limits: workspace_token::Limits,
     /// The validated identity for Rust-owned routes.
     pub identity: Arc<identity::IdentityLayer>,
     /// The cowork.db writer (M3).
@@ -1141,6 +1144,7 @@ impl App {
                 .with_v2_default(config.ui_v2_default),
             version,
             code_net,
+            hermes_limits: workspace_token::Limits::new(identity::now_ms()),
             config,
         });
         if let Some(agents) = app.agents.as_ref() {
@@ -1261,7 +1265,10 @@ async fn handle_request(
     // (The request's body is not `Sync`: only owned parts of it cross the await.)
     // The inbound gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, in `answer` after the code-network
     // guard, so the service-scope gate (which would 403 a token outside its three operations) skips it.
-    if !gateway::owns(&app, req.uri().path()) {
+    // `/app/hermes/`, when served, checks its own bearer too: only it accepts `workspace:hermes`.
+    let hermes =
+        app.config.workspace_hermes.is_some() && workspace_proxy::owns_hermes(req.uri().path());
+    if !hermes && !gateway::owns(&app, req.uri().path()) {
         match identity::service_scope_pre(&req) {
             identity::Pre::Pass => {}
             identity::Pre::Deny => return identity::forbidden(),

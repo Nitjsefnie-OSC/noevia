@@ -843,11 +843,17 @@ fn runtime_limit_reads_ctx_size_from_models_args_and_falls_back_when_unknown() {
 fn both_overflow_recoveries_failing_emits_clear_user_notice() {
     block_on(async {
         let hard_ctx = 32_768u64;
-        let mut messages = vec![msg("system", "System prompt verbatim.
-Active goal: finish C3 test.")];
+        let mut messages = vec![msg(
+            "system",
+            "System prompt verbatim.
+Active goal: finish C3 test.",
+        )];
         for i in 0..10 {
             messages.push(msg("user", &format!("step {i}: {}", "alpha ".repeat(180))));
-            messages.push(msg("assistant", &format!("reply {i}: {}", "beta ".repeat(180))));
+            messages.push(msg(
+                "assistant",
+                &format!("reply {i}: {}", "beta ".repeat(180)),
+            ));
         }
         messages.push(msg("user", "Run step that overflows repeatedly."));
         let host = OverflowHost::new(
@@ -855,17 +861,20 @@ Active goal: finish C3 test.")];
             vec![
                 ScriptedReply::HttpError(
                     400,
-                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#
+                        .to_owned(),
                 ),
                 summary_reply("Summary after first overflow."),
                 ScriptedReply::HttpError(
                     400,
-                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#
+                        .to_owned(),
                 ),
                 summary_reply("Summary after second overflow."),
                 ScriptedReply::HttpError(
                     400,
-                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#
+                        .to_owned(),
                 ),
             ],
             HashMap::new(),

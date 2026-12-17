@@ -155,8 +155,8 @@ test('a Diary chat on the Gemini subscription row sends nothing anywhere', async
     ['diary project', {}, { project: { ...gemini.project, id: require('./diary-extras.cjs').PROJECT_ID } }],
   ]) {
     const r = await run(t, body, over);
-    assert.equal(seen.length, 1, );
-    assert.equal(r.requests.length, 0, );
+    assert.equal(seen.length, 1, `${label}: nothing reached Gemini`);
+    assert.equal(r.requests.length, 0, `${label}: no provider URL was fetched`);
   }
 });
 

@@ -333,6 +333,7 @@ test('#3977: a personal sign-in row is never offered as a provider or as a cloud
   const providers = { providers: [...PROVIDERS.providers,
     { id: 'chatgpt-oauth', label: 'ChatGPT sign-in', kind: 'chatgpt-oauth', driver: 'chatgpt', enabled: true, external: true },
     { id: 'claude-cli', label: 'Claude (your subscription)', kind: 'claude-cli', driver: 'anthropic', enabled: true, external: true },
+    { id: 'gemini-cli', label: 'Gemini (your subscription)', kind: 'gemini-cli', enabled: true, external: true },
     { id: 'cloud-key', label: 'Cloud key', baseUrl: 'https://cloud.invalid/v1', driver: 'openai', enabled: true, external: true },
   ] };
   const body = adminBody();
@@ -346,6 +347,10 @@ test('#3977: a personal sign-in row is never offered as a provider or as a cloud
     assert.ok(!overflow.includes('cloud:chatgpt-oauth'), 'the sign-in row is not offered as a hand-over');
     assert.ok(!values('[data-slot-provider="cloud_frontier"]').includes('chatgpt-oauth'), 'nor as a provider');
     assert.ok(!overflow.includes('cloud:claude-cli') && !values('[data-slot-provider="cloud_frontier"]').includes('claude-cli'), 'nor the Claude subscription');
+    // The server sends the Gemini row with no driver, so the slots that take any provider are where it would show.
+    const selects = d.qa('[data-slot-provider]');
+    assert.ok(selects.length > 1, 'the provider lists are there');
+    assert.ok(!overflow.includes('cloud:gemini-cli') && selects.every((s) => ![...s.options].some((o) => o.value === 'gemini-cli')), 'nor the Gemini subscription, in any list');
     const line = d.q('[data-slot-row="fast_worker"] [data-slot-problem="overflow_unavailable"]');
     assert.ok(line, 'the problem line');
     assert.match(line.textContent, /hand-over list can't be used here any more/);
