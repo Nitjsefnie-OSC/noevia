@@ -232,10 +232,15 @@ unset NOEVIA_FRONT_ONLY
 # sbstndalton/noevia#4204 (F1/F2): hardening of what holds or can reach the per-start store secret.
 # Same checks and the same refusal text as the native supervisor (rs/bins/web-supervisor).
 #  - No core files: `ulimit -c 0` here, before the secret is made, is inherited by Core and the front.
+#    (A host that pipes core dumps to a helper ignores the limit, core(5); that host setting is the operator's
+#    to check, owner-loop spec AT-25.)
 #  - Core is started with --disable-sigusr1 (below): without it any same-uid process can `kill -USR1` Node
 #    and open the inspector on 127.0.0.1:9229, which runs code inside Core. None of the flags that open
 #    the inspector, write a heap snapshot or a diagnostic report may come in through NODE_OPTIONS or
-#    Core's argv either.
+#    Core's argv either, nor a preload (-r, --require, --import, --loader, --experimental-loader: a preload
+#    can open the inspector itself; --snapshot-blob runs a snapshot's main function instead of Core's entry
+#    script; --openssl-config and OPENSSL_CONF can load a native library), and NODE_OPTIONS may hold no `"` or `\`: Node drops every `"` inside a
+#    flag and reads `\x` as `x`, so `--ins"pect"` is the inspector.
 # What a shell cannot do (tracked in sbstndalton/noevia#4205, the cutover to the Rust supervisor): bash
 # cannot make itself non-dumpable (no prctl, and execve resets it), so a same-uid process can still read
 # this supervisor's /proc/<pid>/mem and environ; and it cannot wipe the secret from memory (`unset` frees
@@ -248,7 +253,7 @@ fi
 forbidden_node_flag() { # text -> prints the first forbidden Node flag (as Node reads it), returns 0; 1 if none
   local -a words
   local raw tok name
-  read -r -a words <<<"$1"
+  read -r -d '' -a words <<<"$1" || true
   for raw in ${words[@]+"${words[@]}"}; do
     tok="$raw"
     while [[ "$tok" == [\"\']* ]]; do tok="${tok#?}"; done
@@ -257,11 +262,25 @@ forbidden_node_flag() { # text -> prints the first forbidden Node flag (as Node 
     name="${name//_/-}"
     case "$name" in
       --inspect*|--debug-port*|--heapsnapshot*|--report-*|--diagnostic-dir*) printf '%s' "$name"; return 0 ;;
+      -r|--require|--import|--loader|--experimental-loader) printf '%s' "$name"; return 0 ;;
+      --snapshot-blob|--build-snapshot|--build-snapshot-config|--openssl-config|--openssl-shared-config) printf '%s' "$name"; return 0 ;;
     esac
   done
   return 1
 }
 node_args=(--disable-sigusr1 server/index.cjs)
+case "${NODE_OPTIONS-}" in
+  *\"*|*\\*)
+    echo "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start" >&2
+    exit 2 ;;
+esac
+# An OpenSSL config can load a provider or engine shared object into Core: a set OPENSSL_CONF is refused like
+# the flag --openssl-config (set but empty is not a config). Only NODE_OPTIONS, Core's argv and OPENSSL_CONF are
+# checked; the rest of the environment (NODE_PATH, NODE_DEBUG, ...) is trusted operator input.
+if [ -n "${OPENSSL_CONF-}" ]; then
+  echo "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start" >&2
+  exit 2
+fi
 node_flag_what=""
 if node_flag="$(forbidden_node_flag "${NODE_OPTIONS-}")"; then
   node_flag_what="NODE_OPTIONS"
@@ -269,7 +288,7 @@ elif node_flag="$(forbidden_node_flag "${node_args[*]}")"; then
   node_flag_what="Core's arguments"
 fi
 if [ -n "$node_flag_what" ]; then
-  echo "web-supervisor: $node_flag_what carries $node_flag: the inspector, heap snapshots and diagnostic reports open a way into Core's memory; refusing to start" >&2
+  echo "web-supervisor: $node_flag_what carries $node_flag: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core's memory; refusing to start" >&2
   exit 2
 fi
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"

@@ -89,6 +89,16 @@ pub trait Approvals: Send + Sync {
     fn ask(&self, request: &JValue, ended: &Arc<Ended>) -> String;
 }
 
+/// Reads the person's Always / Ask / Never profile (#4089) each time a task asks to do something.
+/// The front gives each start the signed-in person's; a failure to read it is
+/// [`code_actions::policy::Known::Unreadable`], which makes every call ask.
+pub type PolicyLookup = Arc<dyn Fn() -> code_actions::policy::Known + Send + Sync>;
+
+/// The profile of a person who has chosen nothing: reading in the workspace allowed, everything else asked.
+pub fn default_policy() -> PolicyLookup {
+    Arc::new(|| code_actions::policy::Known::Profile(code_actions::policy::Profile::default()))
+}
+
 /// The deployment's model endpoint for coding tasks (core index.cjs `engine`).
 #[derive(Clone, Default, PartialEq)]
 pub struct Engine {
@@ -210,6 +220,10 @@ pub struct StartRequest {
     /// agent turn actually starts and dropped as soon as it ends, so no relay lease stays open
     /// while a human decides on a Planner plan card or review card.
     pub turn_opener: Option<TurnOpener>,
+    /// The person's permission profile for this task (#4089). `None`: there is none to read, so
+    /// every call asks and nothing is denied up front ([`default_policy`] is the profile of a person
+    /// who has chosen nothing).
+    pub policy: Option<PolicyLookup>,
     /// The machine target pinned by a Planner session for this turn (`opts.machine`), checked
     /// by `turn_opener` so role drift across plan approval is refused.
     pub machine: Option<JValue>,
@@ -234,6 +248,7 @@ impl std::fmt::Debug for StartRequest {
             .field("model", &self.model)
             .field("engine", &self.engine)
             .field("turn_opener", &self.turn_opener.is_some())
+            .field("policy", &self.policy.is_some())
             .field("machine", &self.machine.is_some())
             .field("review", &self.review.is_some())
             .finish_non_exhaustive()
@@ -298,6 +313,7 @@ struct TaskHost {
     deps: Arc<Deps>,
     task_id: String,
     halt: Arc<Cancel>,
+    policy: Option<PolicyLookup>,
 }
 
 impl Host for TaskHost {
@@ -342,6 +358,13 @@ impl Host for TaskHost {
     }
     fn halt(&self) {
         self.halt.cancel();
+    }
+    fn policy(&self) -> code_actions::policy::Known {
+        match &self.policy {
+            Some(read) => read(),
+            // No lookup was given: the profile cannot be read, so every call asks (#4185 review).
+            None => code_actions::policy::Known::Unreadable,
+        }
     }
 }
 
@@ -1000,6 +1023,7 @@ impl Executor {
                     deps: self.deps.clone(),
                     task_id: task_id.to_string(),
                     halt: agent_cancel.clone(),
+                    policy: req.policy.clone(),
                 }),
                 Task {
                     task_id: task_id.to_string(),
@@ -1039,6 +1063,15 @@ impl Executor {
                 .as_str()
                 .filter(|h| !h.is_empty())
                 .map(str::to_string);
+            // The categories the person set to Never are pinned as the harness's own denials
+            // (opencode `permission`, claude-code `deny`, qwen-code `tools.exclude`, the pi gate); a
+            // profile that cannot be read pins none (the session asks about everything instead).
+            // The profile is read again at every request, so a change made later reaches the
+            // session's own checks and its backstop, not this file.
+            let never: Vec<&'static str> = match req.policy.as_ref().map(|read| read()) {
+                Some(code_actions::policy::Known::Profile(profile)) => profile.never_categories(),
+                _ => Vec::new(),
+            };
             let pin = code_harness_config::WriteRequest {
                 cwd: Some(Path::new(&path)),
                 home: home.as_deref().map(Path::new),
@@ -1050,6 +1083,7 @@ impl Executor {
                     api_key: endpoint.api_key.as_deref(),
                     context_tokens: endpoint.context_tokens.filter(|t| *t != 0.0 && !t.is_nan()),
                     output_tokens: None,
+                    denied: &never,
                 },
             };
             let pinned = match code_harness_config::write_harness_config(
@@ -1099,11 +1133,8 @@ impl Executor {
             // code-acp refuses a missing transport in Node's words ("No coding harness ...").
             options.transport = self.deps.transport.clone();
             options.home = home.clone();
-            options.permission = Some(JValue::obj([
-                ("edit", s("ask")),
-                ("bash", s("ask")),
-                ("webfetch", s("ask")),
-            ]));
+            // What the harness is told it may ask about is the same list its config denies.
+            options.permission = Some(code_harness_config::permission_json_for(&never));
             options.harness = Some(req.harness.clone());
             options.proxy = proxy;
             options.model = chosen.clone();

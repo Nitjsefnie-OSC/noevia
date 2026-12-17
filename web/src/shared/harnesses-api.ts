@@ -2,6 +2,7 @@
 // §3.1 `GET /api/code/harnesses`: types mirror the contract exactly. Labels, versions and every other value come from the server;
 // nothing here names a harness, a vendor or a model. §3.2: the web app never sees, names or asks for a CLI's token files.
 import { apiFetch } from './api';
+import { cached, invalidateCached } from './request-cache';
 
 /** How a harness can be signed in (§3.1 "Auth modes"). `cli_login` is the CLI's own login, run by the user in a terminal. */
 export type HarnessAuthMode = 'api_key' | 'cli_login' | 'local' | (string & {});
@@ -48,10 +49,31 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-/** GET /api/code/harnesses (§3.1). */
-export async function fetchHarnesses(): Promise<Harness[]> {
-  const body = await request<HarnessesView>('/api/code/harnesses');
-  return Array.isArray(body?.harnesses) ? body.harnesses : [];
+const HARNESSES_KEY = 'code:harnesses';
+/** Set once this server answered 404/405 for the registry: it has no such route, so the page asks no more (#4009). */
+let harnessesRouteMissing = false;
+
+/** Forget what was learned about the registry route (a test, or a user's "Check again"). */
+export function resetHarnessesProbe(): void {
+  harnessesRouteMissing = false;
+  invalidateCached(HARNESSES_KEY);
+}
+
+/** GET /api/code/harnesses (§3.1). Readers that mount together share one request. A server with no such route (404 or 405) is
+ *  asked once per page load: every later read fails the same way without a request, so the console shows one miss, not one per
+ *  mount. `recheck` (the "Check again" button) asks the server again. */
+export function fetchHarnesses(recheck = false): Promise<Harness[]> {
+  if (recheck) resetHarnessesProbe();
+  else if (harnessesRouteMissing) return Promise.reject(new HarnessRequestError(404));
+  return cached(HARNESSES_KEY, async () => {
+    try {
+      const body = await request<HarnessesView>('/api/code/harnesses');
+      return Array.isArray(body?.harnesses) ? body.harnesses : [];
+    } catch (err) {
+      if (isHarnessesMissing(err)) harnessesRouteMissing = true;
+      throw err;
+    }
+  });
 }
 
 // §3.3 Always / Ask / Never. The categories and the write rule are the contract's; `always | ask | never` = policy-leaves `Allow | Ask | Block`.
@@ -63,9 +85,12 @@ export type PolicyProfile = Record<PolicyCategory, PolicyMode>;
 /** §3.3 invariant: these categories write (edits, process kill, package install, devices, commands), so they can never be `always`. */
 export const WRITE_CATEGORIES: ReadonlySet<PolicyCategory> = new Set<PolicyCategory>(['edit_workspace', 'shell', 'os_actions']);
 
-/** Whether `mode` is allowed for `category` (policy-leaves never returns Allow for a write). */
+/** Network use and connected tools are held back from Always too until their calls can be told apart with certainty (review of #4185). */
+export const HELD_CATEGORIES: ReadonlySet<PolicyCategory> = new Set<PolicyCategory>(['network', 'mcp_tools']);
+
+/** Whether `mode` is allowed for `category`: only the two read categories may be `always` (the server refuses the rest with a 400). */
 export function policyModeAllowed(category: PolicyCategory, mode: PolicyMode): boolean {
-  return !(mode === 'always' && WRITE_CATEGORIES.has(category));
+  return !(mode === 'always' && (WRITE_CATEGORIES.has(category) || HELD_CATEGORIES.has(category)));
 }
 
 /** Everything asks until the person chooses otherwise. */

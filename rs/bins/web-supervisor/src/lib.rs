@@ -128,6 +128,10 @@ pub fn executable(path: &Path) -> bool {
 /// and `ptrace`/`process_vm_readv` of this process are refused to a same-uid process. The core limit is
 /// inherited by both children (Core included); the dumpable flag is not (`execve` resets it).
 /// Fails closed: the caller exits 2.
+///
+/// Note: `RLIMIT_CORE` 0 does not stop a host that pipes core dumps to a helper (core(5): the limit is ignored
+/// for a pipe pattern); only the dumpable flag does, and Core (Node) cannot set it. That host setting is the
+/// operator's to check (owner-loop spec AT-25).
 pub fn harden_process_memory() -> Result<(), String> {
     nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0)
         .map_err(|e| format!("cannot disable core dumps (RLIMIT_CORE=0): {e}"))?;
@@ -158,7 +162,10 @@ fn random(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
     match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)) {
         Ok(()) => buf,
-        Err(_) => Vec::new(),
+        Err(_) => {
+            zeroize::Zeroize::zeroize(&mut buf);
+            Vec::new()
+        }
     }
 }
 
@@ -238,8 +245,21 @@ pub fn describe(launch: &plan::Launch) -> String {
 /// check, prints the plan and exits (0 paired, 2 refused) without taking the lock or starting
 /// anything; any other argument is ignored, as the script ignored its arguments.
 pub fn run() -> i32 {
+    // Test builds (feature `tests`) can force the hardening to fail, to prove the supervisor then refuses to
+    // start (exit 2) before it reads the environment or makes a secret. The hook does not exist otherwise.
+    #[cfg(feature = "tests")]
+    if std::env::var_os("WEB_SUPERVISOR_TEST_FAIL_HARDENING").is_some() {
+        return run_with(|| Err("test hook: hardening forced to fail".to_owned()));
+    }
+    run_with(harden_process_memory)
+}
+
+/// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
+/// may call it with a step that can succeed without hardening.
+#[doc(hidden)]
+pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
     // First, before the environment is read or any secret exists. Fail closed.
-    if let Err(msg) = harden_process_memory() {
+    if let Err(msg) = harden() {
         eprintln!("web-supervisor: {msg}; refusing to start");
         return 2;
     }
@@ -267,4 +287,13 @@ pub fn run() -> i32 {
         dir => PathBuf::from(dir),
     };
     supervise::supervise(&env, &data, &mut launch)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_hardening_that_fails_ends_the_start_with_exit_2_before_anything_else() {
+        // `run_with` returns before it reads the environment, makes a secret or starts a child.
+        assert_eq!(super::run_with(|| Err("cannot set PR_SET_DUMPABLE=0: test".to_owned())), 2);
+    }
 }

@@ -1093,10 +1093,24 @@ check "Core is started with --disable-sigusr1 and its script last" 'grep -q "^no
 reset; touch "$work/die-front"
 run NODE_OPTIONS="--max-old-space-size=4096" >/dev/null 2>"$work/err"; rc=$?
 check "a harmless NODE_OPTIONS still starts" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
-for opt in "--inspect" "--inspect=0.0.0.0:9229" "--inspect-brk" "--inspect-port=9230" "--debug-port=9230" "--debug_port=9230" "--heapsnapshot-signal=SIGUSR2" "--heapsnapshot-near-heap-limit=3" "--report-on-signal" "--report-uncaught-exception" "--report_on_fatalerror" "--diagnostic-dir=/data" "--max-old-space-size=4096 --inspect" "\"--inspect\"" "'--report-signal=SIGUSR2'"; do
+for opt in "--inspect" "--inspect=0.0.0.0:9229" "--inspect-brk" "--inspect-port=9230" "--debug-port=9230" "--debug_port=9230" "--heapsnapshot-signal=SIGUSR2" "--heapsnapshot-near-heap-limit=3" "--report-on-signal" "--report-uncaught-exception" "--report_on_fatalerror" "--diagnostic-dir=/data" "--max-old-space-size=4096 --inspect" "'--report-signal=SIGUSR2'" "--require=./p.cjs" "--require ./p.cjs" "-r ./p.cjs" "--import=./p.mjs" "--loader=./l.mjs" "--experimental-loader ./l.mjs" "--experimental_loader=./l.mjs" "--snapshot-blob=./s.blob" "--snapshot-blob ./s.blob" "--build-snapshot" "--build-snapshot-config=./c.json" "--openssl-config=./o.cnf" "--openssl-config ./o.cnf" "--openssl-shared-config=x"; do
   reset
   run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
-  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries --[a-z-]*: the inspector, heap snapshots and diagnostic reports open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries -[a-z-]*: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+# An OpenSSL config can load a native library into Core: a set OPENSSL_CONF is refused, an empty one is not.
+reset
+run OPENSSL_CONF=/etc/ssl/evil.cnf >/dev/null 2>"$work/err"; rc=$?
+check "a set OPENSSL_CONF is refused, nothing started, its value not printed" '[ $rc -eq 2 ] && grep -q "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start" "$work/err" && ! grep -q "evil.cnf" "$work/err" && [ ! -s "$work/log" ]'
+reset; touch "$work/die-front"
+run OPENSSL_CONF= >/dev/null 2>"$work/err"; rc=$?
+check "an empty OPENSSL_CONF is not a config: the start goes on" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+# Node drops every " inside a flag and reads \x as x, so --ins"pect" is the inspector and "--report"-on-signal turns
+# reports on: any " or \ in NODE_OPTIONS is refused whole (the same text as the native supervisor).
+for opt in '--ins"pect"' '"--report"-on-signal' '--"heapsnapshot-signal"=SIGUSR2' '"--inspect"' '"--max-old-space-size=1 --inspect"' '--insp\ect'; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' (a quote or a backslash) is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
 done
 # The flag list is the native supervisor's (rs/bins/web-supervisor plan.rs): the text and the names agree.
 reset
@@ -1109,7 +1123,7 @@ port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 if ! "$real_node" --disable-sigusr1 -e '' 2>/dev/null; then
   if [ -n "${CI:-}" ]; then fails=$((fails+1)); echo "FAIL - SIGUSR1 (#4204): needs node >= 22.14 under CI"; else echo "skip - SIGUSR1 (#4204): node has no --disable-sigusr1"; fi
 elif port_open 9229; then
-  echo "skip - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229"
+  if [ -n "${CI:-}" ]; then fails=$((fails+1)); echo "FAIL - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229 under CI"; else echo "skip - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229"; fi
 else
   "$real_node" -e 'setInterval(() => {}, 1000)' & ctl=$!
   sleep 0.7; kill -USR1 "$ctl"
@@ -1125,6 +1139,7 @@ else
   sleep 1; kill -USR1 "$core_pid" 2>/dev/null
   opened=0; for _ in $(seq 1 20); do port_open 9229 && opened=1; sleep 0.1; done
   check "SIGUSR1 to the Core the supervisor starts opens no inspector" '[ "$opened" = 0 ]'
+  check "Core is still alive after SIGUSR1 (ignored, not fatal), and the supervisor has not ended" 'kill -0 "$core_pid" 2>/dev/null && [ ! -f "$work/rc" ]'
   touch "$work/die-front"
   for _ in $(seq 1 100); do [ -f "$work/rc" ] && break; sleep 0.1; done
   kill "$core_pid" 2>/dev/null

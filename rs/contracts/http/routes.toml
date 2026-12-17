@@ -121,6 +121,16 @@ path = "/api/brain/harness/who"
 owner = "rust"
 
 [[route]]
+path = "/api/code/policy"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+[[route]]
+path = "/api/code/harnesses"
+owner = "rust"
+methods = ["GET", "POST", "PUT", "DELETE", "PATCH"]
+
+[[route]]
 path = "/api/engine/devices"
 owner = "rust"
 
