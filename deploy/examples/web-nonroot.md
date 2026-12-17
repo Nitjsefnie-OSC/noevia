@@ -23,14 +23,29 @@ environment changes what is read; the tests source the supervisor's functions an
 
 ## The profile must match Code mode
 
-After the hardening check, `--require-hardened` reads the environment and can only make the start stricter:
+After the hardening check, `--require-hardened` reads the environment and can only make the start stricter. The app turns
+Code on from `NOEVIA_FEATURE_CODE_HARNESS` or, when that is unset, from the **saved admin setting** (Settings → Features),
+which the supervisor cannot see. An explicit flag overrides the setting and locks it. So the supervisor reads three
+states:
 
-- Unprivileged profile with Code on (`NOEVIA_FEATURE_CODE_HARNESS` true/1/yes/on, or `CODE_HARNESS_USER` set with the
-  feature not explicitly false/0/no/off): **refused**, with a message that points at `web-code-root.override.yml`.
-  Otherwise every Code task would fail on its first chown while web looked healthy.
-- Reduced root with Code off: a loud `WARNING` and nothing more. It is not refused because Code can also be switched on
-  at run time, so the environment cannot prove it is off, and refusing would take web down for a working configuration.
-- Every start logs `profile: run_as=unprivileged|reduced-root code_mode=on|off`.
+| state | when | source field |
+|---|---|---|
+| `on` | the flag is true/1/yes/on (trimmed, any case, as the app reads it) | `flag` |
+| `on` | the flag is unset and `CODE_HARNESS_ENDPOINT` is set (not blank) | `endpoint` |
+| `on` | the flag is unset and `CODE_HARNESS_USER` is set | `user` |
+| `off` | the flag is explicitly false/0/no/off | `flag` |
+| `unknown` | none of the above: the saved setting may still turn Code on | `unset`, or `flag-unparsed` |
+
+- **Unprivileged profile (uid 10001) needs `off`, that is, `NOEVIA_FEATURE_CODE_HARNESS=false` set explicitly.** `on` is
+  refused with a message that names where it was detected (a refusal from `CODE_HARNESS_USER` or `CODE_HARNESS_ENDPOINT`
+  alone says so, and says to set the flag to false if Code really is off) and points at `web-code-root.override.yml`.
+  `unknown` is refused too, because the saved setting could switch Code on later and every Code task would then fail on
+  its first chown while web looked healthy. `compose.yaml` passes the flag with the default `false`, so the unprivileged
+  default needs nothing; `web-root.override.yml` and `web-code-root.override.yml` pass it through unchanged
+  (`${NOEVIA_FEATURE_CODE_HARNESS:-}`).
+- Reduced root with anything but `on`: a loud `WARNING` and nothing more. It is not refused because Code can also be
+  switched on at run time, so refusing would take web down for a working configuration.
+- Every start logs `profile: run_as=unprivileged|reduced-root code_mode=on|off|unknown code_mode_source=<source>`.
 
 ## Why root stays while Code mode is on
 
@@ -66,12 +81,18 @@ that starts as root with SETUID and SETGID, sets per-child uids and then drops e
    by other uids stay as they are. After the walk it counts what root still owns (a count, never names) and **fails when any remain**: a root-owned SQLite
    database or its `-wal`/`-shm` stays readable but not writable, and web would pass its health check and fail on the
    first write. The log line reads `N root-owned entries found, M handed to 10001:10001, L still root-owned`. To continue
-   anyway, give web-init `NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1` (exactly `1`; default strict) in an override file. Walk cost: 100,000 entries took 0.73 s
+   anyway, give web-init `NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1` (exactly `1`; default strict) in an override file; while it
+   is set, web-init logs a `WARNING` on every start, with nothing left over or not. To find what refused, on the host:
+   `find <host state dir> -xdev -user 0` (the container log gives counts, never names), and `lsattr -d` on any entry
+   that will not change (an immutable or append-only flag, a read-only bind inside the tree, a file system that refuses
+   chown). **The state directory must be one filesystem:** the hand-over does not cross a mount (`-xdev`), but web sees
+   a mount below it, with whatever root owns there. web-init counts mounts below the directory (from the mount table, a
+   count only) and refuses, or warns when the opt-out is set; hand such a mount over on the host instead. Walk cost: 100,000 entries took 0.73 s
    (tmpfs) and a second run 0.13 s; measure the real share first (`time find <state>/web -xdev | wc -l`).
 3. web starts as 10001 with a tmpfs `/srv/noevia-home` (64 MiB, mode 0700, owned by 10001) as `HOME`.
 4. Check `docker logs <web-init>` for `0 still root-owned`, and `docker logs <web>` for
    `hardening: uid=10001/10001/10001/10001 ... capprm=0000000000000000 ... nonewprivs=1` and
-   `profile: run_as=unprivileged code_mode=off`.
+   `profile: run_as=unprivileged code_mode=off code_mode_source=flag`.
 
 ## Rollback
 
@@ -122,7 +143,9 @@ Nothing else changes: `user` stays root (the default), no `web-init`, no `tmpfs`
 that carries the new supervisor (a full build, or an overlay made with this change's `overlay-release.sh`, which now
 refuses to cut over to an image that lacks the user or the flag). **The canary must see this exact line in
 `docker logs <web>`**: `hardening: uid=0/0/0/0 gid=0/0/0/0 ... capprm=000000000000000b capeff=000000000000000b
-capamb=0000000000000000 capbnd=000000000000000b nonewprivs=1`, then `profile: run_as=reduced-root code_mode=on`. An old
+capamb=0000000000000000 capbnd=000000000000000b nonewprivs=1`, then `profile: run_as=reduced-root code_mode=on code_mode_source=flag` (`endpoint` or `user` also count as on, but the
+flag is what production should set) and **no** `WARNING: the reduced-root profile` line: if that warning shows, the flag
+is not reaching the container's environment. An old
 supervisor silently ignores `--require-hardened --root b` and starts root with three capabilities unchecked, so a missing
 line means the old script is running. Equivalent:
 add `-f deploy/examples/web-code-root.override.yml` as a third compose file. Watch the first 30 minutes of `docker logs`
@@ -140,11 +163,19 @@ without `--no-deps`. Keep `web-root.override.yml` beside it for the rollback.
    `.env` and `state/web` (`tar --numeric-owner -cpf`).
 1. Read-only inventory: `docker inspect <web> --format '{{json .Mounts}}'`; `find state/web -xdev ! -user 0 -printf
    '%u:%g\n' | sort | uniq -c`; the walk time above; the modes of the files in the table; `docker compose version`.
-2. Phase 1 first (it is the production profile while Code is on). Phase 2 only with Code off for the window.
-3. Full image at the merge commit; `docker run` dry-run of `web-init` against a copy of the state directory (count,
-   time, exit code).
+2. Phase 1 first (it is the production profile while Code is on). Phase 2 only with Code off for the window, and only
+   with all of these:
+   - `NOEVIA_FEATURE_CODE_HARNESS=false` set explicitly in web's environment (`docker exec <web> printenv
+     NOEVIA_FEATURE_CODE_HARNESS` after the start, or in the compose render). Unset is refused: the saved admin setting
+     cannot be seen by the supervisor.
+   - Settings → Features shows Code off (with the flag false it is locked and cannot turn on, but confirm it).
+   - `CODE_HARNESS_ENDPOINT` and `CODE_HARNESS_USER` may stay set; with the flag false they are ignored.
+3. **Mandatory before any manual Phase 2 `up -d`:** full image at the merge commit; `docker run` dry-run of `web-init`
+   against a copy of the state directory (count, time, exit code, and no mount below it). A web-init that refuses holds
+   web down (`condition: service_completed_successfully`), and this run is what finds that before the window.
 4. Edit the live YAML, `up -d web` (no `--no-deps`); check the logs lines above (Phase 1: the `uid=0/0/0/0` line;
-   Phase 2: `web-init` reports `0 still root-owned` and exits 0), `grep -E '^(Uid|Gid|Groups|CapPrm|CapEff|CapAmb|NoNewPrivs)'
+   Phase 2: `web-init` reports `0 still root-owned` and exits 0, the opt-out is not set, and web logs
+   `profile: run_as=unprivileged code_mode=off code_mode_source=flag`), `grep -E '^(Uid|Gid|Groups|CapPrm|CapEff|CapAmb|NoNewPrivs)'
    /proc/self/status` in the container, and health.
 5. Smoke on the live URL with a synthetic account: sign-in, a chat turn, a project upload and read, a Diary read and
    write, Settings → Models, embedding worker status, a Google Drive or ChatGPT status page, the quota view, the

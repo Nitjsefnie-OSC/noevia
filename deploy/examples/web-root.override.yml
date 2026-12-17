@@ -18,5 +18,8 @@ services:
     tmpfs: !reset []
     depends_on:
       web-init: !reset null
+    environment:
+      # Back to what it was: unset lets the saved admin setting decide (the base file says an explicit false).
+      NOEVIA_FEATURE_CODE_HARNESS: ${NOEVIA_FEATURE_CODE_HARNESS:-}
   web-init:
     profiles: ["web-init-off"]

@@ -21,5 +21,8 @@ services:
     tmpfs: !reset []
     depends_on:
       web-init: !reset null
+    environment:
+      # Code is on here. Set NOEVIA_FEATURE_CODE_HARNESS=true; unset (not false) leaves the saved admin setting in charge.
+      NOEVIA_FEATURE_CODE_HARNESS: ${NOEVIA_FEATURE_CODE_HARNESS:-}
   web-init:
     profiles: ["web-init-off"]

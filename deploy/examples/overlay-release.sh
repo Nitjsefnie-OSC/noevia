@@ -178,8 +178,10 @@ DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 # #4183: the image that was just built must really carry what the hardened compose depends on: the uid 10001 user and a
 # supervisor that knows --require-hardened (an old one ignores it and starts unchecked). Not deploying otherwise.
-docker run --rm --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh' >/dev/null 2>&1 \
-  || { echo "cowork-web:$NEW lacks the uid 10001 user or a supervisor with --require-hardened; not deploying" >&2; exit 1; }
+# The markers are the newest pieces of the supervisor (the profile gate, the strict web-init, the mount check), so a stale
+# web-supervisor.sh in the release tree is caught too: --require-hardened alone is in every version since the first.
+docker run --rm --network none --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh && grep -q profile_gate /app/web-supervisor.sh && grep -q nested_mounts /app/web-supervisor.sh && grep -q "still root-owned" /app/web-supervisor.sh' >/dev/null 2>&1 \
+  || { echo "cowork-web:$NEW lacks the uid 10001 user or the current web-supervisor.sh (--require-hardened, profile_gate, nested_mounts); not deploying" >&2; exit 1; }
 
 cp -p "$config" "$config.bak.before-$NEW"
 cd "$manager"

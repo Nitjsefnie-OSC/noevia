@@ -65,6 +65,8 @@ class ComposeTests(unittest.TestCase):
                 self.assertRegex(web, r"(?m)^    security_opt: \[no-new-privileges:true\]\s*$")
                 self.assertRegex(web, r'(?m)^    command: \["bash", "/app/web-supervisor.sh", "--require-hardened"\]\s*$')
                 self.assertRegex(web, r"(?m)^      - /srv/noevia-home:size=\d+,uid=10001,gid=10001,mode=0700\s*$")
+                # Code mode is stated, not left to the saved admin setting: the unprivileged start refuses unless it is false
+                self.assertRegex(web, r"(?m)^      NOEVIA_FEATURE_CODE_HARNESS: \$\{NOEVIA_FEATURE_CODE_HARNESS:-false\}\s*$")
 
     def test_web_gains_nothing_back(self):
         for rel in FILES:
@@ -124,6 +126,7 @@ class ComposeTests(unittest.TestCase):
             self.assertRegex(body, rf"(?m)^    {key}: !reset ", key)
         self.assertNotIn("cap_add", body)
         self.assertRegex(body, r"depends_on:\n      web-init: !reset null")
+        self.assertRegex(body, r"(?m)^      NOEVIA_FEATURE_CODE_HARNESS: \$\{NOEVIA_FEATURE_CODE_HARNESS:-\}\s*$", "unset again: the saved setting decides, as before")
         self.assertNotIn("!override", body, "only web-init's wait goes; docling, embed and n8n keep their start order")
         self.assertRegex(body, r'web-init:\n    profiles: \["web-init-off"\]')
 
@@ -138,6 +141,7 @@ class ComposeTests(unittest.TestCase):
         self.assertRegex(body, r'web-init:\n    profiles: \["web-init-off"\]')
         self.assertRegex(body, r"depends_on:\n      web-init: !reset null")
         self.assertNotIn("!override", body)
+        self.assertRegex(body, r"(?m)^      NOEVIA_FEATURE_CODE_HARNESS: \$\{NOEVIA_FEATURE_CODE_HARNESS:-\}\s*$")
         # the mask is those three bits and nothing more
         self.assertEqual(int(CODE_ROOT_MASK, 16), (1 << 0) | (1 << 1) | (1 << 3))
 
@@ -156,10 +160,14 @@ class ComposeTests(unittest.TestCase):
         built, gate, cutover = text.index('docker build -q -t "cowork-web:$NEW"'), text.index("--require-hardened /app/web-supervisor.sh"), text.index('cp -p "$config" "$config.bak.before-$NEW"')
         self.assertLess(built, gate)
         self.assertLess(gate, cutover)
-        check = re.search(r"docker run --rm --entrypoint sh \"cowork-web:\$NEW\" -c '([^']+)'[^\n]*\n\s+\|\| \{ echo [^}]*exit 1; \}", text)
-        self.assertIsNotNone(check, "a failed check must abort the overlay")
+        check = re.search(r"docker run --rm --network none --entrypoint sh \"cowork-web:\$NEW\" -c '([^']+)'[^\n]*\n\s+\|\| \{ echo [^}]*exit 1; \}", text)
+        self.assertIsNotNone(check, "a failed check must abort the overlay, and the check runs with no network")
         self.assertIn('id -u noevia', check.group(1))
         self.assertIn('= 10001', check.group(1))
+        # markers from the newest supervisor, so a stale script in the release tree is caught too
+        for marker in ("--require-hardened", "profile_gate", "nested_mounts", "still root-owned"):
+            self.assertIn(marker, check.group(1))
+            self.assertIn(marker, SUPERVISOR.read_text(), "the check looks for something the supervisor really has")
 
     def test_the_doc_names_the_exact_canary_lines(self):
         doc = (ROOT / "deploy/examples/web-nonroot.md").read_text()
@@ -169,6 +177,11 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("0 still root-owned", doc)
         self.assertIn("NOEVIA_WEB_INIT_ALLOW_LEFTOVERS", doc)
         self.assertIn("silently ignores `--require-hardened --root b`", doc)
+        self.assertIn("NOEVIA_FEATURE_CODE_HARNESS=false", doc)
+        self.assertIn("saved admin setting", doc)
+        self.assertIn("find <host state dir> -xdev -user 0", doc)
+        self.assertIn("Mandatory before any manual Phase 2", doc)
+        self.assertIn("code_mode_source=", doc)
 
     @unittest.skipUnless(shutil.which("docker"), "no docker")
     def test_compose_merges_as_documented(self):
@@ -315,6 +328,7 @@ class ChownLeftoversTests(unittest.TestCase):
     """finding 1: a hand-over that leaves root-owned entries behind fails at init, with counts only."""
 
     SHIM = r"""
+nested_mounts() { echo "${NESTED-0}"; return ${MOUNTS_RC:-0}; }
 find() { # the walk (with -execdir) matched 5 and a chown failed; the recount (without it) still sees 2
   if [[ "$*" == *-execdir* ]]; then printf '.....'; return ${WALK_RC:-0}; fi
   printf '%s' "${LEFT-..}"; return ${COUNT_RC:-0}
@@ -343,6 +357,31 @@ find() { # the walk (with -execdir) matched 5 and a chown failed; the recount (w
         r = self.go({"LEFT": "", "COUNT_RC": "1"})
         self.assertIn("rc=1", r.stdout, "a directory the recount could not read may hide root-owned entries")
 
+    def test_the_refusal_names_the_host_side_command_and_still_no_file(self):
+        r = self.go({"WALK_RC": "1", "LEFT": ".."})
+        self.assertIn("find <host state dir> -xdev -user 0", r.stderr)
+        self.assertIn("lsattr", r.stderr)
+
+    def test_the_opt_out_is_logged_on_every_start_even_with_nothing_left(self):
+        r = self.go({"LEFT": "", "NOEVIA_WEB_INIT_ALLOW_LEFTOVERS": "1"})
+        self.assertIn("rc=0", r.stdout)
+        self.assertIn("WARNING: NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 is set", r.stderr)
+        self.assertNotIn("NOEVIA_WEB_INIT_ALLOW_LEFTOVERS", self.go({"LEFT": ""}).stderr, "no line when it is not set")
+
+    def test_a_mount_below_the_state_directory_is_refused_by_default(self):
+        r = self.go({"LEFT": "", "NESTED": "2"})
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("2 mount(s) lie below it", r.stderr)
+        self.assertIn("one filesystem", r.stderr)
+        r = self.go({"LEFT": "", "NESTED": "2", "NOEVIA_WEB_INIT_ALLOW_LEFTOVERS": "1"})
+        self.assertIn("rc=0", r.stdout, "the opt-out lets it through, loudly")
+        self.assertIn("2 mount(s) lie below it", r.stderr)
+
+    def test_an_unreadable_mount_table_fails_closed(self):
+        r = self.go({"LEFT": "", "MOUNTS_RC": "1", "NESTED": ""})
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("cannot read the mount table", r.stderr)
+
     def test_a_clean_run_passes_and_the_counts_never_go_negative(self):
         r = self.go({"LEFT": ""})
         self.assertIn("rc=0", r.stdout)
@@ -351,57 +390,114 @@ find() { # the walk (with -execdir) matched 5 and a chown failed; the recount (w
         self.assertIn("0 handed to 10001:10001, 8 still root-owned", r.stderr)
 
 
+class NestedMountsTests(unittest.TestCase):
+    """finding C: mounts strictly below the directory are counted from the mount table (a count, never names)."""
+
+    def count(self, lines):
+        with tempfile.TemporaryDirectory() as d:
+            state = pathlib.Path(d) / "st"
+            state.mkdir()
+            real = os.path.realpath(state)
+            esc = real.replace("\\", "\\134").replace(" ", "\\040")
+            table = pathlib.Path(d) / "mountinfo"
+            table.write_text("".join(l.replace("@", esc) + "\n" for l in lines))
+            return run(["bash", "-c", 'source "$1"; nested_mounts "$2" "$3"; echo "rc=$?"', "x", str(SUPERVISOR), str(state), str(table)])
+
+    def test_only_mounts_strictly_below_are_counted(self):
+        r = self.count(["1 0 0:1 / / rw - x", "2 1 0:2 / @/sub rw - tmpfs x", "3 1 0:3 / @/a\\040b/c rw - tmpfs x",
+                        "4 1 0:4 / @x/y rw - tmpfs x", "5 1 0:5 / @ rw - tmpfs x", "6 1 0:6 / /elsewhere rw - tmpfs x"])
+        self.assertEqual(r.stdout.split(), ["2", "rc=0"], "the directory's own mount, a sibling prefix and others do not count")
+
+    def test_none_below_is_zero_and_a_missing_table_is_an_error(self):
+        self.assertEqual(self.count(["1 0 0:1 / / rw - x"]).stdout.split(), ["0", "rc=0"])
+        r = run(["bash", "-c", 'source "$1"; nested_mounts / /nonexistent-table; echo "rc=$?"', "x", str(SUPERVISOR)])
+        self.assertIn("rc=1", r.stdout)
+
+
 class ProfileGateTests(unittest.TestCase):
     """finding 2: the profile has to match Code mode, and the environment can only make the start stricter."""
 
     def gate(self, root, env):
-        base = {"NOEVIA_FEATURE_CODE_HARNESS": "", "CODE_HARNESS_USER": ""}
+        base = {"NOEVIA_FEATURE_CODE_HARNESS": "", "CODE_HARNESS_USER": "", "CODE_HARNESS_ENDPOINT": ""}
         base.update(env)
         r = run(["bash", "-c", 'source "$1"; profile_gate "$2"; echo "rc=$?"', "x", str(SUPERVISOR), str(root)], env=base)
         return r
 
     def test_code_mode_state_from_the_environment(self):
         cases = [
-            ({}, "off"),
+            ({}, "unknown"),
             ({"NOEVIA_FEATURE_CODE_HARNESS": "true"}, "on"), ({"NOEVIA_FEATURE_CODE_HARNESS": "TRUE"}, "on"),
             ({"NOEVIA_FEATURE_CODE_HARNESS": "1"}, "on"), ({"NOEVIA_FEATURE_CODE_HARNESS": "yes"}, "on"), ({"NOEVIA_FEATURE_CODE_HARNESS": "on"}, "on"),
-            ({"NOEVIA_FEATURE_CODE_HARNESS": "false"}, "off"),
+            ({"NOEVIA_FEATURE_CODE_HARNESS": " true"}, "on"), ({"NOEVIA_FEATURE_CODE_HARNESS": "\tTrue \n"}, "on"),
+            ({"NOEVIA_FEATURE_CODE_HARNESS": "false"}, "off"), ({"NOEVIA_FEATURE_CODE_HARNESS": " False "}, "off"),
+            ({"NOEVIA_FEATURE_CODE_HARNESS": "0"}, "off"), ({"NOEVIA_FEATURE_CODE_HARNESS": "no"}, "off"), ({"NOEVIA_FEATURE_CODE_HARNESS": "off"}, "off"),
+            ({"CODE_HARNESS_ENDPOINT": "code-sandbox:8030"}, "on"),
+            ({"CODE_HARNESS_ENDPOINT": "   "}, "unknown"),
             ({"CODE_HARNESS_USER": "1000:1000"}, "on"),
             ({"CODE_HARNESS_USER": "1000:1000", "NOEVIA_FEATURE_CODE_HARNESS": "false"}, "off"),
-            ({"CODE_HARNESS_USER": "1000:1000", "NOEVIA_FEATURE_CODE_HARNESS": "0"}, "off"),
+            ({"CODE_HARNESS_ENDPOINT": "code-sandbox:8030", "NOEVIA_FEATURE_CODE_HARNESS": " false"}, "off"),
             ({"CODE_HARNESS_USER": "1000:1000", "NOEVIA_FEATURE_CODE_HARNESS": "true"}, "on"),
-            ({"NOEVIA_FEATURE_CODE_HARNESS": "banana"}, "off"),
+            ({"NOEVIA_FEATURE_CODE_HARNESS": "banana"}, "unknown"),
             ({"NOEVIA_FEATURE_CODE_HARNESS": "banana", "CODE_HARNESS_USER": "1000:1000"}, "on"),
         ]
         for env, want in cases:
             with self.subTest(env=env):
-                base = {"NOEVIA_FEATURE_CODE_HARNESS": "", "CODE_HARNESS_USER": ""}
+                base = {"NOEVIA_FEATURE_CODE_HARNESS": "", "CODE_HARNESS_USER": "", "CODE_HARNESS_ENDPOINT": ""}
                 base.update(env)
                 r = run(["bash", "-c", 'source "$1"; code_mode_state', "x", str(SUPERVISOR)], env=base)
                 self.assertEqual(r.stdout.strip(), want)
 
+    def test_the_source_of_the_verdict_is_logged(self):
+        for env, source in (({"NOEVIA_FEATURE_CODE_HARNESS": "false"}, "flag"), ({"CODE_HARNESS_ENDPOINT": "code-sandbox:8030"}, "endpoint"),
+                            ({"CODE_HARNESS_USER": "1000:1000"}, "user"), ({}, "unset"), ({"NOEVIA_FEATURE_CODE_HARNESS": "banana"}, "flag-unparsed")):
+            with self.subTest(env=env):
+                self.assertIn("code_mode_source=%s" % source, self.gate(1, env).stderr)
+
     def test_unprivileged_with_code_on_is_refused_and_points_at_the_override(self):
-        for env in ({"NOEVIA_FEATURE_CODE_HARNESS": "true"}, {"CODE_HARNESS_USER": "1000:1000"}):
+        for env in ({"NOEVIA_FEATURE_CODE_HARNESS": "true"}, {"NOEVIA_FEATURE_CODE_HARNESS": " true"},
+                    {"CODE_HARNESS_ENDPOINT": "code-sandbox:8030"}, {"CODE_HARNESS_USER": "1000:1000"}):
             with self.subTest(env=env):
                 r = self.gate(0, env)
                 self.assertIn("rc=1", r.stdout)
                 self.assertIn("web-code-root.override.yml", r.stderr)
                 self.assertIn("run_as=unprivileged code_mode=on", r.stderr)
 
-    def test_the_matching_profiles_pass_and_log_the_field(self):
-        r = self.gate(0, {})
-        self.assertIn("rc=0", r.stdout)
-        self.assertIn("profile: run_as=unprivileged code_mode=off", r.stderr)
+    def test_a_refusal_from_the_endpoint_or_user_alone_says_how_it_was_detected(self):
+        r = self.gate(0, {"CODE_HARNESS_USER": "1000:1000"})
+        self.assertIn("detected from CODE_HARNESS_USER alone", r.stderr)
+        self.assertIn("set NOEVIA_FEATURE_CODE_HARNESS=false", r.stderr)
+        r = self.gate(0, {"CODE_HARNESS_ENDPOINT": "code-sandbox:8030"})
+        self.assertIn("CODE_HARNESS_ENDPOINT is set and NOEVIA_FEATURE_CODE_HARNESS is not", r.stderr)
+        self.assertIn("set NOEVIA_FEATURE_CODE_HARNESS=false", r.stderr)
+
+    def test_unprivileged_needs_an_explicit_false_and_unset_is_refused(self):
+        for env in ({}, {"NOEVIA_FEATURE_CODE_HARNESS": "banana"}, {"CODE_HARNESS_ENDPOINT": "  "}):
+            with self.subTest(env=env):
+                r = self.gate(0, env)
+                self.assertIn("rc=1", r.stdout)
+                self.assertIn("needs NOEVIA_FEATURE_CODE_HARNESS=false set explicitly", r.stderr)
+                self.assertIn("saved admin setting", r.stderr)
+                self.assertIn("code_mode=unknown", r.stderr)
+
+    def test_the_explicit_false_passes_unprivileged_whatever_else_is_set(self):
+        for env in ({"NOEVIA_FEATURE_CODE_HARNESS": "false"}, {"NOEVIA_FEATURE_CODE_HARNESS": " FALSE "},
+                    {"NOEVIA_FEATURE_CODE_HARNESS": "0", "CODE_HARNESS_ENDPOINT": "code-sandbox:8030", "CODE_HARNESS_USER": "1000:1000"}):
+            with self.subTest(env=env):
+                r = self.gate(0, env)
+                self.assertIn("rc=0", r.stdout)
+                self.assertIn("profile: run_as=unprivileged code_mode=off code_mode_source=flag", r.stderr)
+
+    def test_reduced_root_passes_with_code_on_and_only_warns_otherwise(self):
         r = self.gate(1, {"NOEVIA_FEATURE_CODE_HARNESS": "true"})
         self.assertIn("rc=0", r.stdout)
-        self.assertIn("profile: run_as=reduced-root code_mode=on", r.stderr)
+        self.assertIn("profile: run_as=reduced-root code_mode=on code_mode_source=flag", r.stderr)
         self.assertNotIn("WARNING", r.stderr)
-
-    def test_root_with_code_off_is_a_loud_warning_not_a_refusal(self):
-        r = self.gate(1, {"NOEVIA_FEATURE_CODE_HARNESS": "false"})
-        self.assertIn("rc=0", r.stdout, "Code can be switched on at run time; the environment cannot prove it is off")
-        self.assertIn("WARNING", r.stderr)
-        self.assertIn("run_as=reduced-root code_mode=off", r.stderr)
+        for env, mode in (({"NOEVIA_FEATURE_CODE_HARNESS": "false"}, "off"), ({}, "unknown")):
+            with self.subTest(env=env):
+                r = self.gate(1, env)
+                self.assertIn("rc=0", r.stdout, "Code can be switched on at run time; the environment cannot prove it is off")
+                self.assertIn("WARNING", r.stderr)
+                self.assertIn("run_as=reduced-root code_mode=%s" % mode, r.stderr)
 
     def test_the_gate_runs_after_the_hardening_check_and_never_before(self):
         text = SUPERVISOR.read_text()
@@ -501,7 +597,7 @@ class RealContainerTests(unittest.TestCase):
                 self.assertIn(message, r.stderr)
 
     def test_require_hardened_lets_a_hardened_start_through_to_the_normal_start(self):
-        r = self.container(self.HARDENED, "bash /t/web-supervisor.sh --require-hardened")
+        r = self.container(self.HARDENED + ["-e", "NOEVIA_FEATURE_CODE_HARNESS=false"], "bash /t/web-supervisor.sh --require-hardened")
         self.assertIn("web-supervisor: hardening: uid=10001", r.stderr)
         self.assertNotIn("not hardened", r.stderr, "the check passed; what follows is the normal start refusing its own missing settings")
 
@@ -522,12 +618,19 @@ class RealContainerTests(unittest.TestCase):
             self.assertIn(part, r.stderr)
 
     def test_code_mode_with_the_unprivileged_profile_is_refused_before_anything_starts(self):
-        for env in (["-e", "NOEVIA_FEATURE_CODE_HARNESS=true"], ["-e", "CODE_HARNESS_USER=1000:1000"]):
+        for env in (["-e", "NOEVIA_FEATURE_CODE_HARNESS=true"], ["-e", "NOEVIA_FEATURE_CODE_HARNESS= true"], ["-e", "CODE_HARNESS_USER=1000:1000"],
+                    ["-e", "CODE_HARNESS_ENDPOINT=code-sandbox:8030"]):
             with self.subTest(env=env):
                 r = self.container(self.HARDENED + env, "bash /t/web-supervisor.sh --require-hardened")
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertIn("web-code-root.override.yml", r.stderr)
                 self.assertIn("profile: run_as=unprivileged code_mode=on", r.stderr)
+
+    def test_the_unprivileged_start_without_an_explicit_false_is_refused_in_a_real_container(self):
+        r = self.container(self.HARDENED, "bash /t/web-supervisor.sh --require-hardened")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("needs NOEVIA_FEATURE_CODE_HARNESS=false set explicitly", r.stderr)
+        self.assertIn("profile: run_as=unprivileged code_mode=unknown code_mode_source=unset", r.stderr)
 
     def test_the_environment_can_only_tighten_never_relax(self):
         # root, wrong capabilities or no NNP stay refused whatever the Code switches say
@@ -540,7 +643,7 @@ class RealContainerTests(unittest.TestCase):
 
     def test_the_overlay_gate_command_rejects_an_image_without_the_hardened_pieces(self):
         text = (ROOT / "deploy/examples/overlay-release.sh").read_text()
-        cmd = re.search(r"docker run --rm --entrypoint sh \"cowork-web:\$NEW\" -c '([^']+)'", text).group(1)
+        cmd = re.search(r"docker run --rm --network none --entrypoint sh \"cowork-web:\$NEW\" -c '([^']+)'", text).group(1)
         old = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh", self.image, "-c", cmd])
         self.assertNotEqual(old.returncode, 0, "an image from before this change has neither the user nor the flag")
         with tempfile.TemporaryDirectory() as d:
@@ -574,6 +677,19 @@ NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 bash /t/web-supervisor.sh --chown-state 10001:
         self.assertIn("refusing: 5 root-owned entries remain", r.stderr)
         self.assertNotIn("secret-name", r.stdout + r.stderr, "not even the tools' own error text names a file")
         self.assertNotIn("changing ownership", r.stdout + r.stderr)
+
+    def test_a_mount_below_the_state_directory_is_refused_in_a_real_container(self):
+        script = r'''
+bash /t/web-supervisor.sh --chown-state 10001:10001 /data; echo "strict=$?"
+NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 bash /t/web-supervisor.sh --chown-state 10001:10001 /data; echo "optout=$?"
+'''
+        r = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "bash", "-v", f"{SUPERVISOR}:/t/web-supervisor.sh:ro",
+                 "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges:true", "--read-only",
+                 "--tmpfs", "/data:size=64m", "--tmpfs", "/data/inner:size=8m", self.image, "-c", script])
+        self.assertIn("strict=1", r.stdout)
+        self.assertIn("optout=0", r.stdout)
+        self.assertIn("1 mount(s) lie below it", r.stderr)
+        self.assertNotIn("inner", r.stdout + r.stderr, "a count, never a name")
 
     def test_a_capability_added_to_a_non_root_user_stays_ineffective(self):
         r = self.container(self.HARDENED + ["--cap-add", "CHOWN"], "bash /t/web-supervisor.sh --check-hardened; rc=$?; grep -E '^(CapEff|CapBnd)' /proc/self/status; exit $rc")

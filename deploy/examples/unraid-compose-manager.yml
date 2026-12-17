@@ -134,6 +134,9 @@ services:
       COWORK_SENSITIVITY_DECISION_API_KEY: ${COWORK_SENSITIVITY_DECISION_API_KEY:-}
       LAYA_API_KEY: ${LAYA_API_KEY:-}
       NOEVIA_FEATURE_STEP_SUPERVISION: ${NOEVIA_FEATURE_STEP_SUPERVISION:-}
+      # Code mode, stated explicitly (an explicit value locks the saved admin setting out, and the unprivileged start
+      # refuses unless this is false: web-nonroot.md). Code on: set it true in the override file that adds the Code settings.
+      NOEVIA_FEATURE_CODE_HARNESS: ${NOEVIA_FEATURE_CODE_HARNESS:-false}
       OCR_BASE_URL: http://ocr:8030
       UI_PORT: 8021
       # Separate optional listener; no port is published by default.
