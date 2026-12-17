@@ -27,6 +27,9 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_PROJECT_STORE_TOKEN",
     "NOEVIA_PROJECT_STORE_TOKEN_FD",
     "NOEVIA_PROJECT_STORE_TOKEN_FILE",
+    "NOEVIA_OWNER_LOOP_SECRET",
+    "NOEVIA_OWNER_LOOP_SECRET_FD",
+    "NOEVIA_OWNER_LOOP_SECRET_FILE",
     "NOEVIA_FRONT_CLIENT_IP",
     "NOEVIA_FRONT_WRITE_FENCE",
     "NOEVIA_LEGACY_CLAIM_BIN",
@@ -144,6 +147,9 @@ mod tests {
             ("NOEVIA_PROJECT_STORE_TOKEN", "spoof-token"),
             ("NOEVIA_PROJECT_STORE_TOKEN_FD", "7"),
             ("NOEVIA_PROJECT_STORE_TOKEN_FILE", "/tmp/spoof"),
+            ("NOEVIA_OWNER_LOOP_SECRET", "spoof-loop"),
+            ("NOEVIA_OWNER_LOOP_SECRET_FD", "6"),
+            ("NOEVIA_OWNER_LOOP_SECRET_FILE", "/tmp/spoof-loop"),
             ("NOEVIA_RUST_AUTH", ""),
             ("NOEVIA_RUST_PROJECTS", "1"),
             ("KEEP", "1"),
@@ -157,6 +163,9 @@ mod tests {
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN"));
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FD"));
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FILE"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FD"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FILE"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH"));
         assert!(env.is_set("KEEP"));
     }

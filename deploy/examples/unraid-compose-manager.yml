@@ -249,6 +249,11 @@ services:
       #   noevia|http://127.0.0.1:8022/mcp|internal
       MCP_INTERNAL_PORT: ${MCP_INTERNAL_PORT:-0}
       UI_DATA_DIR: /app/server/ui-data
+      # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
+      # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
+      # NOEVIA_OWNER_LOOP: "1"
+      # NOEVIA_OWNER_LOOP_USER: "<admin-user-uuid>"
+      # NOEVIA_OWNER_LOOP_STATE_DIR: /var/lib/noevia-owner-loop
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}
@@ -274,6 +279,8 @@ services:
     volumes:
       - ${COWORK_STATE_DIR:?Set COWORK_STATE_DIR}/web:/app/server/ui-data
       # - /path/to/quota-hub-token:/run/secrets/quota-hub-token:ro
+      # Owner-account loop state volume (kept outside UI_DATA_DIR and excluded from offsite backups):
+      # - owner-loop-state:/var/lib/noevia-owner-loop
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
@@ -333,3 +340,8 @@ networks:
     internal: true
   ocr:
     internal: true
+
+# Dedicated owner-account loop state volume (uncomment with NOEVIA_OWNER_LOOP_STATE_DIR above;
+# kept outside UI_DATA_DIR and excluded from offsite backups; writable by the web UID):
+# volumes:
+#   owner-loop-state:

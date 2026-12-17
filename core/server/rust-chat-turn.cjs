@@ -113,6 +113,9 @@ function createTurnBridge({ secret, json }) {
     const choice = pathname === TURN_PATH && req.headers[CHOICE_HEADER] === '1';
     const service = req.headers[SERVICE_HEADER] === '1';
     for (const name of [TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER, wire.WIRE_HEADER, CHOICE_HEADER, SERVICE_HEADER]) delete req.headers[name];
+    // Owner-loop defence in depth (Spec §1.2 item 6, AT-1): any x-noevia-owner-loop* header
+    // confers zero power on /internal/chat/turn and is stripped here.
+    require('./owner-loop.cjs').stripOwnerLoopHeaders(req.headers);
     if (typeof client === 'string' && client) req.headers['x-noevia-client-ip'] = client;
     if (typeof forwarded === 'string' && forwarded) req.headers['x-forwarded-for'] = forwarded;
     req.url = PATH;
