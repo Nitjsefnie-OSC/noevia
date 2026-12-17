@@ -279,7 +279,7 @@ export function CliProviderCards({
     if (p.state === 'signed_in' && p.email) {
       return t('ai.cli.status.signedInAs', { email: p.email });
     }
-    if (p.state === 'unknown') {
+    if (p.state === 'unknown' && p.checkedAt == null) {
       return t('ai.cli.status.notChecked');
     }
     const line = cliStatusLine(p);
@@ -303,7 +303,7 @@ export function CliProviderCards({
           const canSignInNow = Boolean(accountKey && p.installed && (p.loginId || canStartSignIn(p)));
           const isSignedIn = p.state === 'signed_in' && !p.loginId;
           const showSignIn = Boolean(canSignInNow && !isSignedIn);
-          // Follow the real stored state from the status API: Sign out is offered only when signed in or needing attention.
+          // Follow the real stored state from the status API: Sign out is offered when signed in, needing attention, or checked-but-unreadable (unknown with checkedAt != null).
           const showSignOut = Boolean(accountKey && canSignOut(p) && !p.loginId);
           // Spell out "Check again" only when there is no Sign in action to offer; otherwise keep the refresh control compact and consistent across cards.
           const labelledCheck = !showSignIn && (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;

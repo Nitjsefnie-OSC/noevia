@@ -375,15 +375,31 @@ test('a stuck account can still be signed out, while an unchecked (unknown) acco
       await d.waitFor(() => d.q('[data-cli-signout-confirm]'), { what: `${cli} needs_attention: the confirm` });
     });
 
-    // unknown ("Not checked yet"): follows real stored status, no Sign out button and compact refresh matching signed_out
-    const unknownRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'unknown' : 'signed_out', email: null, plan: null, installed: true, canSignIn: true }));
-    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: unknownRows }) }, async (d) => {
+    // unknown + checkedAt == null ("Not checked yet"): no Sign out button, compact refresh matching signed_out
+    const uncheckedRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'unknown' : 'signed_out', email: null, plan: null, checkedAt: null, installed: true, canSignIn: true }));
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: uncheckedRows }) }, async (d) => {
       await mountSettings(d);
       await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
-      assert.deepEqual(primaryButtons(d, cli), ['Sign in'], `${cli} unknown: Sign in is the single primary action`);
-      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-signout]`), null, `${cli} unknown: Sign out is hidden`);
+      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-status]`).textContent, 'Not checked yet');
+      assert.deepEqual(primaryButtons(d, cli), ['Sign in'], `${cli} unknown (unchecked): Sign in is the single primary action`);
+      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-signout]`), null, `${cli} unknown (unchecked): Sign out is hidden`);
       const refreshSpan = d.q(`[data-cli-card="${cli}"] [data-cli-refresh] span`);
-      assert.ok(refreshSpan && refreshSpan.className.includes('sm:sr-only'), `${cli} unknown: refresh label is compact (sm:sr-only) when Sign in is shown`);
+      assert.ok(refreshSpan && refreshSpan.className.includes('sm:sr-only'), `${cli} unknown (unchecked): refresh label is compact (sm:sr-only) when Sign in is shown`);
+    });
+
+    // unknown + checkedAt != null (checked, unreadable): keeps Sign out (R-WIPE) labelled like needs_attention
+    const unreadableRows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? 'unknown' : 'signed_out', email: null, plan: null, checkedAt: 1700000000000, installed: true, canSignIn: true }));
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: unreadableRows }) }, async (d) => {
+      await mountSettings(d);
+      await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
+      assert.equal(d.q(`[data-cli-card="${cli}"] [data-cli-status]`).textContent, 'Sign-in checked at last use');
+      assert.deepEqual(primaryButtons(d, cli), ['Sign in'], `${cli} unknown (checked): Sign in is the single primary action`);
+      const out = d.q(`[data-cli-card="${cli}"] [data-cli-signout]`);
+      assert.ok(out, `${cli} unknown (checked): Sign out is kept for R-WIPE`);
+      assert.equal(out.textContent, 'Sign out');
+      assert.match(out.getAttribute('aria-label') || '', /^Sign out of /);
+      await d.click(out);
+      await d.waitFor(() => d.q('[data-cli-signout-confirm]'), { what: `${cli} unknown (checked): sign-out confirm dialog` });
     });
 
     // signed_in: offers Sign out with confirm dialog
@@ -528,7 +544,9 @@ test("canSignOut follows real stored status API state across every CliState (#42
   const base = { cli: "agy", title: "Gemini", via: "Antigravity", installed: true, version: "1.4.2", plan: null, email: null, checkedAt: null, canSignIn: true, enabled: true, loginId: null };
   assert.equal(canSignOut({ ...base, state: "signed_in" }), true);
   assert.equal(canSignOut({ ...base, state: "needs_attention" }), true);
-  assert.equal(canSignOut({ ...base, state: "unknown" }), false, "Not checked yet must not offer Sign out");
+  assert.equal(canSignOut({ ...base, state: "unknown", checkedAt: null }), false, "unknown + checkedAt == null (Not checked yet) must not offer Sign out");
+  assert.equal(canSignOut({ ...base, state: "unknown", checkedAt: 1700000000000 }), true, "unknown + checkedAt != null (checked, unreadable) must keep Sign out (R-WIPE)");
+  assert.equal(canSignOut({ ...base, installed: false, state: "unknown", checkedAt: 1700000000000 }), false);
   assert.equal(canSignOut({ ...base, state: "signed_out" }), false);
   assert.equal(canSignOut({ ...base, state: "checking" }), false);
   assert.equal(canSignOut({ ...base, state: "not_installed", installed: false }), false);

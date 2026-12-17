@@ -66,6 +66,15 @@ const CLI_UNKNOWN_FIXTURE = {
   ],
 };
 
+const CLI_UNKNOWN_CHECKED_FIXTURE = {
+  providers: [
+    { cli: 'claude', title: 'Claude', via: 'Claude Code', installed: true, version: '2.1.40', state: 'signed_out', plan: null, email: null, checkedAt: 1, canSignIn: true, enabled: true, loginId: null },
+    { cli: 'agy', title: 'Gemini', via: 'Antigravity', installed: true, version: '1.4.2', state: 'unknown', plan: null, email: null, checkedAt: 1700000000000, canSignIn: true, enabled: true, loginId: null },
+    { cli: 'codex', title: 'ChatGPT', via: 'Codex', installed: true, version: '0.11.0', state: 'signed_out', plan: null, email: null, checkedAt: 1, canSignIn: true, enabled: true, loginId: null },
+    { cli: 'freebuff', title: 'Freebuff', via: 'Terminal only', installed: false, version: null, state: 'not_installed', plan: null, email: null, checkedAt: null, canSignIn: false, enabled: true, loginId: null },
+  ],
+};
+
 const CLI_SIGNED_IN_FIXTURE = {
   providers: [
     { cli: 'claude', title: 'Claude', via: 'Claude Code', installed: true, version: '2.1.40', state: 'signed_in', plan: 'Max', email: 'm…@example.test', checkedAt: 1, canSignIn: true, enabled: true, loginId: null },
@@ -204,6 +213,59 @@ const VIEWPORTS = [
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(overflow <= 1, `keyboard-open-390x520: overflow=${overflow}px`);
       await shot(p, 'keyboard-open-390x520');
+      await ctx.close();
+    }
+
+    // Checked-unknown state check (R-WIPE): unknown + checkedAt != null keeps Sign out, labelled like needs_attention
+    const CHECKED_VPS = [
+      { name: 'checked-unknown-1280x720-dark', phone: false, opts: { viewport: { width: 1280, height: 720 }, colorScheme: 'dark' } },
+      { name: 'checked-unknown-1280x720-light', phone: false, opts: { viewport: { width: 1280, height: 720 }, colorScheme: 'light' } },
+      { name: 'checked-unknown-390x844-dark', phone: true, opts: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' } },
+      { name: 'checked-unknown-568x320-dark', phone: true, opts: { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: 'dark' } },
+      { name: 'checked-unknown-820x1180-touch-dark', phone: false, opts: { viewport: { width: 820, height: 1180 }, hasTouch: true, colorScheme: 'dark' } },
+    ];
+    for (const vp of CHECKED_VPS) {
+      const ctx = await browser.newContext(vp.opts);
+      const p = await ctx.newPage();
+      const errors = [];
+      p.on('pageerror', (err) => errors.push(err.message));
+      await p.route('**/api/cli-providers', async (route) => {
+        if (route.request().method() === 'GET') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CLI_UNKNOWN_CHECKED_FIXTURE) });
+          return;
+        }
+        await route.continue();
+      });
+      await p.goto(`${base}/#/chat`);
+      await signIn(p);
+      if (vp.opts.colorScheme === 'light') {
+        await p.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+        await p.waitForTimeout(150);
+      }
+      await openGeminiCard(p, base, vp.phone);
+      const card = p.locator('[data-cli-card="agy"]').first();
+      if (vp.phone) await card.scrollIntoViewIfNeeded();
+      const statusText = (await card.locator('[data-cli-status]').innerText()).trim();
+      const signInBtn = card.locator('[data-cli-signin]');
+      const signOutBtn = card.locator('[data-cli-signout]');
+      const signInCount = await signInBtn.count();
+      const signOutCount = await signOutBtn.count();
+      const signOutLabel = signOutCount ? (await signOutBtn.getAttribute('aria-label')) || '' : '';
+      const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      check(/checked at last use/i.test(statusText), `${vp.name}: status is "${statusText}" (not "Not checked yet")`);
+      check(signInCount === 1 && signOutCount === 1, `${vp.name}: both Sign in (${signInCount}) and Sign out (${signOutCount}) offered for checked-unknown`);
+      check(/^Sign out of Gemini/i.test(signOutLabel), `${vp.name}: Sign out aria-label matches needs-attention pattern ("${signOutLabel}")`);
+      check(overflow <= 1, `${vp.name}: overflow=${overflow}px`);
+      check(errors.length === 0, `${vp.name}: zero page errors (${errors.join('; ')})`);
+      await shot(p, vp.name);
+      if (vp.name === 'checked-unknown-1280x720-dark') {
+        await signOutBtn.click();
+        await p.locator('[data-cli-signout-confirm]').waitFor({ state: 'visible', timeout: 5000 });
+        await p.waitForTimeout(300);
+        check((await p.locator('[data-cli-signout-dialog]').count()) === 1, `${vp.name}: clicking Sign out opens confirm dialog`);
+        await shot(p, 'checked-unknown-confirm-1280x720-dark');
+        await p.keyboard.press('Escape');
+      }
       await ctx.close();
     }
 
