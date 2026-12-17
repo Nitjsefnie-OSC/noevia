@@ -54,7 +54,7 @@ export function useHarnesses(wanted = true): [ListState, () => void] {
     if (!flag.on) { setState({ kind: 'missing' }); return; }
     let live = true;
     setState({ kind: 'loading' });
-    fetchHarnesses()
+    fetchHarnesses(attempt > 0)
       .then((harnesses) => { if (live) setState({ kind: 'ready', harnesses }); })
       .catch((err) => { if (live) setState(isHarnessesMissing(err) ? { kind: 'missing' } : { kind: 'error' }); });
     return () => { live = false; };
