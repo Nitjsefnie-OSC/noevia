@@ -473,6 +473,23 @@ async fn a_token_may_ask_for_a_gateway_ticket_and_no_other() {
             "",
         ),
         ("POST", "/app/hermes/webapp/window-session".to_string(), ""),
+        // The same, spelled with percent-escapes that Hermes would decode.
+        (
+            "POST",
+            "/app/hermes/api/w%65bapp/socket-ticket?socket=host-terminal".to_string(),
+            "",
+        ),
+        (
+            "POST",
+            "/app/hermes/%61pi/webapp/socket-ticket?socket=host-terminal".to_string(),
+            "",
+        ),
+        (
+            "POST",
+            "/app/hermes/w%65bapp/window-session".to_string(),
+            "",
+        ),
+        ("GET", "/app/hermes/api/%73essions".to_string(), ""),
     ] {
         let (st, text) = send(s.front, method, &path, &app, body).await;
         assert_eq!(st, 403, "{method} {path}: {text}");
@@ -800,6 +817,18 @@ async fn the_real_hermes_serves_the_phone_path() {
     )
     .await;
     assert_eq!(st, 403, "{text}");
+    // And with the path percent-encoded: Hermes decodes it, so Noevia must not let it through.
+    for path in [
+        "/app/hermes/api/w%65bapp/socket-ticket?socket=host-terminal",
+        "/app/hermes/%61pi/webapp/socket-ticket?socket=host-terminal",
+        "/app/hermes/w%65bapp/window-session",
+        "/app/hermes/api/webapp/w%69ndow-ticket",
+    ] {
+        let (st, text) = send(front, "POST", path, &[app], "").await;
+        assert_eq!(st, 403, "{path}: {text}");
+    }
+    let (st, head, _) = ws_open(front, "/app/hermes/api/host%2Dterminal", &[app]).await;
+    assert_eq!(st, 403, "{head}");
     let by_address = format!("/app/hermes/api/host-terminal?token={token}");
     for (path, headers) in [
         ("/app/hermes/api/host-terminal", &[app][..]),
@@ -823,6 +852,19 @@ async fn the_real_hermes_serves_the_phone_path() {
     println!(
         "control: Hermes itself answers a host-terminal ticket with {}",
         direct.0
+    );
+    // ...and decodes an escaped path, which is why Noevia refuses any `%` in a token's path.
+    let encoded = send(
+        hermes,
+        "POST",
+        "/api/w%65bapp/socket-ticket?socket=host-terminal",
+        &[("authorization", bearer.as_str())],
+        "",
+    )
+    .await;
+    println!(
+        "control: Hermes itself answers the escaped path with {}",
+        encoded.0
     );
     println!("host terminal refused for the phone token: ok");
 

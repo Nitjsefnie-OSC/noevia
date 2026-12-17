@@ -322,6 +322,11 @@ pub(crate) fn token_may(
     let (path, query) = path_and_query
         .split_once('?')
         .unwrap_or((path_and_query, ""));
+    // Hermes decodes the path (`/w%65bapp` is `/webapp`) after the checks below read it raw, and
+    // nothing the app asks for is encoded: refuse any `%` in the path, whatever follows.
+    if path.contains('%') {
+        return Err("this token's requests use a plain path");
+    }
     if websocket {
         return if path == GATEWAY_WS_PATH {
             Ok(())
@@ -587,6 +592,28 @@ mod tests {
             assert!(!ok(&Method::POST, &bad, false), "{bad}");
         }
         assert!(!ok(&Method::GET, &format!("{t}?socket=gateway"), false));
+        // An encoded path gets past a raw match and is decoded by Hermes: refused, in any case.
+        for encoded in [
+            "/api/w%65bapp/socket-ticket?socket=host-terminal",
+            "/api/webapp/socket%2Dticket?socket=host-terminal",
+            "/%61pi/webapp/socket-ticket?socket=host-terminal",
+            "/api/webapp/%73ocket-ticket?socket=gateway",
+            "/%61pi/webapp/window-ticket",
+            "/w%65bapp/window-session",
+            "/api/webapp/w%6Findow-ticket",
+            "/api/%70lugins/x",
+            "/api/sessions%2f..%2fhost-terminal",
+        ] {
+            assert!(!ok(&Method::POST, encoded, false), "{encoded}");
+            assert!(!ok(&Method::GET, encoded, true), "{encoded}");
+        }
+        // A `%` in the query is only a value, and the plain flow has one: a profile with a space.
+        assert!(ok(
+            &Method::POST,
+            "/api/webapp/socket-ticket?socket=gateway&profile=a%20b",
+            false
+        ));
+        assert!(ok(&Method::GET, "/api/ws?profile=a%20b", true));
         // A batch rides in the body.
         let ask = format!("{t}?socket=gateway");
         for (name, value) in [("content-length", "40"), ("transfer-encoding", "chunked")] {

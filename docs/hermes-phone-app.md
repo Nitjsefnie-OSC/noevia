@@ -65,7 +65,9 @@ in a header. For each chat connection it asks Hermes for a one-use ticket, so ne
 in an address Hermes could log; if Hermes gives none within ten seconds, the connection is answered
 `502`. A token may upgrade `/api/ws` and nothing else, and may ask Hermes for a ticket only with
 `POST /api/webapp/socket-ticket?socket=gateway` (optionally `&profile=`, no body): any other ticket
-or socket is answered `403` and Hermes is not asked. A request with a token needs no `Origin`;
+or socket is answered `403` and Hermes is not asked. So is a request whose path has any `%` in it
+(`/w%65bapp` means `/webapp` to Hermes): a token's paths are plain; a `%` in the query is fine. A
+request with a token needs no `Origin`;
 one that names another site is refused. After ten bad tokens from one address within a minute, every
 token from that address is answered `429` until the minute ends.
 
