@@ -14,10 +14,19 @@ struct Rig {
 }
 
 async fn rig(code_on: bool) -> Rig {
+    rig_with(code_on, false).await
+}
+
+/// `native`: device tokens exist only with native-client sign-in, which needs TRUST_PROXY.
+async fn rig_with(code_on: bool, native: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
     let flag = if code_on { "true" } else { "false" };
-    let env = [("NOEVIA_FEATURE_CODE_HARNESS", flag.to_owned())];
+    let mut env = vec![("NOEVIA_FEATURE_CODE_HARNESS", flag.to_owned())];
+    if native {
+        env.push(("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true".to_owned()));
+        env.push(("TRUST_PROXY", "true".to_owned()));
+    }
     let front = front_env(dir.path(), true, &env).await;
     Rig {
         _dir: dir,
@@ -250,7 +259,7 @@ fn device_token(rig: &Rig) -> String {
 
 #[tokio::test]
 async fn a_device_token_can_read_the_profile_but_not_change_it() {
-    let rig = rig(true).await;
+    let rig = rig_with(true, true).await;
     let token = device_token(&rig);
     let bearer = format!("Authorization: Bearer {token}\r\n");
     let (status, body) = raw(rig.front.addr, "GET", ROUTE, "", &bearer, b"").await;
@@ -259,7 +268,7 @@ async fn a_device_token_can_read_the_profile_but_not_change_it() {
     let (status, answer) = raw(rig.front.addr, "PUT", ROUTE, "", &bearer, body.as_bytes()).await;
     assert_eq!(status, 403, "{answer}");
     assert!(
-        answer["error"].as_str().unwrap().contains("signed-in"),
+        answer["error"].as_str().unwrap().contains("signed in to the app"),
         "{answer}"
     );
     assert_eq!(mode_of(&rig, B, "network"), None, "nothing was stored");
