@@ -166,7 +166,11 @@ async fn the_route_reads_and_writes_nothing() {
             assert!(body.get("harnesses").is_none(), "{method}: {body}");
         }
         // Signed out is still the gate's answer.
-        assert_eq!(write(rig.front.addr, method, ROUTE, "", "{}").await.0, 401, "{method}");
+        assert_eq!(
+            write(rig.front.addr, method, ROUTE, "", "{}").await.0,
+            401,
+            "{method}"
+        );
     }
     let after: i64 = rig
         .db
@@ -235,7 +239,10 @@ async fn rig_with_runner(hold: bool) -> (Rig, FakeRunner) {
         ("NOEVIA_FEATURE_CODE_HARNESS", "true".to_owned()),
         ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true".to_owned()),
         ("NOEVIA_FEATURE_CLI_SIGN_IN", "1".to_owned()),
-        ("NOEVIA_CLI_RUNNER_SOCKET", runner.socket.display().to_string()),
+        (
+            "NOEVIA_CLI_RUNNER_SOCKET",
+            runner.socket.display().to_string(),
+        ),
         ("TRUST_PROXY", "true".to_owned()),
     ];
     let front = front_env(dir.path(), true, &env).await;
