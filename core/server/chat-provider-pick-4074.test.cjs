@@ -29,6 +29,7 @@ const ROWS = {
   alice: [DEFAULT_ROW, SHARED_ROW,
     { id: 'alice-api', label: 'Alice API', baseUrl: 'https://alice.invalid/v1', apiKey: 'sk-synthetic-alice' },
     { id: 'alice-lan', label: 'Alice LAN endpoint', baseUrl: 'http://lan.invalid:11434/v1' },
+    { id: 'alice-loop', label: 'Alice loopback', baseUrl: 'http://127.0.0.1:11434/v1' },
     { id: 'alice-ext', label: 'Alice hosted', baseUrl: 'https://ext.invalid/v1', apiKey: 'sk-synthetic-ext', external: true },
     { id: 'alice-box', label: 'Alice machine', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } },
     { id: 'alice-off', label: 'Alice off', baseUrl: 'https://off.invalid/v1', apiKey: 'sk-synthetic-off', enabled: false },
@@ -397,5 +398,51 @@ test('the chat\'s effort is the one the turn runs at, on a picked provider and o
       assert.ok(sent.reasoning_effort === effort || hinted(effort), `${effort} ${pick.model}: ${JSON.stringify(sent).slice(0, 600)}`);
       assert.ok(!hinted(other), `${effort} ${pick.model}`);
     }
+  }
+});
+
+// noevia#4176: the Diary rules read a row by where it sends the request. A custom OpenAI-compatible row that points at a
+// cloud API is not flagged external, so a Diary turn on it was not refused.
+const diaryContext = (provider) => (id) => (/^cowork-chat-context-diary[-_]/i.test(id) ? { id, name: 'Chat context', files: [], chats: [], provider, model: 'm' } : null);
+const CLOUD_ROWS = ['alice-api', 'team', 'alice-lan'];
+
+test('a Diary scope is refused on a project\'s custom cloud row, and on a LAN one; a loopback row and the default still answer', async (t) => {
+  for (const row of CLOUD_ROWS) {
+    for (const body of [{ spaceId: 'free', chatId: 'diary-abc' }, { projectId: 'cowork-chat-context-diary-x' }]) {
+      const r = await send(t, { body: { ...body, routing: undefined }, deps: { getProject: (id) => diaryContext(row)(id) } });
+      assert.equal(r.refusal?.status, 409, `${row} ${JSON.stringify(body)}: ${JSON.stringify(r.replies).slice(0, 300)}`);
+      assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, `${row} ${JSON.stringify(body)}`);
+      assert.equal(completions(r).length, 0, `${row} ${JSON.stringify(body)}: nothing was sent`);
+    }
+  }
+  for (const row of ['alice-loop', 'default']) {
+    const r = await send(t, { body: { projectId: 'cowork-chat-context-diary-x', routing: undefined }, deps: { getProject: (id) => diaryContext(row)(id) } });
+    assert.equal(r.refusal, undefined, `${row}: ${JSON.stringify(r.replies).slice(0, 300)}`);
+    assert.ok(completions(r).length >= 1, row);
+  }
+});
+
+test('a chat that has read the Diary is refused on its project\'s custom cloud row, by the mark and by the stored transcript; a clean chat is not', async (t) => {
+  const project = { id: 'p1', name: 'P', files: [], chats: [], provider: 'alice-api', model: 'm' };
+  const deps = { getProject: (id) => (id === 'p1' ? project : null) };
+  const hosts = (r) => completions(r).map((u) => new URL(u.url).host);
+  const control = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, stored: () => ({ history: PLAIN_HISTORY }) });
+  assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 300));
+  assert.deepEqual(hosts(control), ['alice.invalid'], 'a clean chat still uses its project\'s provider');
+  for (const [label, extra] of [['mark', { marked: true }], ['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+    const r = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, ...extra });
+    assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies).slice(0, 300)}`);
+    assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, label);
+    assert.equal(completions(r).length, 0, `${label}: nothing was sent`);
+  }
+});
+
+test('Automatic routing keeps a Diary scope on this box even when its project names a custom cloud row', async (t) => {
+  const roles = { fast: 'synthetic-fast', smart: 'synthetic-smart' };
+  const hosts = (r) => completions(r).map((u) => new URL(u.url).host);
+  for (const row of CLOUD_ROWS) {
+    const r = await send(t, { roles, body: { spaceId: 'free', chatId: 'diary-abc', routing: 'auto' }, deps: { getProject: (id) => diaryContext(row)(id) } });
+    assert.equal(r.refusal, undefined, `${row}: ${JSON.stringify(r.replies).slice(0, 300)}`);
+    assert.ok(hosts(r).length >= 1 && hosts(r).every((h) => h === 'engine.invalid'), `${row}: stays on the built-in router, went to ${hosts(r)}`);
   }
 });

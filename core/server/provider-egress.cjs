@@ -4,7 +4,8 @@
 // An external provider is one the server marks as sending chats to a third-party service on a
 // person's own account: today only "Sign in with ChatGPT" rows (kind chatgpt-oauth, or a row the
 // server flagged external:true; neither can be set through POST /api/providers). Custom
-// OpenAI-compatible endpoints keep their existing behaviour.
+// OpenAI-compatible endpoints keep their existing behaviour, except that the Diary rules read a row by its destination
+// (diaryView, #4176): only this box is local.
 //
 // The rules, enforced in code by chat.cjs rather than by instructions to the model:
 //   1. Diary text never goes to an external provider. The Diary space itself always talks to the
@@ -171,6 +172,35 @@ function storageProjection(storage) {
 // else as null.
 const primitive = (v) => (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? v : null);
 
+// ── Destination (#4176) ─────────────────────────────────────────────────────
+// The rules above call a row external only when it is flagged, a sign-in row or a trial-terms host, so a custom
+// OpenAI-compatible row that points at a cloud API was not. The Diary rules (a Diary scope or a chat that has read the
+// Diary is never sent to an external provider; the Diary toolbox and its tools are not offered through one) read a row
+// by where it sends the request instead: only this box counts as local.
+
+/** Whether an address names this box itself: http(s) to `localhost`, 127.0.0.0/8 or ::1 (its IPv4-mapped form too).
+ *  A name that merely resolves there, a private-network address and an address that does not parse are not. */
+function isLoopbackUrl(text) {
+  let url;
+  try { url = new URL(String(text)); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  let host = url.hostname.toLowerCase();
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  return host === 'localhost' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || host === '::1' || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host);
+}
+
+/** The row as the Diary rules read it: external unless it is the built-in local router (`defaultProviderId`), one of the
+ *  owner's Inference machines (chat-machines.cjs builds those rows; a stored row cannot carry the field) or a loopback
+ *  address. Unknown (no row address, one that does not parse) is external. Pass its result, not the row, to
+ *  `egressRefusal`, `stripPrivateToolboxes` and `evaluateToolCall`. */
+function diaryView(provider, defaultProviderId) {
+  if (!provider || provider.external === true) return provider;
+  if (defaultProviderId && provider.id === defaultProviderId) return provider;
+  if (provider.machine && typeof provider.machine === 'object') return provider;
+  return isLoopbackUrl(provider.baseUrl) ? provider : { ...provider, external: true };
+}
+
 /** True unless the port says the provider's endpoint is not a trial-terms host (unknown: true). */
 function isTrialTermsHost(provider, { wasmLoader = defaultLoader } = {}) {
   const port = ask(wasmLoader, (m) => m.providerEgressExternal(providerProjection(provider)));
@@ -226,6 +256,8 @@ function toolRefusal(args, { wasmLoader = defaultLoader } = {}) {
 
 module.exports = {
   isExternalProvider,
+  isLoopbackUrl,
+  diaryView,
   isTrialTermsHost,
   egressRefusal,
   stripPrivateToolboxes,

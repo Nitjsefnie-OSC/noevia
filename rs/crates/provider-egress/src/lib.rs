@@ -171,6 +171,34 @@ pub fn trial(provider: Option<&Provider>) -> Option<bool> {
     }
 }
 
+/// noevia#4176: whether `base_url` names this box itself: http(s) to `localhost`, 127.0.0.0/8 or `::1` (its IPv4-mapped
+/// form too), as provider-egress.cjs `isLoopbackUrl` reads it. A name that merely resolves there, a private-network address,
+/// an address that does not parse and one this port cannot read (non-ASCII text, a percent sign, an `xn--` label) are not.
+pub fn loopback_destination(base_url: &[u16]) -> bool {
+    if base_url.iter().any(|&c| c >= 0x80 || c == u16::from(b'%')) || ci_contains(base_url, "xn--")
+    {
+        return false;
+    }
+    let text: String = base_url
+        .iter()
+        .map(|&c| char::from(u8::try_from(c).unwrap_or(b'?')))
+        .collect();
+    let Ok(url) = url::Url::parse(&text) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => {
+            a.is_loopback() || a.to_ipv4_mapped().is_some_and(|v| v.is_loopback())
+        }
+        None => false,
+    }
+}
+
 /// `isExternalProvider(provider)` (`None`: unknown).
 pub fn external(provider: Option<&Provider>) -> Option<bool> {
     let Some(p) = provider else {

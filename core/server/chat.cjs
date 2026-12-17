@@ -1153,7 +1153,8 @@ function createChatHandler({
     }
     // `diaryScope` reads wider than the port's own two fields (a `diary…` chat and its context project), so it is
     // handed on as the space.
-    const egressArgs = { provider, spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
+    // noevia#4176: the Diary rules read the row by where it sends the request (a custom cloud row is off this box).
+    const egressArgs = { provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID), spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
     let egressRefused = egress.egressRefusal(egressArgs);
     // A chat that has read the Diary never sends anything to an external provider either, however the provider was
     // chosen (a project's own, the default, an Auto route). Read only where the provider is external.
@@ -1169,7 +1170,7 @@ function createChatHandler({
     const egressToolRefusal = (userId, name, rawArgs) => (cloudUngranted() && isPrivateTool(name)
       // #1646: backstop for the offering rules below: a private-data tool never runs for an ungranted cloud route.
       ? require('./rust-chat-native.cjs').privateToolRefusal(name)
-      : egress.evaluateToolCall({ provider, toolName: name, rawArgs,
+      : egress.evaluateToolCall({ provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID), toolName: name, rawArgs,
         storage: userId && typeof authService?.getStorage === 'function' ? authService.getStorage(userId) : null }));
     let providerFetch = fetch;
     if (chatgptProvider) {
@@ -1444,7 +1445,7 @@ function createChatHandler({
     }
     const selectedBoxes = requestToolboxes(automaticAdded);
     // Rule 2 of provider-egress.cjs: private tools (the Diary) are not offered through an external provider.
-    egress.stripPrivateToolboxes(selectedBoxes, provider);
+    egress.stripPrivateToolboxes(selectedBoxes, egress.diaryView(provider, DEFAULT_PROVIDER_ID));
     // #1703: the route is settled. When the request leaves the box (the #815 rule: an external provider, a cloud route
     // or any provider other than the local one), the replayed history is rebuilt with the off-box filter. The current
     // message keeps what was added to it (the attached files block); the system part of `wire` is kept as built.

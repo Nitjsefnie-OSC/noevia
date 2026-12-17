@@ -98,6 +98,8 @@ pub const CLOUD_UNREAD: &str = "the account's routing cloud provider could not b
 pub const NO_CATALOGUE: &str = "the runtime tool catalogue could not be read or offers no tool";
 pub const UNSUPPORTED: &str =
     "the row is not one the provider host takes (default, machine or sign-in transport)";
+/// noevia#4176: why a Diary turn on a row that is not on this box is refused here.
+pub const DIARY_ROW: &str = "a Diary turn's row is not on this box (loopback)";
 /// Why a provider-row turn has no client (see [`provider_client`]).
 pub const NO_CLIENT: &str = "the redirect-refusing engine client could not be built";
 /// noevia-rs#953: what the client is told when the row's address fails the address rules.
@@ -172,6 +174,12 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     let Some(row) = f.row else {
         return Plan::Refuse(ROW_MISSING);
     };
+    // noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) goes only to a row whose address is on this
+    // box. Core refuses the rest first; this is the front's own check of what it was handed. The default row and an
+    // Inference machine are not this front's rows and never get here.
+    if diary_frame(p) && !provider_egress::loopback_destination(&row_base_units(row)) {
+        return Plan::Refuse(DIARY_ROW);
+    }
     if p.manager_enabled || p.model_lease || p.title.enabled {
         return Plan::Refuse(LOCAL_ENGINE);
     }
@@ -237,6 +245,25 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
         },
         None => Plan::Provider(Box::new(c)),
     }
+}
+
+/// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
+fn diary_frame(p: &Prepared) -> bool {
+    let diary = |s: &str| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary"));
+    p.space_id.as_deref().is_some_and(diary)
+        || p.chat_id
+            .as_deref()
+            .is_some_and(|c| diary(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_')))
+        || p.project_id.as_deref().is_some_and(|id| {
+            chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
+        })
+}
+
+/// The row's address as provider-egress.cjs `providerProjection` reads it (without its user information).
+fn row_base_units(row: &JValue) -> Vec<u16> {
+    without_userinfo(&js_json::to_js_string(row.get("baseUrl")).unwrap_or_default())
+        .encode_utf16()
+        .collect()
 }
 
 /// core provider-egress.cjs `withoutUserinfo(url)`: the address without its user information (unchanged when it
