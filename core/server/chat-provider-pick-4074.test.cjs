@@ -292,14 +292,30 @@ test('a Diary chat context is refused as a Diary scope: by its chat id, or by na
     assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, JSON.stringify(body));
     assert.equal(completions(r).length, 0, JSON.stringify(body));
   }
-  // A project on a subscription: the egress rule answers a Diary scope, the subscription's own hold a chat that read the Diary.
+  // A project on a subscription is external too: the egress rule answers a Diary scope and a chat that read the Diary.
   const cliDeps = { getProject: (id) => (/^cowork-chat-context-/i.test(id) ? { ...context(id), provider: 'claude-cli', model: 'claude-cli' } : null) };
   for (const [extra, status, text] of [[{ body: { spaceId: 'free', chatId: 'diary-abc' } }, 409, /never sent to an external provider/], [{ body: { projectId: 'cowork-chat-context-diary-x' } }, 409, /never sent to an external provider/],
-    [{ body: { spaceId: 'free', chatId: 'fixture-chat' }, marked: true }, 403, /not available in Diary chats/]]) {
+    [{ body: { spaceId: 'free', chatId: 'fixture-chat' }, marked: true }, 409, /never sent to an external provider/]]) {
     const r = await send(t, { ...extra, body: { ...extra.body, routing: undefined }, deps: cliDeps });
     assert.equal(r.refusal?.status, status, `${JSON.stringify(extra)}: ${JSON.stringify(r.replies).slice(0, 400)}`);
     assert.match(r.refusal.body.error, text);
   }
+  // A chat that has read the Diary sends nothing to a project's own external provider, with no pick.
+  const hosted = { getProject: (id) => (id === 'p-hosted' ? { id, name: 'Hosted', files: [], chats: [], provider: 'alice-ext', model: 'm' } : null) };
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['history call', { body: { history: [{ role: 'tool', name: 'diary_search', content: 'x' }] } }]]) {
+    const r = await send(t, { ...extra, body: { projectId: 'p-hosted', routing: undefined, ...(extra.body || {}) }, deps: hosted });
+    assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies).slice(0, 400)}`);
+    assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, label);
+    assert.equal(r.upstream.length, 0, `${label}: nothing fetched`);
+  }
+  const clean = await send(t, { body: { projectId: 'p-hosted', routing: undefined }, deps: hosted, stored: () => ({ history: PLAIN_HISTORY }) });
+  assert.equal(clean.refusal, undefined, JSON.stringify(clean.refusal));
+  assert.ok(completions(clean).some((u) => u.url.startsWith('https://ext.invalid')), 'control: a chat with no Diary call reaches its project provider');
+  // A turn on this box reads no transcript for the Diary rule: only an external provider asks.
+  let reads = 0;
+  const local = await send(t, { source: 'local', model: 'synthetic-loaded', stored: () => { reads++; return { history: PLAIN_HISTORY }; } });
+  assert.equal(local.refusal, undefined, JSON.stringify(local.refusal));
+  assert.equal(reads, 0, 'no transcript read on a local turn');
   // A chat that merely has a similar-looking id is an ordinary one.
   const plain = await send(t, { source: 'provider:alice-api', model: 'm', body: { spaceId: 'free', chatId: 'diaries-abc' } });
   assert.equal(plain.refusal, undefined, JSON.stringify(plain.refusal));

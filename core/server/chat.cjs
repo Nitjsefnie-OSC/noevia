@@ -1150,7 +1150,14 @@ function createChatHandler({
     }
     // `diaryScope` reads wider than the port's own two fields (a `diary…` chat and its context project), so it is
     // handed on as the space.
-    const egressRefused = egress.egressRefusal({ provider, spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID });
+    const egressArgs = { provider, spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
+    let egressRefused = egress.egressRefusal(egressArgs);
+    // A chat that has read the Diary never sends anything to an external provider either, however the provider was
+    // chosen (a project's own, the default, an Auto route). Read only where the provider is external.
+    if (!egressRefused && !diaryScope) {
+      const asDiary = egress.egressRefusal({ ...egressArgs, spaceId: 'diary' });
+      if (asDiary && await diaryInChat()) egressRefused = asDiary;
+    }
     if (egressRefused) return json(res, 409, { error: egressRefused });
     let chatgptProvider = require('./chatgpt-oauth.cjs').isChatGptProvider(provider);
     // Rule 4 (#452): storage tools never reach the Diary folder through an external provider.
@@ -1193,7 +1200,7 @@ function createChatHandler({
         return json(res, 409, { error: `A chat on your ${subscription} starts fresh with each message, so there is nothing to compact.` });
       }
       // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
-      if (diaryScope || await diaryInChat()) {
+      if (diaryScope) {
         return json(res, 403, { error: `Your ${subscription} is not available in Diary chats. Choose another provider in the model popup.` });
       }
       const ownerId = authn?.user?.id || null;
