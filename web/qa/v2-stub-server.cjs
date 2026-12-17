@@ -89,6 +89,7 @@ const ONBOARD = process.env.QA_ONBOARD || '';
 if (ONBOARD === 'member' || ONBOARD === 'both') ACCOUNTS['qa-member'].onboarded = false;
 if (ONBOARD === 'admin' || ONBOARD === 'both') ACCOUNTS['qa-v2'].onboarded = false;
 let USER = ACCOUNTS['qa-v2'];
+// POST /api/providers/test and POST /api/providers follow the real routes: a member is tested only for a row of their own (403 otherwise), a public address typed with no row is 400 (save first, test by id), and a member may save only the origins listed in QA_MEMBER_ORIGINS (comma-separated; else 400 "not approved").
 // QA_MEMBER_CODE=1 (#218): the harness is on and a member's read of their own project's Code tab answers 200 (a repository, two tasks, one with a diff to read); every start, approve and cancel from a member still answers 403 (counted at /api/qa-member-acts). Without it a member's read answers 403, as the server did before the read-only view.
 const MEMBER_CODE = process.env.QA_MEMBER_CODE === '1';
 const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1' || MEMBER_CODE;
@@ -2343,7 +2344,20 @@ http.createServer(async (req, res) => {
     else { state.slots = { generation: 0, stored: {}, damaged: false }; }
     return json(slotsBody());
   }
-  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  // The real route's rules (provider_test_routes.rs, provider_probe.rs): a member is tested only for a row of their own at its own address (403 otherwise); an
+  // address typed with no row is tested only when it is loopback, private or a machine's (a public one is 400), so a new public service is saved first and tested by id.
+  if (p === '/api/providers/test' && req.method === 'POST') {
+    if (failWrite) return json({ error: 'boom' }, 400);
+    const saved = b.providerId ? state.providers.find((x) => x.id === b.providerId) : null;
+    let own = false;
+    try { own = !!saved && new URL(saved.baseUrl).origin === new URL(b.baseUrl).origin; } catch { /* not an address */ }
+    if (USER.role !== 'admin' && !own) return json({ error: 'administrator required' }, 403);
+    let host = '';
+    try { host = new URL(b.baseUrl).hostname; } catch { /* not an address */ }
+    const reachableTyped = host === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.startsWith('machine-') || host.endsWith('.lan');
+    if (!own && !reachableTyped) return json({ error: 'This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider\u2019s own address.' }, 400);
+    return String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  }
   if (p === '/api/providers/chatgpt/models') return json({ models: ['qa-gpt-a', 'qa-gpt-b'] });
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
@@ -2358,7 +2372,7 @@ http.createServer(async (req, res) => {
     state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, ...patch } : x));
     return json(state.providers.find((x) => x.id === m[1]));
   }
-  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
+  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); if (USER.role !== 'admin' && b.shared) return json({ error: 'administrator required for shared providers' }, 403); if (USER.role !== 'admin' && !String(process.env.QA_MEMBER_ORIGINS || '').split(',').includes((() => { try { return new URL(b.baseUrl).origin; } catch { return ''; } })())) return json({ error: 'Provider origin is not approved for member connections; contact an administrator.' }, 400); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
   // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.

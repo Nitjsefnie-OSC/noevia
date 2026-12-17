@@ -29,7 +29,8 @@ import { CliProviderCards, ProviderMark, useCliProviders, useCliWords } from '..
 import { LocalEngineCard } from './AccountsAiPane';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { go } from './routes';
-import { ApiProviderDetail, ProviderForm } from './ProvidersSection';
+import { AddProviderWizard } from './AddProviderWizard';
+import { ApiProviderDetail } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 
 type Sel = 'local' | 'agents' | 'add' | `cli:${CliName}` | `api:${string}` | `machine:${string}`;
@@ -103,6 +104,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   const [readyAgents, setReadyAgents] = useState<number | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [signInFor, setSignInFor] = useState<CliName | null>(null);
   const [problem, setProblem] = useState<{ id: string; name: string; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const [machinesFailed, setMachinesFailed] = useState(false);
@@ -242,20 +244,20 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
     detail = null; // drawn below, always, so the list can say how many are ready
   } else if (effective === 'add') {
     detail = (
-      <div className="flex flex-col gap-4">
-        {heading(t('settings.pm.addTitle'), t('account.prov.hint'))}
-        <ProviderForm
-          allowShared={isAdmin}
-          onCancel={() => setSel(null)}
-          onSaved={(created) => { setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); }}
-        />
-      </div>
+      <AddProviderWizard
+        allowShared={isAdmin}
+        cliProviders={cli.providers}
+        signInsOn={cli.visible}
+        onCancel={() => setSel(null)}
+        onConnected={(created) => { setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); }}
+        onSignIn={(next) => { setSel(`cli:${next}`); if (cli.providers.find((p) => p.cli === next)?.state !== 'signed_in') setSignInFor(next); }}
+      />
     );
   } else if (selCli) {
     const switchable = SWITCHABLE_CLI.includes(selCli.cli);
     detail = (
       <div data-pm-detail={effective} className="flex min-w-0 flex-col gap-4">
-        <CliProviderCards only={selCli.cli} providers={cli.providers} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} />
+        <CliProviderCards only={selCli.cli} providers={cli.providers} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} triggerSignIn={signInFor} onTriggerHandled={() => setSignInFor(null)} />
         {switchable && (
           <SettingCard>
             <SettingRow label={t('settings.pm.useInChat')} hint={t('settings.pm.useInChatHint')}>
