@@ -48,8 +48,40 @@ fn reads_that_cannot_load_pass_through() {
     }
     assert_eq!(
         classify("POST", "/models", None, Some(br#"{"model":"org/repo:Q4"}"#)),
-        Class::Download
+        Class::Download {
+            model: "org/repo:Q4".into()
+        }
     );
+    assert_eq!(
+        classify(
+            "POST",
+            "/models",
+            None,
+            Some(br#"{"model":"org.1/model-2_gguf"}"#)
+        ),
+        Class::Download {
+            model: "org.1/model-2_gguf".into()
+        }
+    );
+    let over_256 = format!(r#"{{"model":"a/{}"}}"#, "b".repeat(255));
+    for bad_download in [
+        r#"{"model":"https://evil.example/model.gguf"}"#.as_bytes(),
+        r#"{"model":"../x"}"#.as_bytes(),
+        r#"{"model":"owner/../x"}"#.as_bytes(),
+        r#"{"model":"owner/.."}"#.as_bytes(),
+        r#"{"model":"owner/repo with spaces"}"#.as_bytes(),
+        r#"{"model":"bare-model"}"#.as_bytes(),
+        r#"{"model":"org/repo:"}"#.as_bytes(),
+        r#"{"model":"org/repo:Q4","extra":"nope"}"#.as_bytes(),
+        over_256.as_bytes(),
+    ] {
+        assert_eq!(
+            classify("POST", "/models", None, Some(bad_download)),
+            Class::Invalid(Refusal::InvalidModel),
+            "bad download body must be refused: {}",
+            String::from_utf8_lossy(bad_download)
+        );
+    }
 }
 
 #[test]

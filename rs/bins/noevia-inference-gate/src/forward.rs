@@ -61,13 +61,21 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     if !inference_admission::classify::allowed_method_path(parts.method.as_str(), &path) {
         return refuse(&gate, Refusal::PathNotAllowed);
     }
-    // noevia#4178: in strict mode, reject unauthenticated POST/DELETE and download-SSE before
-    // buffering any request body so unauthenticated callers cannot consume gate body buffers.
-    if gate.cfg.require_token
-        && (matches!(parts.method, Method::POST | Method::DELETE) || path == "/models/sse")
-        && !gate.has_valid_token(&parts.headers)
-    {
-        return refuse(&gate, Refusal::TokenRequired);
+    // noevia#4178: in strict mode, reject unauthenticated POST/DELETE and download endpoints
+    // before buffering any request body so unauthenticated callers cannot consume gate buffers.
+    // Model downloads (`POST /models`, `GET|HEAD /models/sse`) require the admin token only.
+    if gate.cfg.require_token {
+        let download_endpoint =
+            (parts.method == Method::POST && path == "/models") || path == "/models/sse";
+        if download_endpoint {
+            if !gate.admin(&parts.headers) {
+                return refuse(&gate, Refusal::TokenRequired);
+            }
+        } else if matches!(parts.method, Method::POST | Method::DELETE)
+            && !gate.has_valid_token(&parts.headers)
+        {
+            return refuse(&gate, Refusal::TokenRequired);
+        }
     }
     let buffered = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let (outgoing, permit) = if buffered {
@@ -87,19 +95,19 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     if let Class::Invalid(refusal) = class {
         return refuse(&gate, refusal);
     }
-    if gate.cfg.require_token
-        && matches!(
-            class,
+    if gate.cfg.require_token {
+        let authorized = match &class {
+            Class::Download { .. } => gate.admin(&parts.headers),
             Class::Model { .. }
-                | Class::Resume { .. }
-                | Class::Stop { .. }
-                | Class::Unload { .. }
-                | Class::Reload
-                | Class::Download
-        )
-        && !gate.has_valid_token(&parts.headers)
-    {
-        return refuse(&gate, Refusal::TokenRequired);
+            | Class::Resume { .. }
+            | Class::Stop { .. }
+            | Class::Unload { .. }
+            | Class::Reload => gate.has_valid_token(&parts.headers),
+            Class::Passthrough | Class::Invalid(_) => true,
+        };
+        if !authorized {
+            return refuse(&gate, Refusal::TokenRequired);
+        }
     }
     // The maintenance hold the request carries (its holder's work), checked for every class that
     // the hold affects.
@@ -114,7 +122,21 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     };
     match class {
         Class::Invalid(refusal) => refuse(&gate, refusal),
-        Class::Passthrough | Class::Download => send(&gate, &parts, outgoing, None, permit).await,
+        Class::Passthrough => send(&gate, &parts, outgoing, None, permit).await,
+        Class::Download { model } => {
+            // Rebuild a canonical `{"model":...}` body so no extra fields can ever reach the router.
+            let Ok(canonical) = serde_json::to_vec(&serde_json::json!({ "model": model })) else {
+                return refuse(&gate, Refusal::InvalidJson);
+            };
+            send(
+                &gate,
+                &parts,
+                Outgoing::Buffered(Bytes::from(canonical)),
+                None,
+                permit,
+            )
+            .await
+        }
         Class::Model {
             model, autoload, ..
         } => {

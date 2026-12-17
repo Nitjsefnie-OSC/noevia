@@ -101,15 +101,35 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         "path_not_allowed"
     );
 
-    // Non-empty POST /models with invalid/missing model returns 400 (never passthrough).
-    let bad_pull = client()
-        .post(gate.url("/models"))
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_pull.status().as_u16(), 400);
-    assert_eq!(json_of(bad_pull).await["error"]["code"], "invalid_model");
+    // Non-empty POST /models with invalid/missing/hostile checkpoint or extra fields returns 400
+    // and never reaches the router.
+    let over_256 = format!(r#"{{"model":"a/{}"}}"#, "b".repeat(255));
+    for bad_body in [
+        "{}",
+        r#"{"model":"https://evil.example/model.gguf"}"#,
+        r#"{"model":"../x"}"#,
+        r#"{"model":"owner/../x"}"#,
+        r#"{"model":"owner/repo with spaces"}"#,
+        r#"{"model":"org/synthetic:Q4","extra":"nope"}"#,
+        over_256.as_str(),
+    ] {
+        let bad_pull = client()
+            .post(gate.url("/models"))
+            .body(bad_body.to_owned())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pull.status().as_u16(), 400, "POST /models {bad_body}");
+        assert_eq!(
+            json_of(bad_pull).await["error"]["code"],
+            "invalid_model",
+            "POST /models {bad_body}"
+        );
+    }
+    assert!(
+        router.state.lock().unwrap().download_bodies.is_empty(),
+        "hostile POST /models must never reach router"
+    );
 
     assert_eq!(router.loads_of(SMART), 0);
     for p in [
@@ -275,7 +295,10 @@ async fn strict_off_allows_head_metrics_downloads_tokenize_load_unload_and_delet
 async fn require_token_refuses_unauthenticated_before_buffering_and_counts_refusals() {
     let router = FakeRouter::start(
         &[(CODE, St::Loaded, false), (SMART, St::Unloaded, false)],
-        FakeConfig::default(),
+        FakeConfig {
+            download_ok: true,
+            ..FakeConfig::default()
+        },
     )
     .await;
     let mut cfg = test_config(router.url());
@@ -403,6 +426,48 @@ async fn require_token_refuses_unauthenticated_before_buffering_and_counts_refus
         .await
         .unwrap();
     assert_eq!(tok.status().as_u16(), 200);
+    // In strict mode, downloads (`POST /models` and `GET /models/sse`) require the admin token
+    // only: lane tokens (user/agent/hermes) are refused with 401 and never reach the router.
+    for lane_secret in [USER_SECRET, AGENT_SECRET, HERMES_SECRET] {
+        let dl_lane = client()
+            .post(gate.url("/models"))
+            .header("x-noevia-class-token", lane_secret)
+            .body(r#"{"model":"org/synthetic:Q4"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dl_lane.status().as_u16(), 401, "lane token on POST /models");
+        let sse_lane = client()
+            .get(gate.url("/models/sse"))
+            .header("x-noevia-class-token", lane_secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            sse_lane.status().as_u16(),
+            401,
+            "lane token on GET /models/sse"
+        );
+    }
+    assert!(
+        router.state.lock().unwrap().download_bodies.is_empty(),
+        "lane-token POST /models must never reach router"
+    );
+
+    // Admin token succeeds on POST /models and forwards a canonical rebuilt `{"model":...}` body.
+    let dl_admin = client()
+        .post(gate.url("/models"))
+        .header("x-noevia-gate-admin", ADMIN)
+        .body(r#" { "model" : "org/synthetic:Q4" } "#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_admin.status().as_u16(), 200);
+    assert_eq!(
+        router.state.lock().unwrap().download_bodies,
+        vec![r#"{"model":"org/synthetic:Q4"}"#.to_string()]
+    );
+
     let sse = client()
         .get(gate.url("/models/sse"))
         .header("x-noevia-gate-admin", ADMIN)

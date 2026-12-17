@@ -5,6 +5,7 @@ using. These checks read the Compose files the repo ships (key names and default
 .env value is ever read). With Docker present they also render the files with obviously fake values;
 nothing is started, built or pulled.
 """
+import importlib.util
 import json
 import os
 import pathlib
@@ -73,15 +74,11 @@ LANE_KEYS = ('INFERENCE_GATE_AGENT_TOKEN', 'INFERENCE_GATE_USER_TOKEN', 'INFEREN
              'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S', 'INFERENCE_GATE_REQUIRE_TOKEN')
 
 
-def valid_gate_publish(value: str) -> bool:
-    """True iff INFERENCE_GATE_PUBLISH names an explicit non-wildcard IP and port (noevia#4178)."""
-    m = re.fullmatch(r'(?:\[([0-9a-fA-F:]+)\]|([0-9]+(?:\.[0-9]+){3})):([1-9][0-9]{0,4})', (value or '').strip())
-    if not m:
-        return False
-    ip = (m.group(1) or m.group(2) or '').lower()
-    port = int(m.group(3))
-    return 1 <= port <= 65535 and ip not in {'0.0.0.0', '::', '0:0:0:0:0:0:0:0'}
-
+PUBLISH_CHECK = ROOT / 'deploy/tools/check-inference-gate-publish.py'
+_PUBLISH_SPEC = importlib.util.spec_from_file_location('check_inference_gate_publish', PUBLISH_CHECK)
+_PUBLISH_MOD = importlib.util.module_from_spec(_PUBLISH_SPEC)
+_PUBLISH_SPEC.loader.exec_module(_PUBLISH_MOD)
+valid_gate_publish = _PUBLISH_MOD.valid_gate_publish
 
 def gate_problems(text):
     """What is wrong with one copy's inference-gate service, as messages."""
@@ -264,16 +261,43 @@ class RenderedComposeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('INFERENCE_GATE_PUBLISH', result.stderr)
 
-    def test_inference_gate_publish_validator_rejects_bare_port_and_wildcards(self):
-        # noevia#4178: a bare port or wildcard (0.0.0.0 / [::]) exposes the gate on all interfaces.
+    def test_inference_gate_publish_preflight_rejects_bare_port_and_wildcards(self):
+        # noevia#4178: real preflight check (deploy/tools/check-inference-gate-publish.py) refuses
+        # bare ports and wildcards (0.0.0.0 / [::] / *) on rendered Compose JSON and .env files.
         for bad in ['18000', ':18000', '0.0.0.0:18000', '[::]:18000', '*:18000', '']:
             self.assertFalse(valid_gate_publish(bad), bad)
         for good in ['192.0.2.10:18000', '127.0.0.1:18000', '[2001:db8::1]:18000']:
             self.assertTrue(valid_gate_publish(good), good)
-        result = compose(STUB_MACHINE, SPLIT, env={'INFERENCE_GATE_PUBLISH': '192.0.2.10:18000', 'MODEL_MANAGER_VERSION': 'stub'})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        [port] = json.loads(result.stdout)['services']['inference-gate']['ports']
-        self.assertTrue(valid_gate_publish(f"{port.get('host_ip', '')}:{port['published']}"))
+
+        def run_preflight(cfg_json):
+            return subprocess.run(
+                ['python3', str(PUBLISH_CHECK)],
+                input=cfg_json,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+        ok_cfg = compose(STUB_MACHINE, SPLIT, env={'INFERENCE_GATE_PUBLISH': '192.0.2.10:18000', 'MODEL_MANAGER_VERSION': 'stub'})
+        self.assertEqual(ok_cfg.returncode, 0, ok_cfg.stderr)
+        ok_check = run_preflight(ok_cfg.stdout)
+        self.assertEqual(ok_check.returncode, 0, ok_check.stderr)
+
+        for bad_publish in ['18000', '0.0.0.0:18000', '[::]:18000']:
+            bad_cfg = compose(STUB_MACHINE, SPLIT, env={'INFERENCE_GATE_PUBLISH': bad_publish, 'MODEL_MANAGER_VERSION': 'stub'})
+            self.assertEqual(bad_cfg.returncode, 0, f"compose render for {bad_publish}: {bad_cfg.stderr}")
+            bad_check = run_preflight(bad_cfg.stdout)
+            self.assertNotEqual(bad_check.returncode, 0, f"preflight must reject {bad_publish}")
+            self.assertIn('BLOCKED:', bad_check.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = pathlib.Path(tmp) / '.env'
+            env_file.write_text('INFERENCE_GATE_PUBLISH=0.0.0.0:18000\n')
+            bad_env = subprocess.run(['python3', str(PUBLISH_CHECK), '--env-file', str(env_file)], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(bad_env.returncode, 0)
+            env_file.write_text('INFERENCE_GATE_PUBLISH=192.0.2.10:18000\n')
+            good_env = subprocess.run(['python3', str(PUBLISH_CHECK), '--env-file', str(env_file)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(good_env.returncode, 0, good_env.stderr)
 
 
 OVERLAY = ROOT / 'deploy/examples/overlay-release.sh'

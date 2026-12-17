@@ -49,8 +49,8 @@ pub enum Class {
     },
     /// The router re-reads its presets (`GET /models?reload=...` or `/v1/models?reload=...`).
     Reload,
-    /// Starts a model download (`POST /models` with a valid `{model}`): loads nothing.
-    Download,
+    /// Starts a model download (`POST /models` with a strict `{model}` checkpoint): loads nothing.
+    Download { model: String },
     /// Refused before anything is forwarded.
     Invalid(Refusal),
 }
@@ -214,8 +214,18 @@ fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
             }
         }
         "/models" => {
-            if valid_model_id(&model) {
-                Class::Download
+            // noevia#4178: POST /models must carry ONLY `model` (no extra router fields) and
+            // must match the strict HF checkpoint shape `^[\w.-]+/[\w.-]+(?::[\w.-]+)?$`.
+            let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_slice::<serde_json::Value>(body)
+            else {
+                return Class::Invalid(Refusal::InvalidJson);
+            };
+            if map.len() != 1 || !map.contains_key("model") {
+                return Class::Invalid(Refusal::InvalidModel);
+            }
+            if valid_download_checkpoint(&model) {
+                Class::Download { model }
             } else {
                 Class::Invalid(Refusal::InvalidModel)
             }
@@ -223,6 +233,40 @@ fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
         "/models/load" => model_class(&model, true, true),
         _ => model_class(&model, false, autoload),
     }
+}
+
+/// Strict Hugging Face checkpoint id for `POST /models` downloads (noevia#4178):
+/// `^[\w.-]+/[\w.-]+(?::[\w.-]+)?$` (ASCII word/dot/hyphen segments, no traversal or spaces),
+/// bounded by [`crate::config::MAX_MODEL_ID_BYTES`].
+pub fn valid_download_checkpoint(model: &str) -> bool {
+    if !valid_model_id(model) {
+        return false;
+    }
+    let Some((owner, rest)) = model.split_once('/') else {
+        return false;
+    };
+    if rest.contains('/') {
+        return false;
+    }
+    let (repo, quant) = match rest.split_once(':') {
+        Some((r, q)) => {
+            if q.contains(':') {
+                return false;
+            }
+            (r, Some(q))
+        }
+        None => (rest, None),
+    };
+    let valid_seg = |seg: &str| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && !seg.contains("..")
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    valid_seg(owner) && valid_seg(repo) && quant.is_none_or(valid_seg)
 }
 
 fn model_class(model: &str, explicit_load: bool, autoload: bool) -> Class {

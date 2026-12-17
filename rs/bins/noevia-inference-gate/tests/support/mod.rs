@@ -115,6 +115,8 @@ pub struct FakeConfig {
     pub listing_ms: u64,
     /// A listing read answers with this status (and no listing).
     pub listing_status: Option<u16>,
+    /// When true, `POST /models` returns 200 instead of 404 (and always records its body).
+    pub download_ok: bool,
 }
 
 /// How the fake's session lookup answers.
@@ -149,6 +151,7 @@ impl Default for FakeConfig {
             resume_status: None,
             listing_ms: 0,
             listing_status: None,
+            download_ok: false,
         }
     }
 }
@@ -159,6 +162,7 @@ pub struct State {
     pub stuck: bool,
     pub cfg: FakeConfig,
     pub seen_headers: Vec<(String, hyper::HeaderMap)>,
+    pub download_bodies: Vec<String>,
     /// Conversation id to (model, instance, chunks still to send) of a session generation.
     pub sessions: BTreeMap<String, (String, u64, u64)>,
     /// Conversation ids whose session generation reached its end.
@@ -210,6 +214,7 @@ impl FakeRouter {
             stuck: false,
             cfg,
             seen_headers: Vec::new(),
+            download_bodies: Vec::new(),
             sessions: BTreeMap::new(),
             done_sessions: Default::default(),
             lookups: 0,
@@ -740,6 +745,19 @@ async fn route(
                     200,
                     serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 }, "total_slots": 1 }),
                 ),
+            }
+        }
+        ("POST", "/models") => {
+            let ok = {
+                let mut s = state.lock().unwrap();
+                s.download_bodies
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                s.cfg.download_ok
+            };
+            if ok {
+                json(200, serde_json::json!({ "status": "downloading" }))
+            } else {
+                error(404, "not found")
             }
         }
         ("POST", "/models/load") => {

@@ -117,6 +117,23 @@ try {
         verify($got === ["$svc: networks must be a list or map."], "A scalar networks value on $svc gave: " . implode(' | ', $got));
     }
 
+    // ---- #4178: inference-gate published ports must bind an explicit non-wildcard IP:port ----
+    verify(inferenceGatePublish(['services' => ['inference-gate' => ['networks' => ['models' => null]]]]) === [], 'Internal inference-gate without ports was rejected');
+    verify(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => [['host_ip' => '192.0.2.10', 'published' => '18000', 'target' => 8080]]]]]) === [], 'Explicit IPv4 inference-gate publish was rejected');
+    verify(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => [['host_ip' => '2001:db8::1', 'published' => '18000', 'target' => 8080]]]]]) === [], 'Explicit IPv6 inference-gate publish was rejected');
+    foreach ([
+        [['published' => '18000', 'target' => 8080]],
+        [['host_ip' => '', 'published' => '18000', 'target' => 8080]],
+        [['host_ip' => '0.0.0.0', 'published' => '18000', 'target' => 8080]],
+        [['host_ip' => '::', 'published' => '18000', 'target' => 8080]],
+        [['host_ip' => '*', 'published' => '18000', 'target' => 8080]],
+        ['18000:8080'],
+        ['0.0.0.0:18000:8080'],
+        ['[::]:18000:8080'],
+    ] as $i => $badPorts) {
+        verify(count(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => $badPorts]]])) > 0, "Disallowed inference-gate publish $i was accepted");
+    }
+
     echo "PASS: model-loader boundary; direct/parent paths, symlink aliases, missing descendants, loops, read-only and managed volumes; env-key drift.\n";
 } finally {
     foreach (['alias','relative','loop'] as $name) unlink("$root/$name");
