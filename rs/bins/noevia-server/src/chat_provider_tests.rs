@@ -180,21 +180,42 @@ fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
         set(&mut p);
         p
     };
-    assert!(matches!(plan(&frame(HOSTED), &f), Plan::Provider(_)), "control");
+    assert!(
+        matches!(plan(&frame(HOSTED), &f), Plan::Provider(_)),
+        "control"
+    );
     for (label, p) in [
         ("space", scoped(&|p| p.space_id = Some("diary".into()))),
-        ("diary… space", scoped(&|p| p.space_id = Some("Diary-extras".into()))),
+        (
+            "diary… space",
+            scoped(&|p| p.space_id = Some("Diary-extras".into())),
+        ),
         ("chat id", scoped(&|p| p.chat_id = Some("diary-abc".into()))),
-        ("chat id, upper case", scoped(&|p| p.chat_id = Some("Diary_abc".into()))),
-        ("extras project", scoped(&|p| p.project_id = Some("cowork-diary-extras".into()))),
-        ("context project", scoped(&|p| p.project_id = Some("cowork-chat-context-Diary_x".into()))),
+        (
+            "chat id, upper case",
+            scoped(&|p| p.chat_id = Some("Diary_abc".into())),
+        ),
+        (
+            "extras project",
+            scoped(&|p| p.project_id = Some("cowork-diary-extras".into())),
+        ),
+        (
+            "context project",
+            scoped(&|p| p.project_id = Some("cowork-chat-context-Diary_x".into())),
+        ),
     ] {
         assert_eq!(plan(&p, &f), Plan::Refuse(DIARY_ROW), "{label}");
     }
     // Not a Diary scope: a chat id that only begins with the word, another project, a plain space.
     for (label, p) in [
-        ("chat id without the separator", scoped(&|p| p.chat_id = Some("diaryx".into()))),
-        ("other project", scoped(&|p| p.project_id = Some("cowork-chat-context-diaries-x".into()))),
+        (
+            "chat id without the separator",
+            scoped(&|p| p.chat_id = Some("diaryx".into())),
+        ),
+        (
+            "other project",
+            scoped(&|p| p.project_id = Some("cowork-chat-context-diaries-x".into())),
+        ),
         ("free space", scoped(&|p| p.space_id = Some("free".into()))),
     ] {
         assert!(matches!(plan(&p, &f), Plan::Provider(_)), "{label}");
