@@ -218,6 +218,22 @@ test('the ChatGPT row names its program to the front and speaks of ChatGPT; the 
   } finally { store.server.close(); }
 });
 
+test('a 409 provider_disabled from the front reads "turned off in Settings", not "not installed"', async () => {
+  const store = await fakeStore((req, body, res) => {
+    res.writeHead(409, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'This sign-in is switched off.', code: 'provider_disabled' }));
+  });
+  try {
+    for (const [id, name] of [[cliTurn.PROVIDER_ID, 'Claude'], [cliTurn.CODEX_PROVIDER_ID, 'ChatGPT']]) {
+      const r = await shim(store.env, { providerId: id })(`http://${id}.invalid/v1/chat/completions`, { method: 'POST', body: chatBody({ model: id, stream: false }) });
+      assert.equal(r.status, 409);
+      const message = (await r.json()).error.message;
+      assert.match(message, new RegExp(`^${name} is turned off in Settings`));
+      assert.doesNotMatch(message, /not installed/);
+    }
+  } finally { store.server.close(); }
+});
+
 test('each reserved id answers its own never-stored row; no other id is a subscription', () => {
   const registry = createProviderRegistry({ PROVIDERS: [{ id: 'codex-cli', baseUrl: 'https://stored.example/v1', apiKey: 'k' }], DEFAULT_PROVIDER_ID: 'local' });
   const row = registry.getProvider('codex-cli');

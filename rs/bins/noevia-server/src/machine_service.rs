@@ -627,19 +627,10 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
                 registry::assignment(&s, &registry::text(&body["service"]))
             }
         }
-        "urlFor" => {
-            if registry::chat(&registry::text(&body["service"])) || body["service"] == "embedding" {
-                return Ok(Value::Null);
-            }
-            let a = registry::assignment(&s, &registry::text(&body["service"]));
-            registry::machine(&s, &registry::text(&a["machine"]))
-                .map(|m| Value::from(format!("{}:{}", registry::text(&m["address"]), a["port"])))
-                .unwrap_or(Value::Null)
-        }
-        "rerankTarget" => {
-            let a = registry::assignment(&s, "reranker");
-            registry::machine(&s,&registry::text(&a["machine"])).map(|m|json!({"url":format!("{}:{}",registry::text(&m["address"]),a["port"]),"protocol":a["protocol"]})).unwrap_or(Value::Null)
-        }
+        // A machine an administrator has switched off is not an address Node may use for OCR, documents,
+        // decision, sensitivity or reranking either (the same rule as a chat role).
+        "urlFor" => registry::url_for(&s, &registry::text(&body["service"])),
+        "rerankTarget" => registry::rerank_target(&s),
         "rerankProtocol" => s["assignments"]["reranker"]["protocol"].clone(),
         _ => {
             return Err(registry::fail(

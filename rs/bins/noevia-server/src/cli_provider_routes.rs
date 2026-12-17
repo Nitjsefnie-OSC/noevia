@@ -342,7 +342,7 @@ async fn set_enabled(app: &Arc<App>, user: &str, cli: Cli, body: Body) -> Respon
         Ok(Err(StoreError::Gone)) => coded(StatusCode::GONE, "This account is gone.", "gone"),
         Ok(Err(StoreError::Corrupt | StoreError::Unsupported)) => coded(
             StatusCode::CONFLICT,
-            "This account's sign-in switches cannot be read, so every sign-in stays off until they are repaired.",
+            "This account's sign-in switches cannot be read, so every sign-in stays off. Turn one off to reset them all to off, then turn on the ones you want.",
             "switches_unreadable",
         ),
         _ => coded(

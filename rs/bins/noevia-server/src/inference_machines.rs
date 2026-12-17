@@ -265,14 +265,47 @@ pub fn assignment(s: &Value, service: &str) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({"machine":"local"}))
 }
-pub fn target(s: &Value, role: &str) -> Value {
-    let service = match role {
+fn role_service(role: &str) -> Option<&'static str> {
+    Some(match role {
         "fast" => "chatFast",
         "smart" => "chatSmart",
         "code" => "chatCode",
         "creative" => "chatCreative",
         "vision" => "vision",
-        _ => return Value::Null,
+        _ => return None,
+    })
+}
+/// The machine a chat role is assigned to when an administrator has switched that machine off. The role then
+/// answers on the local engine, and the turn says so (`machineOff` in its meta frame) instead of looking like a
+/// silent move. `None` when the role is not on a machine, or the machine is on.
+pub fn switched_off_for(s: &Value, role: &str) -> Option<Value> {
+    let a = assignment(s, role_service(role)?);
+    let m = machine(s, &text(&a["machine"]))?;
+    (!enabled(m)).then(|| json!({"id": m["id"], "name": m["name"]}))
+}
+/// The address a runtime service (OCR, documents, decision, sensitivity ...) is reached at, or null: not on a
+/// machine, or on one that is switched off. Node reads every machine address through this answer.
+pub fn url_for(s: &Value, service: &str) -> Value {
+    if chat(service) || service == "embedding" {
+        return Value::Null;
+    }
+    let a = assignment(s, service);
+    machine(s, &text(&a["machine"]))
+        .filter(|m| enabled(m))
+        .map(|m| Value::from(format!("{}:{}", text(&m["address"]), a["port"])))
+        .unwrap_or(Value::Null)
+}
+/// Where the reranker answers (`{url, protocol}`), or null while it is local or its machine is switched off.
+pub fn rerank_target(s: &Value) -> Value {
+    let a = assignment(s, "reranker");
+    machine(s, &text(&a["machine"]))
+        .filter(|m| enabled(m))
+        .map(|m| json!({"url": format!("{}:{}", text(&m["address"]), a["port"]), "protocol": a["protocol"]}))
+        .unwrap_or(Value::Null)
+}
+pub fn target(s: &Value, role: &str) -> Value {
+    let Some(service) = role_service(role) else {
+        return Value::Null;
     };
     let a = assignment(s, service);
     // A machine that is switched off takes no turns: the role reads as not on a machine.
@@ -1369,6 +1402,34 @@ mod enabled_tests {
             "x",
             false,
         )
+    }
+
+    #[test]
+    fn node_gets_no_address_for_a_machine_that_is_off_and_the_turn_can_say_where_it_went() {
+        let mut s = registry();
+        s["assignments"]["decision"] = json!({"machine": "m1", "port": 8040});
+        s["assignments"]["reranker"] = json!({"machine": "m1", "port": 7, "protocol": "tei"});
+        assert_eq!(url_for(&s, "ocr"), json!("http://machine-a:9"));
+        assert_eq!(url_for(&s, "decision"), json!("http://machine-a:8040"));
+        assert_eq!(rerank_target(&s)["url"], json!("http://machine-a:7"));
+        assert!(switched_off_for(&s, "smart").is_none());
+        switch(&mut s, "m1", json!(false)).unwrap();
+        for service in ["ocr", "documents", "decision", "sensitivity"] {
+            assert!(url_for(&s, service).is_null(), "{service}");
+        }
+        assert!(rerank_target(&s).is_null());
+        assert_eq!(
+            switched_off_for(&s, "smart"),
+            Some(json!({"id": "m1", "name": "Rock"}))
+        );
+        assert!(
+            switched_off_for(&s, "fast").is_none(),
+            "a role that is not on the machine has nothing to say"
+        );
+        // Switching on again gives the addresses back, and the assignments were never touched.
+        switch(&mut s, "m1", json!(true)).unwrap();
+        assert_eq!(url_for(&s, "ocr"), json!("http://machine-a:9"));
+        assert!(switched_off_for(&s, "smart").is_none());
     }
 
     #[test]
