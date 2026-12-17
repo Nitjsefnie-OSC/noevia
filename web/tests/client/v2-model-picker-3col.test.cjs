@@ -1261,7 +1261,7 @@ test('r2 HIGH #1: per-account favorites isolation on one browser, one-shot owner
 
     // Cross-tab stale account guard: when another tab replaces the marker, writes are blocked
     sessionMod.bindTabAccount('acct-b');
-    d.w.localStorage.setItem('noevia:tab-account', 'acct-c');
+    d.w.localStorage.setItem('noevia:session-account', 'acct-c');
     fav.writeFavoriteModels(['Synth-Plain-8B'], 'acct-b');
     assert.deepEqual(fav.readFavoriteModels('acct-b'), [], 'write blocked after accountChangedElsewhere()');
 
