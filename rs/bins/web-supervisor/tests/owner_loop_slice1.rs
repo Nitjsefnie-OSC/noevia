@@ -517,6 +517,8 @@ assert.match(fp, /^NODE_ENVIRON_READABLE=YES$/m, fp);
     }
 }
 
+// The shell supervisor and its stubs are a Linux deployment shape (bash /proc, real pipes).
+#[cfg(target_os = "linux")]
 #[test]
 fn n1_shell_supervisor_delivers_no_loop_secret_so_loop_is_refused() {
     if !have_node() {
