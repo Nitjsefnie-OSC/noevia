@@ -467,9 +467,7 @@ function createToolboxes({
       let unmarked = false;
       if (diary.isDiaryTool(name)) {
         try {
-          const dir = workspace()?.dir;
-          if (!dir) throw new Error('no folder for the mark');
-          diary.markDiaryTouched(dir, diary.markKey({ chatId: options?.chatKey }));
+          diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
         } catch { unmarked = true; }
       }
       if (unmarked) {
