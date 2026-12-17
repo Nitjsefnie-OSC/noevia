@@ -267,6 +267,8 @@ pub enum Refusal {
     Internal,
     /// Slice 3a: the turn cannot reach its provider (no egress configured).
     Unavailable,
+    /// The runner has just started and is still reading its CLIs' versions.
+    Starting,
 }
 
 /// The first line the runner writes for every request.

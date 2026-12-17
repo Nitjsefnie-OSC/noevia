@@ -355,6 +355,81 @@ fn supersede_ends_only_runs_waiting_for_a_model() {
 }
 
 #[test]
+fn a_loading_run_is_replaced_only_once_its_warm_up_is_stale() {
+    let (_d, s) = store();
+    let id = s
+        .create_run("a", "task", "manual", "tasks", "t", 100)
+        .unwrap()
+        .unwrap();
+    let loading = |at: i64| {
+        assert!(s
+            .set_state("a", &id, "queued", Some("loading"), at)
+            .unwrap());
+    };
+    let warm_up = |at: i64| {
+        s.audit(
+            "a",
+            at,
+            &Audit {
+                run_id: Some(&id),
+                actor: "system",
+                action: WARM_UP_ACTION,
+                target: None,
+                outcome: "started",
+                detail_code: None,
+            },
+        )
+        .unwrap();
+    };
+    loading(1_000);
+    // No warm-up on record: left for restart recovery.
+    assert!(s
+        .supersede_waiting(100 * STALE_LOADING_MS)
+        .unwrap()
+        .is_empty());
+    warm_up(1_000);
+    assert!(s
+        .supersede_waiting(1_000 + STALE_LOADING_MS)
+        .unwrap()
+        .is_empty());
+    // A later warm-up restarts the clock.
+    warm_up(5_000);
+    assert!(s
+        .supersede_waiting(1_001 + STALE_LOADING_MS)
+        .unwrap()
+        .is_empty());
+    // Any other reason is never aged out.
+    assert!(s
+        .set_state("a", &id, "queued", Some("busy"), 6_000)
+        .unwrap());
+    assert!(s
+        .supersede_waiting(100 * STALE_LOADING_MS)
+        .unwrap()
+        .is_empty());
+    loading(5_000);
+    // The dead row no longer holds the run slot: a new run is admitted and ends it.
+    let (_new, ended) = s
+        .create_run_with(
+            "b",
+            "task",
+            "manual",
+            "tasks",
+            "t",
+            5_001 + STALE_LOADING_MS,
+            true,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended, vec![("a".to_owned(), id.clone())]);
+    let run = s.run("a", &id).unwrap().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.error_code.as_deref()),
+        ("cancelled", Some("superseded"))
+    );
+}
+
+#[test]
 fn finish_with_feed_posts_nothing_for_an_account_no_longer_allowed_or_paused() {
     let (_d, s) = store();
     let allow = |on: bool, users: &[&str]| {

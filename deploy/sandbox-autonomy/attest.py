@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Refuse automatic approval unless a running sandbox really has the walls of compose.yaml.
 
-    attest.py --container NAME --tools-dir /abs/tools \
+    attest.py --container NAME --tools-dir /abs/tools --sandbox-image IMAGE@sha256:... \
+              --gateway HOST:PORT --gate HOST:PORT --outer-network NAME [--outer-peer NAME ...] \
               --proxy-image IMAGE@sha256:... --proxy-sha256 HEX [--allow-env NAME ...]
 
-    attest.py --runner NAME --jobs-dir DIR --results-dir DIR --keeper-sha256 HEX
+    attest.py --runner NAME --jobs-dir DIR --results-dir DIR --keeper-sha256 HEX \
+              --sandbox-image IMAGE@sha256:...
 
 The second form (it may be combined with the first) checks the self-test runner of
 compose.keeper.yaml: no network, only its program, the jobs folder read-only and the results folder.
@@ -13,15 +15,25 @@ Reads `docker inspect` of the sandbox, its network, the one peer on that network
 networks, then asks the peer whether its token holds local inference and nothing else. Exit 0 and
 `walls: ok`, or exit 1 and one line per missing wall. Anything it cannot read is a missing wall.
 
+`--gateway` and `--gate` are the model gateway and inference gate the proxy must be set to.
+Setting the name is not enough, so nothing may change what it resolves to: no extra hosts, DNS
+settings or links on any container, the proxy's other network is `--outer-network`, the containers
+beside it there are exactly the `--outer-peer` ones (none for a gateway outside Docker), and the
+sandbox may not answer to either name. The proxy is also asked whether its gate behaves as the
+inference gate, since a gate that never reports the owner would stop the sandbox from yielding.
 `--proxy-sha256` is the digest of the sandbox-model-proxy binary that was reviewed and built.
-`--allow-env` admits one more variable of the sandbox IMAGE (its value must be the image's own).
+`--sandbox-image` is the image the sandbox and the runner must run; it and `--proxy-image` are full
+digests that the running image must carry. `--allow-env` admits one more variable of the sandbox
+IMAGE (its value must be the image's own).
 """
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 
+PINNED = re.compile(r"[^@\s]+@(sha256:[0-9a-f]{64})")
 PEER = "model-proxy-inner"
 PROXY_BINARY = "/usr/local/bin/sandbox-model-proxy"
 PROXY_MOUNTS = {PROXY_BINARY, "/run/smp/gateway-token", "/run/smp/gate-token"}
@@ -38,8 +50,8 @@ SANDBOX_ENV = {
 }
 PROXY_ENV = {
     "SMP_LISTEN": f"{PEER}:8790",
-    "SMP_GATEWAY": None,  # the operator's address
-    "SMP_GATE": None,
+    "SMP_GATEWAY": None,  # must equal --gateway, checked in check_proxy
+    "SMP_GATE": None,  # must equal --gate, likewise
     "SMP_GATEWAY_TOKEN_FILE": "/run/smp/gateway-token",
     "SMP_GATE_TOKEN_FILE": "/run/smp/gate-token",
 }
@@ -60,6 +72,37 @@ def check_env(env, expected, image_env, allowed, who):
             continue
         bad.append(f"{who}environment variable {name} is not allowed")
     return bad
+
+
+def check_image(container, wanted, repo_digests):
+    """True when `container` runs `wanted`: a full digest, the reference it was started from and a
+    digest the image it really runs carries."""
+    pinned = PINNED.fullmatch(wanted or "")
+    if not pinned or (container.get("Config") or {}).get("Image") != wanted:
+        return False
+    return any(str(d).endswith("@" + pinned.group(1)) for d in repo_digests or [])
+
+
+def is_address(value):
+    """`host:port` with a plain host name or IPv4 address."""
+    found = re.fullmatch(r"[A-Za-z0-9.-]+:([0-9]{1,5})", value)
+    return bool(found) and 0 < int(found.group(1)) <= 65535
+
+
+def host_of(address):
+    """The host of `host:port`, as name lookup sees it."""
+    return str(address).rsplit(":", 1)[0].strip("[]").rstrip(".").lower()
+
+
+def names_of(container):
+    """Every name and address another container on its networks could reach it by."""
+    found = {str(container.get("Name") or "").lstrip("/"), str((container.get("Config") or {}).get("Hostname") or "")}
+    for network in ((container.get("NetworkSettings") or {}).get("Networks") or {}).values():
+        network = network or {}
+        for key in ("Aliases", "DNSNames"):
+            found.update(str(n) for n in network.get(key) or [])
+        found.add(str(network.get("IPAddress") or ""))
+    return {name.rstrip(".").lower() for name in found if name}
 
 
 def check_hardening(container, who=""):
@@ -108,6 +151,13 @@ def check_hardening(container, who=""):
             bad.append(f"{key} is not empty")
     if host.get("NetworkMode") in ("host", "bridge") or str(host.get("NetworkMode")).startswith("container:"):
         bad.append("uses a shared network mode")
+    # Each of these changes what a name such as the gateway's resolves to.
+    for key in ("ExtraHosts", "Dns", "DnsSearch", "DnsOptions", "Links"):
+        if host.get(key):
+            bad.append(f"{key} is not empty")
+    attached = (container.get("NetworkSettings") or {}).get("Networks") or {}
+    if any((network or {}).get("Links") for network in attached.values()):
+        bad.append("network links are not empty")
     return [who + line for line in bad]
 
 
@@ -119,8 +169,10 @@ def binds(container, who=""):
     return [m for m in mounts if m.get("Type") != "tmpfs"], []
 
 
-def check(container, networks, tools_dir, image_env=(), allow_env=()):
-    """The sandbox and each of its `networks` (name -> inspect), as docker returns them."""
+def check(container, networks, tools_dir, image, repo_digests=(), image_env=(), allow_env=(), upstream=()):
+    """The sandbox and each of its `networks` (name -> inspect), as docker returns them. `image`
+    is the one it must run, pinned by digest, `repo_digests` what the running image carries and
+    `upstream` the gateway and gate addresses it must not be able to answer for."""
     bad = check_hardening(container)
 
     mounts, unread = binds(container)
@@ -136,6 +188,10 @@ def check(container, networks, tools_dir, image_env=(), allow_env=()):
         bad.append("the tools folder is not the expected one")
 
     config = container.get("Config") or {}
+    if not check_image(container, image, repo_digests):
+        bad.append("not the expected sandbox image, pinned by digest")
+    if names_of(container) & {host_of(address) for address in upstream}:
+        bad.append("answers to the gateway's or the gate's name")
     bad += check_env(config.get("Env"), SANDBOX_ENV, set(image_env), IMAGE_ENV | set(allow_env), "")
 
     attached = (container.get("NetworkSettings") or {}).get("Networks") or {}
@@ -162,12 +218,26 @@ def peers_of(container, network):
     return [key for key in peers if key != container.get("Id")]
 
 
-def check_proxy(proxy, inner, image, digest, mounted_digest, image_env=()):
-    """The one peer. `inner` is the sandbox's network name; `mounted_digest` the sha256 of the
-    file mounted as its program (None when unreadable)."""
+def check_outer(proxy, network, allowed):
+    """Who else is on the proxy's way out: a container there can take any name."""
+    peers = network.get("Containers")
+    if not isinstance(peers, dict):
+        return ["proxy: the outer network cannot be read"]
+    names = sorted(str((c or {}).get("Name")) for key, c in peers.items() if key != proxy.get("Id"))
+    if names != sorted(allowed):
+        return ["proxy: the containers on the outer network are not exactly the --outer-peer ones"]
+    return []
+
+
+def check_proxy(
+    proxy, inner, outer, image, digest, mounted_digest, gateway, gate, repo_digests=(), image_env=()
+):
+    """The one peer. `inner` is the sandbox's network name and `outer` the one it must reach out
+    on; `mounted_digest` the sha256 of the file mounted as its program (None when unreadable);
+    `gateway` and `gate` the `host:port` of each that it must use."""
     bad = check_hardening(proxy, "proxy: ")
     config = proxy.get("Config") or {}
-    if "@sha256:" not in image or config.get("Image") != image:
+    if not check_image(proxy, image, repo_digests):
         bad.append("proxy: not the expected image, pinned by digest")
     if config.get("Entrypoint") != [PROXY_BINARY] or config.get("Cmd"):
         bad.append("proxy: does not run exactly the model proxy")
@@ -182,13 +252,19 @@ def check_proxy(proxy, inner, image, digest, mounted_digest, image_env=()):
     if mounted_digest is None or mounted_digest != digest.lower():
         bad.append("proxy: the mounted program is not the reviewed build")
     bad += check_env(config.get("Env"), PROXY_ENV, set(image_env), IMAGE_ENV, "proxy: ")
+    for name, wanted, label in (("SMP_GATEWAY", gateway, "gateway"), ("SMP_GATE", gate, "gate")):
+        set_to = [e for e in config.get("Env") or [] if str(e).startswith(f"{name}=")]
+        if set_to != [f"{name}={wanted}"]:
+            bad.append(f"proxy: not the expected {label}")
     attached = (proxy.get("NetworkSettings") or {}).get("Networks") or {}
     if inner not in attached or len(attached) != 2:
         bad.append("proxy: must be on the sandbox's network and exactly one other")
+    if outer == inner or outer not in attached:
+        bad.append("proxy: its other network is not the expected one")
     return bad
 
 
-def check_runner(runner, jobs_dir, results_dir, digest, mounted_digest, image_env=()):
+def check_runner(runner, jobs_dir, results_dir, digest, mounted_digest, image, repo_digests=(), image_env=()):
     """Where agent-written self-tests run. `mounted_digest` is the sha256 of the file mounted as
     its program (None when unreadable)."""
     bad = check_hardening(runner, "runner: ")
@@ -196,6 +272,8 @@ def check_runner(runner, jobs_dir, results_dir, digest, mounted_digest, image_en
     if state.get("Running") is not True or state.get("Restarting") is not False:
         bad.append("runner: is not running")
     config = runner.get("Config") or {}
+    if not check_image(runner, image, repo_digests):
+        bad.append("runner: not the expected image, pinned by digest")
     if config.get("Entrypoint") != [KEEPER_BINARY, "test-runner"] or config.get("Cmd"):
         bad.append("runner: does not run exactly the test runner")
     if (runner.get("HostConfig") or {}).get("Init"):
@@ -240,9 +318,10 @@ def inspect(*args):
     return json.loads(docker(*args).stdout)[0]
 
 
-def image_env(container):
-    config = inspect("image", "inspect", container["Image"]).get("Config") or {}
-    return config.get("Env") or []
+def image_facts(container):
+    """`(environment, repository digests)` of the image `container` really runs."""
+    image = inspect("image", "inspect", container["Image"])
+    return (image.get("Config") or {}).get("Env") or [], image.get("RepoDigests") or []
 
 
 def sha256_of_mount(container, program=PROXY_BINARY):
@@ -258,13 +337,16 @@ def sha256_of_mount(container, program=PROXY_BINARY):
 
 def attest_runner(args):
     runner = inspect("container", "inspect", args.runner)
+    env, digests = image_facts(runner)
     return check_runner(
         runner,
         args.jobs_dir,
         args.results_dir,
         args.keeper_sha256,
         sha256_of_mount(runner, KEEPER_BINARY),
-        image_env(runner),
+        args.sandbox_image,
+        digests,
+        env,
     )
 
 
@@ -272,29 +354,69 @@ def attest_sandbox(args):
     container = inspect("container", "inspect", args.container)
     names = (container.get("NetworkSettings") or {}).get("Networks") or {}
     networks = {name: inspect("network", "inspect", name) for name in names}
-    bad = check(container, networks, args.tools_dir, image_env(container), args.allow_env)
+    env, digests = image_facts(container)
+    bad = check(
+        container,
+        networks,
+        args.tools_dir,
+        args.sandbox_image,
+        digests,
+        env,
+        args.allow_env,
+        (args.gateway, args.gate),
+    )
     for name, network in networks.items():
         peers = peers_of(container, network)
         if len(peers) != 1:
             continue
         proxy = inspect("container", "inspect", peers[0])
-        bad += check_proxy(
-            proxy, name, args.proxy_image, args.proxy_sha256, sha256_of_mount(proxy), image_env(proxy)
+        env, digests = image_facts(proxy)
+        found = check_proxy(
+            proxy,
+            name,
+            args.outer_network,
+            args.proxy_image,
+            args.proxy_sha256,
+            sha256_of_mount(proxy),
+            args.gateway,
+            args.gate,
+            digests,
+            env,
         )
-        # The program is the reviewed one, so its own answer about its token can be believed.
-        if docker("exec", peers[0], PROXY_BINARY, "check", check_output=False).returncode != 0:
-            bad.append("proxy: the gateway does not confirm an inference:local-only token")
+        found += check_outer(proxy, inspect("network", "inspect", args.outer_network), args.outer_peer)
+        bad += found
+        # A refused peer's program is not run: its answers would mean nothing.
+        if found:
+            continue
+        for command, missing in (
+            ("check", "proxy: the gateway does not confirm an inference:local-only token"),
+            ("check-gate", "proxy: the gate does not answer as the inference gate"),
+        ):
+            if docker("exec", peers[0], PROXY_BINARY, command, check_output=False).returncode != 0:
+                bad.append(missing)
     return bad
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sandbox_options = ("container", "tools_dir", "proxy_image", "proxy_sha256")
+    sandbox_options = (
+        "container", "tools_dir", "gateway", "gate", "outer_network", "proxy_image", "proxy_sha256",
+    )
     runner_options = ("runner", "jobs_dir", "results_dir", "keeper_sha256")
     for name in sandbox_options + runner_options:
         parser.add_argument("--" + name.replace("_", "-"))
+    parser.add_argument("--sandbox-image")
+    parser.add_argument("--outer-peer", action="append", default=[])
     parser.add_argument("--allow-env", action="append", default=[])
     args = parser.parse_args(argv)
+    for name in ("gateway", "gate"):
+        value = getattr(args, name)
+        if value and not is_address(value):
+            parser.error(f"--{name} is HOST:PORT")
+    if (args.allow_env or args.outer_peer) and not args.container:
+        parser.error("--allow-env and --outer-peer need --container")
+    if bool(args.sandbox_image) != bool(args.container or args.runner):
+        parser.error("--sandbox-image goes with --container or --runner, and both need it")
     wanted = []
     for group, run in ((sandbox_options, attest_sandbox), (runner_options, attest_runner)):
         given = [name for name in group if getattr(args, name)]

@@ -143,3 +143,20 @@ test('a chat on the ChatGPT subscription row sends only the typed message, names
   assert.ok(compact.replies.some((x) => x.status === 409 && /ChatGPT subscription/.test(x.payload.error)), JSON.stringify(compact.replies));
   assert.equal(diary.requests.length, 0);
 });
+
+test('a Diary chat on the Gemini subscription row sends nothing anywhere', async (t) => {
+  const seen = await fakeStore(t);
+  const gemini = { project: { model: 'gemini-cli', provider: 'gemini-cli' } };
+  const sent = await run(t, {}, gemini);
+  assert.equal(seen.length, 1, JSON.stringify(sent.replies));
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'agy' });
+  for (const [label, body, over] of [
+    ['diary space', { spaceId: 'diary' }, gemini],
+    ['diary project', {}, { project: { ...gemini.project, id: require('./diary-extras.cjs').PROJECT_ID } }],
+  ]) {
+    const r = await run(t, body, over);
+    assert.equal(seen.length, 1, `${label}: nothing reached Gemini`);
+    assert.equal(r.requests.length, 0, `${label}: no provider URL was fetched`);
+  }
+});
+
