@@ -1098,12 +1098,25 @@ impl<H: Host> Turn<'_, H> {
                         vec![("text", js::s(current.content.clone()))],
                     ));
                 }
+                // #4146: only mention tool results / citations when a tool exchange or prefetch
+                // actually ran; on a round-0 forced answer (thinking cap or reasoning repetition)
+                // before any tool ran, ask for a direct plain-text answer instead.
+                let had_tool_exchange = s.prefetched
+                    || holds_calls(&s.messages)
+                    || s.messages
+                        .iter()
+                        .any(|m| m.get("role").as_str() == Some("tool"));
                 // #4108: remove prior assistant(tool_calls) + role:tool messages before retrying
                 // the no-tools final pass so the model's chat template does not re-render
                 // <tool_call> markup right above the prompt and invite another raw call.
                 fold_tool_exchanges(&mut s.messages);
-                if !ends_with_user_note(&s.messages, self.helpers.final_answer_note) {
-                    with_user_note(&mut s.messages, self.helpers.final_answer_note);
+                let retry_note = if had_tool_exchange {
+                    self.helpers.final_answer_note
+                } else {
+                    PLAIN_FINAL_ANSWER_NOTE
+                };
+                if !ends_with_user_note(&s.messages, retry_note) {
+                    with_user_note(&mut s.messages, retry_note);
                 }
                 s.final_pass = true;
                 s.changed = true;
