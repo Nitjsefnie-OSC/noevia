@@ -32,6 +32,8 @@ const ROWS = {
     { id: 'alice-loop', label: 'Alice loopback', baseUrl: 'http://127.0.0.1:11434/v1' },
     { id: 'alice-ext', label: 'Alice hosted', baseUrl: 'https://ext.invalid/v1', apiKey: 'sk-synthetic-ext', external: true },
     { id: 'alice-box', label: 'Alice machine', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } },
+    // The row an Inference machine builds (chat-machines.cjs): its id is machine:<machine id>.
+    { id: 'machine:box', label: 'Box model\u2019s machine', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } },
     { id: 'alice-off', label: 'Alice off', baseUrl: 'https://off.invalid/v1', apiKey: 'sk-synthetic-off', enabled: false },
     { id: 'alice-gpt', label: 'ChatGPT', kind: 'chatgpt-oauth', baseUrl: 'https://chatgpt.invalid', shared: false, external: true }],
   bob: [DEFAULT_ROW, SHARED_ROW, { id: 'bob-api', label: 'Bob API', baseUrl: 'https://bob.invalid/v1', apiKey: 'sk-synthetic-bob' }],
@@ -254,10 +256,12 @@ test('a chat that read the Diary refuses a pick, whatever shape its history come
   // A chat with no id is keyed by its space: the mark a Diary tool left there refuses a pick on the next such turn.
   for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, marked: 'free', body: { chatId: undefined, spaceId: 'free', history: PLAIN_HISTORY } }), `${source} no chat id`, choice.PICK_DIARY_CHAT_TEXT);
   assert.equal(seen.length, 0);
-  // An Inference machine of the owner's stays on their network, so a chat that read the Diary may pick it.
+  // Only the row an Inference machine builds is on the owner's network for the Diary. A stored row that merely carries a `machine`
+  // field (id not machine:<id>) is a custom row: a chat that read the Diary is refused on it.
   const box = await send(t, { source: 'provider:alice-box', model: 'm', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT });
-  assert.equal(box.refusal, undefined, JSON.stringify(box.refusal));
-  assert.ok(completions(box).some((u) => u.url.startsWith('http://box.invalid')), 'the machine answered');
+  assert.equal(box.refusal?.status, 409, JSON.stringify(box.replies).slice(0, 300));
+  assert.match(box.refusal.body.error, /Diary chats only use the built-in model or your Inference machines/);
+  assert.equal(completions(box).length, 0, 'nothing was sent');
   // Controls: the same chat still answers on this box, and a chat whose transcript holds no Diary call may pick.
   assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT })).refusal, undefined);
   const clean = await send(t, { source: 'provider:alice-api', model: 'm', body: { history: PLAIN_HISTORY }, stored: () => ({ history: PLAIN_HISTORY }) });
@@ -417,7 +421,8 @@ test('a Diary scope is refused on a project\'s custom row, whatever its address 
       assert.equal(completions(r).length, 0, `${row} ${JSON.stringify(body)}: nothing was sent`);
     }
   }
-  for (const row of ['default']) {
+  // The built-in router and an Inference machine's row are the Diary's: they still answer.
+  for (const row of ['default', 'machine:box']) {
     const r = await send(t, { body: { projectId: 'cowork-chat-context-diary-x', routing: undefined }, deps: { getProject: (id) => diaryContext(row)(id) } });
     assert.equal(r.refusal, undefined, `${row}: ${JSON.stringify(r.replies).slice(0, 300)}`);
     assert.ok(completions(r).length >= 1, row);
@@ -437,6 +442,25 @@ test('a chat that has read the Diary is refused on its project\'s custom cloud r
     assert.match(r.refusal.body.error, /Diary chats only use the built-in model or your Inference machines/, label);
     assert.equal(completions(r).length, 0, `${label}: nothing was sent`);
   }
+});
+
+// noevia#4176 (the hand-off, switch on): a front naming `providers` is never handed a custom row's turn, whatever its address:
+// the front's tool bridge has no per-call Diary rules for a plain row, so the turn stays here, where they run.
+test('a front naming providers is not handed a custom row\'s turn: the turn stays in Node and runs the row itself', async (t) => {
+  const native = require('./rust-chat-native.cjs');
+  const logs = [], log = console.log;
+  console.log = (...a) => { logs.push(a.join(' ')); };
+  try {
+    for (const row of ['alice-api', 'team', 'alice-lan', 'alice-loop']) {
+      logs.length = 0;
+      const req = relayed('alice');
+      req.headers[native.HANDOFF_HEADER] = SECRET; req.headers[native.CAPS_HEADER] = 'providers';
+      const r = await send(t, { source: `provider:${row}`, model: 'm', req, deps: { nativeHandoff: native.createHandoff({ secret: SECRET }) }, body: { routing: undefined } });
+      assert.equal(r.refusal, undefined, `${row}: ${JSON.stringify(r.replies).slice(0, 300)}`);
+      assert.ok(completions(r).length >= 1, `${row}: the turn ran in Node: ${r.sse.slice(0, 300)}`);
+      assert.ok(logs.some((l) => /native executor not used for this turn: provider/.test(l)), `${row}: kept here for its row: ${logs.join(' | ').slice(0, 300)}`);
+    }
+  } finally { console.log = log; }
 });
 
 test('Automatic routing keeps a Diary scope on this box even when its project names a custom cloud row', async (t) => {

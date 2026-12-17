@@ -353,7 +353,7 @@ test('refusal names the first part of the turn the native executor does not do y
 });
 
 test('a plain provider row hands off only to a front naming providers, with the frame facts it checks (council p8-3)', () => {
-  const base = { diary: false, compactOnly: false, providerId: 'qa-provider', defaultProviderId: 'default', machine: false, external: false, chatgpt: false,
+  const base = { diaryExternal: false, diary: false, compactOnly: false, providerId: 'qa-provider', defaultProviderId: 'default', machine: false, external: false, chatgpt: false,
     routeTarget: false, authorized: true, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false,
     framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
   // Without the capability: as before (the row, then its key).
@@ -367,7 +367,7 @@ test('a plain provider row hands off only to a front naming providers, with the 
   assert.equal(native.refusal({ ...named, authorized: false }), null);
   // Never a machine, an external row, the sign-in provider or a route target; never the default row's key.
   // (noevia#4176: nor a row the Diary rules read as external, which is every custom row: its turn stays in Node, where the per-call Diary rules run.)
-  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { diaryExternal: true }]) {
+  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { diaryExternal: true }, { diaryExternal: undefined }, { diaryExternal: null }, { diaryExternal: 'false' }]) {
     assert.equal(native.plainProviderRow({ ...named, ...change }), false, JSON.stringify(change));
     assert.equal(native.refusal({ ...named, ...change }), 'provider', JSON.stringify(change));
   }

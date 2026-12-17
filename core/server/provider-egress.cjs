@@ -4,8 +4,7 @@
 // An external provider is one the server marks as sending chats to a third-party service on a
 // person's own account: today only "Sign in with ChatGPT" rows (kind chatgpt-oauth, or a row the
 // server flagged external:true; neither can be set through POST /api/providers). Custom
-// OpenAI-compatible endpoints keep their existing behaviour, except that the Diary rules read a row by its destination
-// (diaryView, #4176): only the built-in router and the owner's Inference machines are local.
+// OpenAI-compatible endpoints keep their existing behaviour.
 //
 // The rules, enforced in code by chat.cjs rather than by instructions to the model:
 //   1. Diary text never goes to an external provider. The Diary space itself always talks to the
@@ -172,24 +171,6 @@ function storageProjection(storage) {
 // else as null.
 const primitive = (v) => (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? v : null);
 
-// ── Destination (#4176) ─────────────────────────────────────────────────────
-// The rules above call a row external only when it is flagged, a sign-in row or a trial-terms host, so a custom
-// OpenAI-compatible row that points at a cloud API was not. The Diary rules (a Diary scope or a chat that has read the
-// Diary is never sent to an external provider; the Diary toolbox and its tools are not offered through one) read a row
-// by where it sends the request instead: only this box counts as local.
-
-/** The row as the Diary rules read it: external unless it is the built-in local router (`defaultProviderId`) or one of
- *  the owner's Inference machines (chat-machines.cjs builds those rows; a stored row cannot carry the field). Every other
- *  row is external for the Diary, whatever its address: a loopback address says where the first hop is, not where the text
- *  ends up (a proxy, a tunnel, a cloud-offloaded model behind it). A local server that should serve the Diary is added as
- *  an Inference machine. Pass its result, not the row, to `egressRefusal`, `stripPrivateToolboxes` and `evaluateToolCall`. */
-function diaryView(provider, defaultProviderId) {
-  if (!provider || provider.external === true) return provider;
-  if (defaultProviderId && provider.id === defaultProviderId) return provider;
-  if (provider.machine && typeof provider.machine === 'object') return provider;
-  return { ...provider, external: true };
-}
-
 /** True unless the port says the provider's endpoint is not a trial-terms host (unknown: true). */
 function isTrialTermsHost(provider, { wasmLoader = defaultLoader } = {}) {
   const port = ask(wasmLoader, (m) => m.providerEgressExternal(providerProjection(provider)));
@@ -245,7 +226,6 @@ function toolRefusal(args, { wasmLoader = defaultLoader } = {}) {
 
 module.exports = {
   isExternalProvider,
-  diaryView,
   isTrialTermsHost,
   egressRefusal,
   stripPrivateToolboxes,

@@ -319,13 +319,13 @@ function routeTargetKept(routeTarget, caps) {
  * Council p8-3: whether this turn is a plain provider row's for a front naming the `providers` capability (noevia-rs
  * chat_provider.rs, its switch NOEVIA_RUST_CHAT_PROVIDERS, off everywhere): a row other than the default one, which
  * this server calls directly with the row's own key. Never an Inference machine, an external row (provider-egress.cjs
- * isExternalProvider: its tool rules are this process's), a row the Diary rules read as external (`diaryExternal`: every
- * custom row, #4176; the bridge runs no per-call Diary rule for a plain row), the sign-in provider or a route target. The front checks
+ * isExternalProvider: its tool rules are this process's), a row the Diary rules read as external or one that does not say (`diaryExternal`
+ * is not `false`: every custom row, #4176; the bridge runs no per-call Diary rule for a plain row), the sign-in provider or a route target. The front checks
  * the same row again at the cut (account, row, address, limit) and refuses the turn if they differ.
  */
 function plainProviderRow(t) {
   return !!t && t.providers === true && t.providerId !== t.defaultProviderId
-    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget && t.diaryExternal !== true;
+    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget && t.diaryExternal === false;
 }
 
 /** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */

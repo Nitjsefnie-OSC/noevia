@@ -6,12 +6,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
 const egress = require('./provider-egress.cjs');
+const rowView = require('./diary-row-view.cjs');
+const { diaryView } = rowView;
 
 // Private-network addresses are built, not written, so the host-hygiene gate has nothing to flag in a fixture.
 const lan = (...parts) => `http://${parts.join('.')}`;
 
 test('diaryView: the built-in router and an Inference machine are local; every other row, a flagged one and any doubt are external', () => {
-  const view = (row) => egress.diaryView(row, 'default');
+  const view = (row) => diaryView(row, 'default');
   const same = (row) => assert.equal(view(row), row, JSON.stringify(row));
   const external = (row) => assert.deepEqual(view(row), { ...row, external: true }, JSON.stringify(row));
   same({ id: 'default', baseUrl: 'http://llama-router:8080' });
@@ -26,12 +28,41 @@ test('diaryView: the built-in router and an Inference machine are local; every o
   // A row cannot claim to be a machine or the router without being so: `machine` must be an object, the id is the deployment's.
   external({ id: 'custom', baseUrl: 'https://api.example.com/v1', machine: true });
   external({ id: 'custom', baseUrl: 'https://api.example.com/v1', machine: 'box' });
-  assert.deepEqual(egress.diaryView({ id: 'default', baseUrl: 'https://api.example.com/v1' }, undefined), { id: 'default', baseUrl: 'https://api.example.com/v1', external: true }, 'no deployment id named: nothing is the router');
-  assert.equal(egress.diaryView(null, 'default'), null);
+  assert.deepEqual(diaryView({ id: 'default', baseUrl: 'https://api.example.com/v1' }, undefined), { id: 'default', baseUrl: 'https://api.example.com/v1', external: true }, 'no deployment id named: nothing is the router');
+  assert.equal(diaryView(null, 'default'), null);
 });
 
-test('the module no longer classifies addresses: no loopback rule is exported', () => {
+test('provider-egress.cjs gains no rule: the Diary view lives beside it, and nothing classifies an address', () => {
   assert.equal(egress.isLoopbackUrl, undefined);
+  assert.equal(egress.diaryView, undefined);
+});
+
+test('the module exports only diaryView, and only chat.cjs requires it: the port and provider-egress.cjs never see it', () => {
+  assert.deepEqual(Object.keys(rowView), ['diaryView']);
+  const here = fs.readdirSync(__dirname).filter((f) => /\.cjs$/.test(f) && !/\.test\.cjs$/.test(f));
+  const users = here.filter((f) => /diary-row-view/.test(fs.readFileSync(path.join(__dirname, f), 'utf8')) && f !== 'diary-row-view.cjs');
+  assert.deepEqual(users, ['chat.cjs']);
+});
+
+test('an Inference machine row is one with a machine id on the row machine:<id>; an empty, mismatched or non-object machine is not', () => {
+  const row = (extra) => ({ id: 'machine:box', baseUrl: 'http://box.invalid:8080/v1', label: 'Box', ...extra });
+  const isMachine = (r) => diaryView(r, 'default') === r;
+  assert.equal(isMachine(row({ machine: { id: 'box', name: 'Box' } })), true);
+  for (const machine of [{}, [], { id: '' }, { id: 7 }, { name: 'Box' }, 'box', true, 1, null, undefined]) {
+    assert.equal(isMachine(row({ machine })), false, JSON.stringify(machine));
+    assert.deepEqual(diaryView(row({ machine }), 'default'), { ...row({ machine }), external: true }, JSON.stringify(machine));
+  }
+  // The row's id must be the machine's: a custom row that merely carries a machine object is not that machine.
+  assert.equal(isMachine({ id: 'custom', baseUrl: 'https://api.example.com/v1', machine: { id: 'box', name: 'Box' } }), false);
+  assert.equal(isMachine({ id: 'machine:other', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } }), false);
+});
+
+test('chat.cjs reads the row through diaryView at every Diary rule: the refusal, the tool call and the private toolboxes', () => {
+  const chat = fs.readFileSync(path.join(__dirname, 'chat.cjs'), 'utf8');
+  assert.ok(/diaryExternal: diaryView\(provider, DEFAULT_PROVIDER_ID\)\?\.external === true/.test(chat), 'the hand-off is told the Diary view');
+  for (const site of ["egressArgs = { provider: diaryView(provider, DEFAULT_PROVIDER_ID),", 'egress.evaluateToolCall({ provider: diaryView(provider, DEFAULT_PROVIDER_ID),', 'egress.stripPrivateToolboxes(selectedBoxes, diaryView(provider, DEFAULT_PROVIDER_ID));']) {
+    assert.equal(chat.split(site).length - 1, 1, site);
+  }
 });
 
 // The rest needs dav-parse.wasm: provider egress is Rust-only since #1071. Skipped without it unless DAV_PARSE_WASM_REQUIRED=1.
@@ -44,32 +75,24 @@ test('through the port: a custom cloud row, read by its destination, gets the Di
   const cloud = { id: 'custom', label: 'Custom cloud', baseUrl: 'https://api.example.com/v1' };
   const args = (provider) => ({ provider, spaceId: 'diary', projectId: null, diaryProjectId: 'cowork-diary-extras' });
   assert.equal(egress.egressRefusal(args(cloud)), null, 'as stored: not external (the #4176 gap)');
-  assert.match(egress.egressRefusal(args(egress.diaryView(cloud, 'default'))), /Diary text is never sent to an external provider \(Custom cloud\)/);
+  assert.match(egress.egressRefusal(args(diaryView(cloud, 'default'))), /Diary text is never sent to an external provider \(Custom cloud\)/);
   const boxes = ['core', 'diary', 'web-search'];
   assert.deepEqual(egress.stripPrivateToolboxes([...boxes], cloud), []);
   const selected = [...boxes];
-  assert.deepEqual(egress.stripPrivateToolboxes(selected, egress.diaryView(cloud, 'default')), ['diary']);
+  assert.deepEqual(egress.stripPrivateToolboxes(selected, diaryView(cloud, 'default')), ['diary']);
   assert.deepEqual(selected, ['core', 'web-search']);
   const call = (provider) => egress.evaluateToolCall({ provider, toolName: 'diary_search', rawArgs: '{}', storage: null });
   assert.equal(call(cloud), null);
-  assert.match(call(egress.diaryView(cloud, 'default')), /not available with Custom cloud/);
+  assert.match(call(diaryView(cloud, 'default')), /not available with Custom cloud/);
   // A loopback row is no exception: its first hop is on this box, where the text goes after that is not known.
   const loop = { id: 'loop', label: 'Loop', baseUrl: 'http://127.0.0.1:11434/v1' };
-  assert.match(egress.egressRefusal(args(egress.diaryView(loop, 'default'))), /Diary text is never sent to an external provider \(Loop\)/);
-  assert.deepEqual(egress.stripPrivateToolboxes([...boxes], egress.diaryView(loop, 'default')), ['diary']);
-  assert.match(call(egress.diaryView(loop, 'default')), /not available with Loop/);
+  assert.match(egress.egressRefusal(args(diaryView(loop, 'default'))), /Diary text is never sent to an external provider \(Loop\)/);
+  assert.deepEqual(egress.stripPrivateToolboxes([...boxes], diaryView(loop, 'default')), ['diary']);
+  assert.match(call(diaryView(loop, 'default')), /not available with Loop/);
   // The router and an Inference machine stay whole.
   for (const row of [{ id: 'default', label: 'Local', baseUrl: 'http://llama-router:8080' }, { id: 'machine:box', label: 'Box', baseUrl: 'http://box.invalid:8080/v1', machine: { id: 'box', name: 'Box' } }]) {
-    assert.equal(egress.egressRefusal(args(egress.diaryView(row, 'default'))), null, row.id);
-    assert.deepEqual(egress.stripPrivateToolboxes([...boxes], egress.diaryView(row, 'default')), [], row.id);
-    assert.equal(call(egress.diaryView(row, 'default')), null, row.id);
-  }
-});
-
-test('chat.cjs reads the row through diaryView at every Diary rule: the refusal, the tool call and the private toolboxes', () => {
-  const chat = fs.readFileSync(path.join(__dirname, 'chat.cjs'), 'utf8');
-  assert.ok(/diaryExternal: egress\.diaryView\(provider, DEFAULT_PROVIDER_ID\)\?\.external === true/.test(chat), 'the hand-off is told the Diary view');
-  for (const site of ["egressArgs = { provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID),", 'egress.evaluateToolCall({ provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID),', 'egress.stripPrivateToolboxes(selectedBoxes, egress.diaryView(provider, DEFAULT_PROVIDER_ID));']) {
-    assert.equal(chat.split(site).length - 1, 1, site);
+    assert.equal(egress.egressRefusal(args(diaryView(row, 'default'))), null, row.id);
+    assert.deepEqual(egress.stripPrivateToolboxes([...boxes], diaryView(row, 'default')), [], row.id);
+    assert.equal(call(diaryView(row, 'default')), null, row.id);
   }
 });

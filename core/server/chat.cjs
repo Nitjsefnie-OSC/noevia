@@ -1130,6 +1130,7 @@ function createChatHandler({
     // External providers (#447, provider-egress.cjs): Diary text never goes to one, and a
     // ChatGPT connection is private to the account that made it and needs the feature flag.
     const egress = require('./provider-egress.cjs');
+    const { diaryView } = require('./diary-row-view.cjs');
     if (pick) {
       const refused = modelChoice.pickRefusal({ pick, provider, defaultProviderId: DEFAULT_PROVIDER_ID, device: !!authn?.device, service: serviceTurn,
         cliTurn: require('./cli-turn-client.cjs').isCliTurnProvider(provider),
@@ -1155,7 +1156,7 @@ function createChatHandler({
     // handed on as the space.
     // noevia#4176: the Diary rules read the row by where it sends the request (a custom cloud row is off this box).
     const DIARY_ROW_TEXT = "This provider is not on this box's private list: Diary chats only use the built-in model or your Inference machines.";
-    const egressArgs = { provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID), spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
+    const egressArgs = { provider: diaryView(provider, DEFAULT_PROVIDER_ID), spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
     let egressRefused = egress.egressRefusal(egressArgs);
     // A chat that has read the Diary never sends anything to an external provider either, however the provider was
     // chosen (a project's own, the default, an Auto route). Read only where the provider is external.
@@ -1172,7 +1173,7 @@ function createChatHandler({
     const egressToolRefusal = (userId, name, rawArgs) => (cloudUngranted() && isPrivateTool(name)
       // #1646: backstop for the offering rules below: a private-data tool never runs for an ungranted cloud route.
       ? require('./rust-chat-native.cjs').privateToolRefusal(name)
-      : egress.evaluateToolCall({ provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID), toolName: name, rawArgs,
+      : egress.evaluateToolCall({ provider: diaryView(provider, DEFAULT_PROVIDER_ID), toolName: name, rawArgs,
         storage: userId && typeof authService?.getStorage === 'function' ? authService.getStorage(userId) : null }));
     let providerFetch = fetch;
     if (chatgptProvider) {
@@ -1447,7 +1448,7 @@ function createChatHandler({
     }
     const selectedBoxes = requestToolboxes(automaticAdded);
     // Rule 2 of provider-egress.cjs: private tools (the Diary) are not offered through an external provider.
-    egress.stripPrivateToolboxes(selectedBoxes, egress.diaryView(provider, DEFAULT_PROVIDER_ID));
+    egress.stripPrivateToolboxes(selectedBoxes, diaryView(provider, DEFAULT_PROVIDER_ID));
     // #1703: the route is settled. When the request leaves the box (the #815 rule: an external provider, a cloud route
     // or any provider other than the local one), the replayed history is rebuilt with the off-box filter. The current
     // message keeps what was added to it (the attached files block); the system part of `wire` is kept as built.
@@ -1916,7 +1917,7 @@ function createChatHandler({
           providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider,
           // noevia#4176: a row that is external for the Diary (every one but the router and a machine) keeps its turn here: the
           // front's tool bridge has no per-call Diary rules for a plain row.
-          diaryExternal: egress.diaryView(provider, DEFAULT_PROVIDER_ID)?.external === true,
+          diaryExternal: diaryView(provider, DEFAULT_PROVIDER_ID)?.external === true,
           // T2 #3997 M1: a subscription turn stays here (its shim and typed-text binding); the front has no such row.
           cliTurn: cliTurn.isCliTurnProvider(provider),
           // #778: a route kept local is the executor's for a front naming `routed-local` (native.routeTargetKept).
