@@ -500,7 +500,9 @@ impl ServerPorts<'_> {
                     "chat_template_kwargs": {"enable_thinking": false},
                 });
                 if json {
-                    body["response_format"] = json!({"type": "json_object"});
+                    if let Some(o) = body.as_object_mut() {
+                        o.insert("response_format".to_owned(), json!({"type": "json_object"}));
+                    }
                 }
                 // A chat turn drops this request (the engine stops generating); it is asked again
                 // once things are quiet.
