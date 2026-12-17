@@ -117,6 +117,8 @@ enum Refused {
     Shape,
     /// A write category asked to be `always`.
     Write,
+    /// `network` or `mcp_tools` asked to be `always`: held back for now.
+    Held,
 }
 
 impl Refused {
@@ -124,6 +126,7 @@ impl Refused {
         match self {
             Refused::Shape => "Send the permissions as { \"policy\": { ... } }.",
             Refused::Write => "Writes always ask first, so they cannot be set to Always.",
+            Refused::Held => "Using the network and connected tools always ask first for now, so they cannot be set to Always.",
         }
     }
 }
@@ -142,7 +145,13 @@ fn asked(bytes: &[u8]) -> Result<Vec<(&'static str, policy::Mode)>, Refused> {
             .and_then(Value::as_str)
             .map(str::to_owned)
     })
-    .map_err(|_| Refused::Write)
+    .map_err(|category| {
+        if policy::is_write(category) {
+            Refused::Write
+        } else {
+            Refused::Held
+        }
+    })
 }
 
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
@@ -233,6 +242,10 @@ mod tests {
                 Refused::Write,
                 "{write}"
             );
+        }
+        for held in ["network", "mcp_tools"] {
+            let body = format!(r#"{{"policy":{{"{held}":"always"}}}}"#);
+            assert_eq!(asked(body.as_bytes()).unwrap_err(), Refused::Held, "{held}");
         }
         let modes = asked(
             br#"{"policy":{"read_workspace":"always","network":"never","edit_workspace":7,"shell":"banana"}}"#,

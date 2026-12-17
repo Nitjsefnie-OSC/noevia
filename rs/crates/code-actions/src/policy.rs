@@ -8,14 +8,19 @@
 //!
 //! The rules, all enforced here and not only in the web client:
 //! - `Never` refuses the call, whatever else was decided (a deny stays a deny).
-//! - `Always` never applies to a write category (`edit_workspace`, `shell`, `os_actions`): a stored
-//!   or requested `always` there reads back as `ask`.
+//! - `Always` only applies to the two read categories (`read_workspace`, `read_outside_workspace`):
+//!   a stored or requested `always` on a write category (`edit_workspace`, `shell`, `os_actions`),
+//!   on `network` or on `mcp_tools` reads back as `ask`. Network use and connected tools may return
+//!   once their calls can be told apart with certainty (review of #4185).
 //! - `Always` only turns a question into an allow for a plain, readable, standable call: a
 //!   compound command, one the harness did not describe, or a delete / push never gets it.
 //! - A stored value this file does not know reads as `ask`; a profile that cannot be read means
 //!   every call asks (the decision is never made more permissive on a failure).
-//! - A category with no stored row keeps today's behaviour: reading is allowed, everything else
-//!   asks. A person who has saved the panel has a row for every category.
+//! - A category with no stored row keeps today's behaviour for reading inside the workspace (allowed);
+//!   everything else asks, reading outside the workspace included. A person who has saved the panel
+//!   has a row for every category.
+//! - A task follows the profile of the person who started it, also when others watch it (a shared
+//!   session); the profile is read at every request, so a change applies to the next one.
 //!
 //! A profile is stored in the per-user `tool_policies` table as the rows `code:<category>` with
 //! the modes `allow | ask | block` (`always | ask | never` here).
@@ -47,9 +52,15 @@ pub fn category_of_key(tool: &str) -> Option<&'static str> {
     CATEGORIES.iter().copied().find(|c| *c == name)
 }
 
-/// Whether the category writes (edits, commands, package installs, devices): never `always`.
+/// Whether the category writes (edits, commands, package installs, devices).
 pub fn is_write(category: &str) -> bool {
     matches!(category, "edit_workspace" | "shell" | "os_actions")
+}
+
+/// Whether the category may be `always`: only the two read categories. A write never is; network
+/// use and connected tools are held back until their calls can be told apart with certainty.
+pub fn can_be_always(category: &str) -> bool {
+    matches!(category, "read_workspace" | "read_outside_workspace")
 }
 
 /// What a person chose for a category.
@@ -100,18 +111,18 @@ impl Mode {
     }
 }
 
-/// The mode a category has until a person chooses one: what the harness does today (reading is
-/// allowed, everything else asks).
+/// The mode a category has until a person chooses one: what the harness does today for reading
+/// inside the workspace (allowed); everything else asks.
 pub fn default_mode(category: &str) -> Mode {
     match category {
-        "read_workspace" | "read_outside_workspace" => Mode::Always,
+        "read_workspace" => Mode::Always,
         _ => Mode::Ask,
     }
 }
 
-/// `mode` as the category may hold it: a write category is never `always`.
+/// `mode` as the category may hold it: only a read category is ever `always`.
 pub fn clamp(category: &str, mode: Mode) -> Mode {
-    if mode == Mode::Always && is_write(category) {
+    if mode == Mode::Always && !can_be_always(category) {
         Mode::Ask
     } else {
         mode
@@ -151,6 +162,15 @@ impl Profile {
             .and_then(|i| self.chosen.get(i).copied().flatten())
     }
 
+    /// The categories the person set to Never, in panel order.
+    pub fn never_categories(&self) -> Vec<&'static str> {
+        CATEGORIES
+            .iter()
+            .copied()
+            .filter(|c| self.mode(c) == Mode::Never)
+            .collect()
+    }
+
     /// The category's mode: the person's choice, or the default.
     pub fn mode(&self, category: &str) -> Mode {
         CATEGORIES
@@ -162,8 +182,9 @@ impl Profile {
 }
 
 /// The profile a request body asks to store: one mode per category, in [`CATEGORIES`] order.
-/// A missing, unknown or non-text value is `ask`. A write category asked to be `always` is
-/// refused (`Err` names it): the request is wrong, and nothing is stored.
+/// A missing, unknown or non-text value is `ask`. A category that cannot be `always` (a write,
+/// `network`, `mcp_tools`) asked to be is refused (`Err` names it): the request is wrong, and
+/// nothing is stored.
 /// `lookup` returns what the body says for a category (`None` when it does not).
 pub fn requested(
     lookup: impl Fn(&str) -> Option<String>,
@@ -274,7 +295,7 @@ pub fn apply(base: Base, call: &Call<'_>, known: &Known) -> Outcome {
                 && call
                     .categories
                     .iter()
-                    .all(|c| profile.explicit(c) == Some(Mode::Always) && !is_write(c));
+                    .all(|c| profile.explicit(c) == Some(Mode::Always) && can_be_always(c));
             if all_always && call.readable && call.simple && call.standable {
                 Outcome::Allow
             } else {
@@ -307,14 +328,36 @@ mod tests {
     }
 
     #[test]
-    fn a_write_category_is_never_always() {
+    fn only_a_read_category_is_ever_always() {
         for c in CATEGORIES {
-            assert_eq!(clamp(c, Mode::Always) == Mode::Always, !is_write(c), "{c}");
+            assert_eq!(
+                clamp(c, Mode::Always) == Mode::Always,
+                matches!(c, "read_workspace" | "read_outside_workspace"),
+                "{c}"
+            );
         }
-        // Stored `allow` on a write category (written by something else) reads as ask.
-        let p = rows(&[("code:shell", "allow"), ("code:network", "allow")]);
+        // Stored `allow` on anything else (written by something else) reads as ask.
+        let p = rows(&[
+            ("code:shell", "allow"),
+            ("code:network", "allow"),
+            ("code:mcp_tools", "allow"),
+            ("code:read_outside_workspace", "allow"),
+        ]);
         assert_eq!(p.mode("shell"), Mode::Ask);
-        assert_eq!(p.mode("network"), Mode::Always);
+        assert_eq!(p.mode("network"), Mode::Ask);
+        assert_eq!(p.mode("mcp_tools"), Mode::Ask);
+        assert_eq!(p.mode("read_outside_workspace"), Mode::Always);
+    }
+
+    #[test]
+    fn the_nevers_are_what_a_harness_is_told_to_deny() {
+        let p = rows(&[
+            ("code:shell", "block"),
+            ("code:read_workspace", "block"),
+            ("code:network", "ask"),
+        ]);
+        assert_eq!(p.never_categories(), vec!["read_workspace", "shell"]);
+        assert!(Profile::default().never_categories().is_empty());
     }
 
     #[test]
@@ -334,9 +377,15 @@ mod tests {
         assert_eq!(mode("network"), Some(Mode::Never));
         assert_eq!(mode("edit_workspace"), Some(Mode::Ask));
         assert_eq!(mode("mcp_tools"), Some(Mode::Ask));
-        for write in ["edit_workspace", "shell", "os_actions"] {
-            let asked = |c: &str| (c == write).then(|| "always".to_owned());
-            assert_eq!(requested(asked), Err(write));
+        for held in [
+            "edit_workspace",
+            "shell",
+            "os_actions",
+            "network",
+            "mcp_tools",
+        ] {
+            let asked = |c: &str| (c == held).then(|| "always".to_owned());
+            assert_eq!(requested(asked), Err(held));
         }
     }
 
@@ -361,9 +410,10 @@ mod tests {
             apply(Base::Allow, &call(&["read_workspace"]), &none),
             Outcome::Allow
         );
+        // Reading outside the workspace asks until the person says otherwise.
         assert_eq!(
             apply(Base::Allow, &call(&["read_outside_workspace"]), &none),
-            Outcome::Allow
+            Outcome::Ask
         );
         // Everything else asked and still asks.
         for c in [
@@ -421,27 +471,40 @@ mod tests {
 
     #[test]
     fn always_allows_only_a_plain_readable_standable_call() {
-        let p = known(&[("code:network", "allow"), ("code:read_workspace", "allow")]);
-        assert_eq!(apply(Base::Ask, &call(&["network"]), &p), Outcome::Allow);
+        let p = known(&[
+            ("code:network", "allow"),
+            ("code:read_workspace", "allow"),
+            ("code:read_outside_workspace", "allow"),
+        ]);
+        assert_eq!(
+            apply(Base::Ask, &call(&["read_workspace"]), &p),
+            Outcome::Allow
+        );
+        assert_eq!(
+            apply(Base::Ask, &call(&["read_outside_workspace"]), &p),
+            Outcome::Allow
+        );
+        // A stored allow on the network reads as ask, so it settles nothing.
+        assert_eq!(apply(Base::Ask, &call(&["network"]), &p), Outcome::Ask);
         for broken in [
             Call {
                 readable: false,
-                ..call(&["network"])
+                ..call(&["read_workspace"])
             },
             Call {
                 simple: false,
-                ..call(&["network"])
+                ..call(&["read_workspace"])
             },
             Call {
                 standable: false,
-                ..call(&["network"])
+                ..call(&["read_workspace"])
             },
         ] {
             assert_eq!(apply(Base::Ask, &broken, &p), Outcome::Ask);
         }
-        // A command that also runs something is a shell call, which cannot be always.
+        // A call that also runs something is a shell call, which cannot be always.
         assert_eq!(
-            apply(Base::Ask, &call(&["network", "shell"]), &p),
+            apply(Base::Ask, &call(&["read_workspace", "shell"]), &p),
             Outcome::Ask
         );
         // A call with no category is left as it was.

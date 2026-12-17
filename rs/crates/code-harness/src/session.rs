@@ -246,6 +246,11 @@ struct State {
     pending_stage: Option<String>,
     guard: Option<ExecutorGuard<Hooks>>,
     unnamed: u64,
+    /// Tool calls the person's settings already refused through a permission request (#4089).
+    refused: Vec<String>,
+    /// The first call the harness ran in a category the person set to Never without asking: the
+    /// category and what the person is told. The task is stopped for it.
+    policy_stop: Option<(&'static str, String)>,
 }
 
 /// One task's session.
@@ -414,6 +419,8 @@ impl Session {
                 pending_stage: None,
                 guard,
                 unnamed: 0,
+                refused: Vec::new(),
+                policy_stop: None,
             }),
         }
     }
@@ -435,10 +442,24 @@ impl Session {
 
     /// Whether the guard stopped the task, and the error the task then ends with.
     pub fn blocked(&self) -> Option<crate::tool_schemas::BlockedError> {
-        self.lock()
-            .guard
-            .as_ref()
-            .and_then(ExecutorGuard::blocked_error)
+        let st = self.lock();
+        if let Some(blocked) = st.guard.as_ref().and_then(ExecutorGuard::blocked_error) {
+            return Some(blocked);
+        }
+        st.policy_stop.as_ref().map(|(category, reason)| {
+            let message =
+                format!("{reason} The agent used it without asking, so the task was stopped.");
+            crate::tool_schemas::BlockedError {
+                public_message: message.clone(),
+                message,
+                code: "blocked",
+                result: JValue::obj([
+                    ("blocked", JValue::Bool(true)),
+                    ("reason", s("code_policy")),
+                    ("category", s(category)),
+                ]),
+            }
+        })
     }
 
     fn record(&self, entry: Vec<(&str, JValue)>) {
@@ -551,10 +572,15 @@ impl Session {
         let verdict = actions::decide(&classified, &capabilities, &domains, in_workspace.as_bool());
         let action = classified.get("action").clone();
         let (decision, reason, by_settings) =
-            self.apply_policy(&classified, &verdict, in_workspace.as_bool());
+            self.apply_policy(&tool_call, &classified, &verdict, in_workspace.as_bool());
         match Some(decision) {
             Some("deny") => {
                 st.counts.denied += 1;
+                if let Some(key) = key_of(tool_call.get("toolCallId")) {
+                    if st.refused.len() < MAX_KNOWN_CALLS {
+                        st.refused.push(key);
+                    }
+                }
                 drop(st);
                 self.record(vec![
                     ("event", s("code.refused")),
@@ -672,6 +698,7 @@ impl Session {
     /// asks about it. The rules are `code_actions::policy::apply`.
     fn apply_policy(
         &self,
+        tool_call: &JValue,
         classified: &JValue,
         verdict: &JValue,
         in_workspace: Option<bool>,
@@ -682,29 +709,8 @@ impl Session {
             Some("allow") => Base::Allow,
             _ => Base::Ask,
         };
-        let class_of = |name: &str| {
-            let units: Vec<u16> = name.encode_utf16().collect();
-            Action::from_units(&units)
-        };
-        let mut classes: Vec<Action> = match classified.get("actions") {
-            JValue::Arr(all) => all
-                .iter()
-                .filter_map(|c| c.as_str().and_then(class_of))
-                .collect(),
-            _ => Vec::new(),
-        };
-        if classes.is_empty() {
-            classes.extend(classified.get("action").as_str().and_then(class_of));
-        }
-        let outside = in_workspace == Some(false);
-        let mut categories: Vec<&'static str> = Vec::new();
-        for class in &classes {
-            if let Some(category) = policy::category_for(*class, outside) {
-                if !categories.contains(&category) {
-                    categories.push(category);
-                }
-            }
-        }
+        let categories = categories_of(tool_call, classified, in_workspace);
+        let classes = classes_of(classified);
         let flag = |name: &str, otherwise: bool| match classified.get(name) {
             JValue::Bool(b) => *b,
             _ => otherwise,
@@ -727,6 +733,62 @@ impl Session {
                 ("ask", s("Your Code settings ask first for this."), true)
             }
             Outcome::Ask => ("ask", reason, false),
+        }
+    }
+
+    /// The backstop (#4089): a call the harness has started running, in a category the person set
+    /// to Never, that no permission request refused. Harnesses read, search and call their own
+    /// tools without asking, so the profile cannot rely on being asked; the config pinned for the
+    /// task denies what each harness lets it deny, and this stops the task at the first call that
+    /// still gets through.
+    fn never_hit(&self, st: &State, update: &JValue) -> Option<(&'static str, String)> {
+        if st.policy_stop.is_some() {
+            return None;
+        }
+        let Known::Profile(profile) = self.host.policy() else {
+            return None;
+        };
+        if key_of(update.get("toolCallId")).is_some_and(|k| st.refused.contains(&k)) {
+            return None;
+        }
+        let call = merged_call(st, update);
+        let classified = actions::classify(&call);
+        let in_workspace = self.containment(&classified).as_bool();
+        categories_of(&call, &classified, in_workspace)
+            .into_iter()
+            .find(|c| profile.mode(c) == Mode::Never)
+            .map(|c| (c, policy::never_reason(c)))
+    }
+
+    /// Ends what is waiting and stops the agent, as the executor guard does (the halt runs on its
+    /// own thread: the session's lock may be held by the caller, and stopping may wait on it).
+    fn stop_for_policy(&self, category: &str, reason: &str) {
+        self.record(vec![
+            ("event", s("code.refused")),
+            ("category", s(category)),
+            ("reason", s(reason)),
+            ("stopped", JValue::Bool(true)),
+        ]);
+        let _ = self.event(
+            "approval.decided",
+            JValue::obj([
+                ("decision", s("denied")),
+                ("action", s(category)),
+                ("reason", s(reason)),
+                ("automatic", JValue::Bool(true)),
+            ]),
+        );
+        self.ended.end();
+        let host = self.host.clone();
+        if std::thread::Builder::new()
+            .name("code-harness halt".into())
+            .spawn(move || {
+                std::thread::sleep(HALT_AFTER);
+                host.halt();
+            })
+            .is_err()
+        {
+            self.host.halt();
         }
     }
 
@@ -871,6 +933,14 @@ impl Session {
                 }
                 st.counts.tools += 1;
                 known(&mut st, update);
+                if matches!(
+                    update.get("status").as_str(),
+                    Some("in_progress" | "completed")
+                ) {
+                    if let Some(hit) = self.never_hit(&st, update) {
+                        return self.stopped(st, hit);
+                    }
+                }
                 let classified = actions::classify(update);
                 let name = or(update.get("title"), or(update.get("kind"), s("tool")));
                 if update.get("toolCallId").truthy() {
@@ -896,6 +966,11 @@ impl Session {
                 let status = update.get("status").as_str();
                 let done = matches!(status, Some("completed" | "failed"));
                 let id = update.get("toolCallId");
+                if matches!(status, Some("in_progress" | "completed")) {
+                    if let Some(hit) = self.never_hit(&st, update) {
+                        return self.stopped(st, hit);
+                    }
+                }
                 if done {
                     if let Some(key) = key_of(id) {
                         st.calls.retain(|(k, _)| *k != key);
@@ -984,6 +1059,18 @@ impl Session {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn stopped(
+        &self,
+        mut st: std::sync::MutexGuard<'_, State>,
+        hit: (&'static str, String),
+    ) -> Result<(), Refusal> {
+        let (category, reason) = hit;
+        st.policy_stop = Some((category, reason.clone()));
+        drop(st);
+        self.stop_for_policy(category, &reason);
         Ok(())
     }
 
@@ -1156,6 +1243,81 @@ fn normalize(p: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+fn class_of(name: &str) -> Option<Action> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    Action::from_units(&units)
+}
+
+/// The action classes a classified call holds (its `actions`, or its one `action`).
+fn classes_of(classified: &JValue) -> Vec<Action> {
+    let mut classes: Vec<Action> = match classified.get("actions") {
+        JValue::Arr(all) => all
+            .iter()
+            .filter_map(|c| c.as_str().and_then(class_of))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if classes.is_empty() {
+        classes.extend(classified.get("action").as_str().and_then(class_of));
+    }
+    classes
+}
+
+/// The Code categories a call falls under (#4089):
+/// - a read of a path that is not confirmed inside the workspace is `read_outside_workspace`
+///   (a path nobody could place counts as outside); a read that names no path is the workspace's;
+/// - a call of kind `other` that describes no command is a tool of the agent's own or of a
+///   connected account (an MCP tool), not a shell command: `mcp_tools`.
+fn categories_of(
+    tool_call: &JValue,
+    classified: &JValue,
+    in_workspace: Option<bool>,
+) -> Vec<&'static str> {
+    let names_a_path = matches!(classified.get("paths"), JValue::Arr(p) if !p.is_empty());
+    let outside = names_a_path && in_workspace != Some(true);
+    let no_command = classified
+        .get("command")
+        .as_str()
+        .map_or(true, str::is_empty);
+    let connected_tool = tool_call.get("kind").as_str() == Some("other") && no_command;
+    let mut categories: Vec<&'static str> = Vec::new();
+    for class in classes_of(classified) {
+        let category = if connected_tool && class == Action::Execute {
+            Some("mcp_tools")
+        } else {
+            policy::category_for(class, outside)
+        };
+        if let Some(category) = category {
+            if !categories.contains(&category) {
+                categories.push(category);
+            }
+        }
+    }
+    categories
+}
+
+/// The announced call with this update's own fields laid over it.
+fn merged_call(st: &State, update: &JValue) -> JValue {
+    let stored = key_of(update.get("toolCallId")).and_then(|key| {
+        st.calls
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    });
+    let mut merged = match stored {
+        Some(JValue::Obj(items)) => items,
+        _ => Vec::new(),
+    };
+    if let JValue::Obj(fields) = update {
+        for (k, v) in fields {
+            if !v.is_nullish() && k != "sessionUpdate" {
+                wtf16::set(&mut merged, k, v.clone());
+            }
+        }
+    }
+    JValue::Obj(merged)
 }
 
 /// The announced call, merged by id; bounded; the request's own fields win later.

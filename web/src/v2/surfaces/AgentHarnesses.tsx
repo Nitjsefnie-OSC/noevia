@@ -16,6 +16,7 @@ import {
   fetchHarnesses,
   fetchPolicy,
   isHarnessesMissing,
+  HELD_CATEGORIES,
   policyModeAllowed,
   savePolicy,
   type Harness,
@@ -128,7 +129,7 @@ export function HarnessPolicy({ defaultOpen = false }: { defaultOpen?: boolean }
               const label = t(CATEGORY_KEY[c]);
               const writes = !policyModeAllowed(c, 'always');
               // #291: the shell row names what it runs; the other locked rows keep the write wording.
-              const why = c === 'shell' ? t('agents.policy.commandsAsk') : t('agents.policy.writesAsk');
+              const why = c === 'shell' ? t('agents.policy.commandsAsk') : HELD_CATEGORIES.has(c) ? t('agents.policy.heldAsk') : t('agents.policy.writesAsk');
               return (
                 <div key={c} data-policy-row={c} className="flex items-center gap-2 rounded-md px-1.5 py-1 max-md:flex-col max-md:items-stretch">
                   <span className="min-w-0 flex-1">

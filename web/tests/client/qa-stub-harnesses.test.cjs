@@ -47,7 +47,7 @@ test('stub serves the harness registry and the policy profile; Always for a writ
   assert.equal(list.body.harnesses.find((h) => !h.available).reason, 'cannot_pin');
 
   const policy = await call(port, 'GET', '/api/code/policy', undefined, admin);
-  assert.deepEqual(policy.body.policy, { read_workspace: 'always', edit_workspace: 'ask', shell: 'ask', network: 'ask', read_outside_workspace: 'always', mcp_tools: 'ask', os_actions: 'ask' }, 'nothing saved: reading is allowed, the rest asks');
+  assert.deepEqual(policy.body.policy, { read_workspace: 'always', edit_workspace: 'ask', shell: 'ask', network: 'ask', read_outside_workspace: 'ask', mcp_tools: 'ask', os_actions: 'ask' }, 'nothing saved: reading in the project is allowed, the rest asks');
   const next = { ...policy.body.policy, read_workspace: 'always', network: 'never' };
   assert.deepEqual((await call(port, 'PUT', '/api/code/policy', { policy: next }, admin)).body.policy, next);
   assert.deepEqual((await call(port, 'GET', '/api/code/policy', undefined, admin)).body.policy, next);

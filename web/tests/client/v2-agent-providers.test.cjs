@@ -118,7 +118,7 @@ test('coding agents: written in the account language', async () => {
 });
 
 // #4089: the Always / Ask / Never panel sits under the coding agents, wherever Code mode is on, and its choices are the ones the server stores.
-const POLICY_DEFAULT = { read_workspace: 'always', edit_workspace: 'ask', shell: 'ask', network: 'ask', read_outside_workspace: 'always', mcp_tools: 'ask', os_actions: 'ask' };
+const POLICY_DEFAULT = { read_workspace: 'always', edit_workspace: 'ask', shell: 'ask', network: 'ask', read_outside_workspace: 'ask', mcp_tools: 'ask', os_actions: 'ask' };
 
 function withPolicy(base, { policy = POLICY_DEFAULT, put } = {}) {
   return (rel, method, body) => {

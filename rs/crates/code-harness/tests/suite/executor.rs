@@ -405,7 +405,10 @@ fn replay(
             engine: None,
             inference: None,
             review: None,
-            policy: policy.clone(),
+            // A run compared with Node is a person who has chosen nothing: a missing lookup asks about everything.
+            policy: policy
+                .clone()
+                .or_else(|| Some(code_harness::executor::default_policy())),
             ..StartRequest::default()
         });
         let started = match started {

@@ -63,6 +63,47 @@ export default function (pi) {
 }
 "#;
 
+/// [`PI_GATE`] with the categories the person set to Never refused outright (#4089): the pi tools
+/// of `read_workspace` (`read`, `grep`, `find`, `ls`), `edit_workspace` (`edit`, `write`) and
+/// `shell` (`bash`) are blocked, and `read_outside_workspace` blocks a read that is not plain.
+/// Nothing denied: [`PI_GATE`] itself.
+pub fn pi_gate_for(denied: &[&str]) -> String {
+    let mut tools: Vec<&str> = Vec::new();
+    if denied.contains(&"read_workspace") {
+        tools.extend(["read", "grep", "find", "ls"]);
+    }
+    if denied.contains(&"edit_workspace") {
+        tools.extend(["edit", "write"]);
+    }
+    if denied.contains(&"shell") {
+        tools.push("bash");
+    }
+    let outside = denied.contains(&"read_outside_workspace");
+    if tools.is_empty() && !outside {
+        return PI_GATE.to_owned();
+    }
+    let list = tools
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let consts = format!(
+        "const READ = new Set([\"read\",\"grep\",\"find\",\"ls\"]);\nconst DENY = new Set([{list}]);\nconst DENY_OUTSIDE = {outside};\n"
+    );
+    let checks = "    if (DENY.has(event.toolName)) return { block: true, reason: 'Your Code settings say never for this.' };\n    const outside = READ.has(event.toolName) && !readConfined(event.input);\n    if (outside && DENY_OUTSIDE) return { block: true, reason: 'Your Code settings say never for reading outside the workspace.' };\n";
+    PI_GATE
+        .replacen(
+            "const READ = new Set([\"read\",\"grep\",\"find\",\"ls\"]);\n",
+            &consts,
+            1,
+        )
+        .replacen(
+            "    const outside = READ.has(event.toolName) && !readConfined(event.input);\n",
+            checks,
+            1,
+        )
+}
+
 /// `~/.dsh/profiles/acp/noevia-gate.mjs`: a `tools/pre-execute` handler that answers `ask` for
 /// every tool not in the no-ask list.
 pub const DSH_GATE: &str = r#"// Written by noevia for this task: every DeepSeek Harness tool that is not a plain read asks

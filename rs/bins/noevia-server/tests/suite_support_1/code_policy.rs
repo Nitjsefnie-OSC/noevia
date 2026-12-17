@@ -70,7 +70,7 @@ async fn without_a_saved_profile_the_harness_keeps_what_it_does_today() {
         body,
         json!({"policy": {
             "read_workspace": "always", "edit_workspace": "ask", "shell": "ask",
-            "network": "ask", "read_outside_workspace": "always", "mcp_tools": "ask",
+            "network": "ask", "read_outside_workspace": "ask", "mcp_tools": "ask",
             "os_actions": "ask"}})
     );
 }
@@ -78,18 +78,18 @@ async fn without_a_saved_profile_the_harness_keeps_what_it_does_today() {
 #[tokio::test]
 async fn a_profile_is_saved_whole_and_unknown_values_are_ask() {
     let rig = rig(true).await;
-    let body = r#"{"policy":{"read_workspace":"ask","network":"never","mcp_tools":"always","read_outside_workspace":"banana","shell":3}}"#;
+    let body = r#"{"policy":{"read_workspace":"ask","network":"never","mcp_tools":"never","read_outside_workspace":"banana","shell":3}}"#;
     let (status, saved) = write(rig.front.addr, "PUT", ROUTE, MEMBER, body).await;
     assert_eq!(status, 200, "{saved}");
     assert_eq!(
         saved["policy"],
         json!({"read_workspace": "ask", "edit_workspace": "ask", "shell": "ask",
-            "network": "never", "read_outside_workspace": "ask", "mcp_tools": "always",
+            "network": "never", "read_outside_workspace": "ask", "mcp_tools": "never",
             "os_actions": "ask"})
     );
     // What is stored is what was answered, in the per-user tool-policy store.
     assert_eq!(mode_of(&rig, B, "network").as_deref(), Some("block"));
-    assert_eq!(mode_of(&rig, B, "mcp_tools").as_deref(), Some("allow"));
+    assert_eq!(mode_of(&rig, B, "mcp_tools").as_deref(), Some("block"));
     for category in ["edit_workspace", "shell", "os_actions", "read_workspace"] {
         assert_eq!(
             mode_of(&rig, B, category).as_deref(),
@@ -111,9 +111,22 @@ async fn a_profile_is_saved_whole_and_unknown_values_are_ask() {
 }
 
 #[tokio::test]
-async fn a_write_category_can_never_be_saved_as_always() {
+async fn only_a_read_category_can_be_saved_as_always() {
     let rig = rig(true).await;
-    for write_category in ["edit_workspace", "shell", "os_actions"] {
+    let ok = r#"{"policy":{"read_workspace":"always","read_outside_workspace":"always"}}"#;
+    let (status, saved) = write(rig.front.addr, "PUT", ROUTE, ADMIN, ok).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["policy"]["read_outside_workspace"], "always");
+    for table in ["tool_policies"] {
+        rig.db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
+    for write_category in [
+        "edit_workspace",
+        "shell",
+        "os_actions",
+        "network",
+        "mcp_tools",
+    ] {
         let body = format!(r#"{{"policy":{{"network":"never","{write_category}":"always"}}}}"#);
         let (status, answer) = write(rig.front.addr, "PUT", ROUTE, MEMBER, &body).await;
         assert_eq!(status, 400, "{write_category}: {answer}");
@@ -161,7 +174,9 @@ async fn a_row_written_around_the_rules_reads_back_inside_them() {
     let rig = rig(true).await;
     for (tool, mode) in [
         ("code:shell", "allow"),
-        ("code:network", "banana"),
+        ("code:network", "allow"),
+        ("code:mcp_tools", "allow"),
+        ("code:read_outside_workspace", "banana"),
         ("code:nope", "block"),
         ("drive_read_file", "block"),
     ] {
@@ -176,6 +191,8 @@ async fn a_row_written_around_the_rules_reads_back_inside_them() {
     assert_eq!(status, 200);
     assert_eq!(body["policy"]["shell"], "ask");
     assert_eq!(body["policy"]["network"], "ask");
+    assert_eq!(body["policy"]["mcp_tools"], "ask");
+    assert_eq!(body["policy"]["read_outside_workspace"], "ask");
     assert_eq!(body["policy"]["read_workspace"], "always");
 }
 
@@ -211,4 +228,60 @@ async fn a_body_that_is_not_a_profile_changes_nothing() {
         )
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+fn device_token(rig: &Rig) -> String {
+    let token = "nva_synthetic-code-policy-device-0001".to_owned();
+    let now = noevia_server::identity::now_ms();
+    rig.db
+        .execute(
+            "INSERT INTO device_grants VALUES('g-code-policy',?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+            (now, now + 86_400_000, B),
+        )
+        .unwrap();
+    rig.db
+        .execute(
+            "INSERT INTO device_tokens VALUES(?1,'g-code-policy','access',?2,?3,NULL,NULL)",
+            (server_auth::js::digest(&token), now, now + 3_600_000),
+        )
+        .unwrap();
+    token
+}
+
+#[tokio::test]
+async fn a_device_token_can_read_the_profile_but_not_change_it() {
+    let rig = rig(true).await;
+    let token = device_token(&rig);
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let (status, body) = raw(rig.front.addr, "GET", ROUTE, "", &bearer, b"").await;
+    assert_eq!(status, 200, "{body}");
+    let body = r#"{"policy":{"network":"never"}}"#;
+    let (status, answer) = raw(rig.front.addr, "PUT", ROUTE, "", &bearer, body.as_bytes()).await;
+    assert_eq!(status, 403, "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("signed-in"),
+        "{answer}"
+    );
+    assert_eq!(mode_of(&rig, B, "network"), None, "nothing was stored");
+}
+
+#[tokio::test]
+async fn a_save_without_the_browser_proof_is_refused() {
+    let rig = rig(true).await;
+    let body = br#"{"policy":{"network":"never"}}"#;
+    // The session cookie alone: no Origin, no CSRF token (a cross-site form post).
+    let (status, _) = raw(rig.front.addr, "PUT", ROUTE, MEMBER, "", body).await;
+    assert_eq!(status, 403);
+    // A wrong CSRF token with the right Origin.
+    let wrong = format!(
+        "Origin: http://{}\r\nX-CSRF-Token: not-it\r\n",
+        rig.front.addr
+    );
+    let (status, _) = raw(rig.front.addr, "PUT", ROUTE, MEMBER, &wrong, body).await;
+    assert_eq!(status, 403);
+    // A foreign Origin with the right token.
+    let foreign = "Origin: https://evil.example\r\nX-CSRF-Token: csrf\r\n";
+    let (status, _) = raw(rig.front.addr, "PUT", ROUTE, MEMBER, foreign, body).await;
+    assert_eq!(status, 403);
+    assert_eq!(mode_of(&rig, B, "network"), None, "nothing was stored");
 }
