@@ -1,50 +1,133 @@
-# Web runs unprivileged (#4183)
+# Web runs hardened (#4183)
 
-The web container used to run as root with Docker's default capabilities. The compose files now start it as uid/gid
-`10001:10001` with every capability dropped and `no-new-privileges`. `web-supervisor.sh --require-hardened` (web's
-`command`) refuses to start unless that is true: not root, `NoNewPrivs` set, `CapEff` empty.
+The web container used to run as root with Docker's default capabilities (14 of them). It now has two hardened
+profiles, and `web-supervisor.sh --require-hardened` (web's `command`) refuses to start unless the one that was asked
+for is really in force.
 
-## What was checked
+| Profile | When | user | capabilities | file |
+|---|---|---|---|---|
+| **Unprivileged** (the compose default) | Code mode off | `10001:10001` | none | `compose.yaml`, `unraid-compose-manager.yml` |
+| **Reduced root** | Code mode on (production today) | `0:0` | CHOWN, DAC_OVERRIDE, FOWNER only | `web-code-root.override.yml` |
+| Rollback | any time | `0:0`, Docker defaults | default 14 | `web-root.override.yml` |
 
-| Area | Finding | Handled by |
-|---|---|---|
-| State directory (`/app/server/ui-data`, the only bind mount) | Existing files are root-owned. | `web-init`: one-shot, hands entries owned by root to 10001, idempotent. |
-| Docker socket | Not mounted anywhere in web. | Nothing to do. |
-| Ports | 8021, 8022 (MCP, loopback), 9021 (legacy loopback) are all above 1024. | Nothing to do. |
-| `/proc` | Only `/proc/meminfo` and `/proc/self/fd` are read; both work unprivileged. | Nothing to do. |
-| Home and `/tmp` | A non-root uid has no home; node and git want one. | The supervisor sets `HOME=/tmp` when `$HOME` is not writable. |
-| Passwd entry | `os.userInfo()` throws for a uid with no entry. | `build/web.Dockerfile` adds user `noevia` (10001). The image's default user stays root. |
-| `CODE_EGRESS_KEY_UID` | The egress key directory must be owned by web's uid. | Set `CODE_EGRESS_KEY_UID=10001` and own the directory by 10001 before enabling the egress profile. |
+All three need Docker Compose 2.24 or newer for the override files (`!reset`, `!override`): run `docker compose version`
+on the host first. no-new-privileges is on in both hardened profiles.
 
-## Capabilities cannot be added back
+## What "hardened" is checked as
 
-Docker leaves a non-root process with no effective capability even when one is added: `--user 10001 --cap-add CHOWN`
-gives `CapBnd` 1 and `CapEff` 0 (checked on Docker 29.9, with and without `no-new-privileges`). So web has no
-`cap_add`, and anything that needs a capability has to be done by a root service (`web-init`) or not at all.
+From `/proc/self/status`, at start: no real, effective, saved or fs uid 0; no gid 0 and no supplementary group 0;
+NoNewPrivs set; and the **permitted, effective, ambient and bounding** capability sets all inside the allowed mask
+(default none; `--root b` for the reduced-root profile, which also accepts uid 0 and gid/group 0). The inheritable set
+grants nothing by itself and is not checked. A missing or malformed status file refuses the start. Nothing in the
+environment changes what is read; the tests source the supervisor's functions and give them a fixture.
 
-## Code mode (needs a decision before it runs unprivileged)
+## Why root stays while Code mode is on
 
-Two Code paths need privilege web no longer has, so the Code override must not be combined with this profile as it stands:
+Code mode hands each worktree to the sandbox user (`CODE_HARNESS_USER`: a chown), reads and removes trees that user
+owns, and seals `.git` again before web runs git on it (#2529, `core/server/code-workspace.cjs`). The verifier's socket
+is root-owned. Docker gives a non-root process **no effective capability even when one is added** (measured on Docker
+29.9: `--user 10001 --cap-add CHOWN` leaves `CapEff` 0), so an unprivileged web cannot do any of that.
+Running the sandbox as 10001 as well would remove the boundary the seal exists for: a harness that shares web's uid
+could plant `core.fsmonitor` or hook settings in a tree and have web run them. So while Code is on web is root with
+only CHOWN, DAC_OVERRIDE and FOWNER; SETUID, SETGID, SETPCAP, NET_RAW, NET_BIND_SERVICE, MKNOD, KILL, SYS_CHROOT,
+FSETID, SETFCAP and AUDIT_WRITE are gone. DAC_OVERRIDE stays, so in this profile file modes do not separate web from
+files other users own (this matters to #4182's mode-based separation).
 
-* Worktrees handed to another user: `CODE_HARNESS_USER` makes web `chown` each tree to the sandbox uid
-  (`core/server/code-workspace.cjs`, `rs/crates/code-workspace` `chown_tree`), and web later reads and removes
-  trees that user owns. Both need `CAP_CHOWN` and `CAP_DAC_OVERRIDE`.
-* The verifier's socket is root-owned, mode 0770 (`code-verify`).
+Later: a small root helper limited to the Code trees (CHOWN, FOWNER, DAC_READ_SEARCH; `openat2` with
+RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS under `/workspaces/trees`) would let web run unprivileged with Code on.
 
-Either run the sandbox as the same uid (`CODE_HARNESS_USER=10001:10001`, sandbox `user: "10001:10001"`, the verifier's
-socket group-readable by 10001), or keep web on `web-root.override.yml` while Code is enabled. `web-root.override.yml`
-is the supported exception.
+## Same uid inside web
 
-## Upgrade
+With 10001 the front, Node, noevia-server, the workers and any local child all run as one uid. File modes therefore do
+not separate them from each other (and `/proc/<pid>/{fd,environ,mem}` of a same-uid process is reachable, subject to
+dumpable status and Yama). Separation between those processes needs separate containers per trust domain, or a launcher
+that starts as root with SETUID and SETGID, sets per-child uids and then drops everything. Not done here.
 
-1. Deploy the new image and compose file. `web-init` runs first and exits; web starts as 10001.
-2. Check: `docker logs <web>` shows `hardening: uid=10001 capeff=0000000000000000 nonewprivs=1`, and
-   `docker exec <web> sh -c 'grep -E "^(Uid|CapEff|NoNewPrivs)" /proc/self/status'`.
-3. The first start after an upgrade is the canary (not part of this change).
+## Upgrade (unprivileged profile)
+
+1. Build a **full** image (not an overlay) at the release commit. An overlay release now also copies the release's
+   `web-supervisor.sh` and adds the uid 10001 passwd entry, and `overlay-release.sh` runs `web-init` before starting web
+   (`--no-deps` would skip it), but a first hardened start is safest from a full build.
+   Check: `docker run --rm --entrypoint id <image> noevia` and `grep -c require-hardened /app/web-supervisor.sh`.
+2. `web-init` (one-shot, before web) hands root-owned entries in the state directory to 10001: `CHOWN` and
+   `DAC_READ_SEARCH` only, no network, read-only root, one mount. It is one `find -xdev -user 0 ... -execdir chown -h`
+   pass (nothing is re-resolved from the top at chown time; a link is changed, never followed), idempotent. Entries owned
+   by other uids stay as they are. An entry that cannot be changed is logged and left, and web reports it as a permission
+   error; the hand-over fails only if the top directory is still not 10001's. Walk cost: 100,000 entries took 0.73 s
+   (tmpfs) and a second run 0.13 s; measure the real share first (`time find <state>/web -xdev | wc -l`).
+3. web starts as 10001 with a tmpfs `/srv/noevia-home` (64 MiB, mode 0700, owned by 10001) as `HOME`.
+4. Check `docker logs <web>` for `hardening: uid=10001/10001/10001/10001 ... capprm=0000000000000000 ...`.
 
 ## Rollback
 
-Either add `-f deploy/examples/web-root.override.yml` (needs Compose 2.24 or newer) and `up -d`, or revert the `web`
-hunk and the `web-init` service. Nothing is chowned back: root reads files 10001 owns, and the next `web-init` run hands
-back anything root wrote meanwhile. An image built before this change has no passwd entry for 10001, so roll the image
-back only together with the compose file.
+Add `-f deploy/examples/web-root.override.yml` and `up -d web`. It returns web to root with Docker's defaults, drops
+`--require-hardened`, removes web's wait for `web-init` and switches `web-init` off (profile), so an image from before
+this change (no `--chown-state`) cannot hang the start. Nothing is chowned back: root reads files 10001 owns, and the next
+hardened start hands over anything root wrote meanwhile. Roll the image back only together with the compose file (an old
+image has no passwd entry for 10001 and ignores `--require-hardened`).
+
+## What still needs root, by service (repo compose and the live project)
+
+The live project is the Cowork project in the Unraid host's Compose Manager (a `docker-compose.yml` and a
+`docker-compose.override.yml`; `.env` was not read). Its `web` block mounts and reads more than the repo's. Under the
+**unprivileged** profile each of these must be readable (or writable, where marked) by 10001 first, or stays on the reduced
+root profile:
+
+| Item (live path or setting) | Needs | As 10001 |
+|---|---|---|
+| State dir `state/web` → `/app/server/ui-data` | read/write | handed over by `web-init` |
+| `/offsite` ← the host's off-site backup directory | **write** (sealed backups), also read by the rclone mirror | breaks until the host dir is owned by 10001 (and the mirror can still read it) |
+| `/run/offsite/backup.key` ← the host's `offsite-backup.key` | read | breaks if the file is root 0600; chown 10001, mode 0400 |
+| `/backup-src/diary` ← `state/diary` (`:ro`) | read | check that 10001 can traverse and read it (the Diary data's owner and modes were not read here) |
+| `/run/hermes/dashboard.token`, `/run/n8n/owner-login.json` (`:ro`) | read | break if root 0600 |
+| `cli-run:/run/noevia-cli:ro` (`runner.sock`) | connect | the socket's owner and mode decide; needs group or other access |
+| `code-workspaces:/workspaces`, `code-verify-socket` (root 0770), `code-egress` key dir and `CODE_EGRESS_KEY_UID/GID` | root-level | breaks: Code profile (reduced root) |
+| Hand-over of worktrees (`CODE_HARNESS_USER`), take-back and seal | CHOWN, FOWNER, DAC_OVERRIDE | breaks: Code profile |
+| `/llamacpp-config`, `/models`, `/cache`, `/archive` (`:ro`) | read | fine if other-readable; `models.ini` or its directory 0600/0700 root breaks; `MODELS_INI_WRITER=web` would also need write (default is `model-loader`) |
+| Ports 127.0.0.1:8031 (Diary DAV), 8021, 8022, 9021 | bind | fine (above 1024); a `COWORK_DAV_PORT` below 1024 would fail |
+| Docker socket | none mounted | nothing |
+| `/proc/meminfo`, `/proc/self/fd`, `/sys` GTT counters | read | fine |
+| `restart: "on-failure:5"` | | a start that `--require-hardened` refuses is retried five times, then stays down |
+
+Also: an Unraid "New Permissions" or Docker Safe Perms run resets appdata to 99:100 with loose modes; `web-init` then
+skips those files (they are not root-owned), which stay readable but world-readable.
+
+## Live compose diff (no live edits were made; the owner applies it)
+
+**Phase 1, Code on, now: reduced root.** In the live `docker-compose.override.yml`, under `services: web:`, add:
+
+```yaml
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
+```
+
+Nothing else changes: `user` stays root (the default), no `web-init`, no `tmpfs`, no ownership change. It needs an image
+that carries the new supervisor (a full build, or an overlay made with this change's `overlay-release.sh`). Equivalent:
+add `-f deploy/examples/web-code-root.override.yml` as a third compose file. Watch the first 30 minutes of `docker logs`
+for `EPERM` (a dropped capability: SETUID, SETGID, KILL, NET_BIND_SERVICE, NET_RAW, FSETID, MKNOD, SYS_CHROOT).
+
+**Phase 2, Code off (or after the root helper exists): unprivileged.** First fix the table above (offsite dir and key,
+hermes and n8n token files, diary read access, runner socket, llama/models/archive modes). Then add to the same `web:`
+block the `user`, `cap_drop`, `security_opt`, `command` and `tmpfs` lines from `compose.yaml`, add the `web-init`
+service and the `depends_on: web-init: condition: service_completed_successfully` entry, and run `up -d web`
+without `--no-deps`. Keep `web-root.override.yml` beside it for the rollback.
+
+## Canary (owner resumes; not part of this change)
+
+0. Outside the backup window (04:10 server time) and any GPU hold. Back up the live `docker-compose.yml`, the override,
+   `.env` and `state/web` (`tar --numeric-owner -cpf`).
+1. Read-only inventory: `docker inspect <web> --format '{{json .Mounts}}'`; `find state/web -xdev ! -user 0 -printf
+   '%u:%g\n' | sort | uniq -c`; the walk time above; the modes of the files in the table; `docker compose version`.
+2. Phase 1 first (it is the production profile while Code is on). Phase 2 only with Code off for the window.
+3. Full image at the merge commit; `docker run` dry-run of `web-init` against a copy of the state directory (count,
+   time, exit code).
+4. Edit the live YAML, `up -d web` (no `--no-deps`); check the logs line, `grep -E '^(Uid|Gid|Groups|CapPrm|CapEff|CapAmb|NoNewPrivs)'
+   /proc/self/status` in the container, health, and `web-init`'s exit 0.
+5. Smoke on the live URL with a synthetic account: sign-in, a chat turn, a project upload and read, a Diary read and
+   write, Settings → Models, embedding worker status, a Google Drive or ChatGPT status page, the quota view, the
+   off-site backup writing and mirroring, and a Code task end to end (Phase 1). 30 minutes of `EACCES`/`EPERM` watch.
+6. Run `up -d` again: `web-init` must report 0 entries. After the next 04:10 backup, check web came back hardened.
+7. Rollback trigger: any `EACCES` on a user path, failed health or a broken Code task: add `web-root.override.yml`,
+   `up -d web`.

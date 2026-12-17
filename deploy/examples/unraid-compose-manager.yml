@@ -106,15 +106,18 @@ services:
     init: true
     networks: [default, ocr, laya]
     # sbstndalton/noevia#4183: web runs unprivileged. uid 10001 owns the state directory (the `web-init` service hands
-    # root-owned files over once, below); every capability is dropped and none can be regained. Docker grants a
-    # non-root process no capability even if one is added (it stays in the bounding set only), so there is no
-    # `cap_add` here and nothing that needs one: Code mode's hand-over of worktrees to another user does, see
-    # deploy/examples/web-nonroot.md. `--require-hardened` makes a start without these three settings refuse to run.
-    # Rollback: deploy/examples/web-root.override.yml (or revert this hunk), then restart.
+    # root-owned files over once, below); every capability is dropped and none can be regained (Docker gives a non-root
+    # process no effective capability even if one is added, so there is no `cap_add`). `--require-hardened` makes a start
+    # without these settings refuse to run. While Code mode is on, use deploy/examples/web-code-root.override.yml
+    # (reduced root: three capabilities); to go back to the old root web, deploy/examples/web-root.override.yml.
+    # Both need Docker Compose 2.24 or newer. See deploy/examples/web-nonroot.md.
     user: "10001:10001"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     command: ["bash", "/app/web-supervisor.sh", "--require-hardened"]
+    # HOME for uid 10001 (the image's passwd entry names it): git, npm and node caches, private to this container.
+    tmpfs:
+      - /srv/noevia-home:size=67108864,uid=10001,gid=10001,mode=0700
     build:
       context: ${COWORK_SOURCE_DIR:?Set COWORK_SOURCE_DIR}
       dockerfile: noevia/build/web.Dockerfile
@@ -276,15 +279,13 @@ services:
       net.unraid.docker.shell: sh
 
   # sbstndalton/noevia#4183: one-shot, run before web on every `up`. Hands root-owned files in web's state directory to
-  # uid 10001 (only what root owns; idempotent, so a second run changes nothing and a rollback to root followed by a
-  # new upgrade is handled the same way). It is the only part that stays root, with two capabilities (CHOWN to hand files over, DAC_OVERRIDE to read directories other users own), no network, a
-  # read-only root filesystem, and nothing mounted but the state directory.
+  # uid 10001 (only what root owns; idempotent, so a second run changes nothing, and a rollback to root followed by a
+  # new upgrade is handled the same way). It is the only part that stays root, with two capabilities (CHOWN to hand
+  # files over, DAC_READ_SEARCH to walk directories other users own; neither can write), no network, a read-only root
+  # filesystem and nothing mounted but the state directory. No `build:` of its own: it runs web's image, which web builds.
   web-init:
-    # The same image as web (the script lives in it), so a release builds it once.
-    build:
-      context: ${COWORK_SOURCE_DIR:?Set COWORK_SOURCE_DIR}
-      dockerfile: noevia/build/web.Dockerfile
     image: cowork-web:${COWORK_VERSION:-local}
+    pull_policy: never
     entrypoint: ["bash", "/app/web-supervisor.sh", "--chown-state", "10001:10001", "/app/server/ui-data"]
     command: []
     user: "0:0"
@@ -292,7 +293,7 @@ services:
     read_only: true
     network_mode: none
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_OVERRIDE]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
     security_opt: [no-new-privileges:true]
     volumes:
       - ${COWORK_STATE_DIR:?Set COWORK_STATE_DIR}/web:/app/server/ui-data

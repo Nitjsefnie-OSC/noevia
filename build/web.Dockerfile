@@ -125,8 +125,9 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 && rm -rf /var/lib/apt/lists/* && tini --version
 # sbstndalton/noevia#4183: the unprivileged account the compose `user: "10001:10001"` runs web as. The image's own
 # default stays root (a restore harness and older compose files start it that way); this only gives uid 10001 a
-# passwd entry, because node's os.userInfo() throws for a uid it cannot name. No home, no shell, no login.
-RUN groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin noevia
+# passwd entry, because node's os.userInfo() throws for a uid it cannot name, and Docker takes HOME from it. The home
+# directory is not created here: compose mounts a tmpfs on /srv/noevia-home for it. No shell, no login.
+RUN groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
 COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
