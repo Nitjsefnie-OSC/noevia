@@ -1166,31 +1166,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   font-size: 11px;
   line-height: 1;
 }
-.model-picker-monogram {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--field);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1;
-}
-.model-picker-monogram.is-sub {
-  background: color-mix(in oklab, var(--accent) 14%, var(--field));
-  border-color: color-mix(in oklab, var(--accent) 30%, var(--border));
-  color: var(--text);
-}
-.model-picker-monogram.is-compact {
-  width: 20px;
-  height: 20px;
-  font-size: 11px;
-}
 .model-picker-unavail-group,
 .model-picker-use-project {
   border-top: 1px solid var(--border);

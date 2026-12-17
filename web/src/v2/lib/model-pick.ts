@@ -16,6 +16,14 @@ export const CODEX_CLI = 'codex-cli';
 export const GEMINI_CLI = 'gemini-cli';
 export const SUBSCRIPTION_ROW_IDS = [CLAUDE_CLI, CODEX_CLI, GEMINI_CLI] as const;
 
+/** The provider families the rail groups by: one section each, whatever its API-key, OAuth or CLI rows are. Vendor names live here, beside cliName; picker state and components use the neutral keys. */
+export interface ProviderFamily { key: 'chatgpt' | 'claude' | 'gemini'; label: string; match: RegExp; rows: readonly string[] }
+export const PROVIDER_FAMILIES: readonly ProviderFamily[] = [
+  { key: 'chatgpt', label: 'ChatGPT / OpenAI', match: /chatgpt|openai|codex|\bgpt/i, rows: [CODEX_CLI, 'chatgpt-oauth'] },
+  { key: 'claude', label: 'Claude', match: /claude|anthropic/i, rows: [CLAUDE_CLI] },
+  { key: 'gemini', label: 'Gemini / Google', match: /gemini|google|\bagy\b/i, rows: [GEMINI_CLI, 'agy-cli'] },
+];
+
 const CLI_ID = /^[a-z0-9._-]+-cli$/i;
 
 /** True when a provider id/kind names a CLI subscription row (e.g. `claude-cli`, `codex-cli`, `gemini-cli`). */

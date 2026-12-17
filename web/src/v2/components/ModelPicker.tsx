@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import { AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
+import { AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
@@ -26,7 +26,8 @@ import {
   collectUnavailableModels,
   isLocalProviderRow,
   modelSupportsEffort,
-  monogramFor,
+  railSectionId,
+  sectionSupportsEffort,
   providerIconKey,
   readFavoriteModels,
   toggleFavoriteModel,
@@ -39,6 +40,7 @@ import {
 import { AccountModels, ContextChoice, HostedModel, MachineModelRows } from './ModelSources';
 import { useParamsText } from './ModelTierRows';
 import { NoeviaMark } from './NoeviaMark';
+import { BrandMark, isBrandMarkKind } from './ProviderBrandMark';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { openSettingsPage } from '../shell/settings-nav';
@@ -68,21 +70,12 @@ const MARK_ICONS: Record<string, LucideIcon> = {
   plug: Plug,
 };
 
-function ProviderMark({ icon, label, compact = false, className }: { icon: string; label?: string; compact?: boolean; className?: string }) {
+/** A provider's mark: its brand logo for a built-in family, the engine mark for Local, a plug for a custom endpoint. Never a text badge. */
+function ProviderMark({ icon, className }: { icon: string; label?: string; compact?: boolean; className?: string }) {
   const key = icon.toLowerCase();
   if (key === 'local') return <NoeviaMark className={cn('size-4 shrink-0 text-fg-muted', className)} />;
-  if (key === 'subscription') {
-    const text = label ? monogramFor(label) : '';
-    if (text && text !== '?') {
-      return (
-        <span aria-hidden className={cn('model-picker-monogram is-sub shrink-0', compact && 'is-compact', className)}>
-          {text}
-        </span>
-      );
-    }
-    return <Terminal aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
-  }
-  const Icon = MARK_ICONS[key] ?? Cloud;
+  if (isBrandMarkKind(key)) return <BrandMark kind={key} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
+  const Icon = MARK_ICONS[key] ?? Plug;
   return <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
 }
 
@@ -468,15 +461,19 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return projectSource;
   }, [effectiveScope, perChat, activeChoice, providers, projectSource]);
 
-  const showEffort = useMemo(() => modelSupportsEffort({
-    source: activeModelSource,
-    selectedModelId: activeSelectedId,
-    chatSource: activeChatSource,
-    models,
-    providers,
-    activeProviderId: providerId,
-    reasoningMode: effort?.mode ?? null,
-  }), [activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
+  // The column follows the rail section being browsed; with All or Favourites it follows the model the chat holds.
+  const browsedSection = railFilter !== 'all' && railFilter !== 'favorites' ? railFilter : null;
+  const showEffort = useMemo(() => (browsedSection
+    ? sectionSupportsEffort({ sectionId: browsedSection, groups: cloud, providers, models, reasoningMode: effort?.mode ?? null })
+    : modelSupportsEffort({
+      source: activeModelSource,
+      selectedModelId: activeSelectedId,
+      chatSource: activeChatSource,
+      models,
+      providers,
+      activeProviderId: providerId,
+      reasoningMode: effort?.mode ?? null,
+    })), [browsedSection, cloud, activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
 
   const validEffort = (raw: unknown): Effort => (EFFORTS.some((e) => e.id === raw) ? (raw as Effort) : 'default');
   const projectEffortValue = validEffort(project?.reasoningEffort ?? 'default');
@@ -566,7 +563,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const cloudFiltered = useMemo(() => {
     if (railFilter === 'local') return [];
     return cloud
-      .filter((g) => railFilter === 'all' || railFilter === 'favorites' || railFilter === g.providerId)
+      .filter((g) => railFilter === 'all' || railFilter === 'favorites' || railSectionId({ id: g.providerId, label: g.label }) === railFilter)
       .map((g) => ({
         ...g,
         models: g.models.filter((m) => {
@@ -584,7 +581,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const unavailableVisible = useMemo(() => {
     if (railFilter === 'favorites') return [];
     return unavailable.filter((u) => {
-      if (railFilter !== 'all' && u.providerId !== railFilter) return false;
+      if (railFilter !== 'all' && railSectionId({ id: u.providerId, label: u.providerLabel }) !== railFilter) return false;
       const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`.toLowerCase();
       return !q || hay.includes(q);
     });
@@ -608,20 +605,23 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     });
   }, [q, railFilter, includeCloud, cloudFiltered, unavailableVisible, providers, providerStatus, effectiveScope]);
 
-  const focusedProvider = useMemo(() => {
+  // A rail section can hold an account and an API service: each gets its own panel. Otherwise the one provider in view.
+  const focusedMembers = useMemo<Provider[]>(() => {
     if (railFilter !== 'all' && railFilter !== 'favorites' && railFilter !== 'local') {
-      return providers.find((x) => x.id === railFilter && x.enabled !== false) ?? null;
+      return providers.filter((x) => x.enabled !== false && railSectionId(x) === railFilter);
     }
     if (!chatModel && project && projectSource !== 'local' && railFilter === 'all') {
-      return providers.find((x) => x.id === providerId && x.enabled !== false) ?? null;
+      const one = providers.find((x) => x.id === providerId && x.enabled !== false);
+      return one ? [one] : [];
     }
-    return null;
+    return [];
   }, [railFilter, providers, chatModel, project, projectSource, providerId]);
-  const focusedProviderSource = focusedProvider ? modelSource(focusedProvider) : 'local';
-  const focusedChatSource = focusedProvider?.chatSource || providerStatus.find((st) => st.id === focusedProvider?.id)?.chatSource;
-  const showAccountPanel = !!focusedProvider && focusedProviderSource === 'chatgpt' && (effectiveScope === 'project' || !!focusedChatSource);
-  const focusedHasListedModels = (providerStatus.find((s) => s.id === focusedProvider?.id)?.models ?? []).some((m) => m.kind === 'chat' && !m.failed);
-  const showHostedPanel = !!focusedProvider && focusedProviderSource === 'hosted' && effectiveScope === 'project' && !focusedHasListedModels;
+  const focusedAccount = focusedMembers.find((x) => modelSource(x) === 'chatgpt') ?? null;
+  const focusedHostedRow = focusedMembers.find((x) => modelSource(x) === 'hosted') ?? null;
+  const accountChatSource = focusedAccount ? (focusedAccount.chatSource || providerStatus.find((st) => st.id === focusedAccount.id)?.chatSource) : undefined;
+  const showAccountPanel = !!focusedAccount && (effectiveScope === 'project' || !!accountChatSource);
+  const hostedHasListedModels = (providerStatus.find((x) => x.id === focusedHostedRow?.id)?.models ?? []).some((m) => m.kind === 'chat' && !m.failed);
+  const showHostedPanel = !!focusedHostedRow && effectiveScope === 'project' && !hostedHasListedModels;
 
   // Selection actions unified by effectiveScope.
   const selectAuto = () => {
@@ -1082,7 +1082,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               aria-selected={!useMenuRoles ? false : undefined}
               data-account-search={p.id}
               tabIndex={useMenuRoles ? -1 : undefined}
-              onClick={() => { setRailFilter(p.id); setQuery(''); }}
+              onClick={() => { setRailFilter(railSectionId(p)); setQuery(''); }}
               title={`${p.label} — ${t('chat.model.showProviderModels')}`}
               className={rowBtn}
             >
@@ -1165,29 +1165,29 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         )}
       </div>
 
-      {showAccountPanel && focusedProvider && (
+      {showAccountPanel && focusedAccount && (
         <AccountModels
-          key={focusedProvider.id}
+          key={focusedAccount.id}
           project={project}
           selectedModel={effectiveScope === 'chat' ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
           busy={busy}
           onPick={(m) => {
-            if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
-              chatModel.onChoose(sourceChoice(focusedChatSource, m));
+            if (effectiveScope === 'chat' && chatModel && accountChatSource) {
+              chatModel.onChoose(sourceChoice(accountChatSource, m));
               onDone();
             } else if (project) {
-              void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
+              void save({ provider: focusedAccount.id, routing: 'manual', model: m }, true);
             }
           }}
         />
       )}
 
-      {showHostedPanel && focusedProvider && project && (
+      {showHostedPanel && focusedHostedRow && project && (
         <HostedModel
-          key={focusedProvider.id}
+          key={focusedHostedRow.id}
           project={project}
           busy={busy}
-          onSet={(m) => void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true)}
+          onSet={(m) => void save({ provider: focusedHostedRow.id, routing: 'manual', model: m }, true)}
         />
       )}
 
@@ -1290,7 +1290,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <div className="model-picker-rail-list">
           {railProviders.map((entry) => {
             const selected = railFilter === entry.id;
-            const shortName = cliName(entry.id, entry.label) ?? entry.label;
             const tip = entry.reason ? `${entry.label} — ${entry.reason}` : entry.label;
             const btn = (
               <button
@@ -1302,11 +1301,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 onClick={() => toggleRail(entry.id)}
                 className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn', entry.available ? undefined : 'opacity-65')}
               >
-                {entry.kind === 'cloud' && entry.icon === 'cloud' ? (
-                  <span aria-hidden className="model-picker-monogram">{monogramFor(shortName)}</span>
-                ) : (
-                  <ProviderMark icon={entry.icon} label={shortName} className={cn(mobileRail ? 'size-5' : 'size-4', selected && 'text-fg')} />
-                )}
+                <ProviderMark icon={entry.icon} className={cn(mobileRail ? 'size-5' : 'size-4', selected && 'text-fg')} />
               </button>
             );
             return <span key={entry.id} className="inline-flex">{wrapRailTip(mobileRail, tip, btn)}</span>;

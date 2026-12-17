@@ -41,14 +41,14 @@ test('what choosing a provider saves: Claude takes its fixed model, leaving it g
   assert.deepEqual(providerPatch(PROVIDERS, 'default', 'hosted'), { provider: 'default' });
 });
 
-test('a project on Claude: the chip reads Claude, the list says each message starts fresh, with no model box and no effort', async () => {
+test('a project on Claude: the chip reads Claude, the list says each message starts fresh, with no model box, and the thinking level shown', async () => {
   await withDom(server, { hash: '#/', handler: world }, async (d) => {
     await open(d, project({ provider: 'claude-cli', routing: 'manual', model: 'claude-cli' }));
     assert.match(d.q('button[aria-label^="Model "]').textContent, /^Claude/);
     const list = d.q('[data-slot="popover-content"]');
     assert.match(list.querySelector('[data-cli-note="claude"]').textContent, /Each message starts fresh/);
     assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
-    assert.doesNotMatch(list.textContent, /Thinking level|Effort/);
+    assert.match(list.textContent, /Thinking level|Effort/, 'a Claude subscription takes a thinking level');
   });
 });
 

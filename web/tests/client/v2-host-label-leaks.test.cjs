@@ -183,7 +183,7 @@ for (const [label, mkPayload, engineId] of [
       assert.equal(d.q('select[aria-label="Where the model runs"]'), null, 'no nested Where the model runs select');
       const railLabels = d.qa('[data-provider-rail] [data-rail-item]').map((b) => b.getAttribute('aria-label')).filter((l) => l && l !== 'Favourites' && l !== 'Favorites');
       assert.ok(railLabels.includes('MODELHOST'), `local rail uses MODELHOST (got ${railLabels.join(', ')})`);
-      assert.ok(railLabels.includes('My OpenAI'), `cloud provider in rail (got ${railLabels.join(', ')})`);
+      assert.ok(railLabels.includes('ChatGPT / OpenAI'), `cloud provider family in rail (got ${railLabels.join(', ')})`);
       assert.doesNotMatch(railLabels.join(' '), /This server|This machine|Primary host/);
     });
   });

@@ -107,14 +107,13 @@ test('pure helpers: favourites, rail entries, unavailable reasons, and modelSupp
   const s = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
   assert.deepEqual(s.toggleFavoriteModel([], 'm1'), ['m1']);
   assert.deepEqual(s.toggleFavoriteModel(['m1', 'm2'], 'm1'), ['m2']);
-  assert.equal(s.monogramFor('Alpha Cloud'), 'AC');
-  assert.equal(s.monogramFor('Local'), 'LO');
 
   assert.equal(s.modelSupportsEffort({ source: 'local', selectedModelId: 'Synth-Think-35B', models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), true);
   assert.equal(s.modelSupportsEffort({ source: 'local', selectedModelId: 'Synth-Plain-8B', models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), false);
   assert.equal(s.modelSupportsEffort({ source: 'local', selectedModelId: 'provider:prov-alpha/alpha-think', models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), true);
   assert.equal(s.modelSupportsEffort({ source: 'local', selectedModelId: 'provider:prov-alpha/alpha-fast', models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), false);
-  assert.equal(s.modelSupportsEffort({ source: 'claude', selectedModelId: null, models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), false);
+  // A CLI subscription takes the thinking level too (the CLI route forwards `effort`).
+  assert.equal(s.modelSupportsEffort({ source: 'claude', selectedModelId: null, models: LOCAL_MODELS, providers: PROVIDERS, reasoningMode: 'real' }), true);
 
   const unavail = s.collectUnavailableModels({
     allInstalled: LOCAL_MODELS,

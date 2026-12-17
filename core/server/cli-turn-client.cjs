@@ -144,7 +144,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         // The front takes "claude" when no program is named, so only the others name one.
-        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }) }),
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(['low', 'medium', 'high', 'xhigh', 'max'].includes(body.reasoning_effort) ? { effort: body.reasoning_effort } : {}) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;

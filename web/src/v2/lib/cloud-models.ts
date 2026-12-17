@@ -91,6 +91,11 @@ export function choiceMatchesCloudEntry(choice: ChatModelChoice | null, entry: P
   return !choice.source && choice.model === entry.id;
 }
 
+/** Hook for a subscription's own model list (one entry per model). Null until the server route that lists them exists (L40b), so the account's single row stands in. Never invent a list here. */
+export function subscriptionCatalogFor(_rowId: string): CloudModelEntry[] | null {
+  return null;
+}
+
 /** The pickable cloud and subscription groups for the flat picker.
  *  Pass `projectDefault: true` when building the list for setting a project's default provider/model (where any
  *  configured CLI subscription or ready provider can be picked directly). */
@@ -123,7 +128,7 @@ export function cloudGroups(
             label: p.label,
             subscription: subKind,
             ...(chatSource ? { chatSource } : {}),
-            models: [{ id, name: cliName(p.id, p.label) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
+            models: subscriptionCatalogFor(p.id) ?? [{ id, name: cliName(p.id, p.label) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
           });
         }
       }

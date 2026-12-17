@@ -183,3 +183,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Provider brand marks (web picker)
+
+- The ChatGPT/OpenAI mark: from `@lobehub/icons-static-svg` (MIT licence).
+- The Claude and Gemini marks: from Simple Icons (CC0 1.0 public domain dedication).
+- Each mark is a trademark of its owner. It is shown only to identify the provider.

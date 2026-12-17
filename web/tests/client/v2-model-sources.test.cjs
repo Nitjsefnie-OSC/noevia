@@ -100,7 +100,7 @@ test('this server: its models, the models other machines serve (labelled), and S
     assert.match(text, /Runs on Garage box/);
     assert.match(text, /On another machine/);
     assert.equal(d.q('select[aria-label="Where the model runs"]'), null, 'flat picker has no nested provider dropdown');
-    assert.ok(d.q('[data-rail-item="openai"]'), 'cloud provider appears directly in the left rail');
+    assert.ok(d.q('[data-rail-item="chatgpt"]'), 'cloud provider appears directly in the left rail');
     assert.ok(d.q('[role="radiogroup"][aria-label="How much it can remember"]'));
     await d.click([...d.qa('[role="radiogroup"][aria-label="How much it can remember"] [role="radio"]')].find((b) => b.textContent === 'Long'));
     await d.settle();
@@ -117,9 +117,8 @@ test('another provider: choosing it saves {provider}; a hosted service takes a t
   await withDom(server, { handler: w.handler }, async (d) => {
     await openPicker(d, w);
     assert.ok(d.q('[data-rail-item="local"]'), 'Local in rail');
-    assert.ok(d.q('[data-rail-item="openai"]'), 'My OpenAI in rail');
-    assert.ok(d.q('[data-rail-item="gpt"]'), 'ChatGPT in rail');
-    await d.click(d.q('[data-rail-item="openai"]'));
+    assert.equal(d.qa('[data-rail-item="chatgpt"]').length, 1, 'My OpenAI and ChatGPT share one rail section');
+    await d.click(d.q('[data-rail-item="chatgpt"]'));
     await d.settle(200);
     assert.equal(w.saves.length, 0, 'browsing a provider in the rail does not save prematurely');
     assert.ok(d.q('input[placeholder="gpt-5.4"]'), 'a hosted service with no list shows the model name input');
@@ -163,6 +162,6 @@ test('a failed save says so in a fixed sentence and changes nothing; the provide
   const solo = world({ providers: [PROVIDERS[0]] });
   await withDom(server, { handler: solo.handler }, async (d) => {
     await openPicker(d, solo);
-    assert.equal(d.q('[data-rail-item="openai"]'), null);
+    assert.equal(d.q('[data-rail-item="chatgpt"]'), null);
   });
 });
