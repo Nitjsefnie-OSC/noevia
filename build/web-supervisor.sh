@@ -101,7 +101,7 @@ check_hardened() { # [--root] [MASK]
   hardening_verdict /proc/self/status "$root" "${1:-0}"
 }
 chown_state() { # UID:GID DIR...
-  local owner="${1:-}" dir dots rc uid
+  local owner="${1:-}" dir dots left rc rc2 uid matched handed
   shift || true
   [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
   uid="${owner%%:*}"
@@ -114,22 +114,66 @@ chown_state() { # UID:GID DIR...
     # directory with a bare ./name, so nothing is resolved from the top again at chown time and a directory renamed
     # to a link in between cannot send the chown elsewhere; -h changes a link itself, never its target.
     rc=0
-    dots=$(find "$dir" -xdev -user 0 -printf . -execdir chown -h "$owner" {} +) || rc=$?
-    echo "web-supervisor: chown-state: $dir: ${#dots} root-owned entries handed to $owner" >&2
-    if [ "$rc" -ne 0 ]; then
-      # An entry that could not move stays root-owned and web will report it as a permission error; the hand-over
-      # itself only fails when the top of the tree is not ours afterwards (web could not even start).
-      echo "web-supervisor: chown-state: $dir: some entries could not be handed over (find exit $rc)" >&2
-      [ "$(stat -c %u "$dir")" = "$((10#$uid))" ] || return 1
+    # The tools' own error text names files, so it is dropped: the log says how many, never which.
+    dots=$(find "$dir" -xdev -user 0 -printf . -execdir chown -h "$owner" {} + 2>/dev/null) || rc=$?
+    matched=${#dots}
+    # Then count what root still owns (a count only, never names). The matches printed before the batched chown ran, so
+    # `matched` over-counts when a chown failed; what was handed over is matched less what is left.
+    rc2=0
+    left=$(find "$dir" -xdev -user 0 -printf . 2>/dev/null) || rc2=$?
+    left=${#left}
+    handed=$((matched - left)); [ "$handed" -ge 0 ] || handed=0
+    echo "web-supervisor: chown-state: $dir: $matched root-owned entries found, $handed handed to $owner, $left still root-owned" >&2
+    if [ "$rc" -ne 0 ] || [ "$rc2" -ne 0 ] || [ "$left" -gt 0 ]; then
+      # A root-owned file left in the state directory (a database, its -wal or -shm) is readable but not writable by the
+      # unprivileged web: it would pass its health check and fail on its first write. Fail here instead.
+      if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
+        echo "web-supervisor: chown-state: $dir: WARNING: $left root-owned entries remain (find exit $rc/$rc2); continuing because NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1" >&2
+      else
+        echo "web-supervisor: chown-state: $dir: refusing: $left root-owned entries remain (find exit $rc/$rc2); web would fail on them later. Fix the entries, or set NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 on web-init to continue anyway" >&2
+        return 1
+      fi
     fi
   done
+}
+# The profile must match Code mode. Code on needs root (the reduced-root profile): the hand-over of worktrees to the
+# sandbox user, taking them back and sealing them need capabilities an unprivileged web does not have. The check reads
+# the environment and can only make the start stricter: it refuses an unprivileged start with Code on, and it never lets
+# anything through that the hardening check refused. Code is "on" when NOEVIA_FEATURE_CODE_HARNESS is true/1/yes/on, or
+# CODE_HARNESS_USER is set and the feature is not explicitly false/0/no/off (an explicit "off" is the operator's answer).
+# The reverse (root profile, Code off) is a warning and a log field, not a refusal: Code can also be switched on at
+# run time, so the environment cannot prove it is off, and refusing would take web down for a configuration that works.
+code_mode_state() { # prints "on", "off"
+  local f="${NOEVIA_FEATURE_CODE_HARNESS:-}" u="${CODE_HARNESS_USER:-}"
+  f="${f,,}"
+  case "$f" in true|1|yes|on) echo on; return ;; esac
+  case "$f" in false|0|no|off) echo off; return ;; esac
+  [ -n "$u" ] && echo on || echo off
+}
+profile_gate() { # ROOT(0|1) -> 0 ok, 1 refused; logs the profile
+  local root="$1" code
+  code=$(code_mode_state)
+  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code" >&2
+  if [ "$root" != 1 ] && [ "$code" = on ]; then
+    echo "web-supervisor: refusing: Code mode is on, and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or turn Code mode off" >&2
+    return 1
+  fi
+  if [ "$root" = 1 ] && [ "$code" = off ]; then
+    echo "web-supervisor: WARNING: the reduced-root profile (uid 0 with CHOWN, DAC_OVERRIDE, FOWNER) is in use but Code mode looks off in the environment; if it is off, switch to the unprivileged profile (remove web-code-root.override.yml)" >&2
+  fi
+  return 0
 }
 # Sourced by a test: the functions above are all it wants.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 case "${1:-}" in
   --check-hardened) shift; check_hardened "$@"; exit $? ;;
   --chown-state) shift; chown_state "$@"; exit $? ;;
-  --require-hardened) shift; check_hardened "$@" || exit $?; set -- ;;
+  --require-hardened)
+    shift
+    _root=0; [ "${1:-}" = --root ] && _root=1
+    check_hardened "$@" || exit $?
+    profile_gate "$_root" || exit 1
+    unset _root; set -- ;;
 esac
 
 # Only this script may hand out the project store (below);
