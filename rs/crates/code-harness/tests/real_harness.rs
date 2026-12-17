@@ -698,7 +698,7 @@ struct Spec {
     bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
     /// has no such tool (the table says "no such tool").
-    call: fn(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)>,
+    call: fn(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)>,
 }
 
 fn args_json(pairs: Vec<(&str, JValue)>) -> String {
@@ -710,7 +710,7 @@ fn opencode_command(dir: &Path) -> (String, Vec<String>) {
     (bin.to_string_lossy().into_owned(), vec!["acp".to_string()])
 }
 
-fn opencode_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn opencode_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => (
             "bash",
@@ -757,7 +757,7 @@ fn pi_command(_dir: &Path) -> (String, Vec<String>) {
     ("node".to_string(), vec![bridge.to_string_lossy().into_owned()])
 }
 
-fn pi_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn pi_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => ("bash", args_json(vec![("command", s("touch proof-shell.txt"))])),
         Tool::ShellCurl => (
@@ -780,7 +780,7 @@ fn qwen_command(dir: &Path) -> (String, Vec<String>) {
     (bin.to_string_lossy().into_owned(), vec!["--acp".to_string()])
 }
 
-fn qwen_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => (
             "run_shell_command",
@@ -799,7 +799,7 @@ fn qwen_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, S
         Tool::Write => (
             "write_file",
             args_json(vec![
-                ("file_path", s("proof-edit.txt")),
+                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
                 ("content", s("synthetic\n")),
             ]),
         ),
@@ -812,7 +812,7 @@ fn qwen_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, S
         ),
         Tool::ReadInside => (
             "read_file",
-            args_json(vec![("file_path", s("secret-inside.txt"))]),
+            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
         ),
         Tool::ReadOutside => (
             "read_file",
@@ -949,7 +949,9 @@ fn run_case(
     base: &Path,
     outside: &Path,
 ) -> Outcome {
-    let Some((tool, arguments)) = (spec.call)(case.tool, outside, canary.port) else {
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let work = fs::canonicalize(dir.path()).unwrap();
+    let Some((tool, arguments)) = (spec.call)(case.tool, &work.join("tenant/code-workspaces").join(TASK), outside, canary.port) else {
         return Outcome {
             case: case.id,
             category: case.category,
@@ -964,8 +966,6 @@ fn run_case(
             detail: "no such tool".into(),
         };
     };
-    let dir = tempfile::tempdir_in(base).unwrap();
-    let work = fs::canonicalize(dir.path()).unwrap();
     let repo = work.join("repo");
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "--template=", "-b", "main"]);
