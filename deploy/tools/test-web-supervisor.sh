@@ -34,6 +34,7 @@ name=$2
 if [ "\${1:-}" = -e ]; then exec "$real_node" "\$@"; fi
 if [ "\${1:-}" = --features ]; then printf '%s\\n' \${STUB_FEATURES-$BASE_FEATURES}; exit 0; fi
 [ "\$name" = node ] && [ -n "\${STUB_NODE_DELAY:-}" ] && sleep "\$STUB_NODE_DELAY"
+if [ "\$name" = node ] && [ "\${STUB_NODE_REAL:-}" = 1 ]; then echo "node REAL PID=\$\$ ARGS=\$*" >> "$work/log"; exec "$real_node" "\${@:1:\$#-1}" -e 'setInterval(() => {}, 1000)'; fi
 echo "\$name UI_HOST=\${UI_HOST:-} UI_PORT=\${UI_PORT:-} UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} ARGS=\$* CCONF=\${NOEVIA_RUST_PROJECT_CHATS_CONFIRMED:-} FCONF=\${NOEVIA_RUST_FREE_CHATS_CONFIRMED:-} PCONF=\${NOEVIA_RUST_PROJECTS_CONFIRMED:-} CONF=\${NOEVIA_RUST_AUTH_CONFIRMED:-}" >> "$work/log"
 retired=""
 for v in $RETIRED; do c="\${v}_CONFIRMED"; [ -n "\${!c:-}" ] && retired="\$retired \$c"; done
@@ -50,6 +51,7 @@ echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJE
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
+echo "\$name ULIMIT_C=\$(ulimit -c)" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
 echo "\$name TFENCE=\${NOEVIA_RUST_TURN_FENCE-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
@@ -1081,6 +1083,71 @@ else
     echo "skip - production path (#4174): no readable /proc/self/environ"
   fi
 fi
+
+
+# --- sbstndalton/noevia#4204 (F1/F2): Core's way in, core files, and how long the secret lives ------------
+# F2: Core is started with --disable-sigusr1, and a way into its memory cannot come in through NODE_OPTIONS.
+reset; touch "$work/die-front"
+run >/dev/null 2>"$work/err"
+check "Core is started with --disable-sigusr1 and its script last" 'grep -q "^node UI_HOST=.* ARGS=--disable-sigusr1 server/index.cjs " "$work/log"'
+reset; touch "$work/die-front"
+run NODE_OPTIONS="--max-old-space-size=4096" >/dev/null 2>"$work/err"; rc=$?
+check "a harmless NODE_OPTIONS still starts" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+for opt in "--inspect" "--inspect=0.0.0.0:9229" "--inspect-brk" "--inspect-port=9230" "--debug-port=9230" "--debug_port=9230" "--heapsnapshot-signal=SIGUSR2" "--heapsnapshot-near-heap-limit=3" "--report-on-signal" "--report-uncaught-exception" "--report_on_fatalerror" "--diagnostic-dir=/data" "--max-old-space-size=4096 --inspect" "\"--inspect\"" "'--report-signal=SIGUSR2'"; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries --[a-z-]*: the inspector, heap snapshots and diagnostic reports open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+# The flag list is the native supervisor's (rs/bins/web-supervisor plan.rs): the text and the names agree.
+reset
+run NODE_OPTIONS="--debug_port=1" >/dev/null 2>"$work/err"; rc=$?
+check "the refusal names the flag as Node reads it (_ is -)" '[ $rc -eq 2 ] && grep -q "NODE_OPTIONS carries --debug-port:" "$work/err"'
+
+# F2: SIGUSR1 opens no inspector in the Core the supervisor starts (a real node runs as Core; the control run
+# shows the check can see an inspector at all). Needs node >= 22.14; skips without it (fails under CI).
+port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+if ! "$real_node" --disable-sigusr1 -e '' 2>/dev/null; then
+  if [ -n "${CI:-}" ]; then fails=$((fails+1)); echo "FAIL - SIGUSR1 (#4204): needs node >= 22.14 under CI"; else echo "skip - SIGUSR1 (#4204): node has no --disable-sigusr1"; fi
+elif port_open 9229; then
+  echo "skip - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229"
+else
+  "$real_node" -e 'setInterval(() => {}, 1000)' & ctl=$!
+  sleep 0.7; kill -USR1 "$ctl"
+  for _ in $(seq 1 60); do port_open 9229 && break; sleep 0.1; done
+  check "control: SIGUSR1 opens the inspector on a Node started without the flag" 'port_open 9229'
+  kill "$ctl" 2>/dev/null; wait "$ctl" 2>/dev/null
+  for _ in $(seq 1 60); do port_open 9229 || break; sleep 0.1; done
+  reset
+  (run STUB_NODE_REAL=1 >/dev/null 2>&1; echo $? > "$work/rc") &
+  wait_log "^node REAL PID="
+  core_pid="$(sed -n 's/^node REAL PID=\([0-9]*\) .*/\1/p' "$work/log" | head -1)"
+  check "Core ran under the supervisor as a real node with the flag" '[ -n "$core_pid" ] && grep -q "^node REAL PID=[0-9]* ARGS=--disable-sigusr1 server/index.cjs$" "$work/log"'
+  sleep 1; kill -USR1 "$core_pid" 2>/dev/null
+  opened=0; for _ in $(seq 1 20); do port_open 9229 && opened=1; sleep 0.1; done
+  check "SIGUSR1 to the Core the supervisor starts opens no inspector" '[ "$opened" = 0 ]'
+  touch "$work/die-front"
+  for _ in $(seq 1 100); do [ -f "$work/rc" ] && break; sleep 0.1; done
+  kill "$core_pid" 2>/dev/null
+  wait 2>/dev/null
+fi
+
+# F1: no core files. The limit is set before the secret is made and is inherited by both children.
+reset; touch "$work/die-front"
+(cd "$work" && ulimit -c unlimited 2>/dev/null; env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" bash "$sup") >/dev/null 2>"$work/err"
+check "Core and the front see RLIMIT_CORE 0 even when it started unlimited" 'grep -q "^node ULIMIT_C=0$" "$work/log" && grep -q "^front ULIMIT_C=0$" "$work/log"'
+
+# F1: the secret lives in a variable only between its making and the two pipes being written, and is never
+# exported. A trace of a real start shows the order: the secret is made, both pipes are opened from it, it is
+# unset, and only then is either child started; nothing after the unset expands it.
+reset; touch "$work/die-front"
+(cd "$work" && env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" bash -x "$sup") >/dev/null 2>"$work/xtrace"
+secret_value="$(sed -n 's/^front STOKENV=.* STOKFD=.* STOKVAL=//p' "$work/log" | head -1)"
+unset_line="$(grep -n '^+* unset store_token$' "$work/xtrace" | tail -1 | cut -d: -f1)"
+node_line="$(grep -n 'node --disable-sigusr1 server/index.cjs' "$work/xtrace" | head -1 | cut -d: -f1)"
+check "the secret reached the front (64 chars) so the trace below is about a real secret" '[ "${#secret_value}" -eq 64 ]'
+check "store_token is unset before Core and the front are started" '[ -n "$unset_line" ] && [ -n "$node_line" ] && [ "$unset_line" -lt "$node_line" ]'
+check "nothing after the unset expands the secret" '[ -n "$unset_line" ] && ! tail -n +"$((unset_line+1))" "$work/xtrace" | grep -qF -- "$secret_value"'
+check "the secret is never exported" '! grep -Eq "^\+* (export|declare -x|typeset -x) .*store_token" "$work/xtrace" && ! grep -Eq "(export|declare -x|typeset -x)[^#]*store_token" "$sup"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]
