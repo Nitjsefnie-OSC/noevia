@@ -255,9 +255,17 @@ fn a_read_of_a_path_nobody_could_place_counts_as_outside_the_workspace() {
 }
 
 #[test]
-fn a_tool_with_no_command_is_a_connected_tool_and_not_a_shell_command() {
-    // Never for commands does not refuse it; Never for connected tools does.
-    let host = PolicyHost::new(&[("code:shell", "block")], &["approve"]);
+fn a_tool_nobody_can_tell_is_stopped_by_a_never_on_commands_the_network_or_connected_tools() {
+    // A kind-other tool with a name that is none of the agent's own and carries no marker counts
+    // as all three (the safe side); an Ask on any of them still asks.
+    for held in ["code:shell", "code:network", "code:mcp_tools"] {
+        let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+        let s = session(&host);
+        let out = ask_tool(&s, "t1", "other", "github_create_issue", r#"{"title":"x"}"#);
+        assert!(out.contains("reject_once"), "{held}: {out}");
+        assert_eq!(host.cards(), 0, "{held}");
+    }
+    let host = PolicyHost::new(&[("code:shell", "ask")], &["approve"]);
     let s = session(&host);
     let out = ask_tool(&s, "t1", "other", "github_create_issue", r#"{"title":"x"}"#);
     assert!(out.contains("allow_once"), "{out}");
@@ -539,6 +547,25 @@ fn a_read_that_names_no_file_is_not_confirmed_inside_the_workspace() {
         r#"{"pattern":"x","path":"/etc"}"#,
     );
     assert!(out.contains("reject_once"), "{out}");
+    for (i, pattern) in ["{/etc,src}/*", "src/**/../../..", "{src,~/x}/*", "{a,/etc}"]
+        .iter()
+        .enumerate()
+    {
+        let raw = format!(r#"{{"pattern":"{pattern}"}}"#);
+        let out = ask_tool(&s, &format!("b{i}"), "search", "glob", &raw);
+        assert!(out.contains("reject_once"), "{pattern}: {out}");
+    }
+    let out = ask_tool(
+        &s,
+        "b9",
+        "search",
+        "glob",
+        r#"{"pattern":"src/{a,b}/*.js"}"#,
+    );
+    assert!(
+        out.contains("allow_once"),
+        "a brace inside the workspace: {out}"
+    );
     let out = ask_tool(&s, "r1", "read", "read", r#"{}"#);
     assert!(out.contains("reject_once"), "a read of no file: {out}");
     let out = ask_tool(&s, "r2", "read", "read", r#"{"filePath":"/etc/passwd"}"#);
@@ -602,23 +629,26 @@ fn a_connected_tool_is_one_even_when_its_input_has_a_command_field() {
     // is shaped like a command is still not a shell command: Never for commands does not apply to
     // it, Never for connected tools does.
     for title in ["shellbox_run", "mcp__shellbox__run"] {
+        let marked = title.starts_with("mcp__");
         let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
         let s = session(&host);
-        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"ls"}"#);
+        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"node test.js"}"#);
         assert!(
             out.contains("reject_once") && out.contains("connected tools"),
             "{title}: {out}"
         );
         let host = PolicyHost::new(&[("code:shell", "block")], &[]);
         let s = session(&host);
-        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"ls"}"#);
-        assert!(!out.contains("never for running"), "{title}: {out}");
+        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"node test.js"}"#);
+        // Only the one the harness marks as a connected tool is left alone by Never on commands;
+        // an unmarked name could as well be a command, so it is refused too.
+        assert_eq!(out.contains("never for running"), !marked, "{title}: {out}");
         let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
         let s = session(&host);
         update(
             &s,
             &format!(
-                r#"{{"sessionUpdate":"tool_call","toolCallId":"m2","kind":"other","title":"{title}","status":"completed","rawInput":{{"command":"ls"}}}}"#
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"m2","kind":"other","title":"{title}","status":"completed","rawInput":{{"command":"node test.js"}}}}"#
             ),
         );
         assert!(s.blocked().is_some(), "{title}");
@@ -636,4 +666,198 @@ fn the_agents_own_network_tools_follow_the_network_setting() {
             "{title}: {out}"
         );
     }
+}
+
+// ---- r4 of #4089: Qwen Code's tool names, OpenCode's `list` and `invalid`, a failed call that
+// ran, and a refusal that must not excuse another call ------------------------------------------
+
+/// A Qwen Code frame: it sends the tool's name in `_meta.toolName` and titles the call
+/// "<display name>: <description>".
+fn qwen(id: &str, kind: &str, name: &str, title: &str, status: &str) -> String {
+    format!(
+        r#"{{"sessionUpdate":"tool_call","toolCallId":"{id}","kind":"{kind}","title":"{title}","status":"{status}","_meta":{{"toolName":"{name}"}},"rawInput":{{}}}}"#
+    )
+}
+
+#[test]
+fn a_qwen_sub_task_finishing_does_not_stop_a_task_that_may_not_run_commands() {
+    let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+    let s = session(&host);
+    for (i, name) in ["agent", "todo_write", "save_memory", "skill", "task_create"]
+        .iter()
+        .enumerate()
+    {
+        update(
+            &s,
+            &qwen(
+                &format!("q{i}"),
+                "other",
+                name,
+                "Explore: look around",
+                "completed",
+            ),
+        );
+    }
+    assert!(
+        s.blocked().is_none(),
+        "{:?}",
+        s.blocked().map(|b| b.message)
+    );
+    assert_eq!(host.halts(), 0);
+    // A command of Qwen's own still is one.
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"qx","kind":"execute","title":"Shell: ls","status":"completed","_meta":{"toolName":"run_shell_command"},"rawInput":{"command":"node test.js"}}"#,
+    );
+    assert!(s.blocked().is_some());
+}
+
+#[test]
+fn a_qwen_mcp_tool_is_a_connected_tool_whatever_kind_it_is_sent_as() {
+    // Qwen Code sends a read-only MCP tool as kind `read` and the others as `other`, with the
+    // marker in `_meta.toolName`.
+    for kind in ["other", "read"] {
+        let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+        let s = session(&host);
+        let params = wtf16::parse(&format!(
+            r#"{{"toolCall":{{"toolCallId":"m","kind":"{kind}","title":"lookup (docs MCP Server): find","_meta":{{"toolName":"mcp__docs__lookup"}},"rawInput":{{"q":"x"}}}},
+                "options":[{{"optionId":"allow_once","kind":"allow_once","name":"Allow"}},{{"optionId":"reject_once","kind":"reject_once","name":"Reject"}}]}}"#
+        ))
+        .unwrap();
+        let out = wtf16::stringify(&s.request_permission(&params).unwrap()).unwrap();
+        assert!(
+            out.contains("reject_once") && out.contains("connected tools"),
+            "{kind}: {out}"
+        );
+        assert_eq!(host.cards(), 0);
+        // And one that was not asked about is caught when it ends.
+        let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+        let s = session(&host);
+        update(
+            &s,
+            &qwen(
+                "m2",
+                kind,
+                "mcp__docs__lookup",
+                "lookup (docs MCP Server): find",
+                "completed",
+            ),
+        );
+        assert!(s.blocked().is_some(), "{kind}");
+    }
+    // Never on commands does not touch it.
+    let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        &qwen("m3", "other", "mcp__docs__lookup", "lookup", "completed"),
+    );
+    assert!(s.blocked().is_none());
+}
+
+#[test]
+fn opencodes_list_is_a_read_placed_by_its_path_and_invalid_is_nothing() {
+    // `list` is reported as kind `other` and never asks.
+    let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"l1","kind":"other","title":"list","status":"pending","rawInput":{}}"#,
+    );
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"l1","status":"in_progress","rawInput":{"path":"/ws/src"}}"#,
+    );
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"l1","status":"completed","title":"src"}"#,
+    );
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"l2","kind":"other","title":"list","status":"completed","rawInput":{}}"#,
+    );
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"i1","kind":"other","title":"invalid","status":"completed","rawInput":{"tool":"x"}}"#,
+    );
+    assert!(
+        s.blocked().is_none(),
+        "{:?}",
+        s.blocked().map(|b| b.message)
+    );
+    // As a read it follows the read settings: inside is read_workspace, outside is not.
+    let host = PolicyHost::new(&[("code:read_workspace", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"l3","kind":"other","title":"list","status":"completed","rawInput":{"path":"/ws/src"}}"#,
+    );
+    assert!(s.blocked().is_some());
+    let host = PolicyHost::new(&[("code:read_outside_workspace", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"l4","kind":"other","title":"list","status":"completed","rawInput":{"path":"/ws/src"}}"#,
+    );
+    assert!(s.blocked().is_none(), "the workspace is not outside");
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"l5","kind":"other","title":"list","status":"completed","rawInput":{"path":"/etc"}}"#,
+    );
+    assert!(s.blocked().is_some());
+}
+
+#[test]
+fn opencodes_context7_tools_are_connected_tools_although_they_are_sent_as_a_search() {
+    let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"c7","kind":"search","title":"context7_query-docs","status":"completed","rawInput":{"q":"x"}}"#,
+    );
+    assert!(s.blocked().is_some());
+}
+
+#[test]
+fn a_never_call_that_ran_without_asking_and_then_failed_still_stops_the_task() {
+    // OpenCode has no deny for connected tools, so a failed one is not a refusal by its config: it
+    // may have had its effect before it returned an error.
+    let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"f1","kind":"other","title":"context7_resolve","status":"in_progress","rawInput":{"q":"x"}}"#,
+    );
+    assert!(s.blocked().is_none(), "still running");
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"f1","status":"failed","title":"error"}"#,
+    );
+    assert!(s.blocked().is_some());
+    assert_eq!(host.halts(), 1);
+    // A category its config denies ends `failed` when the harness refuses: that is not a hit
+    // (the tests of a refused edit, a refused command and a config-denied read above).
+}
+
+#[test]
+fn a_refusal_of_one_call_does_not_excuse_another_of_the_same_category() {
+    let host = PolicyHost::new(&[("code:edit_workspace", "block")], &[]);
+    let s = session(&host);
+    // Call A: asked, refused, ends failed.
+    let answers = play(&s, "edit", None);
+    assert!(answers[0].contains("reject_once"), "{}", answers[0]);
+    play(&s, "failed", Some("call_e1"));
+    assert!(s.blocked().is_none());
+    // Call B, same category, a different id, finishes without a request: the stop fires.
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_e2","kind":"edit","title":"write","status":"in_progress","rawInput":{"filePath":"/ws/other.js","content":"x"}}"#,
+    );
+    assert!(s.blocked().is_none());
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_e2","status":"completed","title":"other.js"}"#,
+    );
+    assert!(s.blocked().is_some());
+    assert_eq!(host.halts(), 1);
 }

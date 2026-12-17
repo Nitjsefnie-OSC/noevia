@@ -283,6 +283,37 @@ pub fn permission_json_for(denied: &[&str]) -> JValue {
     JValue::obj(items.into_iter().map(|(k, v)| (k, JValue::from(v))))
 }
 
+/// Whether the harness's own config (or gate) refuses a call of this category when the person
+/// set it to Never (#4089): what [`pin_files_for`] writes for `denied`. A call of such a pair that
+/// ends `failed` with no refused request is the harness's own refusal; one of any other pair that
+/// ran without asking and failed afterwards may already have had its effect.
+///
+/// The deepseek gate answers `ask` and noevia refuses on that path, so for it nothing is denied in
+/// config; claude-code has no deny of its own for reading outside the workspace, qwen-code none
+/// for that and for connected tools, opencode none for connected tools, pi none for the network
+/// or connected tools (it has no such tools).
+pub fn config_denies(harness: &str, category: &str) -> bool {
+    match harness {
+        "opencode" => matches!(
+            category,
+            "read_workspace" | "read_outside_workspace" | "edit_workspace" | "shell" | "network"
+        ),
+        "claude-code" => matches!(
+            category,
+            "read_workspace" | "edit_workspace" | "shell" | "network" | "mcp_tools"
+        ),
+        "qwen-code" => matches!(
+            category,
+            "read_workspace" | "edit_workspace" | "shell" | "network"
+        ),
+        "pi" => matches!(
+            category,
+            "read_workspace" | "read_outside_workspace" | "edit_workspace" | "shell"
+        ),
+        _ => false,
+    }
+}
+
 /// The claude-code tool names a Never category is denied as.
 fn claude_denials(denied: &[&str]) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -1014,6 +1045,36 @@ mod tests {
             PI_GATE,
             "categories pi has no tool for leave the gate alone"
         );
+    }
+
+    #[test]
+    fn config_denies_names_the_pairs_the_pinned_files_deny() {
+        assert!(config_denies("opencode", "shell"));
+        assert!(config_denies("claude-code", "mcp_tools"));
+        assert!(!config_denies("opencode", "mcp_tools"));
+        assert!(!config_denies("qwen-code", "read_outside_workspace"));
+        assert!(!config_denies("deepseek", "shell"));
+        assert!(!config_denies("unknown", "shell"));
+        // Every pair it says is denied really changes a pinned file.
+        for harness in ["opencode", "claude-code", "qwen-code", "pi"] {
+            for category in [
+                "read_workspace",
+                "edit_workspace",
+                "shell",
+                "network",
+                "read_outside_workspace",
+                "mcp_tools",
+            ] {
+                let changed = pinned_with(harness, &[category]) != pinned_with(harness, &[]);
+                // claude-code's `mcp__*` is denied with nothing set to Never.
+                let always = harness == "claude-code" && category == "mcp_tools";
+                assert_eq!(
+                    config_denies(harness, category),
+                    changed || always,
+                    "{harness} {category}"
+                );
+            }
+        }
     }
 
     #[test]

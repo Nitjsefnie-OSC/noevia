@@ -504,7 +504,9 @@ impl Session {
     fn placement(&self, call: &JValue, classified: &JValue) -> Option<bool> {
         let paths = named_paths(call, classified);
         if paths.is_empty() {
-            return (call.get("kind").as_str() == Some("search")).then_some(true);
+            let searches = call.get("kind").as_str() == Some("search")
+                || own_tool(call, classified) == Some(Own::Read);
+            return searches.then_some(true);
         }
         let verdicts: Vec<Option<bool>> = paths.iter().map(|p| self.host.contains(p)).collect();
         if verdicts.contains(&Some(false)) {
@@ -758,18 +760,22 @@ impl Session {
         }
     }
 
-    /// The backstop (#4089): a call that finished in a category the person set to Never and that
-    /// no permission request refused. Harnesses read, search and call their own tools without
+    /// The backstop (#4089): a call that ran in a category the person set to Never and that no
+    /// permission request refused. Harnesses read, search and call their own tools without
     /// asking, so the profile cannot rely on being asked; the config pinned for the task denies
     /// what each harness lets it deny, and this stops the task at the first call that still got
     /// through.
     ///
-    /// It looks only at a call that has `completed`. A harness reports a tool as running before it
+    /// It looks only at a call that has ended. A harness reports a tool as running before it
     /// checks its own permission (opencode 1.18.31 sends `in_progress`, and only then asks or
-    /// refuses; a refused call ends `failed`), so a running call is not yet one that got through.
-    /// The price is that the call has already run when the task is stopped.
+    /// refuses), so a running call is not yet one that got through. A call that `completed` ran. A
+    /// call that `failed` is the harness's own refusal when its config denies the category
+    /// ([`code_harness_config::config_denies`]); for any other pair it may have run and failed
+    /// after its effect (a connected tool's error, a command that ends `; false`), so it counts
+    /// too. The price is that the call has already run when the task is stopped.
     fn never_hit(&self, st: &State, update: &JValue) -> Option<(&'static str, String)> {
-        if st.policy_stop.is_some() || update.get("status").as_str() != Some("completed") {
+        let status = update.get("status").as_str();
+        if st.policy_stop.is_some() || !matches!(status, Some("completed" | "failed")) {
             return None;
         }
         let Known::Profile(profile) = self.host.policy() else {
@@ -783,7 +789,11 @@ impl Session {
         let placed = self.placement(&call, &classified);
         categories_of(&call, &classified, placed)
             .into_iter()
-            .find(|c| profile.mode(c) == Mode::Never)
+            .filter(|c| profile.mode(c) == Mode::Never)
+            .find(|c| {
+                status == Some("completed")
+                    || !code_harness_config::config_denies(&self.task.harness, c)
+            })
             .map(|c| (c, policy::never_reason(c)))
     }
 
@@ -1285,31 +1295,41 @@ fn classes_of(classified: &JValue) -> Vec<Action> {
     classes
 }
 
-/// What a call of kind `other` is, by the name the harness gave it (#4089).
+/// What a call is, by the name the harness gave it (#4089).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Own {
-    /// A tool of a connected account (an MCP tool): `mcp_tools`.
+    /// A tool of a connected account (an MCP tool), by the harness's own marker: `mcp_tools`.
     Connected,
     /// One of the agent's own network tools: `network`.
     Web,
+    /// One of the agent's own tools that reads files (a directory listing, a search) the harness
+    /// reports as kind `other`: a read of what it names.
+    Read,
     /// One of the agent's own bookkeeping tools (a to-do list, a sub-task, a skill, a language
     /// server): none of the seven categories.
     Plain,
+    /// A call of kind `other` nobody can tell: it counts as a command, a network call and a
+    /// connected tool all at once, so a Never on any of them stops it and an Ask asks.
+    Unknown,
 }
 
 /// The agent's own tools that report as kind `other`, by the names the pinned harnesses give them
-/// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, ...; Claude Code's `TodoWrite`,
-/// `Task`, `ExitPlanMode`, ...; Qwen Code's and DeepSeek's `todo_write`, `save_memory`, ...
-const OWN_PLAIN: [&str; 24] = [
+/// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
+/// `TodoWrite`, `Task`, `ExitPlanMode`, ...; Qwen Code's `agent`, `todo_write`, `save_memory`,
+/// `cron_*`, `task_*`, ... (`_meta.toolName`); DeepSeek's `todo_write`, `get_goal`.
+const OWN_PLAIN: [&str; 46] = [
     "todowrite",
     "todoread",
     "todo_write",
     "todo_read",
     "task",
+    "agent",
     "skill",
     "lsp",
+    "invalid",
     "batch",
     "question",
+    "ask_user_question",
     "plan_enter",
     "plan_exit",
     "exitplanmode",
@@ -1325,6 +1345,25 @@ const OWN_PLAIN: [&str; 24] = [
     "killshell",
     "bashoutput",
     "slashcommand",
+    "cron_create",
+    "cron_list",
+    "cron_delete",
+    "loop_wakeup",
+    "create_sub_session",
+    "list_agents",
+    "task_stop",
+    "task_create",
+    "task_update",
+    "task_list",
+    "team_create",
+    "team_delete",
+    "team_plan_approval",
+    "request_shutdown",
+    "send_message",
+    "structured_output",
+    "tool_search",
+    "wait_threads",
+    "speak_to_user",
 ];
 
 /// The agent's own network tools that report as kind `other`.
@@ -1337,69 +1376,93 @@ const OWN_WEB: [&str; 6] = [
     "google_web_search",
 ];
 
-/// Whether a call of kind `other` is a connected account's tool. By the harness's own marker: a
-/// name that starts `mcp__` (Claude Code), `mcp_` or a single `<server>_<tool>` word (OpenCode,
-/// Qwen Code) that is not one of the agent's own tools, or a Claude Code `_meta` tool name with
-/// the marker. A call that has no name and describes no command cannot be told apart and counts
-/// as connected (it then asks, as every call of an account does).
+/// The agent's own file-reading tools that report as kind `other` (OpenCode's `list`, which it
+/// never asks about; the rest for a harness that does not give them a read kind).
+const OWN_READ: [&str; 10] = [
+    "list",
+    "ls",
+    "list_directory",
+    "glob",
+    "grep",
+    "grep_search",
+    "find",
+    "read",
+    "read_file",
+    "read_many_files",
+];
+
+/// The name a harness gave the tool a call is of: Qwen Code's `_meta.toolName`, Claude Code's
+/// `_meta.claudeCode.toolName`, else the title the call was announced with (OpenCode titles a call
+/// by its tool).
+fn tool_name(call: &JValue) -> String {
+    let meta = call.get("_meta");
+    [
+        meta.get("toolName"),
+        meta.get("claudeCode").get("toolName"),
+        call.get("title"),
+    ]
+    .iter()
+    .filter_map(|v| v.as_str())
+    .map(str::trim)
+    .find(|n| !n.is_empty())
+    .unwrap_or("")
+    .to_lowercase()
+}
+
+/// What a call is by the name of its tool. A connected account's tool is told by the harness's
+/// own marker, of any kind: `mcp__<server>__<tool>` (Claude Code, Qwen Code), `mcp_...`, or
+/// OpenCode's `context7_*` (it reports that one as a search). Otherwise only a call of kind
+/// `other` is looked at: the agent's own tools by list, and any other name is [`Own::Unknown`] (a
+/// call that has no name and describes no command too). A call that describes a command and has
+/// an unlisted name is left to its action class.
 fn own_tool(call: &JValue, classified: &JValue) -> Option<Own> {
+    let name = tool_name(call);
+    if name.starts_with("mcp_") || name.starts_with("context7_") {
+        return Some(Own::Connected);
+    }
     if call.get("kind").as_str() != Some("other") {
         return None;
     }
-    let meta = call
-        .get("_meta")
-        .get("claudeCode")
-        .get("toolName")
-        .as_str()
-        .unwrap_or("");
-    let title = call.get("title").as_str().unwrap_or("").trim();
-    let name = if meta.is_empty() { title } else { meta };
-    let lower = name.to_lowercase();
-    if lower.starts_with("mcp_") {
-        return Some(Own::Connected);
+    let has_command = !classified.get("command").as_str().is_none_or(str::is_empty);
+    if OWN_PLAIN.contains(&name.as_str()) {
+        Some(Own::Plain)
+    } else if OWN_WEB.contains(&name.as_str()) {
+        Some(Own::Web)
+    } else if OWN_READ.contains(&name.as_str()) {
+        Some(Own::Read)
+    } else if name.is_empty() && has_command {
+        None
+    } else {
+        Some(Own::Unknown)
     }
-    if lower.is_empty() {
-        let no_command = classified
-            .get("command")
-            .as_str()
-            .is_none_or(str::is_empty);
-        return no_command.then_some(Own::Connected);
-    }
-    if OWN_PLAIN.contains(&lower.as_str()) {
-        return Some(Own::Plain);
-    }
-    if OWN_WEB.contains(&lower.as_str()) {
-        return Some(Own::Web);
-    }
-    if !lower.contains(char::is_whitespace) && lower.contains('_') {
-        return Some(Own::Connected);
-    }
-    // Any other name (`run`, `Agent`, "Update todos") is not told apart: what it is by its
-    // action class.
-    None
 }
 
 /// The Code categories a call falls under (#4089):
 /// - a read is `read_outside_workspace` unless every file it names is confirmed inside the
 ///   workspace (`placed`): a path nobody could place counts as outside, and so does a read that
 ///   names none (see [`Session::placement`] for what names a file);
-/// - a call of kind `other` is `mcp_tools` when it is a connected account's tool, however its
-///   input is shaped (one with a `command` field is not a shell command), `network` when it is
-///   one of the agent's own network tools, and nothing when it is one of the agent's own
-///   bookkeeping tools.
+/// - by the name of the tool ([`own_tool`]): a connected account's tool is `mcp_tools` however its
+///   input is shaped (one with a `command` field is not a shell command), one of the agent's own
+///   network tools is `network`, its own file-reading tools are reads, its own bookkeeping tools
+///   are nothing, and a call of kind `other` nobody can tell is `mcp_tools`, `network` and
+///   whatever its action class says (a command, `shell`) at once.
 fn categories_of(
     tool_call: &JValue,
     classified: &JValue,
     placed: Option<bool>,
 ) -> Vec<&'static str> {
+    let outside = placed != Some(true);
+    let mut categories: Vec<&'static str> = Vec::new();
     match own_tool(tool_call, classified) {
         Some(Own::Connected) => return vec!["mcp_tools"],
         Some(Own::Web) => return vec!["network"],
         Some(Own::Plain) => return Vec::new(),
+        Some(Own::Read) => {
+            return vec![policy::category_for(Action::Read, outside).unwrap_or("read_workspace")]
+        }
+        Some(Own::Unknown) => categories.extend(["mcp_tools", "network"]),
         None => {}
     }
-    let outside = placed != Some(true);
-    let mut categories: Vec<&'static str> = Vec::new();
     for class in classes_of(classified) {
         if let Some(category) = policy::category_for(class, outside) {
             if !categories.contains(&category) {
@@ -1424,21 +1487,33 @@ const PATH_FIELDS: [&str; 9] = [
 ];
 
 /// The fixed directory a glob starts in: what precedes its first wildcard, up to the last `/`.
-/// `~` is the home directory (outside); a relative pattern is the workspace's.
+/// What a glob library can expand to somewhere outside counts as `/`: `~`, a `..` segment anywhere,
+/// and a brace alternative that starts with `/`, `~` or `..` (`{/etc,src}/*`). A relative pattern is
+/// the workspace's.
 fn glob_root(pattern: &str) -> Option<String> {
-    if pattern.starts_with('~') {
+    let escapes =
+        |part: &str| part.starts_with('/') || part.starts_with('~') || part.starts_with("..");
+    if pattern.starts_with('~') || pattern.split('/').any(|part| part == "..") {
         return Some("/".into());
     }
-    if !pattern.starts_with('/') && !pattern.split('/').any(|part| part == "..") {
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        let inner = rest.get(open + 1..).unwrap_or("");
+        let close = inner.find('}').unwrap_or(inner.len());
+        if inner.get(..close).unwrap_or("").split(',').any(escapes) {
+            return Some("/".into());
+        }
+        rest = inner.get(close..).unwrap_or("");
+    }
+    if !pattern.starts_with('/') {
         return None;
     }
     let fixed = pattern
         .find(['*', '?', '[', '{'])
         .map_or(pattern, |i| pattern.get(..i).unwrap_or(""));
     let root = match fixed.rfind('/') {
-        Some(0) => "/",
+        Some(0) | None => "/",
         Some(i) => fixed.get(..i).unwrap_or("/"),
-        None => return Some(fixed.to_owned()).filter(|f| !f.is_empty()),
     };
     Some(root.to_owned())
 }

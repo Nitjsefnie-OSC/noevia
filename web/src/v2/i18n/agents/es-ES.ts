@@ -117,7 +117,7 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "Un administrador lo ha desactivado.",
   "agents.harness.reason.unknown": "Ahora mismo no se puede usar en este servidor.",
   "agents.policy.title": "Qué pueden hacer los agentes",
-  "agents.policy.hint": "Siempre se ejecuta sin preguntar, Preguntar te muestra antes una tarjeta, Nunca lo bloquea. Nunca también se fija en los ajustes propios de cada agente cuando los permite. Si un agente hace algo que pusiste en Nunca sin preguntar, la tarea se detiene, pero puede que ya haya ocurrido y que lo que el agente leyó haya llegado al modelo.",
+  "agents.policy.hint": "Siempre se ejecuta sin preguntar, Preguntar te muestra antes una tarjeta, Nunca lo bloquea. Nunca también se fija en los ajustes propios de cada agente cuando los permite. Si un agente hace algo que pusiste en Nunca sin preguntar, la tarea se detiene (también si la llamada falla después), pero puede que ya haya ocurrido y que lo que el agente leyó haya llegado al modelo.",
   "agents.policy.loading": "Cargando permisos…",
   "agents.policy.missing": "Los permisos no están disponibles en este servidor.",
   "agents.policy.failed": "No se han cargado los permisos.",
