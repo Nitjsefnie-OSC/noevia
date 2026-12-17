@@ -250,7 +250,8 @@ export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCanc
               {!allowShared && <p className={note}>{t('settings.pm.wiz.memberNote')}</p>}
               {error && <p ref={alert} role="alert" className="text-xs text-danger">{error}</p>}
               <div className="flex flex-wrap gap-2">
-                <Button type="submit" variant="brand" disabled={busy || !baseUrl.trim()}>{busy ? t('account.devices.connecting') : t('account.prov.connect')}</Button>
+                {/* Not disabled while it works: a disabled button drops the cursor to the page, and Escape would then close Settings instead of going back. */}
+                <Button type="submit" variant="brand" disabled={!baseUrl.trim()} aria-disabled={busy || undefined} className={busy ? 'opacity-50' : undefined}>{busy ? t('account.devices.connecting') : t('account.prov.connect')}</Button>
                 <Button type="button" variant="ghost" disabled={busy} onClick={back}>{t('common.back')}</Button>
                 <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
               </div>

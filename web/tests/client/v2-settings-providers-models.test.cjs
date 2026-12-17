@@ -426,6 +426,7 @@ test('a service that does not answer is taken out of the list again; the error s
     assert.ok(d.requests.some((r) => r.method === 'DELETE' && r.url === '/api/providers/new2'), 'the saved row is removed again');
     assert.equal(rowIds(d).includes('api:new2'), false, 'and it is not listed');
     assert.equal(button(d, /^Connect this service$/).disabled, false, 'Connect works again');
+    assert.equal(button(d, /^Connect this service$/).hasAttribute('aria-disabled'), false);
     assert.equal(keyBox(d).value, 'sk-keep-me', 'the key stays so it can be tried again');
   });
 });
