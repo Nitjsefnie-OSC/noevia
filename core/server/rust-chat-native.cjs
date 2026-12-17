@@ -1132,7 +1132,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           let out;
           try {
             out = await executeToolCall(project, name, args, allowed, signal, outcome,
-              { chatKey, exchangeKey, routes, ...(editTarget !== null ? { editTarget } : {}), ...(fence ? { writeFence: fence } : {}) });
+              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(fence ? { writeFence: fence } : {}) });
           } finally { fence?.started(); }
           const reply = { text: String(out ?? ''), failed: outcome.failed === true };
           // Refused at its outbound write (a closed fence): not run, so not counted (chat.cjs).

@@ -483,7 +483,7 @@ const {
   getProject: (id) => getProject(id),
   documentSources,
   workspace: () => currentWorkspace(),
-  serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.servers.find((sv) => sv.id === id)),
+  serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):

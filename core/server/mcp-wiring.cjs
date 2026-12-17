@@ -680,6 +680,8 @@ function createMcpWiring({
 
   return {
     servers: MCP_SERVERS,
+    /** The server a call to this id goes to: the one routing keeps (the last of a repeated id). */
+    serverById: (id) => { refreshDirectory(); return MCP_SERVER_BY_ID.get(id); },
     enabled: () => MCP_ENABLED,
     state: mcpState,
     oauthServerIds, accountReady, syncDirectoryServers, refreshDirectory,

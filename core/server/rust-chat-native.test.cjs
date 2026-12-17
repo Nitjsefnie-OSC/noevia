@@ -33,7 +33,7 @@ async function runTurn(t, { handoff = null, requested = false, caps = [], superv
   const requestScope = { getStore: () => store, run: (_s, fn) => fn() };
   const accounts = { forUser: () => ({ drive: { state: () => ({ state: 'connected' }) } }) };
   const driveTools = { ...createDriveTools({ accounts }), execute: async () => 'QA Drive result' };
-  const toolbox = createToolboxes({ boxes: [driveTools.box], driveTools, offered: (id) => id !== 'gdrive', mcpBoxes: () => [], mcpTools: () => new Map(),
+  const toolbox = createToolboxes({ serverRemote: () => false, boxes: [driveTools.box], driveTools, offered: (id) => id !== 'gdrive', mcpBoxes: () => [], mcpTools: () => new Map(),
     prefill: { budgetFor: () => null, rateFor: () => 0 }, requestScope, scope: requestScope, documentSources: { notice: () => '' }, workspace: () => ({ dir }), ...boxes });
   const events = [], requests = [];
   const res = new EventEmitter();
@@ -1797,7 +1797,7 @@ test('a held approval is fenced at every real write dispatch: page save, Drive a
     nativeCalls: { enabled: () => { hook(); return true; }, call: (payload) => front(payload.name, payload, { status: 200, body: { text: 'QA edited', reduce: false } }) },
   });
   await wiring.discoverMcpTools(true);
-  const boxes = createToolboxes({ scope, driveTools: drive, specialistTools: pageSave, mcpTools: () => new Map([['project_edit_file', {}]]),
+  const boxes = createToolboxes({ serverRemote: () => false, scope, workspace: () => ({ dir }), driveTools: drive, specialistTools: pageSave, mcpTools: () => new Map([['project_edit_file', {}]]),
     executeMcp: (name, args, signal, serverId) => wiring.executeMcpToolCall(name, args, signal, serverId) });
   const project = { id: `${PROJECT_PREFIX}qa` };
   // The page save reads the account first: the hook runs there, after the dispatch check.

@@ -135,7 +135,7 @@ function createToolboxes({
   // A coworker conversation's page tool (specialist-page-save.cjs): offered by the PROJECT, never by a box.
   specialistTools = null,
   // noevia#4159: whether an MCP server id answers off this server (diary-scope.cjs `remoteServer`).
-  serverRemote = () => false,
+  serverRemote = () => true,
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -468,10 +468,14 @@ function createToolboxes({
     return !!offered && serverRemote(offered.serverId) === true;
   }
   /** Diary scope or a chat that has used the Diary; any doubt about either counts as yes. */
-  async function diaryRestricted(project, chatKey) {
+  async function diaryRestricted(project, chatKey, options) {
     const diary = require('./diary-scope.cjs');
     try {
-      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id, chatId: chatKey })) return true;
+      // The turn's own answer first (chat.cjs reads the space, the project and the chat id together); then the same
+      // rule over what the call carries: the chat key as chat and as space, and the turn's space and project.
+      if (options?.diaryScope === true) return true;
+      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id || options?.projectId, chatId: chatKey })) return true;
+      if (diary.isDiaryScope({ spaceId: options?.spaceId })) return true;
       return await diary.diaryTouched({ workspace: workspace(), chatId: chatKey, spaceId: chatKey, history: [] });
     } catch { return true; }
   }
@@ -495,7 +499,7 @@ function createToolboxes({
       // noevia#4159: a tool that sends its request off this server is not run in a Diary scope or a chat that has used the
       // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
       const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
-      const heldBack = remote && await diaryRestricted(project, options?.chatKey);
+      const heldBack = remote && await diaryRestricted(project, options?.chatKey, options);
       if (unmarked) {
         outcome.notRun = true;
         text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');

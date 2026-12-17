@@ -66,7 +66,7 @@ async function setup({ withDirectory = true, withInternal = false, auth = 'nextc
     reduceToolResult: (text) => ({ text, reduced: false }), logger: { log() {}, warn() {} },
   });
   await wiring.discoverMcpTools(true);
-  const toolboxes = createToolboxes({
+  const toolboxes = createToolboxes({ serverRemote: () => false,
     mcpBoxes: () => wiring.state.boxes, mcpTools: () => wiring.state.tools,
     prefill: { budgetFor: () => null, rateFor: () => 0 }, scope,
     documentSources: { notice: () => '', readPages: () => { throw new Error('no pages'); } },

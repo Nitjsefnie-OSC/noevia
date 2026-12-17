@@ -325,6 +325,55 @@ pub struct Call {
     pub local_turn: Option<bool>,
     /// The call's cancellation (core's abort signal): the client left and the turn holds no late approval.
     pub stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// noevia#4159: the turn is in a Diary space, or a Diary tool already ran in it (its chat is only marked and saved
+    /// once core has run that tool).
+    pub diary_turn: bool,
+}
+
+/// The Diary-touched mark core writes before a Diary tool runs (`diary-scope.cjs` `markDiaryTouched`): an empty file
+/// under the account's folder named for the sha256 of the chat's safe id (the id itself when nothing of it is safe).
+/// Present, or not readable for any reason but absence, is yes.
+fn diary_marked(user_dir: &Path, chat: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let safe: String = chat
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = format!("{:x}", Sha256::digest(if safe.is_empty() { chat } else { &safe }.as_bytes()));
+    match std::fs::metadata(user_dir.join("diary-touched").join(name)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `diary-scope.cjs` `isDiaryScope` for what a call carries: a chat key (a chat id or a space) that starts `diary`, or the
+/// Diary extras project or a Diary chat's context project.
+fn diary_scope(chat: &str, project_id: Option<&str>) -> bool {
+    chat.get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("diary"))
+        || project_id.is_some_and(|p| {
+            chat_prepare::retrieval::diary_project(&JValue::from(p)).unwrap_or(true)
+        })
+}
+
+/// noevia#4159: whether a call that sends its request off this server must be core's, because the Diary is in play: the
+/// turn is in a Diary scope or ran a Diary tool already ([`Call::diary_turn`]), the call names no chat, the chat's
+/// sticky mark is set (or cannot be read), or its stored transcript holds a Diary call (or cannot be read).
+async fn diary_restricted(call: &Call) -> bool {
+    let Some(chat) = call.run.chat_key.as_deref().filter(|k| !k.is_empty()) else {
+        return true;
+    };
+    if call.diary_turn || diary_scope(chat, call.run.project_id.as_deref()) {
+        return true;
+    }
+    let (dir, c) = (call.user_dir.clone(), chat.to_owned());
+    if tokio::task::spawn_blocking(move || diary_marked(&dir, &c))
+        .await
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    crate::chat_graph::history_tainted(&call.data_dir, &call.user, chat).await
 }
 
 /// How a native call ended, and whether core's `recordToolUse` counts it.
@@ -582,14 +631,10 @@ pub async fn run(call: Call) -> Option<Ended> {
         facts.mcp_ready = false;
         ((), plan(&call.run, &facts))
     };
-    // noevia#4159: an MCP or Drive call in a chat that has used the Diary is core's, which refuses the ones that send their
-    // request off this server. A transcript that cannot be read counts as having used it.
-    if matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. }) {
-        if let Some(chat) = call.run.chat_key.as_deref().filter(|k| !k.is_empty()) {
-            if crate::chat_graph::history_tainted(&call.data_dir, &call.user, chat).await {
-                return None;
-            }
-        }
+    // noevia#4159: an MCP or Drive call in a Diary scope, or in a chat that has used the Diary, is core's, which refuses
+    // the ones that send their request off this server.
+    if matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. }) && diary_restricted(&call).await {
+        return None;
     }
     if plan == Plan::Core {
         return None;
@@ -608,6 +653,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         held,
         local_turn,
         stopped,
+        diary_turn: _,
     } = call;
     // core's asUser and getProject, before anything is taken out or run.
     {

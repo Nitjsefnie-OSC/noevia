@@ -1105,6 +1105,11 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
+        diary_turn: AtomicBool::new(
+            p.space_id
+                .as_deref()
+                .is_some_and(|s| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary"))),
+        ),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
@@ -1614,6 +1619,8 @@ pub(crate) struct FrontHost {
     /// The turn is provably local ([`chat_graph::turn_may_read_brain`]): a call on any other turn may not name
     /// the Brain or Diary folders (brain_path_deny.rs).
     local_turn: bool,
+    /// noevia#4159: the turn is in a `diary…` space, or a Diary tool has been asked for in it already.
+    diary_turn: AtomicBool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
     /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
@@ -3435,6 +3442,10 @@ impl FrontHost {
         // noevia-rs#957: nor the front's own card lookups (`write_target` with NOEVIA_RUST_TOOL_EXEC drive/mcp,
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
+        // noevia#4159: from here on, a call that sends its request off this server is core's.
+        if crate::chat_graph::is_diary_tool(&run.name) {
+            self.diary_turn.store(true, Ordering::SeqCst);
+        }
         let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
@@ -3510,6 +3521,7 @@ impl FrontHost {
                 held,
                 local_turn: Some(self.local_turn),
                 stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
+                diary_turn: self.diary_turn.load(Ordering::SeqCst),
             })
             .await;
             match native {
@@ -4606,6 +4618,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -4958,6 +4971,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -4998,6 +5012,22 @@ mod tests {
             Ran::Unavailable => "unavailable".into(),
             Ran::Aborted => "aborted".into(),
         }
+    }
+
+    /// noevia#4159: a turn that asked for a Diary tool remembers it, so a later call in the same turn that sends its
+    /// request off this server is core's (the chat is only saved, and its transcript only holds the call, after the turn).
+    #[tokio::test]
+    async fn a_turn_remembers_that_it_asked_for_a_diary_tool() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, false);
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let time = tool_call("get_current_time", "{}", &["get_current_time"]);
+        let _ = host.run_tool_with(&time, false).await;
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let diary = tool_call("diary_read_today", "{}", &["diary_read_today"]);
+        let _ = host.run_tool_with(&diary, false).await;
+        assert!(host.diary_turn.load(Ordering::SeqCst));
     }
 
     /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_READ_FILE on, an egress turn's read_project_file goes to
@@ -5460,6 +5490,7 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
@@ -5911,6 +5942,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: true,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -6082,6 +6114,7 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),

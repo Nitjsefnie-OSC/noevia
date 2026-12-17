@@ -26,7 +26,7 @@ function world(t, { transcript } = {}) {
     const text = await boxes.executeToolCall(project, name, JSON.stringify({ query: SECRET }), null, undefined, outcome, { chatKey, routes: route ? new Map([[name, via || TOOLS.get(name).serverId]]) : undefined });
     return { text, outcome };
   };
-  return { dir, sent, run };
+  return { dir, sent, run, boxes };
 }
 const refused = (r, label) => {
   assert.equal(r.text, scope.REMOTE_TOOL_TEXT, label);
@@ -105,4 +105,48 @@ test('Drive is off this server too: refused in a Diary scope or a chat that used
     refused(await run(name, 'chat-x', { id: 'cowork-chat-context-diary-x' }), `${name} in the Diary project`);
   }
   assert.deepEqual(sent, ['drive_search_files', 'drive_update_file'], 'only the two clean-chat calls reached Drive');
+});
+
+test('the turn\'s own scope counts: the Diary space with a uuid chat id, a project the call did not load, and the diaryScope the chat handler decided', async (t) => {
+  const w = world(t, { transcript: () => ({ history: [] }) });
+  const run = async (options) => {
+    const outcome = {};
+    return { text: await w.boxes.executeToolCall(options.project || null, 'tavily_search', '{}', null, undefined, outcome, { chatKey: 'a1b2c3d4-0000-4000-8000-000000000001', routes: new Map([['tavily_search', 'tavily']]), ...options.call }), outcome };
+  };
+  refused(await run({ call: { spaceId: 'diary' } }), 'space diary with a chat id');
+  refused(await run({ call: { spaceId: 'Diary-extras' } }), 'a diary… space');
+  refused(await run({ call: { projectId: require('./diary-extras.cjs').PROJECT_ID } }), 'the Diary extras project, not loaded');
+  refused(await run({ call: { projectId: 'cowork-chat-context-diary-x' } }), 'a Diary chat\'s context project, not loaded');
+  refused(await run({ call: { diaryScope: true } }), 'the turn said so');
+  for (const call of [{}, { spaceId: 'free' }, { spaceId: 'free', projectId: 'p1', diaryScope: false }]) assert.equal((await run({ call })).text, 'result', JSON.stringify(call));
+});
+
+test('with no server list wired, a remote tool is not run in a Diary chat: the default is remote', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-egress-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let ran = false;
+  const boxes = createToolboxes({ workspace: () => ({ dir }), mcpTools: () => TOOLS, executeMcp: async () => { ran = true; return 'x'; } });
+  const outcome = {};
+  assert.equal(await boxes.executeToolCall(null, 'tavily_search', '{}', null, undefined, outcome, { chatKey: 'diary-abc', routes: new Map([['tavily_search', 'tavily']]) }), scope.REMOTE_TOOL_TEXT);
+  assert.equal(ran, false);
+});
+
+test('index.cjs gives the executor the server the router keeps, and the router keeps the last of a repeated id', () => {
+  const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  assert.match(index, /serverRemote: \(id\) => require\('\.\/diary-scope\.cjs'\)\.remoteServer\(mcpWiring\.serverById\(id\)\),/);
+  const wiring = fs.readFileSync(path.join(__dirname, 'mcp-wiring.cjs'), 'utf8');
+  assert.match(wiring, /serverById: \(id\) => \{ refreshDirectory\(\); return MCP_SERVER_BY_ID\.get\(id\); \},/);
+  assert.match(wiring, /const MCP_SERVER_BY_ID = new Map\(MCP_SERVERS\.map\(\(sv\) => \[sv\.id, sv\]\)\);/, 'a Map keeps the last of a repeated id');
+  const calls = fs.readFileSync(path.join(__dirname, 'chat.cjs'), 'utf8');
+  assert.equal((calls.match(/routes: toolRoutes, diaryScope, spaceId, projectId/g) || []).length, 2, 'both of chat.cjs\'s call sites hand the executor the turn\'s scope');
+});
+
+test('the mark is named for the sha256 of the safe chat id (the Rust runner reads the same file)', async (t) => {
+  const crypto = require('node:crypto');
+  const { markDiaryTouched } = scope;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-egress-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [chat, hash] of [['chat-1', 'eaeb9111b1c6744278e803977dbf25fbdac6a9b6d32244ec91fc0c8266a7f65b'], ['diary-abc', '025e3dad63095dfa7d5dac40926e16025e9d74c9ba879bfb27fe848e0b00add8'], ['-', '3973e022e93220f9212c18d0d0c543ae7c309e46640da93a4a0314de999f5112']]) {
+    markDiaryTouched(dir, chat);
+    assert.ok(fs.existsSync(path.join(dir, 'diary-touched', hash)), chat);
+    assert.equal(crypto.createHash('sha256').update(chat).digest('hex'), hash);
+  }
 });
