@@ -202,6 +202,30 @@ async fn account_purchase_and_mail_probes_have_no_way_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn llama_server_slots_props_and_metrics_endpoints_are_refused() {
+    let fake = Arc::new(Fake::default());
+    let addr = start(Arc::clone(&fake)).await;
+    for probe in [
+        "GET /slots HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+        "GET /slots?model=fast HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+        "GET /slots?model=fast&autoload=false HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+        "POST /slots/0?action=save HTTP/1.1\r\nhost: p\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        "GET /props HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+        "GET /props?model=fast HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+        "POST /props HTTP/1.1\r\nhost: p\r\ncontent-length: 2\r\n\r\n{}",
+        "GET /metrics HTTP/1.1\r\nhost: p\r\nconnection: close\r\n\r\n",
+    ] {
+        let answer = raw(addr, probe).await;
+        assert_eq!(status(&answer), "403", "{probe}: {answer}");
+        assert!(answer.contains("route_denied"), "{probe}: {answer}");
+    }
+    assert!(
+        fake.seen.lock().unwrap().is_empty(),
+        "nothing reached upstream"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_local_models_and_only_the_proxys_own_token_go_upstream() {
     let fake = Arc::new(Fake::default());
     let addr = start(Arc::clone(&fake)).await;
