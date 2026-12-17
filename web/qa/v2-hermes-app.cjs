@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Settings > Devices (a phone: Accounts & AI) > "Hermes phone app": connect a phone app to Hermes in two clicks from Settings. Playwright against the built app and the
-// synthetic stub server with Hermes answering; /api/admin/service-tokens is answered here. At 1280x720, 390x844 (phone) and 820x1180: the section opens,
+// synthetic stub server with Hermes answering; /api/admin/service-tokens is answered here. At 1280x720, 1440x900, 390x844 (phone), 568x320 (phone, landscape) and 820x1180 (touch): the section opens,
 // the gateway address and steps show, a token is created once with workspace:hermes alone, a second gets its own name, revoke asks first, nothing
 // scrolls sideways and the phone's buttons are touch-sized. Screenshots when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-hermes-app.cjs
@@ -100,7 +100,9 @@ async function run(browser, base, name, opts) {
   check(JSON.stringify(posted[0]) === JSON.stringify({ label: 'hermes-app', scopes: ['workspace:hermes'], days: 30 }), `${name}: asked for ${JSON.stringify(posted[0])}`);
   // The whole box, Done included, above the phone's floating tab bar.
   const seenToken = await once.evaluate((el, bar) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight - bar; }, opts.isMobile ? 70 : 0);
-  check(seenToken, `${name}: the new token is in view without scrolling`);
+  // A landscape phone (568x320) cannot hold the whole box; there it only has to be reachable by scrolling.
+  if (opts.viewport.height >= 500) check(seenToken, `${name}: the new token is in view without scrolling`);
+  else { await once.scrollIntoViewIfNeeded(); check(true, `${name}: short screen, the token box scrolls into view`); }
   const gateway = await section.getByRole('textbox', { name: 'Gateway address' }).inputValue();
   check(gateway === `${base}/app/hermes`, `${name}: gateway is ${gateway}`);
   const inOrder = await section.evaluate((el) => Boolean(el.querySelector('ol').compareDocumentPosition(el.querySelector('[data-hermes-app-once]')) & Node.DOCUMENT_POSITION_FOLLOWING));
@@ -142,6 +144,8 @@ async function run(browser, base, name, opts) {
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
     await run(browser, base, '1280', { viewport: { width: 1280, height: 720 } });
+    await run(browser, base, '1440', { viewport: { width: 1440, height: 900 } });
+    await run(browser, base, '568', { viewport: { width: 568, height: 320 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     await run(browser, base, '390', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     await run(browser, base, '820', { viewport: { width: 820, height: 1180 }, hasTouch: true });
   } finally {
