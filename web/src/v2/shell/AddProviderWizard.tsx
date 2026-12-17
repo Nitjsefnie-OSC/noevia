@@ -37,7 +37,7 @@ type Tile = {
   name: string;
 };
 
-const note = 'text-xs text-fg-subtle';
+const note = 'text-xs text-fg-muted';
 const CLI_URL: Partial<Record<CliName, string>> = {
   claude: 'https://api.anthropic.com/v1',
   codex: 'https://api.openai.com/v1',
@@ -146,8 +146,8 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
                 >
                   <TileIcon tile={x} />
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-medium text-fg">{x.label}</span>
-                    <span className="truncate text-xs text-fg-subtle">{x.cli ? t('settings.pm.wiz.subSignIn') : x.id === 'custom' ? t('settings.pm.wiz.subCustom') : LOCAL_KINDS.has(x.id) ? t('settings.pm.wiz.subLocal') : t('settings.pm.wiz.subKey')}</span>
+                    <span className="break-words text-sm font-medium leading-snug text-fg">{x.label}</span>
+                    <span className="break-words text-xs leading-snug text-fg-muted">{x.cli ? t('settings.pm.wiz.subSignIn') : x.id === 'custom' ? t('settings.pm.wiz.subCustom') : LOCAL_KINDS.has(x.id) ? t('settings.pm.wiz.subLocal') : t('settings.pm.wiz.subKey')}</span>
                   </span>
                 </button>
               </li>
