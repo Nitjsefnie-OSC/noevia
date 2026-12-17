@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-Gemini subscription in chats (with `cliSignIn` and `cliTurns` on): an account signed in to Gemini can pick it for a chat, like the Claude and ChatGPT subscriptions. Noevia runs the official Antigravity CLI for that one account, sends it only the message typed, and answers in text only: every tool the CLI offers is refused, and the turn stops if one gets through. The web picker needs its own update to show the row.
+Gemini subscription in chats (with `cliSignIn` and `cliTurns` on): an account signed in to Gemini can pick it for a chat, like the Claude and ChatGPT subscriptions. Noevia runs the official Antigravity CLI for that one account, sends it only the message typed, and answers in text only: every tool the CLI offers is refused, and the turn stops if one gets through. Until the picker offers it in every chat, pick it as a project's model: in a project chat, open the model picker, switch to the project setting and choose Gemini.
 
 Deploying: update the Noevia server before the cli-runner. The new runner can answer that it is still starting, and only the newer server passes that on as such.
 
