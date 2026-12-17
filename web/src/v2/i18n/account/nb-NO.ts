@@ -461,6 +461,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.provFail.connect": "Noevia kunne ikke koble til den tjenesten. Sjekk nettadressen og nøkkelen, og prøv igjen.",
   "account.conn.provFail.save": "Endringene kunne ikke lagres. Sjekk opplysningene og prøv igjen.",
   "account.conn.provFail.remove": "Tjenesten kunne ikke fjernes. Prøv igjen.",
+  "account.conn.provFail.kept": "Den ble lagret, men testen mislyktes, og den kunne ikke fjernes igjen. Fjern den fra listen, og prøv på nytt.",
   "account.conn.provFail.load": "KI-tjenestene dine kunne ikke lastes akkurat nå. Prøv igjen.",
   "account.conn.gptFail.start": "Påloggingen til ChatGPT kunne ikke startes. Prøv igjen.",
   "account.conn.gptFail.expired": "Påloggingskoden gikk ut på tid. Start på nytt.",

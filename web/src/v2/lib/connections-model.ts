@@ -151,7 +151,7 @@ export function providerProblem(d: ProviderDraft, saved?: { baseUrl?: string; ap
   return null;
 }
 
-export const providerFailure = (kind: 'connect' | 'save' | 'remove' | 'load'): string => t(`account.conn.provFail.${kind}` as const);
+export const providerFailure = (kind: 'connect' | 'save' | 'remove' | 'load' | 'kept'): string => t(`account.conn.provFail.${kind}` as const);
 
 // ---------- ChatGPT ----------
 

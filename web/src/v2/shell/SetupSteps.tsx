@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { KeyRound, Monitor, Moon, Sun } from 'lucide-react';
-import { createProvider, putRoutingDefault, saveStorage, testProvider, updateFeatures } from '../../shared/api';
+import { putRoutingDefault, saveStorage, updateFeatures } from '../../shared/api';
+import { connectProvider, ProviderKept } from './ProvidersSection';
 import { Button } from '../components/ui/button';
 import { SecretInput } from '../components/SecretInput';
 import { Input } from '../components/ui/input';
@@ -52,15 +53,12 @@ export function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: (
     if (!label.trim() || !baseUrl.trim() || busy) return;
     setBusy(true); setError('');
     try {
-      const url = baseUrl.trim();
-      const key = apiKey.trim();
-      // Same order as classic: prove the connection first, then keep it.
-      await testProvider({ baseUrl: url, apiKey: key || undefined });
-      await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined });
+      // Kept first, then tested by the saved row's own id, and taken out again if the test fails.
+      await connectProvider({ label, baseUrl, apiKey, model, context: '', shared: false });
       setApiKey('');
       onDone();
     } catch (e) {
-      setError(plainError(e, t('account.conn.provFail.connect')));
+      setError(e instanceof ProviderKept ? t('account.conn.provFail.kept') : plainError(e, t('account.conn.provFail.connect')));
     } finally { setBusy(false); }
   };
   return (

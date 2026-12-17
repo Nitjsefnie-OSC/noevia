@@ -250,6 +250,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
         signInsOn={cli.visible}
         onCancel={() => setSel(null)}
         onConnected={(created) => { setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); }}
+        onLeftBehind={() => void loadRows()}
         onSignIn={(next) => { setSel(`cli:${next}`); if (cli.providers.find((p) => p.cli === next)?.state !== 'signed_in') setSignInFor(next); }}
       />
     );

@@ -94,7 +94,7 @@ function world(over = {}) {
       st.providers.push(p); return p;
     }
     let m;
-    if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'DELETE') { st.providers = st.providers.filter((p) => p.id !== m[1]); return { ok: true }; }
+    if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'DELETE') { if (st.failDelete) return json({ error: 'x' }, 502); st.providers = st.providers.filter((p) => p.id !== m[1]); return { ok: true }; }
     if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'PUT') {
       st.providers = st.providers.map((p) => (p.id === m[1] ? { ...p, defaultModel: body.defaultModel, contextTokens: body.contextTokens ?? undefined, ...(body.apiKey ? { apiKeyMasked: `••••${body.apiKey.slice(-4)}` } : {}) } : p));
       return st.providers.find((p) => p.id === m[1]);
@@ -592,8 +592,8 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     await d.click(button(d, 'Check and connect'));
     await d.settle(150);
     const urls = d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url);
-    assert.deepEqual(urls, ['/api/providers/test', '/api/providers'], 'tested first, then saved');
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ' });
+    assert.deepEqual(urls, ['/api/providers', '/api/providers/test'], 'kept first, then tested by its own id');
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ', providerId: 'p1' });
     assert.equal(d.requests.find((r) => r.url === '/api/providers' && r.method === 'POST').body.label, 'Anthropic');
     assert.match(card(d, 'anthropic').textContent, /Connected[\s\S]*Signed in with key ••••WXYZ/);
     assert.match(d.text(), /Anthropic is connected/);
@@ -610,7 +610,20 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     await d.settle(150);
     assert.ok(card(d, 'openai').querySelector('[role="alert"]'));
     assert.doesNotMatch(d.text(), /\/srv|Error: 401/);
-    assert.equal(d.requests.some((r) => r.url === '/api/providers' && r.method === 'POST'), false, 'nothing saved after a refused test');
+    assert.deepEqual(d.requests.filter((r) => r.method === 'DELETE').map((r) => r.url), ['/api/providers/p1'], 'the row kept for the test is taken out again after a refused test');
+    assert.deepEqual(refused.providers, [], 'nothing is left behind');
+  });
+  // The removal fails as well: the card says it was saved and the list reloads, so the row shows and a second try cannot quietly add another.
+  const stuck = world({ testRefuses: true, failDelete: true });
+  await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: stuck.handler }, async (d) => {
+    await page(d);
+    await d.click(card(d, 'openai').querySelector('button[aria-label="Connect OpenAI with an API key"]'));
+    await d.setValue(card(d, 'openai').querySelector('input[name="provider-key"]'), 'sk-bad');
+    await d.click(button(d, 'Check and connect'));
+    await d.settle(150);
+    assert.match(card(d, 'openai').querySelector('[role="alert"]').textContent, /It was saved, but the test failed and it could not be taken out again\. Remove it from the list/);
+    assert.equal(stuck.providers.length, 1, 'the row is still saved');
+    assert.match(card(d, 'openai').textContent, /Signed in with key/, 'and the list shows it (reloaded)');
   });
 });
 
