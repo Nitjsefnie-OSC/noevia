@@ -625,6 +625,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.out.from": "resultatet av ”{name}”",
   "agents.flows.out.input": "det du anger som ”{name}”",
   "agents.flows.out.secret": "Adressen innehåller något som liknar en nyckel eller ett lösenord. Det sparas i klartext.",
+  "agents.flows.out.secretAgain": "Inte sparat ännu: en adress innehåller något som liknar en nyckel. Kontrollera den ovan och spara igen.",
   "agents.flows.review.timeDropped": "Ingen tid hittades i dina ord.",
   "agents.flows.blocked.unnamed": "Noevia tog bort {address}: du har inte angett den adressen.",
   "agents.flows.blocked.placeholder": "Noevia tog bort {address}: det är en exempeladress eller en påhittad adress.",

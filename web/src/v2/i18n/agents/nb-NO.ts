@@ -625,6 +625,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.out.from": "resultatet av «{name}»",
   "agents.flows.out.input": "det du oppgir som «{name}»",
   "agents.flows.out.secret": "Denne adressen inneholder noe som ser ut som en nøkkel eller et passord. Det lagres som ren tekst.",
+  "agents.flows.out.secretAgain": "Ikke lagret ennå: en adresse inneholder noe som ser ut som en nøkkel. Sjekk den over, og lagre på nytt.",
   "agents.flows.review.timeDropped": "Fant ikke noe tidspunkt i ordene dine.",
   "agents.flows.blocked.unnamed": "Noevia tok ut {address}: du har ikke oppgitt den adressen.",
   "agents.flows.blocked.placeholder": "Noevia tok ut {address}: det er en eksempeladresse eller en oppdiktet adresse.",

@@ -624,6 +624,7 @@ export const EN_GB_AGENTS = {
   "agents.flows.out.from": "the result of “{name}”",
   "agents.flows.out.input": "what you give as “{name}”",
   "agents.flows.out.secret": "This address holds what looks like a key or password. It is kept as plain text.",
+  "agents.flows.out.secretAgain": "Not saved yet: an address holds what looks like a key. Check it above, then save again.",
   "agents.flows.review.timeDropped": "No time was found in your words.",
   "agents.flows.blocked.unnamed": "Noevia left out {address}: you did not name that address.",
   "agents.flows.blocked.placeholder": "Noevia left out {address}: it is an example or made-up address.",

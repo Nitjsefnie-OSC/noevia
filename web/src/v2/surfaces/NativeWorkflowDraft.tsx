@@ -28,7 +28,7 @@ import { describeCron } from './NativeWorkflowTriggers';
 const MAX_ASK = 2000;
 const HEADING = 'text-sm font-medium';
 /** Stays at the bottom of the dialog, so saving never needs a scroll. */
-const FOOTER = 'sticky -bottom-6 -mx-6 -mb-6 flex-wrap items-center bg-popover px-6 py-4';
+export const FOOTER = 'sticky -bottom-6 -mx-6 -mb-6 flex-wrap items-center bg-popover px-6 py-4';
 
 /** The draft's text with each `{{…}}` given by name, as ‹Web address›. */
 export function namer(definition: FlowDefinition) {
@@ -256,6 +256,8 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
   const [refused, setRefused] = useState<{ reason: string; said: string } | null>(null);
   /** Addresses the person typed for the ones taken out of the draft. */
   const [added, setAdded] = useState<Record<string, string>>({});
+  /** The last save stopped to show something new, further up the card. */
+  const [found, setFound] = useState(false);
   const waiting = useRef<AbortController | null>(null);
   // Closing gives up on whatever the model is still writing.
   useEffect(() => () => waiting.current?.abort(), []);
@@ -268,6 +270,7 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
     setBusy(what);
     setError('');
     setRefused(null);
+    setFound(false);
     try {
       await job(stop.signal);
     } catch (err) {
@@ -302,6 +305,7 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
       // Something it found that the card did not say yet is shown first.
       if (approved.outbound.some((o) => o.secret && !shown.outbound.find((s) => s.step === o.step)?.secret)) {
         setDraft({ ...approved, timeDropped: draft.timeDropped });
+        setFound(true);
         setAdded({});
         setTried(null);
         return;
@@ -412,8 +416,9 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
             </div>
             <DialogFooter className={FOOTER}>
               {waitingFor.length > 0 && <p className="w-full text-sm text-fg-muted" data-flows-review-waiting>{t('agents.flows.blocked.first')}</p>}
+              {found && <p role="alert" className="w-full text-sm break-words text-warning" data-flows-review-found>{t('agents.flows.out.secretAgain')}</p>}
               {alert}
-              <Button type="button" variant="ghost" className="mr-auto" disabled={busy === 'save'} onClick={() => { waiting.current?.abort(); setBusy(''); setError(''); setDraft(null); }} data-flows-review-back>{t('agents.flows.back')}</Button>
+              <Button type="button" variant="ghost" className="mr-auto" disabled={busy === 'save'} onClick={() => { waiting.current?.abort(); setBusy(''); setError(''); setFound(false); setDraft(null); }} data-flows-review-back>{t('agents.flows.back')}</Button>
               <Button type="button" disabled={!!busy || waitingFor.length > 0} onClick={() => void save()} data-flows-review-save>{t('agents.flows.review.save')}</Button>
             </DialogFooter>
           </>

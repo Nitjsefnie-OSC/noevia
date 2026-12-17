@@ -412,6 +412,7 @@ test('a refusal stays beside the typed words, and a draft taken to the editor ke
     await d.click(d.q('[data-flows-save]'));
     await d.waitFor(() => d.q('[data-flows-editor] [data-flows-out]'), { what: 'where it sends' });
     assert.equal(state.saved, null);
+    assert.equal(d.q('[data-flows-editor-name]').textContent, 'Page points');
     await d.click(d.q('[data-flows-review-back]'));
     await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the text again' });
     await d.click(d.q('[data-flows-save]'));
@@ -471,6 +472,7 @@ test('a key the server finds in an added address is said before anything is save
     await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/?key=abc');
     await d.click(d.q('[data-flows-review-save]'));
     await d.waitFor(() => d.q('[data-flows-out-secret]'), { what: 'the warning' });
+    assert.ok(d.q('[data-flows-review-found]'), 'said beside the button why nothing was saved');
     assert.equal(state.saved, null);
     await d.click(d.q('[data-flows-review-save]'));
     await d.waitFor(() => state.saved, { what: 'the save' });

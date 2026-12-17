@@ -10,7 +10,7 @@ import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Switch } from '../components/ui/switch';
 import { FlowTriggers, describeCron } from './NativeWorkflowTriggers';
-import { FlowDraftDialog, Leaves, namer } from './NativeWorkflowDraft';
+import { FlowDraftDialog, FOOTER, Leaves, namer } from './NativeWorkflowDraft';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import {
@@ -546,11 +546,14 @@ export function NativeWorkflowsSurface() {
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
           <DialogHeader>
-            <DialogTitle>{editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
-            <DialogDescription>{t('agents.flows.edit.hint')}</DialogDescription>
+            <DialogTitle>{editing?.review ? t('agents.flows.review.title') : editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
+            <DialogDescription>{editing?.review ? t('agents.flows.review.hint') : t('agents.flows.edit.hint')}</DialogDescription>
           </DialogHeader>
           {editing?.review ? (
-            <Leaves outbound={editing.review.outbound} readable={namer(editing.review.definition)} />
+            <>
+              <p className="font-medium break-words" data-flows-editor-name>{editing.review.definition.name}</p>
+              <Leaves outbound={editing.review.outbound} readable={namer(editing.review.definition)} />
+            </>
           ) : (
             <Textarea
               rows={16}
@@ -575,7 +578,7 @@ export function NativeWorkflowsSurface() {
               <Button onClick={() => patchEditor(editing.token, { discarding: false })} data-flows-keep>{t('agents.flows.discard.keep')}</Button>
             </DialogFooter>
           ) : (
-            <DialogFooter>
+            <DialogFooter className={editing?.review ? FOOTER : undefined}>
               {editing?.review && (
                 <Button variant="ghost" className="mr-auto" disabled={editing.busy} onClick={() => patchEditor(editing.token, { review: undefined })} data-flows-review-back>{t('agents.flows.back')}</Button>
               )}

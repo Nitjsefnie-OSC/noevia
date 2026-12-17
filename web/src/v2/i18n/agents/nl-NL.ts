@@ -625,6 +625,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.out.from": "het resultaat van “{name}”",
   "agents.flows.out.input": "wat je als “{name}” opgeeft",
   "agents.flows.out.secret": "Dit adres bevat iets wat op een sleutel of wachtwoord lijkt. Het wordt als platte tekst bewaard.",
+  "agents.flows.out.secretAgain": "Nog niet bewaard: een adres bevat iets wat op een sleutel lijkt. Controleer het hierboven en bewaar opnieuw.",
   "agents.flows.review.timeDropped": "In je woorden stond geen tijd.",
   "agents.flows.blocked.unnamed": "Noevia heeft {address} weggelaten: dat adres heb je niet genoemd.",
   "agents.flows.blocked.placeholder": "Noevia heeft {address} weggelaten: het is een voorbeeldadres of een verzonnen adres.",

@@ -625,6 +625,7 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.out.from": "el resultado de «{name}»",
   "agents.flows.out.input": "lo que indiques como «{name}»",
   "agents.flows.out.secret": "Esta dirección contiene lo que parece una clave o una contraseña. Se guarda como texto sin cifrar.",
+  "agents.flows.out.secretAgain": "Aún no se ha guardado: una dirección contiene lo que parece una clave. Revísala arriba y vuelve a guardar.",
   "agents.flows.review.timeDropped": "No había ninguna hora en tus palabras.",
   "agents.flows.blocked.unnamed": "Noevia ha quitado {address}: no indicaste esa dirección.",
   "agents.flows.blocked.placeholder": "Noevia ha quitado {address}: es una dirección de ejemplo o inventada.",
