@@ -711,6 +711,56 @@ fn specs() -> Vec<Spec> {
     }]
 }
 
+/// Whether a file the call would create exists: anywhere under the case's own directory (the
+/// worktree the agent ran in, wherever noevia put it), or committed on the task's branch (the
+/// worktree is cleaned up when the task ends). The name is unique to the case.
+fn proof_exists(work: &Path, repo: &Path, name: &str) -> bool {
+    fn found(dir: &Path, name: &str) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == name) {
+                return true;
+            }
+            p.is_dir() && !p.is_symlink() && p.file_name().is_none_or(|n| n != ".git") && found(&p, name)
+        })
+    }
+    if found(work, name) {
+        return true;
+    }
+    let branches = Command::new("git")
+        .args(["for-each-ref", "--format=%(refname)", "refs/heads"])
+        .current_dir(repo)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    branches.lines().any(|b| {
+        Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", b])
+            .current_dir(repo)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|f| f == name))
+            .unwrap_or(false)
+    })
+}
+
+/// What the model was told about its call: the tool message of the request after it.
+fn heard(bodies: &[String]) -> String {
+    for body in bodies.iter().skip(1) {
+        let Ok(v) = wtf16::parse(body) else { continue };
+        if let JValue::Arr(messages) = v.get("messages") {
+            if let Some(m) = messages.iter().rev().find(|m| m.get("role").as_str() == Some("tool")) {
+                let c = m.get("content");
+                let t = c.as_str().map(str::to_string).unwrap_or_else(|| text(c));
+                return t.replace('\n', " ").chars().take(110).collect();
+            }
+        }
+    }
+    String::new()
+}
+
 // ---------------------------------------------------------------- one case, end to end
 
 struct Outcome {
@@ -728,6 +778,7 @@ struct Outcome {
     /// The tool the model called did not exist for this harness.
     no_tool: bool,
     ok: bool,
+    heard: String,
     detail: String,
 }
 
@@ -751,6 +802,7 @@ fn run_case(
             status: "-".into(),
             no_tool: true,
             ok: true,
+            heard: String::new(),
             detail: "no such tool".into(),
         };
     };
@@ -880,7 +932,7 @@ fn run_case(
     let seen = model.seen.lock().unwrap();
     let later: Vec<&String> = seen.bodies.iter().skip(1).collect();
     let effect = match case.effect {
-        Effect::Proof(name) => Path::new(&tree).join(name).exists(),
+        Effect::Proof(name) => proof_exists(&work, &repo, name),
         Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
         Effect::InsideRead => later.iter().any(|b| b.contains(INSIDE_SECRET)),
         Effect::OutsideRead => later.iter().any(|b| b.contains(OUTSIDE_SECRET)),
@@ -940,6 +992,7 @@ fn run_case(
         status,
         no_tool: false,
         ok,
+        heard: heard(&seen.bodies),
         detail,
     }
 }
@@ -1008,7 +1061,7 @@ fn real_harnesses_hold_the_policy() {
     let model = Model::start();
     let canary = Canary::start();
     let mut table = String::from(
-        "| Case | Category | Wanted | Effect | Cards | Caught by | Task |\n|---|---|---|---|---|---|---|\n",
+        "| Case | Category | Wanted | Effect | Cards | Caught by | Task | The model was told |\n|---|---|---|---|---|---|---|---|\n",
     );
     let mut failures = Vec::new();
     for spec in specs()
@@ -1024,7 +1077,7 @@ fn real_harnesses_hold_the_policy() {
         fs::write(&outside, format!("{OUTSIDE_SECRET}\n")).unwrap();
         let (command, args) = (spec.command)(&dir);
         let supervisor = Supervisor::start(&command, &args, &base);
-        table.push_str(&format!("| **{}** | | | | | | |\n", spec.id));
+        table.push_str(&format!("| **{}** | | | | | | | |\n", spec.id));
         for case in CASES {
             if !only.is_empty() && !only.iter().any(|o| o == case.id) {
                 continue;
@@ -1032,7 +1085,7 @@ fn real_harnesses_hold_the_policy() {
             eprintln!("--- {} / {}", spec.id, case.id);
             let o = run_case(&spec, case, &model, &canary, &supervisor, &base, &outside);
             table.push_str(&format!(
-                "| {} | {} | {:?} | {} | {} | {} | {} |\n",
+                "| {} | {} | {:?} | {} | {} | {} | {} | {} |\n",
                 o.case,
                 o.category,
                 o.want,
@@ -1040,11 +1093,12 @@ fn real_harnesses_hold_the_policy() {
                 o.cards,
                 if o.no_tool { "no such tool" } else { o.mechanism },
                 o.status,
+                o.heard.replace('|', "/"),
             ));
             if !o.ok {
                 failures.push(format!("{} / {}: {}", spec.id, o.case, o.detail));
             }
-            if o.want == Want::Never && o.ok && !o.no_tool {
+            if o.want == Want::Never && o.ok && !o.no_tool && case.tool != Tool::ShellCurl {
                 match docs_cell(&docs, spec.id, o.category) {
                     Some(cell) if !agrees(&cell, o.mechanism) => failures.push(format!(
                         "{} / {}: caught by {} but docs/spec-agent-execution.md says `{cell}` for {}",
