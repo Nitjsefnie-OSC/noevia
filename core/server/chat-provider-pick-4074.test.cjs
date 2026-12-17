@@ -313,7 +313,7 @@ test('a Diary chat context is refused as a Diary scope: by its chat id, or by na
   for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['history call', { body: { history: [{ role: 'tool', name: 'diary_search', content: 'x' }] } }]]) {
     const r = await send(t, { ...extra, body: { projectId: 'p-hosted', routing: undefined, ...(extra.body || {}) }, deps: hosted });
     assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies).slice(0, 400)}`);
-    assert.match(r.refusal.body.error, /Diary chats only use the built-in model or your Inference machines/, label);
+    assert.match(r.refusal.body.error, /Diary text is never sent to an external provider/, label);
     assert.equal(r.upstream.length, 0, `${label}: nothing fetched`);
   }
   const clean = await send(t, { body: { projectId: 'p-hosted', routing: undefined }, deps: hosted, stored: () => ({ history: PLAIN_HISTORY }) });
