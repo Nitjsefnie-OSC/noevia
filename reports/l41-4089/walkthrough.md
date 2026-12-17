@@ -11,3 +11,7 @@ Live in a real browser against the local QA stub, which follows the server's rea
 Longest path 4 clicks, two levels (Providers, then Coding agents); no core action more than 2 submenus deep. No ux-blocker.
 
 Phones: Settings → Accounts & AI at 390×844 and 568×320 carries the same panel under the Agent providers card (round 3, `r3/`); the touch rows are full height and nothing overflows (`layout.txt`: no sideways scroll, no cut text, no short buttons at any of the five sizes, dark and light).
+
+## Round 4 (r2 of the review): Never now reaches the agent's own settings
+
+Same synthetic account and path. What changed on screen: *Use the internet* and *Use connected tools* now show "Always asks first, for now" and their Always choice is greyed out (Ask and Never still work), like the write rows. The sentence at the top gained: "If an agent still does something you set to Never without asking, the task is stopped." Screenshots in `r4/` at 1280×720 (dark and light), 1440×900, 390×844, 568×320, 820×1180: no sideways scroll, nothing cut off, no short buttons. Path length is unchanged (4 clicks from search to a Never on Run commands), so still no ux-blocker.
