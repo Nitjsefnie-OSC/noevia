@@ -461,6 +461,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.provFail.connect": "Noevia kon geen verbinding maken met die dienst. Controleer het webadres en de sleutel en probeer het opnieuw.",
   "account.conn.provFail.save": "De wijzigingen konden niet worden opgeslagen. Controleer de gegevens en probeer het opnieuw.",
   "account.conn.provFail.remove": "De dienst kon niet worden verwijderd. Probeer het opnieuw.",
+  "account.conn.provFail.kept": "Hij is opgeslagen, maar de test mislukte en hij kon niet meer worden verwijderd. Haal hem uit de lijst en probeer het opnieuw.",
   "account.conn.provFail.load": "Je AI-diensten konden nu niet worden geladen. Probeer het opnieuw.",
   "account.conn.gptFail.start": "Het inloggen bij ChatGPT kon niet starten. Probeer het opnieuw.",
   "account.conn.gptFail.expired": "De inlogcode is verlopen. Begin opnieuw.",

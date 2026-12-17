@@ -11,13 +11,13 @@ import {
 import { StatusDot } from '../components/StatusDot';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
-import { createProvider, deleteProvider, fetchProviders, fetchRoutingMode, testProvider, updateProvider, type RoutingModeSettings } from '../../shared/api';
+import { deleteProvider, fetchProviders, fetchRoutingMode, testProvider, updateProvider, type RoutingModeSettings } from '../../shared/api';
 import { fetchMachines, machineAction, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, Provider } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
 import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, rolesServedBy, type AccountPreset, type AccountProvider } from '../lib/provider-accounts';
 import { parseContextInput, providerFailure, providerProblem } from '../lib/connections-model';
-import { ProvidersSection } from '../shell/ProvidersSection';
+import { connectProvider, ProviderKept, ProvidersSection } from '../shell/ProvidersSection';
 import { SlotEditor } from './SlotEditor';
 import { Subscriptions } from './EngineSubscriptions';
 import { ChatGptCard } from '../shell/ChatGptSection';
@@ -83,14 +83,16 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
         await updateProvider(provider.id, { label: provider.label, baseUrl: provider.baseUrl, ...(apiKey ? { apiKey } : {}), defaultModel: model.trim(), contextTokens });
         setStatus(t('account.prov.saved', { name: preset.name }));
       } else {
-        // Same order as Settings always had: prove the key works first, then keep it.
-        await testProvider({ baseUrl: preset.baseUrl, apiKey });
-        await createProvider({ label: preset.name, baseUrl: preset.baseUrl, apiKey, defaultModel: model.trim() || undefined, shared: admin && shared, ...(contextTokens ? { contextTokens } : {}) });
+        // Kept first, then tested by the saved row's own id (the server tests a typed public address for nobody and a member's unsaved address for no one), and taken out again if the test fails.
+        await connectProvider({ label: preset.name, baseUrl: preset.baseUrl, apiKey, model, context, shared: admin && shared });
         setStatus(t('engine.acct.connected', { name: preset.name }));
       }
       setKey(''); setModel(''); setContext(''); setForm(false);
       onChanged();
-    } catch (e) { setError(plainError(e, provider ? providerFailure('save') : providerFailure('connect'))); }
+    } catch (e) {
+      if (e instanceof ProviderKept) { setError(providerFailure('kept')); onChanged(); }
+      else setError(plainError(e, provider ? providerFailure('save') : providerFailure('connect')));
+    }
     finally { setBusy(false); }
   };
   const disconnect = async () => {
