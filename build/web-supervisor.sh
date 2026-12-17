@@ -54,6 +54,84 @@ health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bo
 }
 if [ "${1:-}" = --health ]; then health_probe; exit $?; fi
 
+# sbstndalton/noevia#4183: the web container runs hardened (compose `user:`, `cap_drop`, `security_opt`). Three modes
+# support that; the default start never reaches them.
+#   --check-hardened [--root] [MASK]    prints the process's ids and capability sets and exits non-zero unless it is
+#                                       hardened (below).
+#   --require-hardened [--root] [MASK]  the same check, then the normal start (the compose `command`): a container
+#                                       started without the hardening refuses to run instead of running unhardened.
+#   --chown-state UID:GID DIR...        one-shot, idempotent hand-over of root-owned state to that user (the
+#                                       `web-init` compose service). Only entries owned by root move.
+# Hardened means, read from /proc/self/status: no real/effective/saved/fs uid 0, no gid 0 and no supplementary group 0;
+# NoNewPrivs set; and the permitted, effective, ambient and bounding capability sets all inside MASK (hex, default 0,
+# so none). The inheritable set grants nothing by itself and is not checked. With --root (the reduced-root profile
+# while Code mode is on) uid 0, gid 0 and group 0 are accepted, and MASK is then the exact set compose adds back
+# (`b` = CHOWN, DAC_OVERRIDE, FOWNER). The status file is /proc/self/status and nothing in the environment changes that;
+# tests source this file (functions only) and hand the functions a fixture.
+hardening_verdict() { # STATUS_FILE ALLOW_ROOT(0|1) MASK_HEX -> 0 hardened, 1 not, 2 unreadable or malformed
+  local f="$1" root="$2" mask="$3" ids line k v nnp=""
+  local uids gids groups
+  [[ "$mask" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: the capability mask is not hex" >&2; return 2; }
+  [ -r "$f" ] || { echo "web-supervisor: hardening check: cannot read the process status; refusing" >&2; return 2; }
+  uids=$(awk '$1=="Uid:"{print $2,$3,$4,$5; exit}' "$f") && gids=$(awk '$1=="Gid:"{print $2,$3,$4,$5; exit}' "$f") || return 2
+  groups=$(awk '$1=="Groups:"{$1=""; print; exit}' "$f")
+  nnp=$(awk '$1=="NoNewPrivs:"{print $2; exit}' "$f")
+  [[ "$uids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$gids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$nnp" =~ ^[01]$ ]] \
+    || { echo "web-supervisor: hardening check: the process status is not readable as expected; refusing" >&2; return 2; }
+  [[ -z "${groups// /}" || "$groups" =~ ^[\ 0-9]+$ ]] || { echo "web-supervisor: hardening check: the group list is malformed; refusing" >&2; return 2; }
+  local caps="" bad=0
+  for k in CapPrm CapEff CapAmb CapBnd; do
+    v=$(awk -v k="$k:" '$1==k{print $2; exit}' "$f")
+    [[ "$v" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: $k is missing or malformed; refusing" >&2; return 2; }
+    caps="$caps ${k,,}=$v"
+    if (( (16#$v & ~16#$mask) != 0 )); then bad=1; echo "web-supervisor: not hardened: $k holds capabilities beyond the allowed set" >&2; fi
+  done
+  echo "web-supervisor: hardening: uid=${uids// //} gid=${gids// /\/} groups=[${groups# }]$caps nonewprivs=$nnp" >&2
+  if [ "$root" != 1 ]; then
+    for ids in $uids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: running as root (a uid is 0)" >&2; bad=1; break; }; done
+    for ids in $gids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: gid 0 (the root group)" >&2; bad=1; break; }; done
+    for ids in $groups; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: a supplementary group is 0" >&2; bad=1; break; }; done
+  fi
+  [ "$nnp" = 1 ] || { echo "web-supervisor: not hardened: no-new-privileges is not set" >&2; bad=1; }
+  return "$bad"
+}
+check_hardened() { # [--root] [MASK]
+  local root=0
+  if [ "${1:-}" = --root ]; then root=1; shift; fi
+  hardening_verdict /proc/self/status "$root" "${1:-0}"
+}
+chown_state() { # UID:GID DIR...
+  local owner="${1:-}" dir dots rc uid
+  shift || true
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
+  uid="${owner%%:*}"
+  [ "$((10#$uid))" -ne 0 ] || { echo "web-supervisor: chown-state refuses to hand state to root" >&2; return 2; }
+  [ "$#" -ge 1 ] || { echo "web-supervisor: chown-state needs a directory" >&2; return 2; }
+  for dir in "$@"; do
+    case "$dir" in /|.|..|'') echo "web-supervisor: chown-state refuses '$dir'" >&2; return 2 ;; esac
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "web-supervisor: chown-state: not a plain directory: $dir" >&2; return 2; fi
+    # One walk. Only what root owns; -xdev stays on this volume; no -L. -execdir runs chown from the entry's own
+    # directory with a bare ./name, so nothing is resolved from the top again at chown time and a directory renamed
+    # to a link in between cannot send the chown elsewhere; -h changes a link itself, never its target.
+    rc=0
+    dots=$(find "$dir" -xdev -user 0 -printf . -execdir chown -h "$owner" {} +) || rc=$?
+    echo "web-supervisor: chown-state: $dir: ${#dots} root-owned entries handed to $owner" >&2
+    if [ "$rc" -ne 0 ]; then
+      # An entry that could not move stays root-owned and web will report it as a permission error; the hand-over
+      # itself only fails when the top of the tree is not ours afterwards (web could not even start).
+      echo "web-supervisor: chown-state: $dir: some entries could not be handed over (find exit $rc)" >&2
+      [ "$(stat -c %u "$dir")" = "$((10#$uid))" ] || return 1
+    fi
+  done
+}
+# Sourced by a test: the functions above are all it wants.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+case "${1:-}" in
+  --check-hardened) shift; check_hardened "$@"; exit $? ;;
+  --chown-state) shift; chown_state "$@"; exit $? ;;
+  --require-hardened) shift; check_hardened "$@" || exit $?; set -- ;;
+esac
+
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)

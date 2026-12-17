@@ -117,7 +117,7 @@ src_sha=$(tar -xzOf "$src" release-refs | sed -n 's/^NOEVIA_SHA=//p')
 [ "$src_sha" = "$NEW" ] || { echo "$src was assembled at noevia '${src_sha}', not $NEW; not deploying" >&2; exit 1; }
 mkdir -p "$base/releases/$NEW"
 tar -xzf "$src" -C "$base/releases/$NEW"
-for need in noevia/compose.yaml web/package.json core/server/index.cjs services/diary/Dockerfile; do
+for need in noevia/compose.yaml noevia/build/web-supervisor.sh web/package.json core/server/index.cjs services/diary/Dockerfile; do
   [ -e "$base/releases/$NEW/$need" ] || { echo "releases/$NEW lacks $need; not deploying" >&2; exit 1; }
 done
 
@@ -161,6 +161,9 @@ if [ "$layers" -gt 100 ]; then
   echo "flattened $web_image ($layers layers) to cowork-web:$OLD-flat ($(docker image inspect "cowork-web:$OLD-flat" --format '{{len .RootFS.Layers}}') layers)"
   web_image="cowork-web:$OLD-flat"
 fi
+# #4183: a hardened web (compose user 10001, --require-hardened) needs the release's supervisor and a passwd entry for
+# uid 10001 in the image. The overlay builds on the previous image, which has neither, so both come from this release.
+cp "$base/releases/$NEW/noevia/build/web-supervisor.sh" "$work/web-supervisor.sh"
 cat > "$work/Dockerfile" <<DOCKER
 FROM $web_image
 # Replace every application-owned entry, including old nested routes. Dependencies
@@ -169,6 +172,8 @@ RUN find /app/server -mindepth 1 -maxdepth 1 ! -name node_modules ! -name ui-dat
 COPY dist /app/dist
 COPY server /app/server
 COPY contracts /app/contracts
+COPY web-supervisor.sh /app/web-supervisor.sh
+RUN getent group 10001 >/dev/null || groupadd --gid 10001 noevia; getent passwd 10001 >/dev/null || useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
 DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 
@@ -181,7 +186,14 @@ sed -i "s/^COWORK_VERSION=.*/COWORK_VERSION=$NEW/" "$config"
 diary_isolated() {
   ! docker exec cowork-diary-1 python -c 'import socket; socket.gethostbyname("model-loader")' >/dev/null 2>&1
 }
-if ! { bash "$base/tools/preflight/up.sh" --env-file "$config" -- -d --no-build --no-deps --wait --wait-timeout 180 web diary ocr && diary_isolated; }; then
+# #4183: `--no-deps` also skips web-init, the one-shot that hands root-owned state to uid 10001 before a hardened web
+# starts. Run it first when this deployment defines it (a release that is not hardened yet has none, and the
+# reduced-root and rollback overrides switch it off).
+run_web_init() {
+  docker compose --env-file "$config" config --services 2>/dev/null | grep -qx web-init || return 0
+  docker compose --env-file "$config" run --rm --no-deps web-init
+}
+if ! { run_web_init && bash "$base/tools/preflight/up.sh" --env-file "$config" -- -d --no-build --no-deps --wait --wait-timeout 180 web diary ocr && diary_isolated; }; then
   ln -sfn "$base/releases/$OLD" "$base/current"
   cp -p "$config.bak.before-$NEW" "$config"
   bash "$base/tools/preflight/up.sh" --env-file "$config" -- -d --no-build --no-deps --wait --wait-timeout 180 web diary ocr
