@@ -36,6 +36,12 @@ pub const MAX_TOKEN_CAP: i64 = 10_000_000;
 /// Prune: feed items older than this, and runs beyond the newest [`KEEP_RUNS`] of a user.
 pub const KEEP_FEED_MS: i64 = 90 * 24 * 3600 * 1000;
 pub const KEEP_RUNS: i64 = 200;
+/// The audit action the runner writes each time a run starts warming a model up (`queued`, reason
+/// `loading`). The newest one dates the `loading` row.
+pub const WARM_UP_ACTION: &str = "model.warmup";
+/// A warm-up ends within the runner's no-model bound (10 minutes). A `loading` row whose newest
+/// warm-up is older than this was left by a front that died, and a newer run may end it.
+pub const STALE_LOADING_MS: i64 = 15 * 60 * 1000;
 const MAX_ALLOWED_USERS: usize = 64;
 
 /// The run states (v2 `AgentTask.state` plus the three end states the UI adds; exact strings).
@@ -465,6 +471,10 @@ impl Store {
     /// `queued` that never started (no start time, no tool activity: it changed nothing anywhere) stays queued
     /// and is returned, so the caller runs it. Without this a task queued behind a model that was down is lost
     /// the moment the server restarts. Every other unfinished run is interrupted exactly as before.
+    ///
+    /// The kept run keeps its trigger. A `manual` one may therefore warm a chat model up after the
+    /// restart with nobody watching: the account asked for that run, the load still needs the right
+    /// to press Load, and it never loads while a chat model is loaded or loading or a chat is busy.
     pub fn recover_resuming(&self, now: i64) -> Result<(usize, Option<(String, String)>)> {
         self.recover_inner(now, true)
     }
@@ -637,7 +647,7 @@ impl Store {
     }
 
     /// `create_run`, and with `supersede` a run that only waits for a chat model (`queued`, reason
-    /// `no-model`) makes room: it ends `cancelled`/`superseded` in the SAME transaction, and only when
+    /// `no-model`, or `loading` older than [`STALE_LOADING_MS`]) makes room: it ends `cancelled`/`superseded` in the SAME transaction, and only when
     /// the new run is admitted (not paused, no cap used up), so a refused ask never ends anyone's run.
     /// With `check_allowed` the administrator's switch and list are read in the same transaction first
     /// (`NotAllowed`). Returns the new id and the `(user, id)` of each run it superseded.
@@ -1019,8 +1029,8 @@ impl Store {
         })
     }
 
-    /// Ends every run that is only waiting for a chat model (`queued`, reason `no-model`) as
-    /// `cancelled` with code `superseded`, so it does not hold the deployment's one run slot.
+    /// Ends every run that is only waiting for a chat model (`queued`, reason `no-model`, or `loading`
+    /// older than [`STALE_LOADING_MS`]) as `cancelled` with code `superseded`, so it does not hold the deployment's one run slot.
     /// Returns the `(user, id)` of each.
     pub fn supersede_waiting(&self, now: i64) -> Result<Vec<(String, String)>> {
         self.with(|c| {
@@ -1227,15 +1237,21 @@ fn supersede_in(
     now: i64,
 ) -> rusqlite::Result<Vec<(String, String)>> {
     let rows: Vec<(String, String)> = {
-        let mut stmt =
-            tx.prepare("SELECT user_id,id FROM runs WHERE state='queued' AND reason='no-model'")?;
-        let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        // A `loading` row with no warm-up on record is left alone (restart recovery handles it).
+        let mut stmt = tx.prepare(
+            "SELECT user_id,id FROM runs WHERE state='queued' AND (reason='no-model' OR \
+             (reason='loading' AND (SELECT MAX(a.at) FROM audit a WHERE a.user_id=runs.user_id \
+             AND a.run_id=runs.id AND a.action=?1) < ?2))",
+        )?;
+        let it = stmt.query_map(params![WARM_UP_ACTION, now - STALE_LOADING_MS], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         it.collect::<rusqlite::Result<_>>()?
     };
     for (u, id) in &rows {
         tx.execute(
             "UPDATE runs SET state='cancelled', error_code='superseded', ended_at=?3, reason=NULL \
-             WHERE user_id=?1 AND id=?2 AND state='queued' AND reason='no-model'",
+             WHERE user_id=?1 AND id=?2 AND state='queued'",
             params![u, id, now],
         )?;
     }
