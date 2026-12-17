@@ -964,3 +964,274 @@ async fn native_chat_route_caps_member_effort_4202() {
     up_task.abort();
     let _ = stop.send(());
 }
+
+
+/// #4202 LOW-A: real `POST /v1/cli/turn` (`cli_provider_routes::internal_turn`) through the
+/// internal store router against a stub Unix-socket runner. Fails if the `cap_cli_effort`
+/// call site at `cli_provider_routes.rs` (`internal_turn`) is removed.
+#[tokio::test]
+async fn internal_cli_turn_route_caps_member_omitted_and_overcap_effort_4202() {
+    use http_body_util::BodyExt;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::UnixListener;
+    use tower::ServiceExt;
+
+    const STORE_TOKEN: &str = "synthetic-store-token-4202-0123456789ab";
+
+    let d = tempfile::tempdir().unwrap();
+    let (admin_id, member_id) = seed_admin_and_member(d.path(), "default", Some("low"));
+
+    let sock = d.path().join("internal-runner.sock");
+    let key_file = d.path().join("internal-runner.key");
+    std::fs::write(&key_file, [9u8; 32]).unwrap();
+
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = UnixListener::bind(&sock).unwrap();
+    let seen_bg = Arc::clone(&seen);
+    let runner_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen_c = Arc::clone(&seen_bg);
+            tokio::spawn(async move {
+                let (r, mut w) = stream.into_split();
+                let mut lines = BufReader::new(r).lines();
+                if let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if v.get("turn").is_some() {
+                            let eff = v
+                                .pointer("/turn/effort")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            seen_c.lock().unwrap().push(eff);
+                        }
+                    }
+                    let _ = w
+                        .write_all(b"{\"ok\":true,\"turn_id\":1}\n{\"t\":\"end\"}\n")
+                        .await;
+                    let _ = w.flush().await;
+                }
+            });
+        }
+    });
+
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+        (
+            "NOEVIA_START_ID",
+            "0123456789abcdef0123456789abcdef".to_owned(),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_owned()),
+        ("NOEVIA_FEATURE_CLI_SIGN_IN", "1".to_owned()),
+        ("NOEVIA_FEATURE_CLI_TURNS", "1".to_owned()),
+        ("NOEVIA_CLI_RUNNER_SOCKET", sock.display().to_string()),
+        ("NOEVIA_CLI_RUNNER_KEY_FILE", key_file.display().to_string()),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let store = noevia_server::project_store::Store {
+        data_dir: d.path().to_path_buf(),
+        token: STORE_TOKEN.into(),
+        switch: server_store::RustProjects::owned(),
+        start_id: "0123456789abcdef0123456789abcdef".into(),
+    };
+    let router = noevia_server::project_store::router_with_app(store, None, Some(Arc::clone(&app)));
+
+    async fn post_internal(router: &axum::Router, cookie: &str, body: &str) -> (u16, String) {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/cli/turn")
+            .header("content-type", "application/json")
+            .header(noevia_server::project_store::TOKEN_HEADER, STORE_TOKEN)
+            .header("cookie", cookie)
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        let status = res.status().as_u16();
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            res.into_body().collect(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    let member_cookie = "cowork_session=member-tok";
+    let admin_cookie = "cowork_session=admin-tok";
+
+    // 1. Cap = low: member omits effort (exactly as Node chat.cjs calls internal_turn) -> Some("low")
+    let body_member_omitted = serde_json::json!({
+        "userId": member_id,
+        "prompt": "hi",
+        "cli": "claude"
+    })
+    .to_string();
+    let (st, raw) = post_internal(&router, member_cookie, &body_member_omitted).await;
+    assert_eq!(st, 200, "internal_turn member omitted: {raw}");
+
+    // 2. Cap = low: member sends effort="high" -> Some("low")
+    let body_member_high = serde_json::json!({
+        "userId": member_id,
+        "prompt": "hi",
+        "cli": "claude",
+        "effort": "high"
+    })
+    .to_string();
+    let (st, raw) = post_internal(&router, member_cookie, &body_member_high).await;
+    assert_eq!(st, 200, "internal_turn member high: {raw}");
+
+    // 3. Cap = low: admin sends effort="high" -> uncapped Some("high")
+    let body_admin_high = serde_json::json!({
+        "userId": admin_id,
+        "prompt": "hi",
+        "cli": "claude",
+        "effort": "high"
+    })
+    .to_string();
+    let (st, raw) = post_internal(&router, admin_cookie, &body_admin_high).await;
+    assert_eq!(st, 200, "internal_turn admin high: {raw}");
+
+    // 4. Cap = default: member omits effort -> explicit Some("medium")
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('reasoning_effort_max', 'default')",
+            [],
+        )
+        .unwrap();
+    }
+    let (st, raw) = post_internal(&router, member_cookie, &body_member_omitted).await;
+    assert_eq!(st, 200, "internal_turn member default cap: {raw}");
+
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![
+            Some("low".to_owned()),
+            Some("low".to_owned()),
+            Some("high".to_owned()),
+            Some("medium".to_owned()),
+        ],
+        "internal_turn must enforce cap_cli_effort for members while keeping admins uncapped (LOW-A)"
+    );
+
+    runner_task.abort();
+}
+
+/// #4202 MED-A, NIT-A: end-to-end `App::new` wiring of `agents.set_effort_cap` against a stub
+/// engine verifying member briefings receive the capped `reasoning_effort` while admin briefings
+/// remain uncapped. Fails if `set_effort_cap` wiring in `lib.rs` is removed.
+#[tokio::test]
+async fn agents_briefing_respects_member_effort_cap_e2e_4202() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::{Request as HReq, Response as HRes};
+    use std::sync::Mutex;
+
+    let d = tempfile::tempdir().unwrap();
+    let (admin_id, member_id) = seed_admin_and_member(d.path(), "default", Some("low"));
+
+    let seen_efforts: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let eng_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let eng_addr = eng_listener.local_addr().unwrap();
+    let seen_bg = Arc::clone(&seen_efforts);
+    let eng_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = eng_listener.accept().await {
+            let seen_c = Arc::clone(&seen_bg);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: HReq<Incoming>| {
+                    let seen_c = Arc::clone(&seen_c);
+                    async move {
+                        let path = req.uri().path().to_owned();
+                        let bytes = req
+                            .into_body()
+                            .collect()
+                            .await
+                            .map(|b| b.to_bytes())
+                            .unwrap_or_default();
+                        let body = if path == "/models" || path == "/v1/models" {
+                            r#"{"data":[{"id":"good","status":{"value":"loaded","args":["llama-server","-c","16384"]}}]}"#.to_owned()
+                        } else if path == "/v1/chat/completions" {
+                            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                                let eff = v
+                                    .get("reasoning_effort")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                seen_c.lock().unwrap().push(eff);
+                            }
+                            r#"{"id":"cmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"title\":\"Daily\",\"points\":[\"All clear.\"],\"links\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_owned()
+                        } else {
+                            "{}".to_owned()
+                        };
+                        Ok::<_, std::io::Error>(
+                            HRes::builder()
+                                .status(200)
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(body)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let eng_url = format!("http://{eng_addr}");
+    let (addr, stop) = start(
+        d.path(),
+        &[
+            ("NOEVIA_AGENTS_FEED", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("INFERENCE_BASE_URL", &eng_url),
+        ],
+    )
+    .await
+    .unwrap();
+    let admin_cookie = "cowork_session=admin-tok; cowork_csrf=csrf";
+    let member_cookie = "cowork_session=member-tok; cowork_csrf=csrf";
+
+    let enable_body = serde_json::json!({
+        "enabled": true,
+        "allowedUsers": [admin_id, member_id],
+    })
+    .to_string();
+    let (st, raw) = http_json(addr, "PUT", "/api/admin/agents", admin_cookie, &enable_body).await;
+    assert_eq!(st, 200, "enable agents: {raw}");
+
+    // Member briefing under cap="low" -> engine receives reasoning_effort="low"
+    let (st, raw) = http_json(addr, "POST", "/api/agents/runs", member_cookie, r#"{"kind":"brief"}"#).await;
+    assert_eq!(st, 202, "member brief: {raw}");
+    for _ in 0..100 {
+        if seen_efforts.lock().unwrap().len() >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Admin briefing under cap="low" -> engine receives no reasoning_effort (uncapped)
+    let (st, raw) = http_json(addr, "POST", "/api/agents/runs", admin_cookie, r#"{"kind":"brief"}"#).await;
+    assert_eq!(st, 202, "admin brief: {raw}");
+    for _ in 0..100 {
+        if seen_efforts.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let got = seen_efforts.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![Some("low".to_owned()), None],
+        "member brief must send capped effort while admin brief stays uncapped (NIT-A + lib.rs wiring)"
+    );
+
+    eng_task.abort();
+    let _ = stop.send(());
+}

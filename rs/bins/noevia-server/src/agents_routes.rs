@@ -1892,7 +1892,7 @@ pub(crate) async fn run_steer(svc: Arc<Service>, user: String, id: String, body:
 /// Enforces the admin-configured member thinking cap on agent tasks (#4202 MED-2).
 /// Maps agent `"medium"` <-> canonical `"default"`; missing/corrupt max row defaults to `"high"`
 /// (uncapped) by design for older databases. Admins are uncapped.
-fn cap_agent_effort(role: Role, effort: String, max_effort: &str) -> String {
+pub(crate) fn cap_agent_effort(role: Role, effort: String, max_effort: &str) -> String {
     if role == Role::Admin {
         return effort;
     }

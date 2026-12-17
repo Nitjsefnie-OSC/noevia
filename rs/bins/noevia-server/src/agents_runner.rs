@@ -343,6 +343,9 @@ pub struct Service {
     engine: Option<Arc<dyn Engine>>,
     /// Set once the App exists; without one a run only waits.
     loader: std::sync::OnceLock<Arc<dyn Loader>>,
+    /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
+    /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
+    effort_cap: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
@@ -802,6 +805,7 @@ impl Service {
             interactive: Notify::new(),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             loader: std::sync::OnceLock::new(),
+            effort_cap: std::sync::OnceLock::new(),
             held,
             cancels: Mutex::new(HashMap::new()),
             lock,
@@ -814,6 +818,37 @@ impl Service {
     /// Gives the service the way to load a model for a run a person started.
     pub fn set_loader(&self, loader: Arc<dyn Loader>) {
         let _ = self.loader.set(loader);
+    }
+
+    /// Registers the dispatch-time effort-cap resolver (#4202 MED-A, NIT-A, NIT-C).
+    /// Returns `Some(max_effort)` for non-admins and `None` for admins (uncapped).
+    pub fn set_effort_cap(&self, resolver: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        let _ = self.effort_cap.set(resolver);
+    }
+
+    /// Clamps a task effort for `user` against the current member cap (#4202 MED-A, NIT-C).
+    /// Called both when creating scheduled tasks and right before dispatching any run so
+    /// queued or restart-resumed runs reflect a lowered admin cap.
+    fn effective_task_effort(&self, user: &str, requested: &str) -> String {
+        let Some(resolver) = self.effort_cap.get() else {
+            return requested.to_owned();
+        };
+        let Some(max_effort) = resolver(user) else {
+            return requested.to_owned();
+        };
+        crate::agents_routes::cap_agent_effort(server_auth::Role::Member, requested.to_owned(), &max_effort)
+    }
+
+    /// Returns an explicit `reasoning_effort` for a member briefing when the admin cap is
+    /// stricter than `"high"` (#4202 NIT-A), so scheduled/manual briefings do not fall back
+    /// to an uncapped engine default. Admins and uncapped accounts keep the default (`None`).
+    fn effective_briefing_effort(&self, user: &str) -> Option<String> {
+        let max_effort = self.effort_cap.get()?(user)?;
+        match server_reasoning_settings::Effort::from_value(&max_effort) {
+            Some(server_reasoning_settings::Effort::Low) => Some("low".to_owned()),
+            Some(server_reasoning_settings::Effort::Default) => Some("medium".to_owned()),
+            _ => None,
+        }
     }
 
     /// Runs again the task that was queued, not started, when the last process ended (see
@@ -2186,11 +2221,18 @@ impl Service {
                         self.step(user, run, "step.steered", "write", Some(&st.id));
                         applied_steers.push(st.instruction);
                     }
-                    task_request_body(&model, spec, &atts, &applied_steers)
+                    let effective_effort = self.effective_task_effort(user, &spec.effort);
+                    let mut dispatched_spec = spec.clone();
+                    dispatched_spec.effort = effective_effort;
+                    task_request_body(&model, &dispatched_spec, &atts, &applied_steers)
                 }
                 None => {
                     let f = facts.as_ref().cloned().unwrap_or_default();
-                    request_body(&model, &f)
+                    let mut body = request_body(&model, &f);
+                    if let Some(eff) = self.effective_briefing_effort(user) {
+                        body["reasoning_effort"] = json!(eff);
+                    }
+                    body
                 }
             };
             // #3867: the run's times in front of its prompt: the client's send time (or "not stated"), when the server
@@ -2571,7 +2613,7 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
                 reply_scope: None,
                 prompt: due.prompt.clone(),
                 harness: "auto".to_owned(),
-                effort: "medium".to_owned(),
+                effort: svc.effective_task_effort(&due.user, "medium"),
                 approval: "ask".to_owned(),
                 client_sent_at: None,
                 time_zone: Some(due.timezone.clone()),
@@ -3775,5 +3817,170 @@ mod task_tests {
             assert!(svc.list_run_outputs(run2_id).is_empty(), "symlink outputs/ dir must be refused on list");
             assert!(svc.read_run_output(run2_id, "report.md").is_none(), "symlink outputs/ dir must be refused on read");
         }
+    }
+
+    /// #4202 MED-A, NIT-A, NIT-C: scheduled member tasks, member briefings, and queued/resumed
+    /// member tasks whose cap drops before dispatch must all enforce `reasoning_effort_max`,
+    /// while admins remain uncapped. Fails if the cap call sites in `start_scheduled` /
+    /// dispatch are removed.
+    #[tokio::test]
+    async fn scheduled_task_briefing_and_queued_dispatch_respect_effort_cap_4202() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("member_u".to_owned());
+            a.allowed_users.push("admin_u".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let cap_state = Arc::new(StdMutex::new("low".to_owned()));
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        let cap_read = Arc::clone(&cap_state);
+        svc.set_effort_cap(Arc::new(move |u: &str| {
+            if u == "admin_u" {
+                None
+            } else {
+                Some(cap_read.lock().unwrap().clone())
+            }
+        }));
+
+        // 1. MED-A: scheduled member task under "low" cap -> saved spec AND dispatched body are "low"
+        let due_task = crate::agent_schedules::Due {
+            user: "member_u".to_owned(),
+            id: "s_cap_1".to_owned(),
+            kind: "task".to_owned(),
+            title: "Nightly check".to_owned(),
+            prompt: "Run synthetic check".to_owned(),
+            timezone: "UTC".to_owned(),
+            channel: None,
+            channel_id: None,
+        };
+        assert_eq!(start_scheduled(&svc, &due_task), "started");
+        for _ in 0..100 {
+            if eng.calls.lock().unwrap().len() >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..100 {
+            let runs = store.runs("member_u", None, None, 10).unwrap();
+            if runs.iter().all(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            eng.calls.lock().unwrap()[0]["reasoning_effort"],
+            "low",
+            "MED-A: scheduled member task must be capped to low"
+        );
+
+        // 2. NIT-A: scheduled member briefing under "low" cap sends reasoning_effort="low";
+        //    scheduled admin briefing omits reasoning_effort.
+        let due_brief_member = crate::agent_schedules::Due {
+            user: "member_u".to_owned(),
+            id: "s_brief_m".to_owned(),
+            kind: "brief".to_owned(),
+            title: "Daily brief".to_owned(),
+            prompt: String::new(),
+            timezone: "UTC".to_owned(),
+            channel: None,
+            channel_id: None,
+        };
+        assert_eq!(start_scheduled(&svc, &due_brief_member), "started");
+        for _ in 0..100 {
+            if eng.calls.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..100 {
+            let runs = store.runs("member_u", None, None, 10).unwrap();
+            if runs.iter().all(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            eng.calls.lock().unwrap()[1]["reasoning_effort"],
+            "low",
+            "NIT-A: scheduled member briefing must send capped effort"
+        );
+
+        let due_brief_admin = crate::agent_schedules::Due {
+            user: "admin_u".to_owned(),
+            id: "s_brief_a".to_owned(),
+            kind: "brief".to_owned(),
+            title: "Admin brief".to_owned(),
+            prompt: String::new(),
+            timezone: "UTC".to_owned(),
+            channel: None,
+            channel_id: None,
+        };
+        assert_eq!(start_scheduled(&svc, &due_brief_admin), "started");
+        for _ in 0..100 {
+            if eng.calls.lock().unwrap().len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            eng.calls.lock().unwrap()[2].get("reasoning_effort").is_none(),
+            "admin briefing stays uncapped"
+        );
+
+        // 3. NIT-C: queued member task created with effort="high" while cap="high", then cap
+        //    lowered to "low" before engine becomes ready -> dispatched with "low".
+        *cap_state.lock().unwrap() = "high".to_owned();
+        eng.ready.store(false, Ordering::SeqCst);
+        let run = svc
+            .create_task_triggered(
+                "member_u",
+                "Queued high task",
+                TaskSpec {
+                    reply_scope: None,
+                    prompt: "Deferred task".to_owned(),
+                    harness: "auto".to_owned(),
+                    effort: "high".to_owned(),
+                    approval: "ask".to_owned(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                },
+                "manual",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(svc.load_task_spec(&run).unwrap().effort, "high");
+        *cap_state.lock().unwrap() = "low".to_owned();
+        eng.ready.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            if eng.calls.lock().unwrap().len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            eng.calls.lock().unwrap()[3]["reasoning_effort"],
+            "low",
+            "NIT-C: queued run must be re-capped at dispatch when admin lowers the cap"
+        );
     }
 }
