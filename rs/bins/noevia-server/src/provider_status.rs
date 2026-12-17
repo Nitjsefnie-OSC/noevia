@@ -341,6 +341,7 @@ pub async fn status_for_caller(
     data_dir: PathBuf,
     user: &str,
     admin: bool,
+    browser: bool,
 ) -> JValue {
     let chatgpt = provider_routes::chatgpt_on(app).await;
     let user_owned = user.to_owned();
@@ -399,11 +400,14 @@ pub async fn status_for_caller(
         } else {
             provider_model_prefs::for_provider(&user_prefs, &id)
         };
-        let pickable =
-            app.config.per_chat_model && provider_routes::pickable_row(&row, &default_id);
         let shown = |status: &CachedStatus| {
             let entry = with_model_prefs(status.to_json(), prefs);
-            if pickable && status.status == "ready" {
+            // A ready ChatGPT row is a connected one; like the listing, only its owner's browser may pick it.
+            let connection = (status.status == "ready").then_some("connected");
+            if app.config.per_chat_model
+                && connection.is_some()
+                && provider_routes::pickable_listed(&row, &default_id, browser, connection)
+            {
                 with_chat_source(entry)
             } else {
                 entry

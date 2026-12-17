@@ -258,13 +258,23 @@ fn choice_model(v: &JValue) -> Option<&str> {
         .filter(|m| !m.is_empty() && m.encode_utf16().count() <= CHAT_MODEL_MAX)
 }
 
+/// A provider row id as the gateway and core read one (`[A-Za-z0-9._-]{1,64}`, nothing path-like).
+fn source_row_ok(row: &str) -> bool {
+    (1..=64).contains(&row.len())
+        && row != "."
+        && !row.contains("..")
+        && row
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// noevia#4074: where the chat's model is: "local" (this box), `cli:<row>` or `provider:<row>`.
 fn choice_source(v: &JValue) -> Option<&str> {
     v.as_str().filter(|s| {
         *s == "local"
             || s.strip_prefix("cli:")
                 .or_else(|| s.strip_prefix("provider:"))
-                .is_some_and(|row| !row.is_empty() && row.len() <= 64)
+                .is_some_and(source_row_ok)
     })
 }
 
@@ -1166,6 +1176,29 @@ mod tests {
     }
 
     /// A picker that sends a source and a model but no routing still picks, over a stored Auto.
+    #[test]
+    fn a_source_names_only_this_box_or_a_valid_row() {
+        let ok = |s: &str| choice_source(&JValue::Str(s.into())).is_some();
+        for good in ["local", "cli:claude-cli", "provider:team.api_2"] {
+            assert!(ok(good), "{good}");
+        }
+        for bad in [
+            "",
+            "alice",
+            "other:row",
+            "provider:",
+            "provider:.",
+            "provider:..",
+            "cli:a..b",
+            "provider:a b",
+            "provider:a/b",
+            "provider:a:b",
+            &format!("provider:{}", "r".repeat(65)),
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+    }
+
     #[test]
     fn a_source_and_model_without_a_routing_win_over_a_stored_auto() {
         let stored = r#"{"id":"c1","routing":"auto"}"#;

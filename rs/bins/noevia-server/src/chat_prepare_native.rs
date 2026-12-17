@@ -1356,7 +1356,9 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
             .filter(|v| *v != "null")
     };
     // Anything written there but "local": the turn is not for a model of this box.
-    let sourced = written("source").is_some_and(|v| v != "\"local\"");
+    // Read decoded, as core reads it: an escaped "local" is still this box.
+    let sourced = written("source")
+        .is_some_and(|v| !wtf16::parse(v).is_ok_and(|source| source.as_str() == Some("local")));
     let model = wtf16::parse(written("model")?)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));
@@ -2238,7 +2240,7 @@ async fn serve(
         // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
         // project's own model is not what the chat chose), never a 400.
         Choice::Auto => roles.truthy(),
-        Choice::Source => return Outcome::Defer("provider"),
+        Choice::Source => unreachable!("a sourced pick is deferred above"),
         Choice::Manual(m) => {
             // The same guard, and the same 409, as a project's manual model.
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
@@ -4137,6 +4139,19 @@ mod fallback_3505_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn a_relayed_source_is_compared_decoded() {
+        let sourced = |source: &str| {
+            let body = format!(r#"{{"model":"m","source":{source}}}"#);
+            super::relayed_pick(body.as_bytes()).map(|p| p.sourced)
+        };
+        assert_eq!(sourced(r#""local""#), Some(false));
+        assert_eq!(sourced(r#""loc\u0061l""#), Some(false));
+        assert_eq!(sourced("null"), Some(false));
+        assert_eq!(sourced(r#""cli:claude-cli""#), Some(true));
+        assert_eq!(sourced("7"), Some(true));
+    }
+
     use super::*;
 
     /// noevia#4088: a connected server's tool is personal even under a public tool's name.

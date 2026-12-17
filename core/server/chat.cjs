@@ -429,10 +429,9 @@ function createChatHandler({
     const modelChoice = require('./chat-model-choice.cjs');
     let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
-    // noevia#4074: the chat picked a provider's model (`provider:<row>/<model>`), not one served on this box.
+    // noevia#4074: the chat picked another source's model (`source` "cli:<row>" or "provider:<row>", with `model`),
+    // not one served on this box.
     const pick = chatChoice.pick || null;
-    // The Diary branch below returns before any provider is read, so a pick is refused here rather than ignored.
-    if (pick && spaceId === 'diary') return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
     // The chat's own effort (noevia#4074), kept even where the model choice below changes.
     const turnEffort = chatChoice.effort || null;
     // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
@@ -525,6 +524,13 @@ function createChatHandler({
       project = getProject(projectId);
       if (!project && body.projectId) return json(res, 404, { error: 'no such project' });
       // #1576: every project takes chats; there is no project-level Chat switch any more.
+    }
+    // noevia#4074: a pick takes the request off this box, so wherever Diary text is in play it is refused: the Diary
+    // space, its extras, the Diary project (by either name) and a history holding Diary tool results. The same rule
+    // as #778's `hardLocal`. Before the Diary branch, which would otherwise ignore the pick.
+    if (pick && ((typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras.PROJECT_ID
+      || require('./routing-modes.cjs').hasDiaryContent(mappedHistory))) {
+      return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
     }
 
     let autoSkills = [];
@@ -1129,6 +1135,9 @@ function createChatHandler({
         cliTurn: require('./cli-turn-client.cjs').isCliTurnProvider(provider),
         signIn: require('./cli-turn-client.cjs').isCliTurnProvider(provider) || require('./chatgpt-oauth.cjs').isChatGptProvider(provider) });
       if (refused) return json(res, refused.status, { error: refused.error });
+      // A picked provider is off this box whatever its row says: every external-provider rule applies (no Diary
+      // toolbox or tool, no project images). Only an Inference machine of the owner's stays on their network.
+      if (!provider.machine) provider = { ...provider, external: true };
     }
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).

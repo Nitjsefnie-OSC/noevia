@@ -901,9 +901,14 @@ pub async fn serve(
         Target::List => list(app, data_dir, who).await,
         Target::Drivers => answer(200, &crate::provider_drivers::to_json()),
         Target::Status => {
-            let body =
-                crate::provider_status::status_for_caller(app, data_dir, &who.user, who.admin)
-                    .await;
+            let body = crate::provider_status::status_for_caller(
+                app,
+                data_dir,
+                &who.user,
+                who.admin,
+                who.browser,
+            )
+            .await;
             answer(200, &body)
         }
         Target::Discover => {
@@ -1006,7 +1011,7 @@ pub(crate) fn pickable_row(row: &ViewRow, default_id: &str) -> bool {
 
 /// Whether the listing marks `row` for this caller: [`pickable_row`], and a sign-in only for its owner's own
 /// browser while it is connected (it answers no other turn).
-fn pickable_listed(
+pub(crate) fn pickable_listed(
     row: &ViewRow,
     default_id: &str,
     browser: bool,

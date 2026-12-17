@@ -77,6 +77,7 @@ fn seed(dir: &std::path::Path) -> Connection {
 }
 
 struct Front {
+    app: Arc<App>,
     addr: std::net::SocketAddr,
     dir: std::path::PathBuf,
 }
@@ -167,6 +168,7 @@ async fn front_env(
             Reply::Ready(_)
         ));
     }
+    let kept = Arc::clone(&app);
     tokio::spawn(serve(
         listener,
         Arc::clone(&app),
@@ -174,6 +176,7 @@ async fn front_env(
         std::future::pending(),
     ));
     Front {
+        app: kept,
         addr,
         dir: dir.to_path_buf(),
     }
@@ -634,6 +637,41 @@ async fn flag_off_preserves_old_responses() {
     for row in listed["providers"].as_array().unwrap() {
         assert!(row.get("driver").is_none());
         assert!(row.get("machineId").is_none());
+    }
+}
+
+/// noevia#4074: a ChatGPT sign-in is pickable in the status only for its owner's browser, as in the listing.
+#[tokio::test]
+async fn a_chatgpt_sign_in_is_marked_in_the_status_only_for_a_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    db.execute(
+        "INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES(?1,'synthetic','connected',1)",
+        [B],
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("users").join(B).join("providers.json"),
+        r#"{"providers":[{"id":"chatgpt","kind":"chatgpt-oauth","label":"ChatGPT","baseUrl":"https://chatgpt.com/backend-api/codex","apiKey":"","external":true}]}"#,
+    )
+    .unwrap();
+    let per_chat: [(&'static str, &str); 1] = [("NOEVIA_FEATURE_PER_CHAT_MODEL", "1")];
+    let on = front_env(dir.path(), true, true, &per_chat).await;
+    for browser in [true, false] {
+        let status = noevia_server::provider_status::status_for_caller(
+            &on.app,
+            on.dir.clone(),
+            B,
+            false,
+            browser,
+        )
+        .await;
+        let text = js_json::stringify(&status).unwrap();
+        assert!(
+            text.contains(r#""id":"chatgpt""#) && text.contains(r#""status":"ready""#),
+            "{text}"
+        );
+        assert_eq!(text.contains("provider:chatgpt"), browser, "{text}");
     }
 }
 

@@ -70,7 +70,7 @@ async function fakeStore(t, { status = 200, events = [{ type: 'text', text: 'fro
 }
 
 /** One plain-chat turn (no project) of `user`, on the picked `model`. */
-async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null } = {}) {
+async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-provider-pick-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
   const fetch = async (url, init) => {
@@ -99,6 +99,7 @@ async function send(t, { user = 'alice', source, model, body = {}, device, req, 
     chatgptEnabled: () => true,
     chatgptOAuth: { status: (owner) => { chatgptAsked.push(owner); return { state: chatgpt }; }, fetchFor: () => fetch },
     json: (_res, status, payload) => { replies.push({ status, body: payload }); },
+    ...deps,
   });
   const request = req || relayed(user);
   await handleChat(request, res, { chatId: 'fixture-chat', message: 'What I typed', history: [{ role: 'user', content: 'EARLIER-QUESTION' }, { role: 'assistant', content: 'EARLIER-ANSWER' }], source, model, routing: 'manual', ...body },
@@ -207,6 +208,55 @@ test('a turned-off row, a malformed pick and a Diary chat send nothing', async (
   }
   assert.equal(off.upstream.length + bad.upstream.length, 0);
   assert.equal(seen.length, 0);
+});
+
+const PICKS = [['provider:alice-api', 'm'], ['provider:alice-lan', 'm'], ['cli:claude-cli', 'claude-cli']];
+
+/** Nothing was sent anywhere and the Diary sentence was the answer. */
+function assertDiaryRefused(r, label) {
+  assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies)}`);
+  assert.equal(r.refusal.body.error, choice.PICK_DIARY_TEXT, label);
+  assert.equal(r.upstream.length, 0, `${label}: ${JSON.stringify(r.upstream)}`);
+}
+
+test('Diary extras refuse a pick, asked for by the space or by the project', async (t) => {
+  const seen = await fakeStore(t);
+  const { PROJECT_ID } = require('./diary-extras.cjs');
+  const deps = { getProject: (id) => (id === PROJECT_ID ? { id: PROJECT_ID, name: 'Diary extras', files: [], chats: [] } : null) };
+  for (const body of [{ spaceId: 'diary-extras', extrasEnabled: true, sessionId: 's1' }, { projectId: PROJECT_ID }, { spaceId: 'free', projectId: PROJECT_ID }]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body, deps }), `${source} ${JSON.stringify(body)}`);
+  }
+  assert.equal(seen.length, 0);
+});
+
+test('a chat whose history holds Diary tool results refuses a pick', async (t) => {
+  const seen = await fakeStore(t);
+  const history = [{ role: 'user', content: 'what did I write?' }, { role: 'tool', name: 'diary_search', content: 'DIARY-SUMMARY' }, { role: 'assistant', content: 'You wrote about it.' }];
+  for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history } }), source);
+  assert.equal(seen.length, 0);
+  // The same chat still answers on this box.
+  assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history } })).refusal, undefined);
+});
+
+test('a picked provider is never offered the Diary toolbox, whatever its row says', async (t) => {
+  const tool = (name) => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } });
+  const boxes = [{ id: 'diary', label: 'Diary', tools: [tool('diary_search')] }, { id: 'synthetic-public', label: 'Public', tools: [tool('synthetic_lookup')] }];
+  const deps = {
+    allToolboxes: () => boxes,
+    resolveTools: (project) => ({ tools: boxes.filter((b) => (project?.toolboxes || []).includes(b.id)).flatMap((b) => b.tools), dropped: [] }),
+  };
+  const offered = async (pick) => {
+    const r = await send(t, { ...pick, body: { turnToolboxes: ['diary', 'synthetic-public'] }, deps });
+    assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
+    assert.ok(completions(r).length >= 1, `${JSON.stringify(pick)} ${JSON.stringify(r.replies).slice(0, 1500)}`);
+    return completions(r).flatMap((u) => (u.body.tools || []).map((x) => x.function.name));
+  };
+  assert.ok((await offered({ source: 'local', model: 'synthetic-smart' })).includes('diary_search'), 'control: this box is offered it');
+  for (const row of ['alice-api', 'alice-lan', 'team']) {
+    const names = await offered({ source: `provider:${row}`, model: 'm' });
+    assert.ok(names.includes('synthetic_lookup'), `${row}: ${names}`);
+    assert.ok(!names.includes('diary_search'), `${row}: ${names}`);
+  }
 });
 
 test('a service token never picks a provider; a paired device picks an API provider but never a sign-in', async (t) => {
