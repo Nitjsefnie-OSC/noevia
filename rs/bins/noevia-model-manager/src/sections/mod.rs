@@ -240,18 +240,28 @@ impl Files {
         stems: &HashMap<String, String>,
         budget: &mut Budget,
     ) -> Result<Option<String>, Error> {
-        if let Some((_, model)) = items
-            .iter()
-            .find(|(key, value)| key == "model" && !value.trim().is_empty())
-        {
+        if let Some((_, model)) = items.iter().find(|(key, value)| {
+            (key.eq_ignore_ascii_case("model") || key.eq_ignore_ascii_case("m"))
+                && !value.trim().is_empty()
+        }) {
             let model = model.trim();
-            let relative = model.replacen("/models/", "", 1);
-            let relative = relative.trim_start_matches('/');
-            if model.starts_with('/') && !model.starts_with("/models/") {
+            if model.contains('\0') || model.split('/').any(|part| part == "..") {
                 return Err(Error::Refused);
             }
-            if self.models.file(relative, false, budget)?.is_some() {
-                return Ok(Some(relative.to_owned()));
+            let segs: Vec<&str> = model
+                .split('/')
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect();
+            let relative = if model.starts_with('/') {
+                if segs.first().copied() != Some("models") || segs.len() < 2 {
+                    return Err(Error::Refused);
+                }
+                segs.get(1..).unwrap_or_default().join("/")
+            } else {
+                segs.join("/")
+            };
+            if self.models.file(&relative, false, budget)?.is_some() {
+                return Ok(Some(relative));
             }
         }
         Ok(stems.get(name).cloned())
