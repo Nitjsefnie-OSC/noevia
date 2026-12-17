@@ -74,6 +74,7 @@ const ALLOWED_PHASES = new Set(['private', 'open']);
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_CLOEXEC = fs.constants.O_CLOEXEC || 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 
 function readFdBounded(fd) {
   const chunks = [];
@@ -107,19 +108,35 @@ function readFdBounded(fd) {
 /**
  * Reads the dedicated owner-loop secret ONCE from NOEVIA_OWNER_LOOP_SECRET_FD (inherited kernel
  * pipe), closing the descriptor unconditionally, and deletes all NOEVIA_OWNER_LOOP_SECRET* keys
- * from `env`. Never falls back to an environment-variable secret (Spec §1.4).
+ * from `env`. Pipe-only (Spec v2.4 B1): if NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE
+ * is set in `env`, closes any inherited fd, logs only a reason code (`reason=secret`), and refuses
+ * (returns '') so the loop cannot run.
  */
-function takeLoopSecretFromEnv(env = process.env) {
+function takeLoopSecretFromEnv(env = process.env, logLine = (line) => { try { fs.writeSync(2, `${line}\n`); } catch { /* ignore */ } }) {
+  const hasForbiddenEnv = Object.prototype.hasOwnProperty.call(env, 'NOEVIA_OWNER_LOOP_SECRET')
+    || Object.prototype.hasOwnProperty.call(env, 'NOEVIA_OWNER_LOOP_SECRET_FILE');
   const rawFd = env.NOEVIA_OWNER_LOOP_SECRET_FD;
   delete env.NOEVIA_OWNER_LOOP_SECRET_FD;
   delete env.NOEVIA_OWNER_LOOP_SECRET;
   delete env.NOEVIA_OWNER_LOOP_SECRET_FILE;
 
-  if (rawFd === undefined || rawFd === '') return '';
-  const s = String(rawFd);
-  if (!/^[1-9][0-9]*$/.test(s)) return '';
-  const fd = Number(s);
-  if (!Number.isSafeInteger(fd) || fd < 3) return '';
+  const parseFd = (raw) => {
+    if (raw === undefined || raw === '') return null;
+    const str = String(raw);
+    if (!/^[1-9][0-9]*$/.test(str)) return null;
+    const num = Number(str);
+    return Number.isSafeInteger(num) && num >= 3 ? num : null;
+  };
+  const fd = parseFd(rawFd);
+
+  if (hasForbiddenEnv) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+    try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
+    return '';
+  }
+  if (fd === null) return '';
   try {
     const secret = readFdBounded(fd);
     return VISIBLE_ASCII_SECRET.test(secret) ? secret : '';
@@ -236,7 +253,9 @@ function checkStickyOff(stateDir) {
   const offPath = path.join(stateDir, 'off');
   let fd;
   try {
-    fd = fs.openSync(offPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    fd = fs.openSync(offPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { off: true, reason: REASON_CODES.OFF };
     const buf = Buffer.alloc(4096);
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
     let reason = REASON_CODES.OFF;

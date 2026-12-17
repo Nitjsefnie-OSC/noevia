@@ -197,11 +197,29 @@ pub fn is_code_spawn_mode(get: &impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Consumes the dedicated per-start loop secret strictly from `NOEVIA_OWNER_LOOP_SECRET_FD`.
-/// Closes the inherited FD unconditionally; NEVER falls back to env vars or files (Spec §1.4).
+/// Pipe-only (Spec v2.4 B1): if `NOEVIA_OWNER_LOOP_SECRET` or `NOEVIA_OWNER_LOOP_SECRET_FILE` is
+/// set in the environment, closes any inherited FD unconditionally, logs only a reason code
+/// (`reason=secret`), and refuses (`Ok(None)`, so every loop enable/start fails with `secret`).
 pub fn resolve_loop_secret_from_fd(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Zeroizing<String>>, String> {
-    let Some(raw_fd) = get(OWNER_LOOP_SECRET_FD_ENV).filter(|v| !v.is_empty()) else {
+    let forbidden_env =
+        get(OWNER_LOOP_SECRET_ENV).is_some() || get(OWNER_LOOP_SECRET_FILE_ENV).is_some();
+    let raw_fd = get(OWNER_LOOP_SECRET_FD_ENV).filter(|v| !v.is_empty());
+    if forbidden_env {
+        if let Some(raw) = raw_fd {
+            if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(fd) = raw.parse::<i32>() {
+                    if fd >= 3 {
+                        let _ = nix::unistd::close(fd);
+                    }
+                }
+            }
+        }
+        eprintln!("noevia-server: owner_loop.refused reason=secret");
+        return Ok(None);
+    }
+    let Some(raw_fd) = raw_fd else {
         return Ok(None);
     };
     crate::store_token::read_secret_from_fd_named(OWNER_LOOP_SECRET_FD_ENV, &raw_fd).map(Some)
@@ -421,10 +439,16 @@ impl Settings {
         let off_path = dir.join("off");
         match open(
             &off_path,
-            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
             Mode::empty(),
         ) {
             Ok(fd) => {
+                let is_regular = fstat(&fd).ok().is_some_and(|st| {
+                    (SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT) == SFlag::S_IFREG
+                });
+                if !is_regular {
+                    return StickyOffState::Off(REASON_OFF);
+                }
                 let mut buf = Vec::new();
                 let _ = File::from(fd).take(MAX_OFF_BYTES).read_to_end(&mut buf);
                 let reason = serde_json::from_slice::<Value>(&buf)
@@ -674,7 +698,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 .unwrap_or(false),
                 None => false,
             };
-            let sticky = settings.check_sticky_off();
+            let (sticky_off_json, sticky_reason_json) = if settings.state_dir.is_some() {
+                let sticky = settings.check_sticky_off();
+                (json!(sticky.is_off()), json!(sticky.reason()))
+            } else {
+                (Value::Null, Value::Null)
+            };
             let marker = settings.check_enable_marker();
             let reason = effective_block_reason(&settings, owner_ok);
             reply::json(
@@ -684,8 +713,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                     "switchEnabled": settings.enabled_switch,
                     "stateDirConfigured": settings.state_dir.is_some(),
                     "enableMarker": marker,
-                    "stickyOff": sticky.is_off(),
-                    "stickyOffReason": sticky.reason(),
+                    "stickyOff": sticky_off_json,
+                    "stickyOffReason": sticky_reason_json,
                     "codeSpawnMode": settings.code_spawn_mode,
                     "ownerConfigured": settings.owner_user.is_some(),
                     "ownerActiveAdmin": owner_ok,
@@ -1031,13 +1060,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_loop_secret_uses_fd_only_and_closes_it() {
+    fn resolve_loop_secret_uses_fd_only_closes_it_and_refuses_forbidden_env_keys() {
         let _guard = FD_LOCK.lock().unwrap();
-        assert!(
-            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_ENV, VALID_SECRET)]))
-                .unwrap()
-                .is_none()
-        );
+        // 1. Clean pipe FD alone -> loads secret and closes FD.
         let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
         {
             let mut w = File::from(w_fd);
@@ -1045,14 +1070,53 @@ mod tests {
         }
         let raw = r_fd.into_raw_fd();
         let raw_str = raw.to_string();
-        let secret = resolve_loop_secret_from_fd(&env_map(&[
-            (OWNER_LOOP_SECRET_FD_ENV, &raw_str),
-            (OWNER_LOOP_SECRET_ENV, "wrong-env-ignored"),
-        ]))
-        .unwrap()
-        .unwrap();
+        #[cfg(target_os = "linux")]
+        let pipe1_link = fs::read_link(format!("/proc/self/fd/{raw}")).unwrap();
+        let secret = resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &raw_str)]))
+            .unwrap()
+            .unwrap();
         assert_eq!(secret.as_str(), VALID_SECRET);
-        assert!(nix::unistd::close(raw).is_err());
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{raw}")).ok(),
+            Some(pipe1_link),
+            "original pipe inode must be closed at fd {raw}"
+        );
+
+        // 2. B1: NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE refuses EVEN when a
+        //    valid pipe FD is also passed, and still closes the inherited FD.
+        for (bad_k, bad_v) in [
+            (OWNER_LOOP_SECRET_ENV, VALID_SECRET),
+            (OWNER_LOOP_SECRET_FILE_ENV, "/tmp/forbidden-loop-secret"),
+        ] {
+            assert!(resolve_loop_secret_from_fd(&env_map(&[(bad_k, bad_v)]))
+                .unwrap()
+                .is_none());
+            let (r_fd2, w_fd2) = nix::unistd::pipe().unwrap();
+            {
+                let mut w = File::from(w_fd2);
+                w.write_all(VALID_SECRET.as_bytes()).unwrap();
+            }
+            let raw2 = r_fd2.into_raw_fd();
+            let raw2_str = raw2.to_string();
+            #[cfg(target_os = "linux")]
+            let pipe2_link = fs::read_link(format!("/proc/self/fd/{raw2}")).unwrap();
+            assert!(
+                resolve_loop_secret_from_fd(&env_map(&[
+                    (OWNER_LOOP_SECRET_FD_ENV, &raw2_str),
+                    (bad_k, bad_v),
+                ]))
+                .unwrap()
+                .is_none(),
+                "must refuse when {bad_k} is set"
+            );
+            #[cfg(target_os = "linux")]
+            assert_ne!(
+                fs::read_link(format!("/proc/self/fd/{raw2}")).ok(),
+                Some(pipe2_link),
+                "inherited pipe FD must still be closed when refusing {bad_k}"
+            );
+        }
     }
 
     #[test]

@@ -382,16 +382,27 @@ describe('AT-2: Switches, enable marker, sticky off-flag, and live active-admin 
   });
 });
 
-describe('AT-3: Core secret loaded from FD only, closed immediately, zero env fallback', () => {
-  it('consumes NOEVIA_OWNER_LOOP_SECRET_FD once, closes FD, scrubs env, and ignores env-only secret', () => {
-    const envOnly = {
-      NOEVIA_OWNER_LOOP_SECRET: VALID_LOOP_SECRET,
-      NOEVIA_OWNER_LOOP_SECRET_FILE: '/tmp/ignored',
-    };
-    assert.equal(ownerLoop.takeLoopSecretFromEnv(envOnly), '');
-    assert.equal(envOnly.NOEVIA_OWNER_LOOP_SECRET, undefined);
-    assert.equal(envOnly.NOEVIA_OWNER_LOOP_SECRET_FILE, undefined);
+describe('AT-3 / B1: Core secret is pipe-only, closed immediately, refuses _SECRET and _SECRET_FILE', () => {
+  it('consumes NOEVIA_OWNER_LOOP_SECRET_FD once, closes FD, scrubs env, and refuses if _SECRET or _SECRET_FILE is set (B1)', () => {
+    // 1. B1: NOEVIA_OWNER_LOOP_SECRET alone refuses (returns ''), logs code only (no value), scrubs env.
+    const logs1 = [];
+    const envSecretOnly = { NOEVIA_OWNER_LOOP_SECRET: VALID_LOOP_SECRET };
+    assert.equal(ownerLoop.takeLoopSecretFromEnv(envSecretOnly, (l) => logs1.push(l)), '');
+    assert.equal(envSecretOnly.NOEVIA_OWNER_LOOP_SECRET, undefined);
+    assert.equal(logs1.length, 1);
+    assert.ok(logs1[0].includes('reason=secret'));
+    assert.ok(!logs1[0].includes(VALID_LOOP_SECRET));
 
+    // 2. B1: NOEVIA_OWNER_LOOP_SECRET_FILE alone refuses (returns ''), logs code only (no path), scrubs env.
+    const logs2 = [];
+    const envFileOnly = { NOEVIA_OWNER_LOOP_SECRET_FILE: '/tmp/secret-path-never-logged' };
+    assert.equal(ownerLoop.takeLoopSecretFromEnv(envFileOnly, (l) => logs2.push(l)), '');
+    assert.equal(envFileOnly.NOEVIA_OWNER_LOOP_SECRET_FILE, undefined);
+    assert.equal(logs2.length, 1);
+    assert.ok(logs2[0].includes('reason=secret'));
+    assert.ok(!logs2[0].includes('/tmp/secret-path-never-logged'));
+
+    // 3. Clean pipe FD only -> loads secret, closes FD (EBADF), scrubs env.
     const script = `
       const fs = require('node:fs');
       const { takeLoopSecretFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
@@ -401,26 +412,51 @@ describe('AT-3: Core secret loaded from FD only, closed immediately, zero env fa
       try { fs.fstatSync(fdNum); } catch (e) { fdClosed = (e.code === 'EBADF'); }
       process.stdout.write(JSON.stringify({
         matched: secret === ${JSON.stringify(VALID_LOOP_SECRET)},
+        empty: secret === '',
         fdClosed,
         fdEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FD === undefined,
         secretEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET === undefined,
+        fileEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FILE === undefined,
       }));
     `;
-    const r = spawnSync('bash', ['-c', `exec 6<<<'${VALID_LOOP_SECRET}'; NOEVIA_OWNER_LOOP_SECRET_FD=6 NOEVIA_OWNER_LOOP_SECRET=wrong node -e "$1"`, '--', script], {
+    const rClean = spawnSync('bash', ['-c', `exec 6<<<'${VALID_LOOP_SECRET}'; NOEVIA_OWNER_LOOP_SECRET_FD=6 node -e "$1"`, '--', script], {
       encoding: 'utf8',
     });
-    assert.equal(r.status, 0, r.stderr);
-    const out = JSON.parse(r.stdout);
-    assert.deepEqual(out, {
+    assert.equal(rClean.status, 0, rClean.stderr);
+    assert.deepEqual(JSON.parse(rClean.stdout), {
       matched: true,
+      empty: false,
       fdClosed: true,
       fdEnvRemoved: true,
       secretEnvRemoved: true,
+      fileEnvRemoved: true,
     });
+
+    // 4. B1: Valid pipe FD PLUS NOEVIA_OWNER_LOOP_SECRET or _SECRET_FILE STILL refuses (empty secret),
+    //    closes FD (EBADF), and logs only reason=secret without leaking secret/path.
+    for (const [k, v] of [
+      ['NOEVIA_OWNER_LOOP_SECRET', VALID_LOOP_SECRET],
+      ['NOEVIA_OWNER_LOOP_SECRET_FILE', '/tmp/forbidden-secret-file'],
+    ]) {
+      const rBad = spawnSync('bash', ['-c', `exec 6<<<'${VALID_LOOP_SECRET}'; NOEVIA_OWNER_LOOP_SECRET_FD=6 ${k}='${v}' node -e "$1"`, '--', script], {
+        encoding: 'utf8',
+      });
+      assert.equal(rBad.status, 0, rBad.stderr);
+      assert.deepEqual(JSON.parse(rBad.stdout), {
+        matched: false,
+        empty: true,
+        fdClosed: true,
+        fdEnvRemoved: true,
+        secretEnvRemoved: true,
+        fileEnvRemoved: true,
+      });
+      assert.ok(rBad.stderr.includes('reason=secret'), `expected reason=secret in stderr: ${rBad.stderr}`);
+      assert.ok(!rBad.stderr.includes(v), `stderr leaked ${k} value: ${rBad.stderr}`);
+    }
   });
 });
 
-describe('AT-31: Sticky off-flag survives restart/recreate and fails closed on symlinks/errors', () => {
+describe('AT-31: Sticky off-flag survives restart (recreate = L0 deploy check) and fails closed on symlinks/errors', () => {
   it('persists across fresh route instances and refuses even when front/core switches & marker are on', async () => {
     const tmp = mkTmp();
     try {

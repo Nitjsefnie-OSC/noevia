@@ -322,21 +322,19 @@ fn main() -> ExitCode {
         };
         #[cfg(not(target_os = "linux"))]
         let dumpable = "n/a";
+        let env_store_scrubbed = std::env::var_os(noevia_server::store_token::STORE_TOKEN_FD_ENV).is_none()
+            && std::env::var_os(noevia_server::store_token::STORE_TOKEN_ENV).is_none()
+            && std::env::var_os(noevia_server::store_token::STORE_TOKEN_FILE_ENV).is_none();
         let env_loop_scrubbed = std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).is_none()
             && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV).is_none()
             && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV).is_none();
         let mut stdout = io::stdout().lock();
         let res = writeln!(
             stdout,
-            "rlimit_core={rlimit_core}
-dumpable={dumpable}
-store_loaded={}
-store_fd_closed={}
-loop_loaded={}
-loop_fd_closed={}
-loop_env_scrubbed={}",
+            "rlimit_core={rlimit_core}\ndumpable={dumpable}\nstore_loaded={}\nstore_fd_closed={}\nstore_env_scrubbed={}\nloop_loaded={}\nloop_fd_closed={}\nloop_env_scrubbed={}",
             u8::from(preloaded_store_token.is_some()),
             fd_is_closed(&raw_store_fd),
+            u8::from(env_store_scrubbed),
             u8::from(preloaded_loop_secret.is_some()),
             fd_is_closed(&raw_loop_fd),
             u8::from(env_loop_scrubbed),

@@ -315,8 +315,12 @@ const childCheck = cp.execFileSync('/usr/bin/env', ['bash', '-c', [
   'tr "\\0" "\\n" < "/proc/$PPID/environ"',
   'if [ -e "/proc/self/fd/$1" ]; then echo "CHILD_LOOP_FD=OPEN"; else echo "CHILD_LOOP_FD=CLOSED"; fi',
 ].join('\n'), '_', String(origLoopFd)], {{ encoding: 'utf8' }});
+const parentArgv0 = fs.readFileSync(`/proc/${{process.ppid}}/cmdline`, 'utf8').split('\0')[0] || '';
+const parentComm = fs.readFileSync(`/proc/${{process.ppid}}/comm`, 'utf8').trim();
 fs.writeFileSync(path.join(process.env.AT3_VERIFY, 'node-report.json'), JSON.stringify({{
   pid: process.pid,
+  parentArgv0,
+  parentComm,
   origLoopFd: Number(origLoopFd),
   storeSecret,
   loopSecret,
@@ -349,6 +353,9 @@ sfd="${{NOEVIA_PROJECT_STORE_TOKEN_FD:-}}"
 {{
   echo "SUP_CORE_LIMIT=$(grep '^Max core file size' "/proc/$sup_pid/limits" 2>/dev/null || echo MISSING)"
   echo "SUP_ENVIRON_READABLE=$([ -r "/proc/$sup_pid/environ" ] && head -c 1 "/proc/$sup_pid/environ" >/dev/null 2>&1 && echo YES || echo NO)"
+  echo "FRONT_PARENT_ARGV0=$(tr '\0' '\n' < "/proc/$sup_pid/cmdline" 2>/dev/null | head -n 1)"
+  echo "FRONT_PARENT_COMM=$(cat "/proc/$sup_pid/comm" 2>/dev/null || echo MISSING)"
+  echo "FRONT_HAS_FORBIDDEN_ENV=$([ -n "${{NOEVIA_OWNER_LOOP_SECRET+x}}" ] || [ -n "${{NOEVIA_OWNER_LOOP_SECRET_FILE+x}}" ] && echo YES || echo NO)"
   echo "FRONT_LFD_LINK=$(readlink "/proc/$$/fd/$lfd" 2>/dev/null || echo MISSING)"
   echo "NODE_LFD_CLOSED=$([ -e "/proc/$node_pid/fd/$node_lfd" ] && echo OPEN || echo CLOSED)"
   echo "NODE_CORE_LIMIT=$(grep '^Max core file size' "/proc/$node_pid/limits" 2>/dev/null || echo MISSING)"
@@ -407,6 +414,11 @@ exit 3
             .env("UI_PORT", "8021")
             .env("NOEVIA_OWNER_LOOP", "1")
             .env("NOEVIA_OWNER_LOOP_STATE_DIR", d.join("loop-state"))
+            .env(
+                "NOEVIA_OWNER_LOOP_SECRET",
+                "inherited-spoof-must-be-scrubbed",
+            )
+            .env("NOEVIA_OWNER_LOOP_SECRET_FILE", "/tmp/inherited-spoof-file")
             .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
             .env("NOEVIA_TEST_SENTINEL", "at3-rust-sup-sentinel")
             .output()
@@ -470,6 +482,16 @@ if (!isRoot) {
   assert.match(fp, /^SUP_ENVIRON_READABLE=NO$/m, fp);
 }
 
+// B1: Inherited NOEVIA_OWNER_LOOP_SECRET and _FILE were scrubbed before spawning children.
+assert.match(fp, /^FRONT_HAS_FORBIDDEN_ENV=NO$/m, fp);
+
+// B2: Both Core and front were spawned directly by the Rust noevia-web-supervisor binary (not bash/script).
+const expectedSupBin = process.argv[7];
+assert.equal(nr.parentArgv0, expectedSupBin, `Core parent must be Rust supervisor binary, got ${nr.parentArgv0}`);
+assert.ok(nr.parentComm.startsWith('noevia-web-sup'), `Core parent comm=${nr.parentComm}`);
+assert.ok(fp.includes(`FRONT_PARENT_ARGV0=${expectedSupBin}`), fp);
+assert.match(fp, /^FRONT_PARENT_COMM=noevia-web-sup/m, fp);
+
 // AT-46 (Core half): Core inherited RLIMIT_CORE=0/0 before getting the loop secret pipe,
 // and remains dumpable (known residual tracked in #4199; asserted explicitly so a later fix flips it).
 assert.match(fp, /^NODE_CORE_LIMIT=Max core file size\s+0\s+0\s+/m, fp);
@@ -484,6 +506,7 @@ assert.match(fp, /^NODE_ENVIRON_READABLE=YES$/m, fp);
             .arg(d.join("verify/watcher-report.json"))
             .arg(d.join("verify/sup-err.txt"))
             .arg(if running_as_root() { "1" } else { "0" })
+            .arg(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
             .output()
             .unwrap();
         assert!(
@@ -533,7 +556,11 @@ const gate = ol.checkTurnGates({{
   secret,
   autoSetOff: false,
 }});
+const parentComm = fs.readFileSync(`/proc/${{process.ppid}}/comm`, 'utf8').trim();
+const parentCmd = fs.readFileSync(`/proc/${{process.ppid}}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
 fs.writeFileSync({report:?}, [
+  `PARENT_COMM=${{parentComm}}`,
+  `PARENT_CMD=${{parentCmd}}`,
   `HAD_FD=${{hadFd}}`,
   `SECRET_EMPTY=${{secret === ''}}`,
   `GATE_OK=${{gate.ok}}`,
@@ -555,7 +582,7 @@ setInterval(() => {{}}, 1000);
 set -u
 if [ "${{1:-}}" = --features ]; then printf '%s\n' {LOOP_FEATURES}; exit 0; fi
 for _ in $(seq 1 200); do [ -s "{node_report}" ] && break; sleep 0.05; done
-printf 'FRONT_LOOP_FD=%s\n' "${{NOEVIA_OWNER_LOOP_SECRET_FD-unset}}" > "{front_report}"
+printf 'FRONT_PARENT_COMM=%s\nFRONT_PARENT_CMD=%s\nFRONT_LOOP_FD=%s\n' "$(cat "/proc/$PPID/comm" 2>/dev/null || echo unknown)" "$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)" "${{NOEVIA_OWNER_LOOP_SECRET_FD-unset}}" > "{front_report}"
 exit 3
 "#,
             node_report = d.join("node-n1.txt").display(),
@@ -587,9 +614,62 @@ exit 3
 
     let nr = fs::read_to_string(d.join("node-n1.txt")).unwrap();
     let fr = fs::read_to_string(d.join("front-n1.txt")).unwrap();
-    assert_eq!(fr.trim(), "FRONT_LOOP_FD=unset", "{fr}");
+    // B2: Prove the parent of BOTH Core and front is the shell supervisor (bash + web-supervisor.sh),
+    // NOT the Rust noevia-web-supervisor binary, and NO loop secret fd was delivered.
+    assert!(nr.contains("PARENT_COMM=bash\n"), "{nr}");
+    assert!(nr.contains("web-supervisor.sh"), "{nr}");
+    assert!(fr.contains("FRONT_PARENT_COMM=bash\n"), "{fr}");
+    assert!(fr.contains("web-supervisor.sh"), "{fr}");
+    assert!(fr.contains("FRONT_LOOP_FD=unset\n"), "{fr}");
     assert!(nr.contains("HAD_FD=false\n"), "{nr}");
     assert!(nr.contains("SECRET_EMPTY=true\n"), "{nr}");
     assert!(nr.contains("GATE_OK=false\n"), "{nr}");
     assert!(nr.contains("GATE_REASON=secret\n"), "{nr}");
+
+    // B2: Even with NOEVIA_RUST_SUPERVISOR=1 (which still runs the shell script in pair mode today),
+    // the parent of Core and front is STILL bash/web-supervisor.sh, NOT noevia-web-supervisor, and
+    // Core still refuses with reason=secret.
+    let _ = fs::remove_file(d.join("node-n1.txt"));
+    let _ = fs::remove_file(d.join("front-n1.txt"));
+    let mut rs_flag_child = Command::new("bash")
+        .arg(&sup_sh)
+        .current_dir(d)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("UI_DATA_DIR", d.join("server/ui-data"))
+        .env("NOEVIA_FRONT", "rust")
+        .env("NOEVIA_SERVER_BIN", d.join("noevia-server"))
+        .env("UI_PORT", "8021")
+        .env("NOEVIA_RUST_SUPERVISOR", "1")
+        .env("NOEVIA_RUST_SUPERVISOR_ACK", "1")
+        .env("NOEVIA_RUST_SUPERVISOR_NODE", "1")
+        .env("NOEVIA_OWNER_LOOP", "1")
+        .env("NOEVIA_OWNER_LOOP_USER", "u-owner")
+        .env("NOEVIA_OWNER_LOOP_STATE_DIR", d.join("state"))
+        .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if d.join("node-n1.txt").exists() && d.join("front-n1.txt").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(rs_flag_child.id()).unwrap()),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+    let _ = rs_flag_child.wait();
+    let nr2 = fs::read_to_string(d.join("node-n1.txt")).unwrap();
+    let fr2 = fs::read_to_string(d.join("front-n1.txt")).unwrap();
+    assert!(nr2.contains("PARENT_COMM=bash\n"), "{nr2}");
+    assert!(nr2.contains("web-supervisor.sh"), "{nr2}");
+    assert!(fr2.contains("FRONT_PARENT_COMM=bash\n"), "{fr2}");
+    assert!(fr2.contains("FRONT_LOOP_FD=unset\n"), "{fr2}");
+    assert!(nr2.contains("HAD_FD=false\n"), "{nr2}");
+    assert!(nr2.contains("GATE_REASON=secret\n"), "{nr2}");
 }

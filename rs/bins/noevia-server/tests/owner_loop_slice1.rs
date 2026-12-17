@@ -676,7 +676,7 @@ async fn at2_at31_at44_admin_session_enable_disable_clear_off_and_auth_boundarie
         let _ = shutdown.send(());
     }
 
-    // 4. Simulate restart/recreate on the same stateDir (AT-31): sticky off persists until explicit
+    // 4. Simulate restart on the same volume path (AT-31; real container recreate = L0 deploy check): sticky off persists until explicit
     //    CSRF-protected browser admin clear-off.
     {
         let (addr, shutdown) = start_front(
@@ -978,11 +978,74 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
         assert!(stdout.contains("dumpable=0\n"), "{stdout}");
         assert!(stdout.contains("store_loaded=1\n"), "{stdout}");
         assert!(stdout.contains("store_fd_closed=1\n"), "{stdout}");
+        assert!(stdout.contains("store_env_scrubbed=1\n"), "{stdout}");
         assert!(stdout.contains("loop_loaded=1\n"), "{stdout}");
         assert!(stdout.contains("loop_fd_closed=1\n"), "{stdout}");
         assert!(stdout.contains("loop_env_scrubbed=1\n"), "{stdout}");
         assert!(!stdout.contains(LOOP_SECRET) && !stderr.contains(LOOP_SECRET));
         assert!(!stdout.contains(STORE_SECRET) && !stderr.contains(STORE_SECRET));
+    }
+
+    // Part 1b (B1): setting NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE refuses
+    // (loop_loaded=0), closes the inherited FD, scrubs env, and logs ONLY reason=secret.
+    for (bad_k, bad_v) in [
+        ("NOEVIA_OWNER_LOOP_SECRET", LOOP_SECRET),
+        (
+            "NOEVIA_OWNER_LOOP_SECRET_FILE",
+            "/tmp/forbidden-loop-secret-file",
+        ),
+    ] {
+        let store_fd = open_secret_pipe(STORE_SECRET);
+        let raw_store_fd = store_fd.as_raw_fd();
+        let loop_fd = open_secret_pipe(LOOP_SECRET);
+        let raw_loop_fd = loop_fd.as_raw_fd();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+            .arg("--check-secret-handoff")
+            .env_clear()
+            .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .env(bad_k, bad_v)
+            .output()
+            .unwrap();
+        drop(loop_fd);
+        drop(store_fd);
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "B1 check failed for {bad_k}: {stderr}"
+        );
+        assert!(
+            stdout.contains(
+                "loop_loaded=0
+"
+            ),
+            "B1 {bad_k}: {stdout}"
+        );
+        assert!(
+            stdout.contains(
+                "loop_fd_closed=1
+"
+            ),
+            "B1 {bad_k}: {stdout}"
+        );
+        assert!(
+            stdout.contains(
+                "loop_env_scrubbed=1
+"
+            ),
+            "B1 {bad_k}: {stdout}"
+        );
+        assert!(
+            stderr.contains("reason=secret"),
+            "B1 {bad_k} stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains(bad_v) && !stdout.contains(bad_v),
+            "B1 {bad_k} leaked value"
+        );
     }
 
     // Part 2: full live server boot + --features + non-vacuous /proc verification.
@@ -1069,16 +1132,10 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
 
     #[cfg(target_os = "linux")]
     {
-        let pid_s = pid.to_string();
         let cap_eff = proc_status_field("self", "CapEff:").unwrap_or_else(|| "unknown".into());
-        // Strict Dumpable parse (F2): if the kernel exposes Dumpable: in /proc/<pid>/status,
-        // it MUST equal "0" (never empty/tab).
-        if let Some(dump_val) = proc_status_field(&pid_s, "Dumpable:") {
-            assert_eq!(
-                dump_val, "0",
-                "expected Dumpable: 0, got {dump_val:?} (CapEff={cap_eff})"
-            );
-        }
+        // Note: PR_GET_DUMPABLE=0 is proven in Part 1 via --check-secret-handoff (`dumpable=0`)
+        // and below via PermissionDenied on /proc/<pid>/environ (Linux /proc/<pid>/status has no
+        // Dumpable: line).
         // Non-vacuous /proc/<pid>/environ assertion (F2):
         // - If readable (e.g. root with CAP_SYS_PTRACE), sentinel MUST be present and the secret
         //   VALUE MUST NOT appear (key NOEVIA_OWNER_LOOP_SECRET_FD=<n> is expected in startup env).
@@ -1228,9 +1285,6 @@ fn at46_front_non_dumpable_zero_core_and_sibling_denied() {
             fields.len() >= 2 && fields[0] == "0" && fields[1] == "0",
             "expected Max core file size 0 0, got: {core_line}"
         );
-        if let Some(dump_val) = proc_status_field(&pid.to_string(), "Dumpable:") {
-            assert_eq!(dump_val, "0", "expected Dumpable: 0, got {dump_val:?}");
-        }
 
         // 2. Spawn a real same-UID non-root sibling process to probe /proc/<pid>/{mem,environ,fd}
         //    and ptrace(PTRACE_ATTACH). Never skipped (even on root runners via drop_uid).
