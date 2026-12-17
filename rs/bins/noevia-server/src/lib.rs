@@ -3,6 +3,7 @@
 //! gives to Rust and proxies every other request to Node ([`legacy_proxy`], deleted with Node).
 
 pub mod account_routes;
+pub mod store_token;
 pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
@@ -631,6 +632,8 @@ pub const FEATURES: &[&str] = &[
     "rust-feature-owner",
     "legacy-root-claim",
     "project-store",
+    // sbstndalton/noevia#4174: front reads NOEVIA_PROJECT_STORE_TOKEN_FD (and closes it at boot).
+    "store-token-fd",
     "rust-research",
     // Rust port track R4: POST /v1/retrieval/search on the store listener (native_retrieval.rs).
     "rust-retrieval-v1",

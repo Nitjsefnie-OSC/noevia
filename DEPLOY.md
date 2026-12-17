@@ -384,3 +384,24 @@ both selected volumes and the matching web encryption key in backups. Changing
 `COWORK_STATE_DIR` has no effect while explicit storage overrides are set. A later
 storage change requires a separate copy/restore and verification, not only editing
 these variables. The live Unraid Compose Manager template keeps explicit host binds.
+
+### Code mode transport (socket mode required in production)
+
+In production, always run Code mode in **socket mode** against the isolated
+`code-sandbox` container (`CODE_HARNESS_ENDPOINT=code-sandbox:8030`, see
+`deploy/examples/code-sandbox.override.yml`), never by setting
+`CODE_HARNESS_COMMAND` directly on the `web` container.
+
+The web supervisor passes the per-start project store secret to both `node` and
+`noevia-server` over a one-shot file descriptor (`NOEVIA_PROJECT_STORE_TOKEN_FD`,
+closed immediately on startup) instead of environment variables, so
+`/proc/<pid>/environ` never contains it. As defense in depth, both the web
+supervisor and `noevia-server` refuse spawn mode (`CODE_HARNESS_COMMAND` without
+`CODE_HARNESS_ENDPOINT`) whenever a store secret exists unless
+`NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1` is explicitly opted in for local development.
+
+**Upgrade note:** Any leftover `CODE_HARNESS_COMMAND` set on `web` without
+`CODE_HARNESS_ENDPOINT` now refuses `web` startup (exit 2) even when
+`NOEVIA_FEATURE_CODE_HARNESS` is off. Remove `CODE_HARNESS_COMMAND` from `web`
+(keep it only on the `code-sandbox` service) or configure
+`CODE_HARNESS_ENDPOINT=code-sandbox:8030`.

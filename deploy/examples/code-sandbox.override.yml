@@ -8,7 +8,7 @@
 #
 # The web container then needs, in its own environment:
 #   NOEVIA_FEATURE_CODE_HARNESS=true
-#   CODE_HARNESS_ENDPOINT=code-sandbox:8030       # NOT CODE_HARNESS_COMMAND: that spawns locally
+#   CODE_HARNESS_ENDPOINT=code-sandbox:8030       # REQUIRED in production (spawn mode via CODE_HARNESS_COMMAND is refused alongside the store secret, #4174)
 #   CODE_REPOS=scratch|/workspaces/repos/scratch  # repositories, named, absolute, git
 #   CODE_WORKSPACE_ROOT=/workspaces/trees         # worktrees on the SHARED volume, not tenant state
 #   CODE_HARNESS_USER=1000:1000                   # who the sandbox runs as

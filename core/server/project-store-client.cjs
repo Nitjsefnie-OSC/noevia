@@ -53,10 +53,92 @@ const TEXT_WRITE_OPTIONS = ['expectName', 'expectContent', 'expectAttachment', '
 const FILES = new Set(['projects.json', 'free-chats.json', 'providers.json']);
 const PRESET_BASELINE_OPS = new Set(['session', 'begin', 'settle', 'invalidate', 'verdict', 'router-text']);
 
+const fs = require('node:fs');
+const path = require('node:path');
+const MAX_TOKEN_BYTES = 4096;
+const VISIBLE_ASCII_TOKEN = /^[\x21-\x7e]{32,512}$/;
+
+function readFdBounded(fd) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.alloc(1024);
+  try {
+    while (true) {
+      let n = 0;
+      try {
+        n = fs.readSync(fd, buf, 0, buf.length, null);
+      } catch (err) {
+        if (err && (err.code === 'EINTR' || err.code === 'EAGAIN')) continue;
+        throw err;
+      }
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_TOKEN_BYTES) throw new Error('store token exceeds maximum length');
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+  }
+  return Buffer.concat(chunks).toString('utf8').replace(/[\r\n]+$/, '');
+}
+
+/**
+ * Reads the per-start project store secret once from NOEVIA_PROJECT_STORE_TOKEN_FD (preferred,
+ * closing the descriptor immediately), NOEVIA_PROJECT_STORE_TOKEN_FILE (absolute 0600 regular
+ * file, opened with O_NOFOLLOW | O_CLOEXEC), or legacy NOEVIA_PROJECT_STORE_TOKEN, removing all
+ * three variables from `env` (#1916, #4174). Returns '' if missing or invalid.
+ */
+function takeTokenFromEnv(env = process.env) {
+  const rawFd = env.NOEVIA_PROJECT_STORE_TOKEN_FD;
+  const rawFile = env.NOEVIA_PROJECT_STORE_TOKEN_FILE;
+  const rawTok = env.NOEVIA_PROJECT_STORE_TOKEN;
+  delete env.NOEVIA_PROJECT_STORE_TOKEN_FD;
+  delete env.NOEVIA_PROJECT_STORE_TOKEN_FILE;
+  delete env.NOEVIA_PROJECT_STORE_TOKEN;
+
+  if (rawFd !== undefined && rawFd !== '') {
+    const s = String(rawFd);
+    if (!/^[1-9][0-9]*$/.test(s)) return '';
+    const fd = Number(s);
+    if (!Number.isSafeInteger(fd) || fd < 3) return '';
+    try {
+      const tok = readFdBounded(fd);
+      return VISIBLE_ASCII_TOKEN.test(tok) ? tok : '';
+    } catch {
+      return '';
+    }
+  }
+  if (rawFile !== undefined && rawFile !== '') {
+    const filePath = String(rawFile);
+    if (!filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) return '';
+    let fd;
+    try {
+      const flags = fs.constants.O_RDONLY
+        | (fs.constants.O_NOFOLLOW || 0)
+        | (fs.constants.O_CLOEXEC || 0);
+      fd = fs.openSync(filePath, flags);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || (st.mode & 0o077) !== 0) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        return '';
+      }
+      const tok = readFdBounded(fd);
+      return VISIBLE_ASCII_TOKEN.test(tok) ? tok : '';
+    } catch {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+      }
+      return '';
+    }
+  }
+  return String(rawTok || '');
+}
+
 /** Whether the environment hands over the Rust store (see the header): its port and secret. */
-function enabledFrom(env = process.env, warn = console.warn) {
+function enabledFrom(env = process.env, warn = console.warn, tokenOverride) {
   const port = Number(env.NOEVIA_PROJECT_STORE_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || String(env.NOEVIA_PROJECT_STORE_TOKEN || '').length < 32) {
+  const tok = tokenOverride !== undefined ? String(tokenOverride || '') : String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || tok.length < 32) {
     warn('The Rust project store is not configured: NOEVIA_PROJECT_STORE_PORT or NOEVIA_PROJECT_STORE_TOKEN is missing or invalid (the web supervisor sets both).');
     return false;
   }
@@ -547,9 +629,12 @@ function transcriptsFor(client, user) {
 /** The client from the supervisor's environment (enabledFrom held), and the secret taken out of
  *  `env` at once (#1916), so no child process, error report or env dump can carry it on. */
 function clientFromEnv(env = process.env, options = {}) {
-  const token = String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
+  const { token: providedToken, ...rest } = options;
+  const token = providedToken !== undefined ? String(providedToken || '') : takeTokenFromEnv(env);
   delete env.NOEVIA_PROJECT_STORE_TOKEN;
-  return createClient({ port: Number(env.NOEVIA_PROJECT_STORE_PORT), token, ...options });
+  delete env.NOEVIA_PROJECT_STORE_TOKEN_FD;
+  delete env.NOEVIA_PROJECT_STORE_TOKEN_FILE;
+  return createClient({ port: Number(env.NOEVIA_PROJECT_STORE_PORT), token, ...rest });
 }
 
 /** One workspace's saves, run one at a time in the order they were asked for (a chat's move saves
@@ -617,4 +702,4 @@ function holdForStoreSaves(res, saves) {
   };
 }
 
-module.exports = { CHAT_MOVE_CLIENT_MARKER, CHAT_DELETE_CLIENT_MARKER, HISTORY_ORIGINS, enabledFrom, createClient, clientFromEnv, createQueue, busy, failureReply, holdForStoreSaves, transcriptsFor, MAX_ATTEMPTS, TIMEOUT_MS };
+module.exports = { CHAT_MOVE_CLIENT_MARKER, CHAT_DELETE_CLIENT_MARKER, HISTORY_ORIGINS, takeTokenFromEnv, enabledFrom, createClient, clientFromEnv, createQueue, busy, failureReply, holdForStoreSaves, transcriptsFor, MAX_ATTEMPTS, TIMEOUT_MS };
