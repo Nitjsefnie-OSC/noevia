@@ -16,7 +16,9 @@ use chat_turn::host::{
     Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
 };
 use chat_turn::js;
-use chat_turn::native::text::{REPETITION_REASONING_WARNING, REPETITION_STOP_WARNING};
+use chat_turn::native::text::{
+    PLAIN_FINAL_ANSWER_NOTE, REPETITION_REASONING_WARNING, REPETITION_STOP_WARNING,
+};
 use chat_turn::native::{self, Ended, Helpers, Process};
 use chat_turn::prepared::Prepared;
 use chat_turn::record::TurnRecord;
@@ -383,9 +385,9 @@ fn is_repetition_error(e: &JValue) -> bool {
 
 #[test]
 fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
-    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> trips at 19 copies (798 chars)
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> trips at 98 copies (4116 chars)
     let mut stream = vec![sse_content("CSV summary:\n")];
-    for _ in 0..40 {
+    for _ in 0..150 {
         stream.push(sse_content(row));
     }
     stream.push("data: [DONE]\n\n".to_owned());
@@ -398,7 +400,7 @@ fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert_eq!(ended, Ended::Error);
     assert!(
-        host.read_count() < 25,
+        host.read_count() < 115,
         "must stop the looping stream early, got {} reads",
         host.read_count()
     );
@@ -450,8 +452,9 @@ fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
 #[test]
 fn short_two_to_five_char_repetition_loops_stop_early() {
     for phrase in ["yes, ", "ok! ", "ab"] {
+        let total_frames = (4096 / phrase.chars().count()) + 150;
         let mut stream = vec![sse_content("Answer:\n")];
-        for _ in 0..500 {
+        for _ in 0..total_frames {
             stream.push(sse_content(phrase));
         }
         stream.push("data: [DONE]\n\n".to_owned());
@@ -466,7 +469,7 @@ fn short_two_to_five_char_repetition_loops_stop_early() {
             phrase
         );
         assert!(
-            host.read_count() < 450,
+            host.read_count() < total_frames,
             "short loop {:?} must stop before exhausting stream, got {} reads",
             phrase,
             host.read_count()
@@ -479,7 +482,7 @@ fn short_two_to_five_char_repetition_loops_stop_early() {
 fn user_requested_repetition_is_not_cut() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut stream = Vec::new();
-    for _ in 0..40 {
+    for _ in 0..130 {
         stream.push(sse_content(row));
     }
     stream.push(sse_finish("stop"));
@@ -487,7 +490,7 @@ fn user_requested_repetition_is_not_cut() {
 
     let host = ScriptHost::new(vec![stream]);
     let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
-    p.message = "Repeat those 3 CSV rows 40 times verbatim.".to_owned();
+    p.message = "Repeat those 3 CSV rows 130 times verbatim.".to_owned();
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert_eq!(ended, Ended::Done);
     assert!(
@@ -500,7 +503,7 @@ fn user_requested_repetition_is_not_cut() {
 fn cloud_provider_skips_repetition_guard_by_default() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut stream = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..130 {
         stream.push(sse_content(row));
     }
     stream.push(sse_finish("stop"));
@@ -524,8 +527,17 @@ fn reasoning_repetition_loop_forces_clean_answer() {
     for _ in 0..30 {
         looping_reasoning.push(sse_reasoning(thought));
     }
+    // Multi-frame forced answer with a brief non-looping reasoning delta + 6 content frames:
+    // if rep_reasoning.reset() / rep_content.reset() were removed before the forced answer,
+    // rep_reasoning.tripped would stay true and kill the forced answer on its first delta (#4145).
     let forced_answer = vec![
-        sse_content("Total rows: 3 (sum = 55)."),
+        sse_reasoning("Summarizing now.\n"),
+        sse_content("Total "),
+        sse_content("rows: "),
+        sse_content("3 "),
+        sse_content("(sum "),
+        sse_content("= 55"),
+        sse_content(")."),
         sse_finish("stop"),
         "data: [DONE]\n\n".to_owned(),
     ];
@@ -546,10 +558,12 @@ fn reasoning_repetition_loop_forces_clean_answer() {
         e.get("type").as_str() == Some("warning")
             && e.get("text").as_str() == Some(REPETITION_REASONING_WARNING)
     }));
-    assert!(events.iter().any(|e| {
-        e.get("type").as_str() == Some("delta")
-            && e.get("text").as_str() == Some("Total rows: 3 (sum = 55).")
-    }));
+    let all_deltas: String = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(all_deltas, "Total rows: 3 (sum = 55).");
 }
 
 #[test]
@@ -598,6 +612,23 @@ fn reasoning_repetition_forced_answer_arms_markup_guard_when_tools_stripped() {
         !all_deltas.contains("<tool_call>"),
         "raw tool_call markup must not leak on forced_answer_body after reasoning loop: {all_deltas:?}"
     );
+    // #4146: no tool exchange ran before the round-0 forced answer, so the markup retry note must
+    // NOT claim tool results exist or request citations.
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 3);
+    let JValue::Arr(messages) = reqs[2].get("messages") else {
+        panic!("messages array");
+    };
+    let last_user = messages.last().unwrap().get("content").as_str().unwrap();
+    let last_lower = last_user.to_ascii_lowercase();
+    assert!(
+        last_user.contains(PLAIN_FINAL_ANSWER_NOTE),
+        "round-0 forced-answer markup retry must use PLAIN_FINAL_ANSWER_NOTE: {last_user:?}"
+    );
+    assert!(
+        !last_lower.contains("tool results") && !last_lower.contains("cite"),
+        "round-0 forced-answer markup retry must not mention tool results or citations: {last_user:?}"
+    );
 }
 
 #[test]
@@ -608,7 +639,7 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
         "tavily_search",
         r#"{"query":"sqlite"}"#,
     )];
-    for _ in 0..30 {
+    for _ in 0..130 {
         stream.push(sse_content(row));
     }
     stream.push("data: [DONE]\n\n".to_owned());
@@ -667,7 +698,7 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
 fn coalesced_single_chunk_sse_frames_still_trip_repetition_guard() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut coalesced = String::new();
-    for _ in 0..30 {
+    for _ in 0..130 {
         coalesced.push_str(&sse_content(row));
     }
     coalesced.push_str("data: [DONE]\n\n");
@@ -710,4 +741,146 @@ fn legitimate_repetition_streams_without_warning_or_error() {
             .any(|e| { matches!(e.get("type").as_str(), Some("warning") | Some("error")) }),
         "legitimate repetition must emit zero warnings or errors"
     );
+}
+
+/// #4145: if the forced answer ITSELF loops in reasoning, the guard must stop immediately as an
+/// error after EXACTLY 2 requests (never issuing a 3rd forced-answer request; kills `!forced_used` mutant).
+#[test]
+fn reasoning_loop_inside_forced_answer_stops_after_exactly_two_requests_4145() {
+    let thought = "Wait, let me re-read the 3 CSV rows carefully.\n";
+    let looping_round: Vec<String> = (0..30).map(|_| sse_reasoning(thought)).collect();
+    let looping_forced: Vec<String> = (0..30).map(|_| sse_reasoning(thought)).collect();
+    // Provide a 3rd dummy response so dropping `!forced_used` would visibly fire a 3rd request.
+    let unreachable_third = vec![
+        sse_content("Should never be reached."),
+        sse_finish("stop"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+
+    let host = ScriptHost::new(vec![looping_round, looping_forced, unreachable_third]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(
+        ended,
+        Ended::Error,
+        "a reasoning loop inside the forced answer must terminate with Ended::Error"
+    );
+    assert_eq!(
+        host.requests().len(),
+        2,
+        "must stop after exactly 2 requests (initial + single forced answer), never loop forced answers"
+    );
+    let events = host.events();
+    assert!(events.iter().any(|e| {
+        e.get("type").as_str() == Some("warning")
+            && e.get("text").as_str() == Some(REPETITION_REASONING_WARNING)
+    }));
+    assert!(events.iter().any(is_repetition_error));
+}
+
+/// #4145: every legitimate repeated-output case measured in #4145 must stream completely untouched
+/// with zero warnings or errors on a local model, even without the word "times" in the user prompt.
+#[test]
+fn legitimate_4145_repeated_answer_cases_pass_untouched() {
+    let html_row = format!("<tr>{}</tr>\n", "<td>cell</td>".repeat(8));
+    let html_grid = format!("<table>\n{}</table>\n", html_row.repeat(8));
+
+    let json_obj = "  {\"id\": 0, \"status\": \"pending\", \"active\": false},\n";
+    let json_40 = format!("[\n{}]\n", json_obj.repeat(40));
+
+    let csv_row = "default,0,pending,false\n";
+    let csv_100 = format!("name,count,status,active\n{}", csv_row.repeat(100));
+
+    let na_row = "| N/A | N/A | N/A | N/A |\n";
+    let na_table_40 = format!(
+        "| A | B | C | D |\n|---|---|---|---|\n{}",
+        na_row.repeat(40)
+    );
+
+    let punishment_100 = "I will not talk in class.\n".repeat(100);
+
+    let cases: [(&str, &str, String); 5] = [
+        (
+            "8x8 HTML grid",
+            "Generate an 8x8 HTML table grid.",
+            html_grid,
+        ),
+        (
+            "40 JSON objects",
+            "Generate 40 default JSON objects.",
+            json_40,
+        ),
+        ("100 CSV rows", "Generate 100 default CSV rows.", csv_100),
+        (
+            "40 | N/A | table rows",
+            "Generate a 40-row placeholder table.",
+            na_table_40,
+        ),
+        (
+            "100 punishment lines without 'times'",
+            "Write a hundred lines of 'I will not talk in class.'",
+            punishment_100,
+        ),
+    ];
+
+    for (label, prompt, body) in cases {
+        let chars: Vec<char> = body.chars().collect();
+        let mut stream: Vec<String> = chars
+            .chunks(16)
+            .map(|c| sse_content(&c.iter().collect::<String>()))
+            .collect();
+        stream.push(sse_finish("stop"));
+        stream.push("data: [DONE]\n\n".to_owned());
+
+        let host = ScriptHost::new(vec![stream]);
+        let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
+        p.message = prompt.to_owned();
+        let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+        assert_eq!(ended, Ended::Done, "case {label} must finish cleanly");
+        assert!(
+            !host
+                .events()
+                .iter()
+                .any(|e| matches!(e.get("type").as_str(), Some("warning") | Some("error"))),
+            "case {label} must emit zero warnings or errors"
+        );
+        let streamed: String = host
+            .events()
+            .iter()
+            .filter(|e| e.get("type").as_str() == Some("delta"))
+            .filter_map(|e| e.get("text").as_str())
+            .collect();
+        assert_eq!(streamed, body, "case {label} output must arrive untouched");
+    }
+}
+
+/// #4145: a ~600-char repeated prose paragraph loop must trip in both answer text and reasoning.
+#[test]
+fn long_600_char_paragraph_loop_trips_in_content_and_reasoning_4145() {
+    let para = "When evaluating the quarterly budget spreadsheet across all three regional offices, we must reconcile every line item against the audited ledger before computing the final variance and rolling forecast. Each department submits its cost center breakdown on the fifth business day, and the finance controller verifies currency conversions, accrual adjustments, and vendor credit memos against the master chart of accounts so that no duplicate invoice or unrecorded rebate distorts the consolidated operating margin reported to leadership at the close of the fiscal period.\n\n";
+    assert!(para.chars().count() >= 550 && para.chars().count() <= 700);
+
+    // 1) In answer text: stops early with Ended::Error.
+    let mut content_stream: Vec<String> = (0..12).map(|_| sse_content(para)).collect();
+    content_stream.push("data: [DONE]\n\n".to_owned());
+    let host = ScriptHost::new(vec![content_stream]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Error);
+    assert!(host.events().iter().any(is_repetition_error));
+
+    // 2) In reasoning: cuts reasoning and forces a clean answer.
+    let reasoning_stream: Vec<String> = (0..12).map(|_| sse_reasoning(para)).collect();
+    let forced = vec![
+        sse_content("Budget "),
+        sse_content("variance "),
+        sse_content("is "),
+        sse_content("zero."),
+        sse_finish("stop"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let host2 = ScriptHost::new(vec![reasoning_stream, forced]);
+    let ended2 = block_on(native::run(&host2, &Process::default(), &helpers(), &p));
+    assert_eq!(ended2, Ended::Done);
+    assert_eq!(host2.requests().len(), 2);
 }

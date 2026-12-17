@@ -267,10 +267,10 @@ impl<H: Host> Turn<'_, H> {
         let mut started = false;
         let mut forced_used = built.answer_directly;
         let rep_on = crate::repetition::guard_enabled(self.p.provider.local_engine);
-        let mut rep_content = RepetitionGuard::with_enabled(
+        let mut rep_content = RepetitionGuard::for_content(
             rep_on && !crate::repetition::user_requests_repetition(&self.p.message),
         );
-        let mut rep_reasoning = RepetitionGuard::with_enabled(rep_on);
+        let mut rep_reasoning = RepetitionGuard::for_reasoning(rep_on);
         let mut current = Some(body);
         loop {
             let Some(b) = current.as_mut() else {
