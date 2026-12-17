@@ -43,6 +43,8 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
         }}
         onEscapeKeyDown={(e) => {
           onEscape(e);
+          // A step-by-step page (Add provider) takes Escape itself: back a step, or out of the steps.
+          if (e.target instanceof Element && e.target.closest('[data-handles-escape]')) e.preventDefault();
           // Escape in a field would otherwise close the dialog and drop what was typed. The empty search box holds nothing.
           if (!e.defaultPrevented && e.target instanceof HTMLElement && e.target.matches(TYPING) && !e.target.hasAttribute('data-settings-search')) e.preventDefault();
         }}
