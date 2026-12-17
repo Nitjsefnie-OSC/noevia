@@ -817,3 +817,46 @@ describe('AT-45: Forged Host: 127.0.0.1:<corePort> is refused with 404 and zero 
     }
   });
 });
+
+describe('Slice 3a: limit reason codes, unparsable secret fd, sticky-off on a FIFO', () => {
+  it('has the ledger / max-per-day / min-spacing codes; only ledger trips the sticky off-flag (config never does)', () => {
+    for (const code of ['ledger', 'max-per-day', 'min-spacing', 'quiet-window']) {
+      assert.ok(ownerLoop.REASON_CODE_SET.has(code), `missing reason code ${code}`);
+    }
+    assert.ok(ownerLoop.AUTO_OFF_REASONS.has('ledger'));
+    for (const code of ['max-per-day', 'min-spacing', 'quiet-window', 'config', 'budget']) {
+      assert.ok(!ownerLoop.AUTO_OFF_REASONS.has(code), `${code} must not trip the off-flag`);
+    }
+  });
+
+  it('logs reason=secret (code only, never the value) when the fd value cannot be parsed, like the front', () => {
+    for (const bad of ['abc', '0', '1', '2', '-3', '3.5', ' 7', '7 ', '0x9', '99999999999999999999']) {
+      const logs = [];
+      const env = { NOEVIA_OWNER_LOOP_SECRET_FD: bad };
+      assert.equal(ownerLoop.takeLoopSecretFromEnv(env, (l) => logs.push(l)), '', `fd ${JSON.stringify(bad)}`);
+      assert.equal(env.NOEVIA_OWNER_LOOP_SECRET_FD, undefined, 'the key is scrubbed');
+      assert.equal(logs.length, 1, `fd ${JSON.stringify(bad)} logs once`);
+      assert.ok(logs[0].includes('reason=secret'));
+      assert.ok(!logs[0].includes(bad.trim()) || bad.trim().length < 3, 'no value in the log line');
+    }
+    // No key, or an empty one: nothing was handed over, nothing to refuse by name.
+    for (const env of [{}, { NOEVIA_OWNER_LOOP_SECRET_FD: '' }]) {
+      const logs = [];
+      assert.equal(ownerLoop.takeLoopSecretFromEnv(env, (l) => logs.push(l)), '');
+      assert.deepEqual(logs, []);
+    }
+  });
+
+  it('checkStickyOff: no state dir is off; a FIFO at the off marker is off and does not block', () => {
+    assert.deepEqual(ownerLoop.checkStickyOff(undefined), { off: true, reason: 'off' });
+    assert.deepEqual(ownerLoop.checkStickyOff(''), { off: true, reason: 'off' });
+    const tmp = mkTmp();
+    try {
+      const made = spawnSync('mkfifo', [path.join(tmp.stateDir, 'off')]);
+      assert.equal(made.status, 0);
+      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'off' });
+    } finally {
+      tmp.cleanup();
+    }
+  });
+});

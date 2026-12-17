@@ -48,6 +48,7 @@ if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
 fi
 echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
 echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
+echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset}" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
@@ -963,6 +964,11 @@ check "front lacking store-token-fd refuses with update the paired image (#4174)
 reset; touch "$work/die-front"
 run UI_PORT=8021 NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_TOKEN_FD=99 NOEVIA_PROJECT_STORE_TOKEN_FILE=/tmp/inherited >/dev/null 2>"$work/err"; rc=$?
 check "store secret arrives via fd with NOEVIA_PROJECT_STORE_TOKEN unset in child env (#4174)" '[ $rc -eq 3 ] && grep -Eq "^node STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && grep -Eq "^front STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && [ "$(sed -n "s/^node STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" = "$(sed -n "s/^front STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" ]'
+
+# Slice 3a nit: an inherited owner-loop secret (any spelling) never reaches Core or the front under the shell supervisor.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 >/dev/null 2>"$work/err"; rc=$?
+check "inherited NOEVIA_OWNER_LOOP_SECRET, _FILE and _FD are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && ! grep -q "inherited-0123" "$work/log"'
 
 reset
 run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode >/dev/null 2>"$work/err"; rc=$?
