@@ -254,6 +254,13 @@ fn main() -> ExitCode {
     if command.as_deref() == Some(OsStr::new("--features")) {
         return feature_probe(&mut io::stdout().lock());
     }
+    // Follow-up to sbstndalton/noevia#4174 / #4182: disable core dumps (RLIMIT_CORE=0) and
+    // set PR_SET_DUMPABLE=0 before reading the store secret into memory, so same-UID children
+    // cannot inspect /proc/<pid>/{mem,environ,fd} or attach via ptrace/process_vm_readv.
+    if let Err(e) = noevia_server::store_token::harden_process_memory() {
+        eprintln!("noevia-server: {e}");
+        return ExitCode::from(2);
+    }
     // sbstndalton/noevia#4174: consume and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE) at
     // process start before spawning any Tokio worker threads or child processes, and remove all
     // store-token env keys while single-threaded so no child process inherits NOEVIA_PROJECT_STORE_TOKEN_FD.
