@@ -348,3 +348,18 @@ test('a deep link to the services waits for the list to load, even when it loads
     await d.waitFor(() => rowPressed(d, 'api:p1') === 'true', { what: 'the first saved service open after a slow load' });
   });
 });
+
+test('the cursor follows the steps: the name box, the sign-in button, and back to the tile you picked', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.click(await d.waitFor(() => tile(d, 'cli:agy'), { what: 'the Gemini tile' }));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    await d.waitFor(() => d.q('[data-add-wizard] input') === d.w.document.activeElement, { what: 'the cursor in the name box' });
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => d.q('[data-wizard-signin]') === d.w.document.activeElement, { what: 'the cursor on Sign in' });
+    await d.click(button(d, /^Back$/));
+    await d.click(button(d, /^Back$/));
+    await d.waitFor(() => step(d) === '1' && tile(d, 'cli:agy') === d.w.document.activeElement, { what: 'the cursor back on the Gemini tile' });
+  });
+});

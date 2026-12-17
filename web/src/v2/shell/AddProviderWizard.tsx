@@ -4,7 +4,7 @@
 //   3 Config: "Sign in to X" starts the program's own official sign-in, exactly as the account card does (nothing here talks to
 //     the account itself); "Configure manually" is the address and key of an OpenAI-style service, tested and then saved with the
 //     same requests as before (POST /api/providers/test, then POST /api/providers). A key is typed into a password box, sent once and cleared.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cloud, Plug, Server } from 'lucide-react';
 import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import type { Provider } from '../../shared/types';
@@ -79,6 +79,18 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
   const [context, setContext] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const moved = useRef(false);
+  // After a step changes, the cursor goes to that step's first control (the grid tile you came from when you go back), so a keyboard
+  // or screen-reader user is not left on a button that has just left the page.
+  useEffect(() => {
+    if (!moved.current) return;
+    const root = box.current;
+    if (!root) return;
+    const target = step === 1 ? (tileId ? root.querySelector<HTMLElement>(`[data-wizard-tile="${tileId}"]`) : null) ?? root.querySelector<HTMLElement>('[data-wizard-tile]')
+      : root.querySelector<HTMLElement>('input:not([type=checkbox]), [data-wizard-signin]');
+    target?.focus({ preventScroll: true });
+  }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const presets = providerPresets();
   const tiles: Tile[] = [
@@ -92,9 +104,10 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
   const signedIn = cliRow?.state === 'signed_in';
 
   const pick = (x: Tile) => {
+    moved.current = true;
     setTileId(x.id); setName(x.name); setBaseUrl(x.url); setError(''); setChoice(x.cli ? null : 'manual'); setStep(2);
   };
-  const back = () => { setError(''); setStep((s) => (s > 1 ? ((s - 1) as Step) : s)); };
+  const back = () => { moved.current = true; setError(''); setStep((s) => (s > 1 ? ((s - 1) as Step) : s)); };
   const next = () => {
     if (step === 2 && !name.trim()) return;
     setError(''); setStep(3);
@@ -115,7 +128,7 @@ export function AddProviderWizard({ allowShared, cliProviders, onCancel, onConne
   const stepName = (n: Step) => t(n === 1 ? 'settings.pm.wiz.step1' : n === 2 ? 'settings.pm.wiz.step2' : 'settings.pm.wiz.step3');
 
   return (
-    <div data-add-wizard="" data-wizard-step={step} className="flex min-w-0 flex-col gap-4">
+    <div ref={box} data-add-wizard="" data-wizard-step={step} className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-col gap-1">
         <h2 className="text-base font-medium text-fg">{t('settings.pm.addTitle')}</h2>
         <ol aria-label={t('settings.pm.wiz.stepsAria')} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
