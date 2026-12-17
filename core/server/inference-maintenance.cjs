@@ -21,7 +21,7 @@
 // hold back at shutdown (bounded), so a restarted process can take it at once.
 //
 // hold() returns the release function, or (with a remote) a promise of it: callers await it.
-function createMaintenanceGate({ remote = null, log = (line) => console.log(line), setTimer = setInterval, clearTimer = clearInterval, now = () => Date.now(), reprobeMs = 5 * 60 * 1000, retakeWaitMs = 10000, observeMs = 0, coverageMarginMs = 15000, recoveryRetryMs = 5000, recoveryMaxDelayMs = 60000 } = {}) {
+function createMaintenanceGate({ remote = null, log = (line) => console.log(line), setTimer = setInterval, clearTimer = clearInterval, now = () => Date.now(), reprobeMs = 5 * 60 * 1000, retakeWaitMs = 10000, observeMs = 0, coverageMarginMs = 15000, recoveryRetryMs = 5000, recoveryMaxDelayMs = 60000, pendingMs = 15000 } = {}) {
   let active=0,maintenance=false,reason='',holdToken=null,holdHeader=true,shuttingDown=false;
   // Row J review P1 (restart): with the Rust front's lease authority, this process starts closed to chat
   // until its start is registered there and no lease the front holds (backed by the previous start's
@@ -57,6 +57,14 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   const absent=()=>!remote||(absentAt!==null&&now()-absentAt<reprobeMs);
   const waiting=new Set();
   const wake=()=>{for(const notify of waiting)notify();};
+  // noevia#4179: background model work asks whether maintenance is waiting for it. Pending is true while a
+  // holdWhenIdle waits for idle, or while a hold/holdLocal that was turned away because requests are in flight is
+  // recent (pendingMs). Nothing here changes enter(), hold() or holdWhenIdle() for a caller that does not ask.
+  let idleWaiters=0,demandAt=null;
+  const pendingListeners=new Set();
+  const pending=()=>idleWaiters>0||(demandAt!==null&&now()-demandAt<pendingMs);
+  const notifyPending=()=>{for(const fn of [...pendingListeners]){try{fn();}catch{/* a listener must not break maintenance */}}};
+  const turnedAway=()=>{const was=pending();demandAt=now();if(!was)notifyPending();};
   const closed=()=>maintenance||bootFenced||barriers>0||recoveries.size>0;
   const coverageError=why=>Object.assign(Error(`The maintenance lease ${why}, so this work stopped before changing anything else.`),{status:503,code:'maintenanceCoverageLost',coverageLost:true});
   const busy=()=>Object.assign(Error('Inference is busy. Wait for requests to finish before changing native presets.'),{status:409});
@@ -176,7 +184,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   function hold(message,{recovery=false}={}) {
     if(maintenance||((recoveries.size||recoveryBarriers)&&!recovery))throw busy();
     // chatActive: only this process's own requests are running (they end on their own).
-    if(active)throw Object.assign(busy(),{chatActive:true});
+    if(active){turnedAway();throw Object.assign(busy(),{chatActive:true});}
     if(absent())return holding(message,null);
     // Reserved here at once, so nothing of this process starts while the gate is asked.
     maintenance=true;reason=message||'';
@@ -190,10 +198,14 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   // takes: that lease is already the authority's, so it is not asked again). Same 409s as hold().
   function holdLocal(message,{recovery=false}={}) {
     if(maintenance||recoveries.size||(recoveryBarriers&&!recovery))throw busy();
-    if(active)throw Object.assign(busy(),{chatActive:true});
+    if(active){turnedAway();throw Object.assign(busy(),{chatActive:true});}
     return holding(message,null);
   }
-  async function holdWhenIdle(message,{timeoutMs=300000,signal}={}) {
+  async function holdWhenIdle(message,options) {
+    const was=pending();idleWaiters++;if(!was)notifyPending();
+    try{return await holdWhenIdleLoop(message,options);}finally{idleWaiters--;}
+  }
+  async function holdWhenIdleLoop(message,{timeoutMs=300000,signal}={}) {
     if(!Number.isFinite(timeoutMs)||timeoutMs<0)throw Error('Invalid idle wait timeout.');
     const deadline=Date.now()+timeoutMs;
     for(;;) {
@@ -299,6 +311,31 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
     hold,
     holdLocal,
     holdWhenIdle,
+    // noevia#4179: whether maintenance is waiting for inference to end (see `pending` above).
+    holdPending: () => pending(),
+    // Calls `fn` once each time maintenance starts waiting (a rising edge). Returns the unsubscribe.
+    onHoldPending(fn) {
+      if(typeof fn!=='function')throw new TypeError('onHoldPending needs a function.');
+      pendingListeners.add(fn);
+      return ()=>{pendingListeners.delete(fn);};
+    },
+    // noevia#4179: like enter() for work that must give way to maintenance (a background consumer). Refuses while
+    // maintenance is waiting (503, code maintenancePending, retryable). Returns { signal, leave }: `signal` aborts when
+    // maintenance starts waiting or the caller's own signal aborts; the caller then closes its model request and calls
+    // leave(), which is idempotent. A caller that does not leave keeps the gate counted as busy.
+    enterBackground({ signal } = {}) {
+      if(signal?.aborted)throw Object.assign(new Error('Cancelled'),{cancelled:true});
+      if(pending())throw Object.assign(new Error('Maintenance is waiting for inference to end; background work steps aside.'),{status:503,code:'maintenancePending',retryable:true});
+      let leaveGate;
+      try{leaveGate=gate.enter();}catch(e){throw Object.assign(e,{code:e.code||'inferenceMaintenance',retryable:true});}
+      const controller=new AbortController();
+      const stop=()=>controller.abort(Object.assign(new Error('Maintenance is waiting; background work stopped.'),{code:'maintenancePending',retryable:true}));
+      const onAbort=()=>controller.abort(signal.reason);
+      pendingListeners.add(stop);
+      signal?.addEventListener('abort',onAbort,{once:true});
+      let left=false;
+      return {signal:controller.signal,leave(){if(left)return;left=true;pendingListeners.delete(stop);signal?.removeEventListener('abort',onAbort);leaveGate();}};
+    },
     // Read-only: whether a calibration, auto-tune model or preset write holds the gate (#872).
     held: () => closed()||(foreignHeld&&!holdToken),
     // Row J review P1: throws (503 maintenanceCoverageLost) when this process's lease of the front's

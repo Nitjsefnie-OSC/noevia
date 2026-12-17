@@ -235,6 +235,8 @@ pub struct Maint {
     local: Arc<AtomicBool>,
     /// #2356: every hold this front's work took, for [`Self::preempt_maintenance`].
     preemptible: gate::Preemptible,
+    /// noevia#4179: background model work that stops when this front asks for a maintenance hold.
+    background: engine_admission::background::Registry,
     /// `UI_DATA_DIR` and the 16-digit suffix of the state files.
     pub data_dir: Option<PathBuf>,
     pub suffix: String,
@@ -477,6 +479,7 @@ impl Maint {
             drain: std::sync::Mutex::new(evidence_live::DrainState::default()),
             local: Arc::new(AtomicBool::new(false)),
             preemptible: gate::Preemptible::default(),
+            background: engine_admission::background::global().clone(),
             data_dir,
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
@@ -572,6 +575,9 @@ impl Maint {
         lease_for: Option<Duration>,
         recovery: bool,
     ) -> Result<Hold, HoldRefusal> {
+        // noevia#4179: background model work in flight (none registers yet) stops now, so this hold
+        // neither waits for it nor finds the engine busy because of it.
+        self.background.preempt();
         let hold = self
             .acquire_untracked(reason, max, need_gate, lease_for, recovery)
             .await?;

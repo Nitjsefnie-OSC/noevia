@@ -556,3 +556,27 @@ fn without_a_runtime_latches_end_at_the_next_call() {
     assert_eq!(latch.reap(), None);
     assert!(latch.recovery_owed());
 }
+
+#[tokio::test]
+async fn a_hold_preempts_background_work_first_and_changes_nothing_else() {
+    // noevia#4179: with no registrant the hold is exactly as before (the tests above); with one, it is told.
+    let (port, seen) = fake_node().await;
+    let mut m = lookup(port, &[]).unwrap();
+    let registry = engine_admission::background::Registry::new();
+    m.background = registry.clone();
+    let bg = registry.register("loop");
+    assert!(!bg.is_preempted());
+    assert!(!registry.pending_within(Duration::from_secs(60)));
+    let hold = m.acquire("QA reload", LONG, false).await.unwrap();
+    assert!(bg.is_preempted());
+    assert!(registry.pending_within(Duration::from_secs(60)));
+    assert_eq!(lease_calls(&seen), vec![format!("POST {PREFIX}")]);
+    hold.release().await;
+    // A refused hold (no Node) preempts too: maintenance asked either way.
+    let mut dead = lookup(dead_port().await, &[]).unwrap();
+    dead.background = registry.clone();
+    let late = registry.register("loop");
+    let refused = dead.acquire("QA reload", LONG, false).await.unwrap_err();
+    assert!(matches!(refused, HoldError::NodeUnavailable), "{refused:?}");
+    assert!(late.is_preempted());
+}
