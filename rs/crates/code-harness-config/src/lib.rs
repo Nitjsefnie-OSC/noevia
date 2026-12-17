@@ -1092,6 +1092,94 @@ mod tests {
         }
     }
 
+    /// The gate run by Node against a real directory tree with a link that leads out of the
+    /// workspace: every read that can leave it asks, a plain read inside does not (#4220). Skipped,
+    /// saying so, where there is no `node` to run it.
+    #[test]
+    fn the_deepseek_gate_run_in_node_asks_for_every_read_that_can_leave_the_workspace() {
+        let node = ["node", "/usr/bin/node", "/usr/local/bin/node"]
+            .into_iter()
+            .find(|n| {
+                std::process::Command::new(n)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            });
+        let Some(node) = node else {
+            eprintln!("no node to run the DeepSeek gate: skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "noevia-dsh-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gate.mjs"), DSH_GATE).unwrap();
+        std::fs::write(dir.join("driver.mjs"), DSH_GATE_DRIVER).unwrap();
+        let out = std::process::Command::new(node)
+            .arg("driver.mjs")
+            .arg(&dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success() && said.trim() == "ok",
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    const DSH_GATE_DRIVER: &str = r##"
+import fs from 'node:fs';
+import path from 'node:path';
+import * as g from './gate.mjs';
+const root = fs.realpathSync(process.argv[2]);
+const ws = path.join(root, 'ws');
+fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
+fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
+fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+let handler;
+g.apply({ on: (_, fn) => { handler = fn; } });
+const run = async (name, args) => handler({ name, arguments: args, agent: { session: { header: { cwd: ws } } } }, async () => 'pass');
+const cases = [
+  ['read', { file_path: 'a.txt' }, 'pass'],
+  ['read', { file_path: path.join(ws, 'src', 'x') }, 'pass'],
+  ['read', { file_path: '/etc/hosts' }, 'ask'],
+  ['read', { file_path: '../outside/secret.txt' }, 'ask'],
+  ['read', { file_path: '~/x' }, 'ask'],
+  ['read', { file_path: 'out/x' }, 'ask'],
+  // The link is followed first, then `..` goes up from where it leads: text-folding would have called this inside.
+  ['read', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['read_image', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['grep', { pattern: 'x', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: '*', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: 'out/../*' }, 'ask'],
+  ['glob', { pattern: '{/etc,src}/*' }, 'ask'],
+  ['grep', { pattern: 'x', include: '../*' }, 'ask'],
+  ['grep', { pattern: '/etc/passwd' }, 'pass'],
+  ['grep', { pattern: 'x', path: 'src' }, 'pass'],
+  ['glob', { pattern: '**/*.js' }, 'pass'],
+  ['read', { file_path: 5 }, 'ask'],
+  ['write', { file_path: 'a.txt', content: 'x' }, 'ask'],
+  ['mystery', {}, 'ask'],
+  ['todo_write', {}, 'pass'],
+];
+let bad = 0;
+for (const [name, args, want] of cases) {
+  const r = await run(name, args);
+  const got = r === 'pass' ? 'pass' : r.kind;
+  if (got !== want) { bad += 1; console.log('BAD', name, JSON.stringify(args), 'got', got, 'wanted', want); }
+}
+console.log(bad ? 'FAILED' : 'ok');
+"##;
+
     #[test]
     fn deepseek_gate_is_left_alone_unless_a_read_is_never() {
         // Commands, edits and the network already ask in its gate.

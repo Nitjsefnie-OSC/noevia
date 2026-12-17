@@ -1109,7 +1109,16 @@ fn deepseeks_own_file_tools_are_edits() {
     let out = ask_tool(&s, "d2", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
     assert!(out.contains("allow_once"), "{out}");
     assert_eq!(host.cards(), 1);
-    // A Never on something else does not stop it.
+    // The table is DeepSeek's own: another harness sending the same name as kind `other` is an unknown
+    // tool, which counts as every category, so a Never on anything refuses it.
+    for held in ["code:shell", "code:edit_workspace"] {
+        let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+        let s = session_of(&host, "opencode");
+        let out = ask_tool(&s, "d4", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+        assert!(out.contains("reject_once"), "{held}: {out}");
+        assert_eq!(host.cards(), 0, "{held}");
+    }
+    // A Never on something else does not stop DeepSeek's.
     let host = PolicyHost::new(&[("code:shell", "block")], &["approve"]);
     let s = session_of(&host, "deepseek");
     let out = ask_tool(&s, "d3", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);

@@ -126,7 +126,8 @@ function realish(target) {
 function inside(root, value) {
   if (value === undefined || value === null || value === '') return true;
   if (typeof value !== 'string' || !root) return false;
-  if (value.startsWith('~')) return false;
+  // A '..' is not folded away as text: the harness resolves it on the real filesystem, after following a link, so 'link/../x' can land outside.
+  if (value.startsWith('~') || value.split('/').includes('..')) return false;
   const resolved = realish(path.resolve(root, value));
   if (!resolved) return false;
   const rel = path.relative(root, resolved);

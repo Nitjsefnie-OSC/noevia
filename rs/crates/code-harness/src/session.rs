@@ -1308,8 +1308,8 @@ enum Own {
     /// One of the agent's own bookkeeping tools (a to-do list, a sub-task, a skill, a language
     /// server): none of the seven categories.
     Plain,
-    /// One of the agent's own tools that changes files (DeepSeek's `write`, `edit` and
-    /// `str_replace_editor`) the harness reports as kind `other`: `edit_workspace`.
+    /// One of DeepSeek's own file-changing tools (`write`, `edit`, `str_replace_editor`), which it
+    /// reports as kind `other`: `edit_workspace`, and whatever its action class says too.
     Edit,
     /// A call of kind `other` nobody can tell: it fails closed and counts as all seven categories
     /// at once (a read, an edit, a command, a network call, a connected tool, ...), so a Never on
@@ -1317,27 +1317,18 @@ enum Own {
     Unknown,
 }
 
-/// The agent's own tools that change files and report as kind `other`, by the names the pinned
-/// harnesses give them (lower-cased): DeepSeek's `write`, `edit` and `str_replace_editor` (its file
-/// tools, from `@deepseek-ai/dsh-tool-fs` and `dsh-tool-str-replace-editor` 0.1.7-alpha.2, which
-/// announce a call as kind `other` titled by the tool name with no path), and the edit tools other
-/// harnesses name the same way. A harness that reports an edit as kind `edit` never reaches here.
-const OWN_EDIT: [&str; 8] = [
-    "write",
-    "edit",
-    "str_replace_editor",
-    "multiedit",
-    "apply_patch",
-    "patch",
-    "notebookedit",
-    "notebook_edit",
-];
+/// DeepSeek's own file-changing tools, which it announces as kind `other`, titled by the tool name,
+/// with no path described (`@deepseek-ai/dsh-tool-fs` and `dsh-tool-str-replace-editor` 0.1.7-alpha.2):
+/// `edit_workspace`. Only for that harness: another harness that sends one of these names as kind
+/// `other` is not known to mean the same thing, so there the name stays [`Own::Unknown`], which counts
+/// as every category (#4220).
+const DEEPSEEK_EDIT: [&str; 3] = ["write", "edit", "str_replace_editor"];
 
 /// The agent's own tools that report as kind `other`, by the names the pinned harnesses give them
 /// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
 /// `TodoWrite`, `Task`, `ExitPlanMode`, ...; Qwen Code's `agent`, `todo_write`, `save_memory`,
 /// `cron_*`, `task_*`, ... (`_meta.toolName`); DeepSeek's `todo_write`, `get_goal`.
-const OWN_PLAIN: [&str; 48] = [
+const OWN_PLAIN: [&str; 51] = [
     "todowrite",
     "todoread",
     "todo_write",
@@ -1359,6 +1350,9 @@ const OWN_PLAIN: [&str; 48] = [
     "set_goal",
     "save_memory",
     "memory",
+    "apply_patch",
+    "multiedit",
+    "patch",
     "killshell",
     "bashoutput",
     "slashcommand",
@@ -1485,7 +1479,7 @@ fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
         && !OPENCODE_UNDERSCORED.contains(&name.as_str());
     if shadowed {
         Some(Own::Unknown)
-    } else if OWN_EDIT.contains(&name.as_str()) {
+    } else if harness == "deepseek" && DEEPSEEK_EDIT.contains(&name.as_str()) {
         Some(Own::Edit)
     } else if OWN_PLAIN.contains(&name.as_str()) {
         Some(Own::Plain)
@@ -1543,7 +1537,8 @@ fn categories_of(
         Some(Own::Read) => {
             return vec![policy::category_for(Action::Read, outside).unwrap_or("read_workspace")]
         }
-        Some(Own::Edit) => return vec!["edit_workspace"],
+        // An edit is `edit_workspace` and, like any call, whatever its action class says too.
+        Some(Own::Edit) => categories.push("edit_workspace"),
         // Fail closed (#4220): nobody can say what the call does, so it counts as everything.
         Some(Own::Unknown) => categories.extend(ALL_CATEGORIES),
         None => {}
