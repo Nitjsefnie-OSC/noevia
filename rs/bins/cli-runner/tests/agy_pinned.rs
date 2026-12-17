@@ -192,7 +192,10 @@ struct Script {
 async fn run(script: Script) -> Ran {
     let t = tempfile::Builder::new()
         .prefix("agy-pinned")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        // The system temp dir, never under CARGO_TARGET_TMPDIR: that is inside the checkout, and agy contacts the
+        // remote of the repository its workspace is in (github.com in CI), which this suite's host check would see.
+        // The runner's real workspace is not in a repository either (home::git_ancestor refuses one).
+        .tempdir()
         .unwrap();
     let homes = t.path().join("homes");
     home::ensure_root(&homes, &homes.join(".runner")).unwrap();

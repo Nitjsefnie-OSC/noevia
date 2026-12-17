@@ -27,6 +27,17 @@ class CliRunnerOverlay(unittest.TestCase):
         self.assertRegex(runner, r'\n    profiles: \[cli-runner\]')
         self.assertNotIn('cli-runner', BASE, 'the base stack does not name the runner')
 
+    def test_homes_sit_at_the_container_root_outside_any_checkout(self):
+        """The pinned agy contacts the git remote of the repository it runs in, and its workspace is `<homes>/.agy-workspace`:
+        the homes must be a top-level path of the container (its only ancestor is /), and the image must carry no repository.
+        (The host path of the bind is in a repository on the production host; the container never sees it.)"""
+        runner = block(OVERLAY, 'cli-runner')
+        self.assertRegex(runner, r'\n      CLI_RUNNER_HOMES: /homes\n')
+        self.assertRegex(runner, r'target: /homes\n')
+        docker = (ROOT / 'deploy/cli-runner/Dockerfile').read_text()
+        self.assertNotRegex(docker, r'(?m)^\s*COPY\s+(--[a-z-]+=\S+\s+)*(\.|\.git|\*)\s', 'no whole-tree COPY')
+        self.assertNotIn('.git', ''.join(l for l in docker.splitlines() if l.lstrip().startswith('COPY')))
+
     def test_homes_are_a_bind_into_the_runner_only(self):
         runner = block(OVERLAY, 'cli-runner')
         web = block(OVERLAY, 'web')
