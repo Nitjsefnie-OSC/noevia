@@ -1570,7 +1570,7 @@ fn clear_partial(user_dir: &Path, chat: &str) {
 /// noevia#4159: whether a turn's space is the Diary (its id starts with "diary", in any case). The same test core's
 /// `isDiaryScope` makes of a space id; a turn in it never sends a Diary reader's text off this server.
 fn diary_space(space_id: Option<&str>) -> bool {
-    space_id.is_some_and(|s| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary")))
+    space_id.is_some_and(crate::chat_graph::is_diary_space)
 }
 
 /// One native turn's side of this process.
@@ -2333,6 +2333,17 @@ impl Host for FrontHost {
             if hold.changed().await.is_err() {
                 break;
             }
+        }
+    }
+
+    /// noevia#4166: a Diary tool anywhere in a parallel batch makes the whole batch a Diary turn before any of it starts, so
+    /// no call beside it sends its request off this server (the calls run side by side, and a result may land in any order).
+    fn batch_planned(&self, runs: &[ToolRun]) {
+        if runs
+            .iter()
+            .any(|r| crate::chat_graph::is_diary_tool(&r.name))
+        {
+            self.diary_turn.store(true, Ordering::SeqCst);
         }
     }
 
@@ -3445,8 +3456,7 @@ impl FrontHost {
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
         // noevia#4159: from here on, a call that sends its request off this server is core's.
-        // (Calls batched in parallel are the one gap, and a deliberate one: a batch's arguments are written before any
-        // result of it exists, so no Diary reader's text can be in them. The next batch sees the flag.)
+        // (A parallel batch sets the flag for all its calls before any starts: [`Host::batch_planned`].)
         if crate::chat_graph::is_diary_tool(&run.name) {
             self.diary_turn.store(true, Ordering::SeqCst);
         }
@@ -4752,6 +4762,39 @@ mod tests {
         let last = wtf16::parse(all.last().unwrap()).unwrap();
         assert_eq!(last.get("name").as_str(), Some("web_search"));
         assert_eq!(last.get("diaryScope"), &JValue::Bool(true));
+    }
+
+    /// noevia#4166: a Diary tool anywhere in a parallel batch flags every call of that batch, whichever of them starts
+    /// first; a batch with no Diary tool flags none.
+    #[tokio::test]
+    async fn a_diary_tool_in_a_batch_flags_every_call_of_the_batch() {
+        for (second, flagged) in [("diary_read_today", true), ("web_fetch", false)] {
+            for diary_first in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let (core, _paths, bodies) = core_bridge_bodies().await;
+                let (host, _rx) = tool_host(d.path(), &core, None, true);
+                let mut runs = vec![
+                    tool_call("web_search", "{}", &["web_search"]),
+                    tool_call(second, "{}", &[second]),
+                ];
+                if diary_first {
+                    runs.reverse();
+                }
+                let mut batch = chat_turn::parallel::Batch::new(
+                    &host,
+                    runs,
+                    chat_turn::parallel::ParallelConfig::default(),
+                );
+                while batch.next().await.is_some() {}
+                let all = bodies.lock().unwrap().clone();
+                let label = format!("{second} first={diary_first}");
+                assert_eq!(all.len(), 2, "{label}: {all:?}");
+                for sent in &all {
+                    let v = wtf16::parse(sent).unwrap();
+                    assert_eq!(names(&v, "diaryScope"), flagged, "{label}: {sent}");
+                }
+            }
+        }
     }
 
     /// noevia-rs#957: [`core_bridge`], with each request's body kept as well (in the order of the paths).

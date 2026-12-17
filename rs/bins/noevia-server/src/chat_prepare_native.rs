@@ -1593,7 +1593,7 @@ pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldP
         .turn
         .get("spaceId")
         .as_str()
-        .is_some_and(|s| s.starts_with("diary"))
+        .is_some_and(crate::chat_graph::is_diary_space)
     {
         return None;
     }
@@ -2190,7 +2190,10 @@ async fn serve(
     if !space.is_nullish() && space.as_str().is_none() {
         return Outcome::Defer("space");
     }
-    if space.as_str().is_some_and(|s| s.starts_with("diary")) {
+    if space
+        .as_str()
+        .is_some_and(crate::chat_graph::is_diary_space)
+    {
         return Outcome::Defer("diary");
     }
     // chat.cjs: `(!message && !body.compactOnly) || typeof message !== 'string'` refuses; a compaction

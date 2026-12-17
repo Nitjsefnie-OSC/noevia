@@ -3029,10 +3029,18 @@ async fn a_chat_model_that_cannot_be_checked_against_the_list_is_never_relayed()
         for fields in ["{}", r#"{"routing":"auto"}"#, r#"{"model":null}"#] {
             assert_relayed(fields, handed_over(&on, Some("prm"), fields).await);
         }
-        assert_relayed(
-            "diary",
-            handed_over(&on, None, r#"{"model":"alt","spaceId":"diary-x"}"#).await,
-        );
+        // (The Diary's space is read in any case, as core's `isDiaryScope` does.)
+        for space in ["diary-x", "Diary-notes", "DIARY", "diaryX"] {
+            assert_relayed(
+                space,
+                handed_over(
+                    &on,
+                    None,
+                    &format!(r#"{{"model":"alt","spaceId":"{space}"}}"#),
+                )
+                .await,
+            );
+        }
         // The list back: a served pick is relayed again, a gone one is still refused.
         on.engine.list_down.store(false, Ordering::SeqCst);
         assert_relayed(
