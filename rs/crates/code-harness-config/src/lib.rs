@@ -1206,6 +1206,10 @@ fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
 fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
 fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
 fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+// Links planted under the other names pi's read tool tries when a file is missing (path-utils.js resolveReadPath).
+for (const name of ['a\u2019b', 'shot\u202fPM.d', 'e\u0301', 'e\u0301\u2019']) {
+  fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, name));
+}
 process.chdir(ws);
 const g = await import('./gate.mjs');
 let handler;
@@ -1257,6 +1261,18 @@ const cases = [
   // Unusual spaces are spaces to pi, and a file name after that.
   ['read', { path: '\u00a0/etc/passwd' }, 'pass'],
   ['read', { path: '\u3000@/etc/passwd' }, 'pass'],
+  // pi opens the first of these that exists: the plain name, then ' AM.'/' PM.' with a narrow no-break space,
+  // NFD, the curly apostrophe, NFD with the curly apostrophe. A link under any of them leads out.
+  ['read', { path: "a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'file://' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: '@' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'shot PM.d/secret.txt' }, 'ask'],
+  ['read', { path: '\u00e9/secret.txt' }, 'ask'],
+  ['read', { path: "\u00e9'/secret.txt" }, 'ask'],
+  ['read', { path: "e\u0301'/secret.txt" }, 'ask'],
+  ['read', { path: "a'c/x" }, 'pass'],
+  ['read', { path: 'shot PM.dd/x' }, 'pass'],
+  ['read', { path: "src/it's.txt" }, 'pass'],
   ['grep', { pattern: 'x', path: '@/etc' }, 'ask'],
   ['find', { pattern: '*', path: 'file:///etc' }, 'ask'],
   ['ls', { path: '@' + root }, 'ask'],
