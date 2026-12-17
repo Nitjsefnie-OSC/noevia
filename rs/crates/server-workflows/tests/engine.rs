@@ -111,7 +111,7 @@ async fn run(
 fn definitions_are_refused_with_a_reason() {
     let step = r#"{"id":"a","name":"A","kind":"system_check"}"#;
     assert!(def(&format!("[{step}]")).check().is_ok());
-    let cases: [(String, &str); 10] = [
+    let cases: [(String, &str); 13] = [
         ("[]".into(), "1 to 20 steps"),
         (format!("[{step},{step}]"), "own short id"),
         (
@@ -137,6 +137,18 @@ fn definitions_are_refused_with_a_reason() {
         (
             r#"[{"id":"a","name":"A","kind":"http","method":"GET","url":"https://127.0.0.1/"}]"#.into(),
             "public",
+        ),
+        (
+            r#"[{"id":"a","name":"A","kind":"model","prompt":"x"},{"id":"b","name":"B","kind":"http","method":"GET","url":"https://{{steps.a}}/x"}]"#.into(),
+            "fixed host",
+        ),
+        (
+            r#"[{"id":"a","name":"A","kind":"model","prompt":"x"},{"id":"b","name":"B","kind":"http","method":"GET","url":"{{steps.a}}"}]"#.into(),
+            "fixed host",
+        ),
+        (
+            r#"[{"id":"a","name":"A","kind":"http","method":"GET","url":"https://example.com{{today}}"}]"#.into(),
+            "fixed host",
         ),
         (
             r#"[{"id":"a","name":"A","kind":"system_check"},{"id":"b","name":"B","kind":"system_check","when":{"step":"a","is":true}}]"#.into(),

@@ -2835,6 +2835,7 @@ dependencies = [
  "gguf",
  "google-token-seal",
  "harness-client",
+ "hmac",
  "http-body",
  "http-body-util",
  "hyper",

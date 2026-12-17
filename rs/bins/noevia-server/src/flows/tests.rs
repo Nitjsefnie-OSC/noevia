@@ -11,6 +11,7 @@ use crate::agents_runner::{Service as Agents, Timing};
 use crate::flows_routes::{handle, Target};
 use axum::http::Method as Verb;
 use server_workflows::definition::Definition;
+use server_workflows::request::Refusal as Unable;
 use server_workflows::store::Run;
 
 struct Fake {
@@ -36,8 +37,16 @@ impl Engine for Fake {
         body: Value,
         _timeout: Duration,
     ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
-        self.seen.lock().unwrap().push(body);
-        let reply = self.reply.clone();
+        let asked = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(body);
+            seen.len()
+        };
+        // A list of replies is given out in turn, the last one for good.
+        let reply = match &self.reply {
+            Value::Array(all) => all[(asked - 1).min(all.len() - 1)].clone(),
+            one => one.clone(),
+        };
         Box::pin(async move {
             if reply == HANG {
                 std::future::pending::<()>().await;
@@ -509,4 +518,255 @@ async fn only_a_few_webhook_secrets_are_checked_at_once() {
     assert!(svc.hook_slot().await.is_none());
     drop(held);
     assert!(svc.hook_slot().await.is_some());
+}
+
+const DRAFTED: &str = r#"{"definition":{"name":"Page points","steps":[{"id":"fetch","name":"Read","kind":"http","method":"GET","url":"https://news.ycombinator.com/news"},{"id":"points","name":"Points","kind":"model","prompt":"{{steps.fetch}}"},{"id":"note","name":"Note","kind":"notify","title":"Points","body":"{{steps.points}}"}]},"schedule":"0 7 * * *"}"#;
+
+fn said(text: &str) -> Value {
+    json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+}
+
+#[tokio::test]
+async fn a_draft_is_checked_lists_where_it_sends_and_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, said(DRAFTED));
+    let view = svc
+        .draft(
+            "u1",
+            "Points from https://news.ycombinator.com/news every day at 7",
+            Some("Europe/Oslo"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view["definition"]["name"], "Page points");
+    assert_eq!(view["schedule"]["cron"], "0 7 * * *");
+    assert_eq!(view["schedule"]["timezone"], "Europe/Oslo");
+    assert!(view["schedule"]["nextRunAt"].as_i64().unwrap() > 0);
+    assert_eq!(view["outbound"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        view["outbound"][0]["destination"],
+        json!({"kind": "host", "host": "news.ycombinator.com"})
+    );
+    assert_eq!(view["outbound"][0]["blocked"], Value::Null);
+    assert_eq!(view["timeDropped"], false);
+    // The digest is of exactly this workflow and timetable, for this person.
+    let definition: Definition = serde_json::from_value(view["definition"].clone()).unwrap();
+    let zone = Some(("0 7 * * *", "Europe/Oslo"));
+    let shown = view["digest"].as_str().unwrap();
+    assert!(svc.digest_ok(shown, "u1", None, &definition, zone));
+    // Not another person's, another workflow's, another timetable's, another server's, or kept
+    // past its hour; nor one that was only made to look like one.
+    let (elsewhere, _) = service(dir.path(), true, json!({}));
+    let mut changed = definition.clone();
+    changed.name.push('!');
+    assert!(!svc.digest_ok(shown, "u2", None, &definition, zone));
+    assert!(!svc.digest_ok(shown, "u1", Some("f1"), &definition, zone));
+    assert!(!svc.digest_ok(shown, "u1", None, &definition, None));
+    assert!(!svc.digest_ok(shown, "u1", None, &changed, zone));
+    assert!(!elsewhere.digest_ok(shown, "u1", None, &definition, zone));
+    let (issued, mac) = shown.split_once('.').unwrap();
+    assert_eq!(mac.len(), 64);
+    let issued: i64 = issued.parse().unwrap();
+    let hour = 3_600_000;
+    let ok = |at: i64, given: &str| svc.digest_ok_at(at, given, "u1", None, &definition, zone);
+    assert!(ok(issued + hour, shown));
+    assert!(!ok(issued + hour + 1, shown));
+    assert!(!ok(issued - 1, shown));
+    // Moving the stamp does not move the proof.
+    assert!(!ok(issued + 5, &format!("{}.{mac}", issued + 5)));
+    for junk in [
+        "",
+        ".",
+        "x.y",
+        mac,
+        &format!("{issued}."),
+        &format!("{issued}.{}", &mac[1..]),
+    ] {
+        assert!(!ok(issued, junk), "{junk}");
+    }
+    // The same of a workflow already saved: its id and its timetable now are part of it.
+    let edit = svc.digest("u1", Some("f1"), &definition, zone);
+    assert!(svc.digest_ok(&edit, "u1", Some("f1"), &definition, zone));
+    assert!(!svc.digest_ok(&edit, "u1", Some("f2"), &definition, zone));
+    assert!(!svc.digest_ok(&edit, "u1", Some("f1"), &definition, None));
+    assert!(svc.store.list("u1").unwrap().is_empty());
+    let sent = seen.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["response_format"]["type"], "json_object");
+    assert_eq!(sent[0]["chat_template_kwargs"]["enable_thinking"], false);
+}
+
+#[tokio::test]
+async fn a_refused_answer_gets_one_more_try_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let steered = r#"{"name":"N","steps":[{"id":"a","name":"A","kind":"model","prompt":"p"},{"id":"b","name":"B","kind":"http","method":"GET","url":"https://{{steps.a}}/"}]}"#;
+    let (svc, seen) = service(dir.path(), true, json!([said(steered), said(DRAFTED)]));
+    assert!(svc.draft("u1", "points", None).await.is_ok());
+    {
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fixed host"));
+    }
+
+    let (svc, seen) = service(dir.path(), true, said(steered));
+    let Err(NoDraft::Unusable(why)) = svc.draft("u1", "points", None).await else {
+        panic!("a host decided by a step was accepted");
+    };
+    assert!(why.contains("fixed host"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_draft_says_what_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, said(r#"{"cannot":"There is no email."}"#));
+    for (words, why) in [
+        ("email me the points", Unable::Email),
+        ("points every 5 minutes", Unable::TooOften),
+        ("fetch http://192.168.1.10/admin", Unable::LocalAddress), // host-hygiene: allow private-ipv4 -- made-up test fixture
+    ] {
+        assert_eq!(
+            svc.draft("u1", words, None).await,
+            Err(NoDraft::Refused(why)),
+            "{words}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty(), "the model is not asked");
+    assert_eq!(
+        svc.draft("u1", "points", None).await,
+        Err(NoDraft::Cannot("There is no email.".into()))
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(matches!(
+        svc.draft("u1", "  ", None).await,
+        Err(NoDraft::Invalid(_))
+    ));
+    assert!(matches!(
+        svc.draft("u1", &"x".repeat(2001), None).await,
+        Err(NoDraft::Invalid(_))
+    ));
+
+    let (svc, seen) = service(dir.path(), false, said(DRAFTED));
+    assert!(matches!(
+        svc.draft("u1", "points", None).await,
+        Err(NoDraft::Unavailable(m)) if m.contains("No model is loaded")
+    ));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_never_carries_an_address_the_person_did_not_give() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, said(DRAFTED));
+    let view = svc.draft("u1", "points every day", None).await.unwrap();
+    assert_eq!(
+        view["outbound"][0]["blocked"],
+        json!({"why": "unnamed", "address": "https://news.ycombinator.com/news", "required": true})
+    );
+    assert_eq!(view["definition"]["steps"][0]["url"], "");
+    assert!(!view["definition"].to_string().contains("ycombinator"));
+    let definition: Definition = serde_json::from_value(view["definition"].clone()).unwrap();
+    assert!(definition.check().is_err());
+}
+
+#[tokio::test]
+async fn the_words_decide_the_timetable_not_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, said(DRAFTED));
+    let words = "points from news.ycombinator.com";
+    let view = svc.draft("u1", words, None).await.unwrap();
+    assert_eq!(view["schedule"], Value::Null);
+    assert_eq!(view["timeDropped"], true);
+    let view = svc
+        .draft("u1", &format!("every weekday at 8, {words}"), None)
+        .await
+        .unwrap();
+    assert_eq!(view["schedule"]["cron"], "0 8 * * 1-5");
+    assert_eq!(view["timeDropped"], false);
+}
+
+#[tokio::test]
+async fn a_condition_that_compares_nothing_is_refused_after_two_tries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, said(DRAFTED));
+    assert_eq!(
+        svc.draft("u1", "leave a note only if it matters", None)
+            .await,
+        Err(NoDraft::Refused(Unable::Compare))
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn only_one_draft_or_dry_run_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!(HANG));
+    let first = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move { svc.draft("u1", "points", None).await }
+    });
+    sent(&seen, 1).await;
+    assert_eq!(svc.draft("u1", "more", None).await, Err(NoDraft::Busy));
+    let definition: Definition = serde_json::from_str(
+        r#"{"name":"T","steps":[{"id":"a","name":"A","kind":"system_check"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        svc.dry_run("u1", &definition, &HashMap::new(), None).await,
+        Err(NoDraft::Busy)
+    );
+    // Giving up on the first (the browser went away) frees the place.
+    first.abort();
+    let _ = first.await;
+    assert!(svc
+        .dry_run("u1", &definition, &HashMap::new(), None)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn a_dry_run_sends_nothing_posts_nothing_and_keeps_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = agents(dir.path());
+    let (svc, seen) = service_with(dir.path(), true, said("Hello."), Some(Arc::clone(&agents)));
+    let definition: Definition = serde_json::from_str(
+        r#"{"name":"T","inputs":[{"name":"q","default":"hi"}],"steps":[
+            {"id":"hello","name":"Hello","kind":"model","prompt":"{{input.q}}"},
+            {"id":"post","name":"Post","kind":"http","method":"POST","url":"https://example.com/in","body":"{\"said\":\"{{steps.hello}}\"}"},
+            {"id":"sum","name":"Sum","kind":"model","prompt":"Sum up {{steps.post}}"},
+            {"id":"note","name":"Note","kind":"notify","title":"T","body":"{{steps.sum}}"},
+            {"id":"own","name":"Own","kind":"notify","title":"T","body":"{{steps.hello}}","needs":["hello"]}
+        ]}"#,
+    )
+    .unwrap();
+    let view = svc
+        .dry_run("u1", &definition, &HashMap::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(view["state"], "succeeded", "{view}");
+    let step = |id: &str| {
+        view["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["stepId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(step("hello")["output"], "Hello.");
+    assert_eq!(
+        step("post")["request"],
+        json!({"method": "POST", "url": "https://example.com/in", "body": "{\"said\":\"Hello.\"}"})
+    );
+    assert_eq!(step("sum")["needsWeb"], true);
+    assert_eq!(step("note")["needsWeb"], true);
+    assert_eq!(step("own")["output"], "Hello.");
+    assert!(!view.to_string().contains("noevia-dry-run"));
+    // Only the step that needed nothing from the web asked the model.
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(agents.store.feed_since("u1", 0).unwrap().is_empty());
+    assert!(svc.store.runs("u1", None, 10).unwrap().is_empty());
 }
