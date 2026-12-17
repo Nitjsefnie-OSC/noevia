@@ -16,8 +16,9 @@ import { providerPresets } from '../lib/setup-model';
 import { providerFailure, isNvidiaHost, parseContextInput, providerProblem } from '../lib/connections-model';
 import '../i18n/common';
 import '../i18n/account';
+import '../i18n/settings';
 import { useT } from '../i18n';
-import { Row, Section } from './settings-ui';
+import { Row, Section, SettingCard, SettingRow } from './settings-ui';
 import { isSignInRow } from '../../shared/slots-api';
 
 // G12 AI services (providers): the OpenAI-compatible services this server can send chats to. Same requests as classic's
@@ -187,5 +188,56 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         </AlertDialogContent>
       </AlertDialog>
     </Section>
+  );
+}
+
+/** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
+ *  authority as the list above (PUT / DELETE /api/providers/:id); the enabled switch lives on the list row, not here. */
+export function ApiProviderDetail({ provider, onChanged, onRemoved }: { provider: Provider; onChanged: () => void; onRemoved: () => void }) {
+  const t = useT();
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [status, setStatus] = useState('');
+  const canEdit = !provider.isDefault && !provider.managed && (!provider.shared || isAdmin);
+  const address = isAdmin ? provider.baseUrl : undefined;
+  const remove = async () => {
+    setStatus('');
+    try { await deleteProvider(provider.id); onRemoved(); }
+    catch { setStatus(providerFailure('remove')); }
+  };
+  return (
+    <div data-api-provider-detail={provider.id} className="flex min-w-0 flex-col gap-4">
+      <SettingCard>
+        <SettingRow label={t('settings.prov.status')}>
+          <span className="text-sm text-fg-muted">{provider.enabled === false ? t('common.off') : t('settings.pm.connected')}</span>
+        </SettingRow>
+        <SettingRow label={t('settings.pm.name')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.label}</span></SettingRow>
+        {address && <SettingRow label={t('settings.pm.address')}><span className="min-w-0 break-all text-right text-sm text-fg-muted">{address}</span></SettingRow>}
+        {provider.apiKeyMasked && <SettingRow label={t('settings.pm.key')}><span className="text-sm text-fg-muted">{provider.apiKeyMasked}</span></SettingRow>}
+        {provider.defaultModel && <SettingRow label={t('settings.pm.model')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.defaultModel}</span></SettingRow>}
+        {provider.shared && <SettingRow label={t('settings.pm.sharing')}><span className="text-sm text-fg-muted">{t('account.prov.sharedWith')}</span></SettingRow>}
+      </SettingCard>
+      {canEdit && !editing && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" data-api-provider-edit="" className="max-md:min-h-touch" aria-label={t('account.prov.change', { name: provider.label })} onClick={() => setEditing(true)}><Pencil /> {t('common.edit')}</Button>
+          <Button size="sm" variant="ghost" data-api-provider-remove="" className="max-md:min-h-touch" aria-label={t('account.prov.removeLabel', { name: provider.label })} onClick={() => setRemoving(true)}><Trash2 /> {t('common.remove')}</Button>
+        </div>
+      )}
+      {editing && <ProviderForm key={provider.id} provider={provider} allowShared={false} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); setStatus(t('account.prov.saved', { name: provider.label })); onChanged(); }} />}
+      {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
+      <AlertDialog open={removing} onOpenChange={(o) => { if (!o) setRemoving(false); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('account.admin.removeTitle', { name: provider.label })}</AlertDialogTitle>
+            <AlertDialogDescription>{provider.shared ? t('account.prov.removeBodyShared') : t('account.prov.removeBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('account.prov.keepIt')}</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={() => { setRemoving(false); void remove(); }}>{t('common.remove')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   );
 }

@@ -39,6 +39,7 @@ import { useT, type V2Key } from '../i18n';
 import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/engine';
+import '../i18n/settings';
 import {
   CLI_ACCOUNT_KEY,
   CLI_TITLE_KEY,
@@ -103,7 +104,7 @@ export function useCliProviders(paneOn: boolean) {
 }
 
 /** The row title and subtitle from the page's own words by `cli`; the server's text only if this build does not know the cli. */
-function useCliWords() {
+export function useCliWords() {
   const t = useT();
   return {
     title: (p: CliProvider) => (CLI_TITLE_KEY[p.cli] ? t(CLI_TITLE_KEY[p.cli]) : p.title),
@@ -119,7 +120,7 @@ const PROVIDER_MONOGRAM: Partial<Record<CliName, { text: string; compact?: boole
   codex: { text: 'GPT', compact: true },
 };
 
-function ProviderMark({ cli, signedIn }: { cli: CliName; signedIn: boolean }) {
+export function ProviderMark({ cli, signedIn }: { cli: CliName; signedIn: boolean }) {
   const mono = PROVIDER_MONOGRAM[cli];
   return (
     <span
@@ -165,6 +166,7 @@ function fallbackProvider(cli: CliName): CliProvider {
     email: null,
     checkedAt: null,
     canSignIn: false,
+    enabled: true,
     loginId: null,
   };
 }
@@ -180,7 +182,10 @@ export function CliProviderCards({
   onGone,
   triggerSignIn = null,
   onTriggerHandled,
+  only,
 }: {
+  /** The Providers page's detail pane shows one account at a time. */
+  only?: CliName;
   providers: CliProvider[];
   onProvider: (p: CliProvider) => void;
   reload: () => Promise<CliProvider[] | null>;
@@ -219,8 +224,8 @@ export function CliProviderCards({
   }, [signedIn]);
 
   const byCli = new Map(providers.map((p) => [p.cli, p]));
-  const primaryProviders = SUBSCRIPTION_CLIS.map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
-  const otherProviders = providers.filter((p) => !SUBSCRIPTION_CLIS.includes(p.cli));
+  const primaryProviders = SUBSCRIPTION_CLIS.filter((cli) => !only || cli === only).map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
+  const otherProviders = providers.filter((p) => !SUBSCRIPTION_CLIS.includes(p.cli) && (!only || p.cli === only));
 
   useEffect(() => {
     if (!triggerSignIn) return;
@@ -383,6 +388,19 @@ export function CliProviderCards({
                   </Button>
                 )}
                 {labelledCheck && check}
+                {only && isSignedIn && Boolean(accountKey) && p.installed && p.canSignIn && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-cli-change=""
+                    aria-label={t('settings.pm.changeAccountNamed', { provider: title })}
+                    className="max-md:min-h-touch"
+                    onClick={() => setSheetCli(p.cli)}
+                  >
+                    {t('settings.pm.changeAccount')}
+                  </Button>
+                )}
                 {showSignOut && (
                   <Button
                     type="button"

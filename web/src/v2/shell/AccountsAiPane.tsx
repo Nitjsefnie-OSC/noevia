@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Plus, RefreshCw, Server } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, Server } from 'lucide-react';
 import { fetchInstalledModels, fetchProviders, fetchStorage } from '../../shared/api';
 import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, type MachinesView } from '../../shared/machines-api';
@@ -35,6 +35,7 @@ const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
+const ProvidersModelsPane = lazyNamed(() => import('./ProvidersModelsPane'), 'ProvidersModelsPane');
 const HermesAppCard = lazyNamed(() => import('./HermesAppCard'), 'HermesAppCard');
 
 const PRIMARY_SIGNIN_CLIS: readonly {
@@ -114,7 +115,7 @@ function engineUp(view: MachinesView | null): boolean | null {
   return !view || states.length === 0 ? null : states.some((s) => s === 'up' || s === 'idle');
 }
 
-function LocalEngineCard({ view, failed }: { view: MachinesView | null; failed: boolean }) {
+export function LocalEngineCard({ view, failed, hideManage = false }: { view: MachinesView | null; failed: boolean; /** The Providers page has its own Add provider row. */ hideManage?: boolean }) {
   const t = useT();
   const isAdmin = useSession().user.role === 'admin';
   const engines = engineMachines(view);
@@ -136,9 +137,11 @@ function LocalEngineCard({ view, failed }: { view: MachinesView | null; failed: 
       </SettingCard>
       {!isAdmin && <p data-provider-readonly="" className="text-xs text-fg-subtle">{t('settings.prov.adminNote')}</p>}
       {failed && <p role="status" className="text-xs text-warning">{t('settings.env.loadFailed')}</p>}
-      <Button size="sm" variant="outline" className="self-start" onClick={() => go('ai')}>
-        {t('settings.prov.manage')}
-      </Button>
+      {!hideManage && (
+        <Button size="sm" variant="outline" className="self-start" onClick={() => go('ai')}>
+          {t('settings.prov.manage')}
+        </Button>
+      )}
     </div>
   );
 }
@@ -261,26 +264,9 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
   );
 }
 
-/** The sidebar's Providers page: sign-ins, API providers and agent providers, all open. */
+/** The sidebar's Providers page (S4b): one two-pane Providers & Models page. A phone keeps the Accounts & AI page below. */
 export function ProvidersPagePane() {
-  const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
-  // #4127: the add form sits under the sign-ins, so the way to it is at the top of the page.
-  const [addRequest, setAddRequest] = useState(0);
-  const t = useT();
-  return (
-    <div data-accounts-ai-pane="" className="flex flex-col gap-8">
-      <Button variant="secondary" size="sm" className="self-start" data-add-service="" onClick={() => setAddRequest((n) => n + 1)}>
-        <Plus /> {t('account.prov.add')}
-      </Button>
-      <SignInsSection checkedAt={checkedAt} onRecheck={async () => setCheckedAt(Date.now())} />
-      <div data-settings-section="api-providers" className="flex flex-col gap-5 border-t border-border pt-6">
-        <ProvidersSection addRequest={addRequest} />
-      </div>
-      <div data-settings-section="agent-providers" className="flex flex-col gap-5 border-t border-border pt-6">
-        <AgentProvidersCard refresh={checkedAt} />
-      </div>
-    </div>
-  );
+  return <Later><ProvidersModelsPane /></Later>;
 }
 
 /** The sidebar's Engine page. */
