@@ -133,6 +133,10 @@ pub fn sweep_args(cp: &cfg::Parser, name: &str) -> Vec<String> {
         if v.is_empty() || seen.contains(&flag) {
             continue;
         }
+        // noevia#4021: llama-bench -ngl only accepts non-negative integers; skip `auto` / `all`.
+        if flag == "-ngl" && v.parse::<u32>().is_err() {
+            continue;
+        }
         let v = if flag == "-ts" {
             v.replace(',', "/")
         } else {
@@ -227,4 +231,36 @@ pub fn render(local: &Local, backends: &[String], job: &[u8]) -> Option<Vec<u8>>
         )
         .into_bytes(),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_args_skips_non_integer_ngl_and_keeps_integer_ngl() {
+        let ini = concat!(
+            "[auto-sec]\n",
+            "ngl = auto\n",
+            "flash-attn = on\n",
+            "tensor-split = 13,87\n\n",
+            "[all-sec]\n",
+            "n-gpu-layers = all\n",
+            "cache-type-k = f16\n\n",
+            "[int-sec]\n",
+            "ngl = 42\n",
+            "flash-attn = on\n\n",
+            "[zero-sec]\n",
+            "n-gpu-layers = 0\n",
+        );
+        let cp = cfg::parse_allowing(ini).expect("valid ini");
+        assert_eq!(
+            sweep_args(&cp, "auto-sec"),
+            vec!["-fa", "on", "-ts", "13/87"]
+        );
+        assert_eq!(sweep_args(&cp, "all-sec"), vec!["-ctk", "f16"]);
+        assert_eq!(sweep_args(&cp, "int-sec"), vec!["-fa", "on", "-ngl", "42"]);
+        assert_eq!(sweep_args(&cp, "zero-sec"), vec!["-ngl", "0"]);
+    }
 }

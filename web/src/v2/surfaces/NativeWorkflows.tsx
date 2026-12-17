@@ -1,4 +1,4 @@
-import { HeldHash, parseHash } from '../shell/routes';
+import { HeldHash, modelsModalHash, parseHash } from '../shell/routes';
 import { useIsMobile } from '../lib/use-mobile';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
@@ -11,7 +11,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Switch } from '../components/ui/switch';
-import { FlowTriggers } from './NativeWorkflowTriggers';
+import { FlowTriggers, describeCron } from './NativeWorkflowTriggers';
+import { FlowDraftDialog, FOOTER, Leaves, namer } from './NativeWorkflowDraft';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import {
@@ -23,10 +24,12 @@ import {
   listFlows,
   readFlowDefinition,
   readFlowRun,
+  reviewFlow,
   runFlow,
   saveFlow,
   setFlowEnabled,
   type Flow,
+  type FlowDraft,
   type FlowRun,
   type FlowRunState,
   type FlowStepRun,
@@ -84,7 +87,7 @@ function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
 
 // The server's sentences are shown as they come; the browser's own ("Failed to fetch", "HTTP 502") are not.
 /** One opening of the editor. `token` ties a late answer to the editor that asked, `was` is what would be lost. */
-type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean };
+type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean; schedule?: FlowDraft['schedule']; review?: FlowDraft };
 
 /** The Workflows page when Noevia runs its workflows itself (`nativeWorkflows`). */
 export function NativeWorkflowsSurface() {
@@ -101,6 +104,7 @@ export function NativeWorkflowsSurface() {
   const [deleting, setDeleting] = useState<Flow | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
   const [starters, setStarters] = useState(false);
+  const [describing, setDescribing] = useState(false);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
@@ -164,7 +168,9 @@ export function NativeWorkflowsSurface() {
     if (!dirty) return;
     const stay = (event: HashChangeEvent) => {
       // Wider screens keep this page mounted under the Settings dialog, so going there and back loses nothing.
-      const to = parseHash(new URL(event.newURL).hash).surface;
+      const next = new URL(event.newURL).hash;
+      // On a wide screen an Engine or AI link opens the Settings dialog too.
+      const to = parseHash((isMobile ? null : modelsModalHash(next)) ?? next).surface;
       const from = parseHash(new URL(event.oldURL).hash).surface;
       if ((!isMobile || held) && (to === 'settings' || to === 'workflows')) return;
       event.stopImmediatePropagation();
@@ -255,6 +261,14 @@ export function NativeWorkflowsSurface() {
     }
   };
 
+  /** A draft taken to the editor: it stays unsaved, with its timetable. */
+  const editDraft = (draft: FlowDraft) => {
+    const text = JSON.stringify(draft.definition, null, 2);
+    setDescribing(false);
+    // `was` differs, so leaving asks first: the draft would be lost.
+    setEditing({ token: ++editorSeq.current, id: null, text, was: '', error: '', busy: false, discarding: false, schedule: draft.schedule });
+  };
+
   const save = async () => {
     if (!editing || editing.busy) return;
     const { token, id, text } = editing;
@@ -267,12 +281,19 @@ export function NativeWorkflowsSurface() {
     }
     patchEditor(token, { busy: true, error: '', discarding: false });
     try {
-      if (id) await saveFlow(id, definition);
-      else await createFlow(definition);
+      // What was typed is checked and, if it sends anything, shown before it can be saved.
+      const review = editing.review ?? await reviewFlow(definition, id ? undefined : editing.schedule, id);
+      if (!editing.review && review.outbound.length > 0) {
+        patchEditor(token, { busy: false, review });
+        return;
+      }
+      if (id) await saveFlow(id, review);
+      else await createFlow(review);
       setEditing((open) => (open?.token === token ? null : open));
       reload();
     } catch (err) {
-      patchEditor(token, { busy: false, error: message(err) });
+      // A refused save starts over from the text.
+      patchEditor(token, { busy: false, error: message(err), review: undefined });
     }
   };
 
@@ -315,7 +336,7 @@ export function NativeWorkflowsSurface() {
           <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
             <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.open')}
           </Button>
-          <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
+          <Button variant="secondary" disabled={!flows} onClick={() => { setNotice(null); setDescribing(true); }} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
           </Button>
         </div>
@@ -522,21 +543,46 @@ export function NativeWorkflowsSurface() {
         />
       )}
 
+      {describing && (
+        <FlowDraftDialog
+          onClose={() => setDescribing(false)}
+          onWrite={() => { setDescribing(false); void edit(null); }}
+          onEdit={editDraft}
+          onSaved={(name) => {
+            setDescribing(false);
+            setNotice({ tone: 'info', text: t('agents.flows.review.saved', { name }) });
+            reload();
+          }}
+        />
+      )}
+
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent data-flows-editor>
           <DialogHeader>
-            <DialogTitle>{editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
-            <DialogDescription>{t('agents.flows.edit.hint')}</DialogDescription>
+            <DialogTitle>{editing?.review ? t('agents.flows.review.title') : editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
+            <DialogDescription>{editing?.review ? t('agents.flows.review.hint') : t('agents.flows.edit.hint')}</DialogDescription>
           </DialogHeader>
-          <Textarea
-            rows={16}
-            spellCheck={false}
-            className="max-h-96 min-h-48 shrink-0 overflow-auto rounded-md bg-field p-3 font-mono text-xs focus-visible:ring-2 focus-visible:ring-brand"
-            aria-label={t('agents.flows.edit.label')}
-            value={editing?.text ?? ''}
-            readOnly={editing?.busy}
-            onChange={(e) => editing && patchEditor(editing.token, { text: e.target.value, discarding: false })}
-          />
+          {editing?.review ? (
+            <>
+              <p className="font-medium break-words" data-flows-editor-name>{editing.review.definition.name}</p>
+              <Leaves outbound={editing.review.outbound} readable={namer(editing.review.definition)} />
+            </>
+          ) : (
+            <Textarea
+              rows={16}
+              spellCheck={false}
+              className="max-h-96 min-h-48 shrink-0 overflow-auto rounded-md bg-field p-3 font-mono text-xs focus-visible:ring-2 focus-visible:ring-brand"
+              aria-label={t('agents.flows.edit.label')}
+              value={editing?.text ?? ''}
+              readOnly={editing?.busy}
+              onChange={(e) => editing && patchEditor(editing.token, { text: e.target.value, discarding: false })}
+            />
+          )}
+          {editing?.schedule && (
+            <p className="text-sm text-fg-muted" data-flows-editor-timetable>
+              {t('agents.flows.review.editorTimetable', { when: describeCron(editing.schedule.cron) })}
+            </p>
+          )}
           {editing?.error && <p role="alert" className="text-sm text-danger" data-flows-editor-error>{editing.error}</p>}
           {editing?.discarding ? (
             <DialogFooter className="flex-wrap items-center">
@@ -545,7 +591,10 @@ export function NativeWorkflowsSurface() {
               <Button onClick={() => patchEditor(editing.token, { discarding: false })} data-flows-keep>{t('agents.flows.discard.keep')}</Button>
             </DialogFooter>
           ) : (
-            <DialogFooter>
+            <DialogFooter className={editing?.review ? FOOTER : undefined}>
+              {editing?.review && (
+                <Button variant="ghost" className="mr-auto" disabled={editing.busy} onClick={() => patchEditor(editing.token, { review: undefined })} data-flows-review-back>{t('agents.flows.back')}</Button>
+              )}
               <Button variant="ghost" disabled={editing?.busy} onClick={closeEditor} data-flows-cancel>{t('agents.flows.cancel')}</Button>
               <Button disabled={editing?.busy} onClick={() => void save()} data-flows-save>{t('agents.flows.save')}</Button>
             </DialogFooter>

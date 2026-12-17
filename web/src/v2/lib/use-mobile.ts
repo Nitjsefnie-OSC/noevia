@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { usePhonePreview } from './layout-mode';
+import { currentDevice, phonePreview, readLayoutMode, usePhonePreview } from './layout-mode';
 
 // One responsive system (§6 rule 5): the same breakpoints as Tailwind's md (768) and lg (1024).
 const MOBILE = '(max-width: 767px)';
@@ -20,6 +20,8 @@ function useMedia(query: string): boolean {
 }
 
 // A computer showing the phone layout (Settings > Appearance > Screen layout) counts as a phone, whatever its window width.
+/** The same answer as useIsMobile, for code outside React. */
+export const isPhoneNow = (): boolean => typeof window !== 'undefined' && (!!window.matchMedia?.(MOBILE).matches || phonePreview(readLayoutMode(), currentDevice()));
 export const useIsMobile = () => { const preview = usePhonePreview(); return useMedia(MOBILE) || preview; };
 export const useIsTablet = () => { const preview = usePhonePreview(); return useMedia(TABLET) && !preview; };
 export const useIsWide = () => { const preview = usePhonePreview(); return useMedia(WIDE) && !preview; };

@@ -181,6 +181,9 @@ test('an unsaved workflow survives Settings, and leaving from Settings for anoth
     await shell(d);
     await d.waitFor(() => d.q('[data-flows-new]:not([disabled])'), { what: 'the Workflows page' });
     await d.click(d.q('[data-flows-new]'));
+    // "New workflow" asks what it should do first; the text is written by hand from there.
+    await d.waitFor(() => d.q('[data-flows-draft-write]'), { what: 'the question' });
+    await d.click(d.q('[data-flows-draft-write]'));
     const text = () => d.q('[data-flows-editor] textarea');
     await d.waitFor(() => text(), { what: 'the editor' });
     await d.setValue(text(), '{"name":"mine"}');
@@ -188,7 +191,7 @@ test('an unsaved workflow survives Settings, and leaving from Settings for anoth
     await go(d, '#/settings/appearance');
     assert.ok(modal(d), 'moving inside Settings asks nothing');
     assert.equal(d.q('[data-flows-discard]'), null);
-    await go(d, '#/ai');
+    await go(d, '#/projects');
     await d.waitFor(() => !modal(d), { what: 'the dialog closed' });
     await d.settle(80);
     assert.equal(d.w.location.hash, '#/workflows');

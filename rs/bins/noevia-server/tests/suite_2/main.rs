@@ -27,3 +27,4 @@ mod task_reads;
 mod turn_fence_oracle;
 mod usage;
 mod workspace_proxy;
+mod workspace_token;

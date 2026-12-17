@@ -20,7 +20,8 @@ function backend() {
   const handler = (rel, method, body) => {
     const path = rel.split('?')[0];
     if (path === '/api/flows' && method === 'GET') return { flows: state.flows };
-    if (path === '/api/flows' && method === 'POST') { state.saved = body.definition; return json({ id: ID }, 201); }
+    if (path === '/api/flows/review') return { definition: body.definition, schedule: body.schedule ? { ...body.schedule, nextRunAt: 1 } : null, outbound: state.reviewed ?? [], digest: 'reviewed' };
+    if (path === '/api/flows' && method === 'POST') { state.saved = body.definition; state.sent = body; return json({ id: ID }, 201); }
     if (path === '/api/flows/runs') return { runs: state.runs };
     if (path === `/api/flows/${ID}/schedule`) {
       state.scheduled = body;
@@ -95,6 +96,7 @@ test('a new workflow starts from an example the server can check, and a member i
   await withDom(server, { handler }, async (d) => {
     await open(d);
     await d.click(d.q('[data-flows-new]'));
+    await d.click(d.q('[data-flows-draft-write]'));
     await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the editor' });
     await d.click(d.q('[data-flows-save]'));
     await d.waitFor(() => state.saved, { what: 'the save' });
@@ -257,7 +259,7 @@ test('a saved edit is sent once and closes the editor', async () => {
     await d.setValue(d.q('[data-flows-editor] textarea'), '{"name":"renamed","steps":[]}');
     await d.click(d.q('[data-flows-save]'));
     await d.waitFor(() => !d.q('[data-flows-editor]'), { what: 'the editor closed' });
-    assert.deepEqual(sent, { definition: { name: 'renamed', steps: [] } });
+    assert.deepEqual(sent, { definition: { name: 'renamed', steps: [] }, digest: 'reviewed' });
     assert.equal(d.requests.filter((r) => r.method === 'PUT').length, 1);
   });
 });
@@ -317,5 +319,184 @@ test('the web address warns that a caller chooses the inputs, and a removed time
     assert.match(d.q('[data-flows-notice]').textContent, /timetable/i);
     await d.click(d.q('[data-flow-timing]'));
     await d.waitFor(() => d.q('[data-flows-hook-inputs]'), { what: 'the warning' });
+  });
+});
+
+const DRAFT = {
+  digest: 'drafted',
+  definition: {
+    name: 'Page points',
+    description: 'Reads a page and leaves a note.',
+    inputs: [],
+    steps: [
+      { id: 'fetch', name: 'Read the page', kind: 'http', method: 'GET', url: 'https://example.com/news' },
+      { id: 'note', name: 'Leave a note', kind: 'notify', title: '<b>Points</b>', body: '{{steps.fetch}}' },
+    ],
+  },
+  schedule: { cron: '30 7 * * 1-5', timezone: 'Europe/Oslo', nextRunAt: 1_797_100_000_000 },
+  outbound: [{ step: 'fetch', name: 'Read the page', method: 'GET', url: 'https://example.com/news?d={{today}}', body: '', destination: { kind: 'host', host: 'example.com' }, sends: [], blocked: null }],
+};
+
+function drafting() {
+  const { state, handler } = backend();
+  const all = (rel, method, body) => {
+    if (rel === '/api/flows/draft') { state.asked = body; return state.refuse ? json({ error: state.refuse, reason: state.reason }, 422) : state.draft ?? DRAFT; }
+    if (rel === '/api/flows/dry-run') {
+      state.tried = body;
+      return { state: 'succeeded', error: null, steps: [
+        { stepId: 'fetch', name: 'Read the page', kind: 'http', state: 'succeeded', error: null, request: { method: 'GET', url: 'https://example.com/news', body: '' } },
+        { stepId: 'note', name: 'Leave a note', kind: 'notify', state: 'succeeded', error: null, needsWeb: true },
+      ] };
+    }
+    return handler(rel, method, body);
+  };
+  return { state, handler: all };
+}
+
+test('a described workflow shows where it sends, can be tried, and is only saved on request', async () => {
+  const { state, handler } = drafting();
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    assert.ok(d.q('[data-flows-draft-go]').disabled, 'nothing to draft yet');
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Points from the news each weekday');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    assert.equal(state.asked.description, 'Points from the news each weekday');
+    assert.equal(d.q('[data-flows-out-url]').textContent, 'https://example.com/news?d=‹today’s date›', 'what is filled in is named, not shown as code');
+    assert.equal(d.q('[data-flows-blocked]'), null);
+    assert.match(d.q('[data-flows-review-when]').textContent, /Monday to Friday at 07:30\..*Europe\/Oslo/);
+    assert.match(d.q('[data-flows-review-steps]').textContent, /<b>Points<\/b>/, 'the draft’s words are text, never markup');
+    await d.click(d.q('[data-flows-try]'));
+    await d.waitFor(() => d.q('[data-flows-try-result]'), { what: 'the dry run' });
+    assert.match(d.q('[data-flows-try-step="fetch"]').textContent, /Not sent: GET https:\/\/example\.com\/news/);
+    assert.match(d.q('[data-flows-try-step="note"]').textContent, /Not tried/);
+    assert.equal(state.tried.definition.name, 'Page points');
+    assert.equal(state.saved, null, 'drafting and trying save nothing');
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.saved.name, 'Page points');
+    // Saved as shown, in one call, timetable and all.
+    assert.equal(state.sent.digest, 'drafted');
+    assert.equal(state.sent.schedule.cron, '30 7 * * 1-5');
+    assert.equal(state.sent.schedule.timezone, 'Europe/Oslo');
+    assert.equal(d.requests.filter((r) => r.url.includes('/review') || r.url.includes('/schedule')).length, 0);
+    await d.waitFor(() => !d.q('[data-flows-draft]'), { what: 'the dialog gone' });
+    assert.match(d.q('[data-flows-notice]').textContent, /Saved Page points/);
+  });
+});
+
+test('a refusal stays beside the typed words, and a draft taken to the editor keeps its timetable', async () => {
+  const { state, handler } = drafting();
+  state.refuse = 'Noevia cannot read email.';
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Read my email');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-draft-error]'), { what: 'the refusal' });
+    assert.match(d.q('[data-flows-draft-error]').textContent, /cannot read email/);
+    assert.equal(d.q('[data-flows-draft-ask]').value, 'Read my email');
+    state.refuse = '';
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    await d.click(d.q('[data-flows-review-edit]'));
+    await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the editor' });
+    assert.ok(d.q('[data-flows-editor-timetable]'));
+    // Leaving would lose the draft, so it asks.
+    await d.click(d.q('[data-flows-cancel]'));
+    await d.waitFor(() => d.q('[data-flows-keep]'), { what: 'the question' });
+    await d.click(d.q('[data-flows-keep]'));
+    // What it sends is shown again before the edited draft can be saved.
+    state.reviewed = DRAFT.outbound;
+    await d.click(d.q('[data-flows-save]'));
+    await d.waitFor(() => d.q('[data-flows-editor] [data-flows-out]'), { what: 'where it sends' });
+    assert.equal(state.saved, null);
+    assert.equal(d.q('[data-flows-editor-name]').textContent, 'Page points');
+    await d.click(d.q('[data-flows-review-back]'));
+    await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the text again' });
+    await d.click(d.q('[data-flows-save]'));
+    await d.waitFor(() => d.q('[data-flows-editor] [data-flows-out]'), { what: 'where it sends' });
+    await d.click(d.q('[data-flows-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.saved.name, 'Page points');
+    assert.equal(state.sent.digest, 'reviewed');
+    assert.equal(state.sent.schedule.cron, '30 7 * * 1-5');
+  });
+});
+
+const TAKEN = {
+  definition: { ...DRAFT.definition, steps: DRAFT.definition.steps.map((step) => (step.id === 'fetch' ? { ...step, url: '' } : step)) },
+  schedule: DRAFT.schedule,
+  timeDropped: false,
+  outbound: [{ step: 'fetch', name: 'Read the page', method: 'GET', url: '', body: '', destination: { kind: 'host', host: '' }, sends: [], blocked: { why: 'unnamed', address: 'https://made-up.example.net/a', required: true } }],
+};
+
+test('an address taken out of a draft must be typed before it can be tried or saved', async () => {
+  const { state, handler } = drafting();
+  state.draft = TAKEN;
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Points from the news each weekday');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    assert.match(d.q('[data-flows-blocked="unnamed"]').textContent, /left out https:\/\/made-up\.example\.net\/a/);
+    assert.equal(d.q('[data-flows-out-url]'), null, 'nothing is shown as where it goes');
+    assert.ok(d.q('[data-flows-review-save]').disabled);
+    assert.ok(d.q('[data-flows-try]').disabled);
+    assert.ok(d.q('[data-flows-review-waiting]'));
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'http://news.ycombinator.com/');
+    assert.ok(d.q('[data-flows-review-save]').disabled, 'only https will do');
+    assert.ok(d.q('[data-flows-blocked-hint]'));
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/');
+    assert.match(d.q('[data-flows-out-step="fetch"]').textContent, /news\.ycombinator\.com/);
+    assert.ok(!d.q('[data-flows-try]').disabled);
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.saved.steps[0].url, 'https://news.ycombinator.com/');
+    assert.equal(state.sent.digest, 'reviewed', 'the added address was checked by the server');
+  });
+});
+
+test('a key the server finds in an added address is said before anything is saved', async () => {
+  const { state, handler } = drafting();
+  state.draft = TAKEN;
+  state.reviewed = [{ ...DRAFT.outbound[0], url: 'https://news.ycombinator.com/?key=abc', secret: true }];
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Points from the news each weekday');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/?key=abc');
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => d.q('[data-flows-out-secret]'), { what: 'the warning' });
+    assert.ok(d.q('[data-flows-review-found]'), 'said beside the button why nothing was saved');
+    assert.equal(state.saved, null);
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.sent.digest, 'reviewed');
+  });
+});
+
+test('what a workflow cannot do is said plainly, apart from a failure', async () => {
+  const { state, handler } = drafting();
+  state.refuse = 'Noevia cannot do that yet: workflows have no email connector.';
+  state.reason = 'email';
+  await withDom(server, { handler }, async (d) => {
+    // Chrome returns a promise from scrolling; an effect that passed it on would break on cleanup.
+    d.w.HTMLElement.prototype.scrollIntoView = () => Promise.resolve();
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Read my email');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-draft-refused="email"]'), { what: 'the refusal' });
+    const said = d.q('[data-flows-draft-refused]').textContent;
+    assert.match(said, /cannot do that yet/);
+    assert.match(said, /no email connector/);
+    assert.equal(d.q('[data-flows-draft-error]'), null);
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Read a page');
+    assert.equal(d.q('[data-flows-draft-refused]'), null, 'new words clear the old answer');
   });
 });

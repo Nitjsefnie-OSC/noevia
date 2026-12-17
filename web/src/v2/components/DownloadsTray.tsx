@@ -34,15 +34,16 @@ const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downl
 const attentionIds = (jobs: DownloadJob[], queue: QueuedTune[] | null) => [...jobs.filter(running).map((j) => j.id), ...(queue ?? []).filter((q) => q.state === 'waiting').map((q) => `tune:${q.id}`)];
 const readHidden = (): string[] => { try { const v = JSON.parse(safeLocal.get(HIDDEN_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } };
 
-export function DownloadsTray() {
+/** `inDialog`: the strip at the foot of the Settings dialog, which covers the one under the page. */
+export function DownloadsTray({ inDialog = false }: { inDialog?: boolean } = {}) {
   const session = useContext(SessionContext);
   const admin = session?.user.role === 'admin';
   const pane = useFeature('aiPane').on;
   const catalog = useFeature('modelCatalog').on;
-  return pane && catalog && admin ? <Tray /> : null;
+  return pane && catalog && admin ? <Tray inDialog={inDialog} /> : null;
 }
 
-function Tray() {
+function Tray({ inDialog }: { inDialog: boolean }) {
   const t = useT();
   const { data: jobs, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
   // The queue answer is `{ items: null }` when the server has no queue route (404); `data` itself is null only until the first answer.
@@ -102,7 +103,7 @@ function Tray() {
     : j.status === 'downloading' ? (j.bytes ? t('ai.dl.progress', { done: size(j.done ?? 0), total: size(j.bytes) }) : t('ai.dl.soFar', { done: size(j.done ?? 0) }))
       : j.status === 'done' ? t('ai.dl.done') : j.status === 'error' ? t('ai.dl.failed') : t('ai.dl.cancelled');
   return (
-    <CornerPanel data-downloads-tray aria-label={t('ai.dl.title')} className="gap-3">
+    <CornerPanel data-downloads-tray aria-label={t('ai.dl.title')} className={cn('gap-3', inDialog && 'md:m-0 md:max-h-48 md:w-auto md:self-stretch md:rounded-none md:border-t md:border-border md:bg-transparent md:px-6 md:shadow-none')}>
       <h2 className="text-xs font-medium text-fg-subtle">
         <button type="button" data-tray-toggle aria-expanded={!!open} onClick={() => setOpen((o) => !o)} className="flex min-h-touch w-full items-center justify-between gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span>{t('ai.dl.titleCount', { n: String(shownJobs.filter(running).length) })}</span>

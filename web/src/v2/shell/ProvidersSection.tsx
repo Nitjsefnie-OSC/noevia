@@ -1,4 +1,5 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { scrollPaneTo } from '../lib/scroll-pane';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { createProvider, deleteProvider, fetchProviders, testProvider, updateProvider } from '../../shared/api';
 import type { Provider } from '../../shared/types';
@@ -105,12 +106,14 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
 }
 
 /** Settings > Integrations > AI services: list, add, change and remove. */
-export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external }: {
+export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external, addRequest = 0 }: {
   onChanged?: () => void;
   /** Models & connections shows this list under its own heading, without the providers its account cards already show. */
   title?: string; hint?: string; addLabel?: string; only?: (rows: Provider[]) => Provider[]; reloadKey?: number;
   /** When the parent already fetched /api/providers (Connections), reuse that snapshot instead of issuing a second read. */
   external?: { providers: Provider[] | null; error: string; onRetry: () => void };
+  /** Counts up each time a control elsewhere on the page asks for the add form: it opens and is brought into view. */
+  addRequest?: number;
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
@@ -121,6 +124,17 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [status, setStatus] = useState('');
   const [tick, setTick] = useState(0);
+  const addBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!addRequest) return;
+    setAdding(true);
+    // After the form is drawn: show it from the top and put the cursor in its first field.
+    const frame = requestAnimationFrame(() => {
+      if (addBox.current) scrollPaneTo(addBox.current);
+      addBox.current?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [addRequest]);
   const managedExternally = external !== undefined;
   useEffect(() => {
     if (managedExternally) return;
@@ -157,7 +171,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         </div>
       ))}
       {adding
-        ? <ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} />
+        ? <div ref={addBox} className="scroll-mt-4"><ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} /></div>
         : <Button variant="secondary" className="self-start" onClick={() => setAdding(true)}><Plus /> {addLabel ?? t('account.prov.add')}</Button>}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
       <AlertDialog open={!!removing} onOpenChange={(o) => { if (!o) setRemoving(null); }}>
