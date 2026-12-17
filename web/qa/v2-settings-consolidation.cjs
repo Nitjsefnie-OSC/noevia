@@ -123,7 +123,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       const marks = await p.locator('[data-cli-mark]').evaluateAll((els) => els.map((e) => e.textContent.trim()));
       check(JSON.stringify(marks) === JSON.stringify(['C', 'G', 'GPT']), `desktop 1440: distinct provider marks (${marks.join(',')})`);
       const agyHasSignOut = await p.locator('[data-cli-card="agy"] [data-cli-signout]').count();
-      check(agyHasSignOut === 1, 'desktop 1440: Gemini unknown state keeps Sign out available');
+      check(agyHasSignOut === 0, 'desktop 1440: Gemini unknown state hides Sign out (#4200)');
       const otherToolsVisible = await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"]').isVisible();
       check(otherToolsVisible, 'desktop 1440: Freebuff moved below into quiet Other tools row');
       const searchVisible = await p.locator('[data-settings-search]').isVisible();

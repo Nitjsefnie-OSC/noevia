@@ -214,7 +214,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   const cliStatus = (p: CliProvider): { dot: Dot; text: string } => {
     if (!p.enabled) return { dot: 'idle', text: t('common.off') };
     if (p.state === 'signed_in' && p.email) return { dot: 'ok', text: t('ai.cli.status.signedInAs', { email: p.email }) };
-    if (p.state === 'unknown') return { dot: 'idle', text: t('ai.cli.status.notChecked') };
+    if (p.state === 'unknown' && p.checkedAt == null) return { dot: 'idle', text: t('ai.cli.status.notChecked') };
     const line = cliStatusLine(p);
     return { dot: p.state === 'signed_in' ? 'ok' : line.dot === 'error' ? 'err' : line.dot === 'warning' ? 'warn' : 'idle', text: t(line.key, line.params) };
   };

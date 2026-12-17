@@ -94,6 +94,8 @@ pub enum Native {
     EngineDevices,
     /// GET and PUT /api/code/policy (#4089): the per-user Always / Ask / Never profile of the Code harness (code_policy_routes.rs).
     CodePolicy,
+    /// GET /api/code/harnesses (#4204): the harness registry and the account's own sign-in state (code_harness_routes.rs).
+    CodeHarnesses,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
     /// exchange): crates/server-diary. The others stay Node's (contracts/http/README.md).
     Diary,
@@ -550,6 +552,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::brain_harness::PATHS.contains(&p) => return Some(Native::BrainHarness),
         p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
         p if auth && p == crate::code_policy_routes::PATH => return Some(Native::CodePolicy),
+        p if auth && p == crate::code_harness_routes::PATH => return Some(Native::CodeHarnesses),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
         p if auth
@@ -994,6 +997,7 @@ mod tests {
                 Some(Native::BrainHarness) if crate::brain_harness::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
                 Some(Native::CodePolicy) if r.path == crate::code_policy_routes::PATH => {}
+                Some(Native::CodeHarnesses) if r.path == crate::code_harness_routes::PATH => {}
                 Some(Native::Constitution) if crate::constitution_routes::owns(r.path) => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
@@ -2176,6 +2180,11 @@ mod tests {
             ("GET", "/api/engine/devices", Native::EngineDevices),
             ("GET", "/api/code/policy", Native::CodePolicy),
             ("PUT", "/api/code/policy", Native::CodePolicy),
+            ("GET", "/api/code/harnesses", Native::CodeHarnesses),
+            ("POST", "/api/code/harnesses", Native::CodeHarnesses),
+            ("PUT", "/api/code/harnesses", Native::CodeHarnesses),
+            ("DELETE", "/api/code/harnesses", Native::CodeHarnesses),
+            ("PATCH", "/api/code/harnesses", Native::CodeHarnesses),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),
             ("POST", "/api/providers/test", Native::ProviderTest),

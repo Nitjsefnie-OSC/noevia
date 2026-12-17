@@ -278,15 +278,20 @@ test('signed in and listed in the model picker: points to a project before #4133
     assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
   });
 
-  // #4133 active (server advertises chatSource): points to the model button in any chat
-  const r2 = runner({ rows: { claude: { state: 'signed_in' } } });
-  r2.st.listed = [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli' }];
+  // #4133 active (server advertises chatSource): points to the model button in any chat (incl. Gemini agy -> gemini-cli)
+  const r2 = runner({ rows: { claude: { state: 'signed_in' }, agy: { state: 'signed_in' } } });
+  r2.st.listed = [
+    { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli' },
+    { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', chatSource: 'cli:gemini-cli' },
+  ];
   await withDom(server, { role: 'member', hash: '#/ai', handler: r2.handler }, async (d) => {
     await openPane(d);
     const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
     await soon(d, () => /model button in any chat/.test(line('claude') ?? ''), '#4133 Claude line points to the model button in any chat');
     assert.equal(line('claude'),
       "You're signed in. Pick Claude from the model button in any chat.");
+    await soon(d, () => /model button in any chat/.test(line('agy') ?? ''), '#4200 Gemini line resolves gemini-cli and points to any chat');
+    assert.match(line('agy'), /model button in any chat/);
   });
 });
 

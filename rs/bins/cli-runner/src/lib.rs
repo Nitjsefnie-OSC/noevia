@@ -216,6 +216,18 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
             ));
         }
     }
+    // agy reads the git remote of the repository it runs in and contacts that host (home::git_ancestor). Its workspace
+    // is `<homes>/.agy-workspace`, so a homes root inside a work tree would make every Gemini turn do that: refused
+    // before anything is made.
+    if let Some(repo) = home::git_ancestor(&cfg.homes)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "the homes root is inside a git work tree ({}): agy would contact its remote",
+                repo.display()
+            ),
+        ));
+    }
     home::ensure_root(&cfg.homes, &cfg.state_dir)?;
     let state = State::open(&cfg.state_dir, cfg.uid_base)?;
     // Slice 1b: each CLI's own grant at the cli-egress proxy (egress.rs).

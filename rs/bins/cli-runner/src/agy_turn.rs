@@ -56,6 +56,18 @@ pub fn workspace(homes: &Path) -> io::Result<PathBuf> {
     let root = homes.join(".agy-workspace");
     let agents = root.join(".agents");
     std::fs::create_dir_all(&agents)?;
+    // Inside a work tree agy contacts the repository's remote before it asks the model anything (home::git_ancestor),
+    // so no turn runs there. (The runner already refuses to start with such a homes root; this is the same check at
+    // the place the workspace is used, which also sees a `.git` made in or above it since.)
+    if let Some(repo) = crate::home::git_ancestor(&root)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the agy workspace is inside a git work tree ({})",
+                repo.display()
+            ),
+        ));
+    }
     let hooks = agents.join("hooks.json");
     // Written beside it and renamed over it, so no agy ever reads half a hook (a broken hook lets the tool run).
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -430,6 +442,23 @@ mod tests {
 
     fn session() -> Value {
         json!({"sessionId": "s1", "configOptions": [{"id": "model", "currentValue": "m0"}]})
+    }
+
+    #[test]
+    fn the_workspace_is_refused_inside_a_git_work_tree() {
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("repo/homes");
+        std::fs::create_dir_all(&homes).unwrap();
+        workspace(&homes).unwrap();
+        std::fs::create_dir(t.path().join("repo/.git")).unwrap();
+        let e = workspace(&homes).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("git work tree"), "{e}");
+        // A checkout made in the workspace itself is seen too.
+        std::fs::remove_dir(t.path().join("repo/.git")).unwrap();
+        workspace(&homes).unwrap();
+        std::fs::create_dir(homes.join(".agy-workspace/.git")).unwrap();
+        assert!(workspace(&homes).is_err());
     }
 
     #[test]
