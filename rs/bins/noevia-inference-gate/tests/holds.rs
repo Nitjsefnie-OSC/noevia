@@ -79,9 +79,17 @@ async fn a_non_loading_request_for_the_resident_model_is_admitted_at_once_while_
     tokio::time::sleep(Duration::from_millis(600)).await;
     let st = status(&gate).await;
     assert_eq!(st["scheduler"]["queue"][0]["model"], SMART, "{st}");
+    // noevia#4178: /slots is always refused with 403.
+    let blocked = client()
+        .get(gate.url(&format!("/slots?model={CODE}&autoload=false")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status().as_u16(), 403);
+    assert_eq!(json_of(blocked).await["error"]["code"], "path_not_allowed");
     let started = Instant::now();
     let r = client()
-        .get(gate.url(&format!("/slots?model={CODE}&autoload=false")))
+        .get(gate.url(&format!("/props?model={CODE}&autoload=false")))
         .send()
         .await
         .unwrap();

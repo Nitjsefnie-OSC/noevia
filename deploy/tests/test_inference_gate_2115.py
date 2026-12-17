@@ -70,7 +70,7 @@ def environment(block):
 
 
 LANE_KEYS = ('INFERENCE_GATE_AGENT_TOKEN', 'INFERENCE_GATE_USER_TOKEN', 'INFERENCE_GATE_DEFAULT_CLASS', 'INFERENCE_GATE_SLOTS',
-             'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S')
+             'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S', 'INFERENCE_GATE_REQUIRE_TOKEN')
 
 
 def gate_problems(text):
@@ -164,7 +164,7 @@ class GateServiceTests(unittest.TestCase):
 
     def test_env_example_documents_every_key_commented_out(self):
         text = read('.env.example')
-        for key in GATE_LIMITS + ['INFERENCE_GATE_ADMIN_TOKEN', 'INFERENCE_GATE_PUBLISH']:
+        for key in GATE_LIMITS + ['INFERENCE_GATE_ADMIN_TOKEN', 'INFERENCE_GATE_PUBLISH', 'INFERENCE_GATE_REQUIRE_TOKEN']:
             with self.subTest(key=key):
                 self.assertRegex(text, rf'(?m)^# {key}=')
                 self.assertNotRegex(text, rf'(?m)^{key}=')
@@ -190,7 +190,8 @@ class GateServiceTests(unittest.TestCase):
                        # Without the admin token the watchdog cannot unload a busy model.
                        'Set `INFERENCE_GATE_ADMIN_TOKEN` on both hosts',
                        'must name the same gate', "The web host's addresses stay unchanged",
-                       '`AUX_INFERENCE_BASE_URL`', '`pull_policy: never`']:
+                       '`AUX_INFERENCE_BASE_URL`', '`pull_policy: never`',
+                       'Never publish the gate on all interfaces', 'INFERENCE_GATE_REQUIRE_TOKEN=1']:
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, flat)
         for gone in ['do not change it as part of this release', 'reaches it there for presets']:

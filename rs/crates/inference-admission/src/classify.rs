@@ -67,11 +67,33 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
     <&RawValue>::deserialize(d).map(Some)
 }
 
+/// Whether `(method, path)` is in the gate's client allow-list (noevia#4178).
+///
+/// Everything outside this exact set (including `/slots*`, `POST /props`, `POST /models`,
+/// `DELETE /models`, `/completion`, and unknown paths) is refused with `403 path_not_allowed`
+/// before its request body is buffered or forwarded.
+pub fn allowed_method_path(method: &str, path: &str) -> bool {
+    matches!(
+        (method, path),
+        (
+            "GET" | "HEAD",
+            "/health" | "/models" | "/v1/models" | "/props" | "/metrics" | "/v1/stream"
+        ) | ("DELETE", "/v1/stream")
+            | (
+                "POST",
+                "/v1/chat/completions" | "/v1/embeddings" | "/models/load" | "/models/unload"
+            )
+    )
+}
+
 /// Classifies a request. `query` is the raw query string without `?`; `body` is the complete body
 /// of a POST/PUT/PATCH (other methods' bodies are not read).
 pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8]>) -> Class {
     if !valid_path(path) {
         return Class::Invalid(Refusal::InvalidPath);
+    }
+    if !allowed_method_path(method, path) {
+        return Class::Invalid(Refusal::PathNotAllowed);
     }
     let params = match query.map(first_params) {
         None => Vec::new(),
@@ -84,65 +106,55 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
     };
-    match method {
-        "GET" | "HEAD" => {
-            if matches!(path, "/models" | "/v1/models")
-                && param("reload").is_some_and(|v| !v.is_empty())
-            {
-                return Class::Reload;
+    match (method, path) {
+        ("GET" | "HEAD", "/models" | "/v1/models") => {
+            if param("reload").is_some_and(|v| !v.is_empty()) {
+                Class::Reload
+            } else {
+                Class::Passthrough
             }
-            if path == "/v1/stream" {
-                return Class::Resume {
-                    conv_id: param("conv_id")
-                        .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
-                        .map(str::to_owned),
-                };
-            }
-            let autoload = autoload_loads(param("autoload"));
+        }
+        ("GET" | "HEAD", "/health") => Class::Passthrough,
+        ("GET" | "HEAD", "/props" | "/metrics") => {
+            // Plain GET /props (e.g. build_info) and GET /metrics pass through. Per-model reads
+            // must explicitly disable autoload so metadata probes can never load or swap a model.
             match param("model") {
-                // Answered by the child without waking it, and cannot load with autoload off.
-                Some(_) if !autoload && matches!(path, "/props" | "/metrics") => Class::Passthrough,
-                Some(model) => model_class(model, false, autoload),
+                None => Class::Passthrough,
+                Some(model) if !autoload_loads(param("autoload")) => {
+                    if valid_model_id(model) {
+                        Class::Passthrough
+                    } else {
+                        Class::Invalid(Refusal::InvalidModel)
+                    }
+                }
+                Some(_) => Class::Invalid(Refusal::PathNotAllowed),
+            }
+        }
+        ("GET" | "HEAD", "/v1/stream") => Class::Resume {
+            conv_id: param("conv_id")
+                .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
+                .map(str::to_owned),
+        },
+        ("DELETE", "/v1/stream") => {
+            match param("conv_id").filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES) {
+                Some(conv_id) => Class::Stop {
+                    conv_id: conv_id.to_owned(),
+                },
                 None => Class::Passthrough,
             }
         }
-        "DELETE" => {
-            if path == "/v1/stream" {
-                return match param("conv_id")
-                    .filter(|c| !c.is_empty() && c.len() <= MAX_CONV_ID_BYTES)
-                {
-                    Some(conv_id) => Class::Stop {
-                        conv_id: conv_id.to_owned(),
-                    },
-                    None => Class::Passthrough,
-                };
-            }
-            if path != "/models" {
-                return Class::Passthrough;
-            }
-            match param("model") {
-                Some(model) if valid_model_id(model) => Class::Unload {
-                    model: model.to_owned(),
-                    force: matches!(param("force"), Some("true" | "1")),
-                    delete: true,
-                },
-                _ => Class::Invalid(Refusal::InvalidModel),
-            }
+        ("POST", "/v1/chat/completions" | "/v1/embeddings" | "/models/load" | "/models/unload") => {
+            classify_body(
+                path,
+                body.unwrap_or_default(),
+                autoload_loads(param("autoload")),
+            )
         }
-        "POST" | "PUT" | "PATCH" => classify_body(
-            path,
-            body.unwrap_or_default(),
-            autoload_loads(param("autoload")),
-        ),
-        _ => Class::Passthrough,
+        _ => Class::Invalid(Refusal::PathNotAllowed),
     }
 }
 
 fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
-    // A download of a new model: loads nothing.
-    if path == "/models" {
-        return Class::Passthrough;
-    }
     let management = matches!(path, "/models/load" | "/models/unload");
     if body.iter().all(u8::is_ascii_whitespace) {
         return if management {

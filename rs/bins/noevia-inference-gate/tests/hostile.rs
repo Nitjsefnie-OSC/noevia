@@ -303,7 +303,8 @@ async fn unloads_without_a_model_and_maintenance_while_busy_are_refused() {
     assert_eq!(s, 400);
     assert_eq!(v["error"]["code"], "invalid_model");
     let r = client().delete(gate.url("/models")).send().await.unwrap();
-    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     let gate = std::sync::Arc::new(gate);
     let a = {
         let gate = std::sync::Arc::clone(&gate);
@@ -322,7 +323,8 @@ async fn unloads_without_a_model_and_maintenance_while_busy_are_refused() {
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status().as_u16(), 409);
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     let r = client()
         .get(gate.url("/models?reload=1"))
         .header("x-noevia-gate-admin", ADMIN)

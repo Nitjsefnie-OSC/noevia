@@ -697,7 +697,14 @@ async fn route(
         ("GET", "/health") => json(200, serde_json::json!({ "status": "ok" })),
         ("GET", "/props" | "/metrics" | "/slots") => {
             let Some(name) = query.get("model").cloned() else {
-                return error(400, "model is required");
+                return match path.as_str() {
+                    "/props" => json(
+                        200,
+                        serde_json::json!({ "build_info": "fake-router", "model_alias": "llama-server" }),
+                    ),
+                    "/metrics" => full(200, "engine_router_up 1\n", "text/plain"),
+                    _ => error(400, "model is required"),
+                };
             };
             let Some(model) = resolve(&state.lock().unwrap(), &name) else {
                 return error(400, "model is not found");
@@ -784,6 +791,9 @@ async fn route(
                 .push(Event::Delete(model.clone()));
             stop(&state, &changed, &model);
             json(200, serde_json::json!({ "success": true }))
+        }
+        ("POST", "/v1/embeddings") if query.contains_key("echo") => {
+            full(200, body, "application/octet-stream")
         }
         ("POST", "/v1/chat/completions" | "/v1/embeddings" | "/v1/completions") => {
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();

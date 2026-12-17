@@ -163,6 +163,10 @@ pub struct GateConfig {
     /// secret, so the Hermes instance can be revoked alone (unset: its requests fall to
     /// `background` and the count answers 403). Never logged; its log label is `hermes-agent`.
     pub hermes_agent_token: Option<String>,
+    /// When true (`INFERENCE_GATE_REQUIRE_TOKEN=1`), any request that can load, unload, reload,
+    /// lease, resume, stop, or run a model must carry a valid lane token (`x-noevia-class-token`)
+    /// or the admin token (`x-noevia-gate-admin`), else 401 `token_required` (noevia#4178).
+    pub require_token: bool,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -213,6 +217,7 @@ impl GateConfig {
             user_token: None,
             agent_token: None,
             hermes_agent_token: None,
+            require_token: false,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -789,6 +794,12 @@ impl Gate {
         let b = Sha256::digest(token.as_bytes());
         a.as_slice().ct_eq(b.as_slice()).into()
     }
+
+    /// Whether the caller proved a configured lane token or the admin token (noevia#4178).
+    pub(crate) fn has_valid_token(&self, headers: &HeaderMap) -> bool {
+        crate::queue::lane_of_request(self, headers) != crate::queue::Lane::Unproven
+            || self.admin(headers)
+    }
 }
 
 /// What a session lookup says about one conversation id.
@@ -1116,6 +1127,7 @@ pub async fn run(
                 "hermes_agent_token",
                 gate.cfg.hermes_agent_token.is_some().into(),
             ),
+            ("require_token", gate.cfg.require_token.into()),
             ("slots", gate.cfg.policy.slots.into()),
         ],
     );

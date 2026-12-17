@@ -291,18 +291,15 @@ async fn unknown_models_downloads_and_requests_that_cannot_load_never_switch() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 404);
     assert_eq!(json_of(r).await["error"]["code"], "model_not_found");
-    // A download passes to the router as is.
+    // noevia#4178: POST /models (download trigger) is refused with 403 before reaching the router.
     let r = client()
         .post(gate.url("/models"))
         .body(r#"{"model":"org/synthetic-repo:Q4"}"#)
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        r.status().as_u16(),
-        404,
-        "the fake has no downloads: its own answer"
-    );
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     // A generation that asks the router not to load a model that is not resident.
     let r = client()
         .post(gate.url("/v1/chat/completions?autoload=false"))
@@ -397,14 +394,18 @@ async fn the_gate_frames_forwarded_bodies_itself() {
     let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(4_990));
     assert_eq!(body.len(), 5_000);
     let request = format!(
-        "POST /echo HTTP/1.1\r\nhost: gate\r\nexpect: 100-continue\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "POST /v1/embeddings?echo=1 HTTP/1.1\r\nhost: gate\r\nexpect: 100-continue\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let answer = raw(gate.addr, request.as_bytes(), 2_000).await;
     assert!(answer.contains("200 OK"), "{answer}");
     assert!(answer.ends_with(&body), "the whole body, byte for byte");
     let seen = router.state.lock().unwrap().seen_headers.clone();
-    let (_, headers) = seen.iter().rev().find(|(p, _)| p == "/echo").unwrap();
+    let (_, headers) = seen
+        .iter()
+        .rev()
+        .find(|(p, _)| p == "/v1/embeddings")
+        .unwrap();
     assert!(headers.get("expect").is_none(), "expect is the gate's own");
     assert_eq!(headers["content-length"], "5000");
 }

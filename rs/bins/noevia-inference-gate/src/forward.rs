@@ -58,6 +58,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     if !inference_admission::classify::valid_path(&path) {
         return refuse(&gate, Refusal::InvalidPath);
     }
+    if !inference_admission::classify::allowed_method_path(parts.method.as_str(), &path) {
+        return refuse(&gate, Refusal::PathNotAllowed);
+    }
     let buffered = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let (outgoing, permit) = if buffered {
         match read_body(&gate, body, &parts.headers).await {
@@ -73,6 +76,22 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     };
     let body_kib = body_bytes.map_or(0, |b| b.len().div_ceil(gate.buffer_unit));
     let class = classify(parts.method.as_str(), &path, query.as_deref(), body_bytes);
+    if let Class::Invalid(refusal) = class {
+        return refuse(&gate, refusal);
+    }
+    if gate.cfg.require_token {
+        let needs_token = matches!(
+            class,
+            Class::Model { .. }
+                | Class::Resume { .. }
+                | Class::Stop { .. }
+                | Class::Unload { .. }
+                | Class::Reload
+        ) || matches!(parts.method, Method::POST | Method::DELETE);
+        if needs_token && !gate.has_valid_token(&parts.headers) {
+            return refuse(&gate, Refusal::TokenRequired);
+        }
+    }
     // The maintenance hold the request carries (its holder's work), checked for every class that
     // the hold affects.
     let by_hold = match &class {
@@ -511,7 +530,9 @@ async fn send_model_request(
                     Some(Ok(frame)) => {
                         if let Ok(data) = frame.into_data() {
                             let take = (MAX_ERROR_SNIFF - sniff_buf.len()).min(data.len());
-                            sniff_buf.extend_from_slice(&data[..take]);
+                            if let Some(slice) = data.get(..take) {
+                                sniff_buf.extend_from_slice(slice);
+                            }
                         }
                     }
                     _ => break,

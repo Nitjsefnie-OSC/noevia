@@ -366,7 +366,16 @@ The model manager image can stay, since its default command is unchanged.
 - The gate's published port is the router's old one: 18000 by default on the inference host, and
   configurable through `INFERENCE_GATE_PUBLISH`. Use the port you set wherever 18000 appears below.
   Without a rule it is reachable from every host that could reach the router before.
+- **Never publish the gate on all interfaces (`0.0.0.0`)** (#4178): binding all interfaces exposes
+  the gate on every secondary interface (such as VPN/tailnet links) and bypasses per-destination
+  `DOCKER-USER` firewall rules. Bind `INFERENCE_GATE_PUBLISH` explicitly to the web host's link
+  address (adding a separate loopback publish only when host-local services require loopback) and
+  restrict it on the host firewall to the real peers only.
 - Unpublishing the router closes the router's direct port. It does not restrict the gate's port.
+- The gate always enforces a strict client path allow-list (`403 path_not_allowed` for `/slots*`,
+  `POST /props`, `POST /models`, `DELETE /models`, and any non-allow-listed path). Once every
+  caller carries a lane token, set `INFERENCE_GATE_REQUIRE_TOKEN=1` to require a valid lane token
+  (or admin token) for any request that can load, unload, reload, lease, or run a model (`401`).
 - As part of this release, add port 18000 to the host's model-port firewall script, beside the
   other model ports it already restricts. The rule is a `DOCKER-USER` rule that rejects new
   connections to that published address and port from any source but the web host. For example,
