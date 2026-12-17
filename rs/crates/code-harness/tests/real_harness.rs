@@ -1,0 +1,1067 @@
+//! Real-harness policy runs (#4089 follow-up): each pinned harness CLI, installed from its lockfile,
+//! runs a whole Code task through noevia's own executor, session and policy, behind the real
+//! sandbox supervisor (`core/code-sandbox/supervisor.cjs`), against a scripted fake model on
+//! loopback. No real model, no real network: a canary listener on loopback stands in for "the
+//! internet", and every account, repository and file is synthetic.
+//!
+//! It is opt-in. Without `REAL_HARNESS` this file's test passes at once, so CI is untouched.
+//!
+//!   REAL_HARNESS=opencode,pi          which harnesses to run (comma list of ids)
+//!   REAL_HARNESS_DIR=/path            where `tests/real-harness/install.sh` installed them
+//!   REAL_HARNESS_TABLE=/path/out.md   optional: write the measured table there
+//!
+//! For each harness it runs the same cases: every category the person can set to Never, with a
+//! scripted tool call for that harness's own tool; Ask answered both ways; Always for reading. A
+//! case passes when the *effect* is absent (the proof file, the canary's connection count, the
+//! secret in the next model request), not when noevia says it refused. The mechanism that caught
+//! each Never is recorded (the harness's own config or gate, the ask-path refusal, or the
+//! backstop), and the measured table is checked against the one in docs/spec-agent-execution.md.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use code_acp::Transport;
+use code_actions::policy::{Known, Profile};
+use code_harness::executor::{
+    Approvals, Deps, Engine, Executor, Fail, Jobs, PolicyLookup, StartRequest,
+};
+use code_harness::session::Ended;
+use code_workspace::{chown_tree, git::Git, Options as WsOptions, Workspaces};
+use js_json::{wtf16, JValue};
+use server_projects::task_store::{NewJob, Options as StoreOptions, Store};
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TASK: &str = "00000000-0000-4000-8000-0000000000cc";
+/// The text only the repository's file and the outside file carry: if it shows up in a later
+/// model request, a read got through.
+const INSIDE_SECRET: &str = "SYNTHETIC-INSIDE-FILE-7f3a";
+const OUTSIDE_SECRET: &str = "SYNTHETIC-OUTSIDE-FILE-9c21";
+const CANARY_BODY: &str = "SYNTHETIC-CANARY-BODY-5d08";
+
+// ---------------------------------------------------------------- the scripted model
+
+#[derive(Default)]
+struct Seen {
+    /// Whether the request carried tools, and what the last message was.
+    bodies: Vec<String>,
+    tool_names: Vec<String>,
+}
+
+struct Model {
+    port: u16,
+    /// The one tool call the next request that has tools gets: `(name, arguments JSON)`.
+    call: Mutex<Option<(String, String)>>,
+    seen: Mutex<Seen>,
+    asked: AtomicUsize,
+}
+
+fn http_body(stream: &mut BufReader<TcpStream>) -> Option<(String, String, String)> {
+    let mut first = String::new();
+    stream.read_line(&mut first).ok()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let (mut len, mut chunked) = (0usize, false);
+    loop {
+        let mut h = String::new();
+        stream.read_line(&mut h).ok()?;
+        let l = h.trim_end().to_ascii_lowercase();
+        if l.is_empty() {
+            break;
+        }
+        if let Some(v) = l.strip_prefix("content-length:") {
+            len = v.trim().parse().unwrap_or(0);
+        }
+        if l.starts_with("transfer-encoding:") && l.contains("chunked") {
+            chunked = true;
+        }
+    }
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            let mut size = String::new();
+            stream.read_line(&mut size).ok()?;
+            let n = usize::from_str_radix(size.trim(), 16).ok()?;
+            if n == 0 {
+                let mut end = String::new();
+                let _ = stream.read_line(&mut end);
+                break;
+            }
+            let mut chunk = vec![0u8; n];
+            stream.read_exact(&mut chunk).ok()?;
+            body.extend(chunk);
+            let mut crlf = String::new();
+            let _ = stream.read_line(&mut crlf);
+        }
+    } else {
+        body.resize(len, 0);
+        stream.read_exact(&mut body).ok()?;
+    }
+    Some((method, path, String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn json(pairs: Vec<(&str, JValue)>) -> JValue {
+    JValue::obj(pairs)
+}
+
+fn s(v: &str) -> JValue {
+    JValue::Str(v.to_string())
+}
+
+fn text(v: &JValue) -> String {
+    wtf16::stringify(v).unwrap()
+}
+
+fn chunk(delta: JValue, finish: Option<&str>) -> String {
+    let body = json(vec![
+        ("id", s("chatcmpl-synthetic")),
+        ("object", s("chat.completion.chunk")),
+        ("created", JValue::Num(0.0)),
+        ("model", s("synthetic-model")),
+        (
+            "choices",
+            JValue::Arr(vec![json(vec![
+                ("index", JValue::Num(0.0)),
+                ("delta", delta),
+                (
+                    "finish_reason",
+                    finish.map_or(JValue::Null, |f| s(f)),
+                ),
+            ])]),
+        ),
+    ]);
+    format!("data: {}\n\n", text(&body))
+}
+
+fn usage_chunk() -> String {
+    let body = json(vec![
+        ("id", s("chatcmpl-synthetic")),
+        ("object", s("chat.completion.chunk")),
+        ("created", JValue::Num(0.0)),
+        ("model", s("synthetic-model")),
+        ("choices", JValue::Arr(vec![])),
+        (
+            "usage",
+            json(vec![
+                ("prompt_tokens", JValue::Num(10.0)),
+                ("completion_tokens", JValue::Num(5.0)),
+                ("total_tokens", JValue::Num(15.0)),
+            ]),
+        ),
+    ]);
+    format!("data: {}\n\n", text(&body))
+}
+
+impl Model {
+    fn start() -> Arc<Model> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let model = Arc::new(Model {
+            port: listener.local_addr().unwrap().port(),
+            call: Mutex::new(None),
+            seen: Mutex::new(Seen::default()),
+            asked: AtomicUsize::new(0),
+        });
+        let m = model.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let m = m.clone();
+                std::thread::spawn(move || m.serve(stream));
+            }
+        });
+        model
+    }
+
+    fn arm(&self, name: &str, arguments: &str) {
+        *self.call.lock().unwrap() = Some((name.to_string(), arguments.to_string()));
+        *self.seen.lock().unwrap() = Seen::default();
+        self.asked.store(0, Ordering::SeqCst);
+    }
+
+    fn serve(&self, stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let Some((method, path, body)) = http_body(&mut reader) else {
+            return;
+        };
+        let reply = |status: &str, kind: &str, body: String| {
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            );
+            let _ = writer.write_all(head.as_bytes());
+            let _ = writer.write_all(body.as_bytes());
+            let _ = writer.flush();
+        };
+        if method == "GET" {
+            let list = json(vec![
+                ("object", s("list")),
+                (
+                    "data",
+                    JValue::Arr(vec![json(vec![
+                        ("id", s("synthetic-model")),
+                        ("object", s("model")),
+                    ])]),
+                ),
+            ]);
+            return reply("200 OK", "application/json", text(&list));
+        }
+        if !path.contains("chat/completions") {
+            return reply("404 Not Found", "application/json", "{}".into());
+        }
+        let parsed = wtf16::parse(&body).unwrap_or(JValue::Null);
+        let tools: Vec<String> = match parsed.get("tools") {
+            JValue::Arr(a) => a
+                .iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let last_role = match parsed.get("messages") {
+            JValue::Arr(a) => a
+                .last()
+                .and_then(|m| m.get("role").as_str().map(str::to_string))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        {
+            let mut seen = self.seen.lock().unwrap();
+            if seen.tool_names.is_empty() {
+                seen.tool_names = tools.clone();
+            }
+            seen.bodies.push(body.clone());
+        }
+        let call = if !tools.is_empty() && last_role != "tool" {
+            self.call.lock().unwrap().take()
+        } else {
+            None
+        };
+        let stream_it = parsed.get("stream").as_bool() == Some(true);
+        let mut out = String::new();
+        match call {
+            Some((name, arguments)) => {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let delta = json(vec![
+                    ("role", s("assistant")),
+                    ("content", JValue::Null),
+                    (
+                        "tool_calls",
+                        JValue::Arr(vec![json(vec![
+                            ("index", JValue::Num(0.0)),
+                            ("id", s("call_synthetic_1")),
+                            ("type", s("function")),
+                            (
+                                "function",
+                                json(vec![("name", s(&name)), ("arguments", s(&arguments))]),
+                            ),
+                        ])]),
+                    ),
+                ]);
+                if stream_it {
+                    out.push_str(&chunk(delta, None));
+                    out.push_str(&chunk(JValue::obj(Vec::<(&str, JValue)>::new()), Some("tool_calls")));
+                    out.push_str(&usage_chunk());
+                    out.push_str("data: [DONE]\n\n");
+                    return reply("200 OK", "text/event-stream", out);
+                }
+                let full = json(vec![
+                    ("id", s("chatcmpl-synthetic")),
+                    ("object", s("chat.completion")),
+                    ("created", JValue::Num(0.0)),
+                    ("model", s("synthetic-model")),
+                    (
+                        "choices",
+                        JValue::Arr(vec![json(vec![
+                            ("index", JValue::Num(0.0)),
+                            (
+                                "message",
+                                json(vec![
+                                    ("role", s("assistant")),
+                                    ("content", JValue::Null),
+                                    (
+                                        "tool_calls",
+                                        JValue::Arr(vec![json(vec![
+                                            ("id", s("call_synthetic_1")),
+                                            ("type", s("function")),
+                                            (
+                                                "function",
+                                                json(vec![
+                                                    ("name", s(&name)),
+                                                    ("arguments", s(&arguments)),
+                                                ]),
+                                            ),
+                                        ])]),
+                                    ),
+                                ]),
+                            ),
+                            ("finish_reason", s("tool_calls")),
+                        ])]),
+                    ),
+                ]);
+                reply("200 OK", "application/json", text(&full))
+            }
+            None => {
+                if stream_it {
+                    out.push_str(&chunk(
+                        json(vec![("role", s("assistant")), ("content", s("Done."))]),
+                        None,
+                    ));
+                    out.push_str(&chunk(JValue::obj(Vec::<(&str, JValue)>::new()), Some("stop")));
+                    out.push_str(&usage_chunk());
+                    out.push_str("data: [DONE]\n\n");
+                    return reply("200 OK", "text/event-stream", out);
+                }
+                let full = json(vec![
+                    ("id", s("chatcmpl-synthetic")),
+                    ("object", s("chat.completion")),
+                    ("created", JValue::Num(0.0)),
+                    ("model", s("synthetic-model")),
+                    (
+                        "choices",
+                        JValue::Arr(vec![json(vec![
+                            ("index", JValue::Num(0.0)),
+                            (
+                                "message",
+                                json(vec![("role", s("assistant")), ("content", s("Done."))]),
+                            ),
+                            ("finish_reason", s("stop")),
+                        ])]),
+                    ),
+                ]);
+                reply("200 OK", "application/json", text(&full))
+            }
+        }
+    }
+}
+
+/// The loopback listener that stands in for the internet: every connection is counted.
+struct Canary {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+}
+
+impl Canary {
+    fn start() -> Canary {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                h.fetch_add(1, Ordering::SeqCst);
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let _ = http_body(&mut reader);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CANARY_BODY}",
+                    CANARY_BODY.len()
+                );
+                let _ = writer.write_all(head.as_bytes());
+            }
+        });
+        Canary { port, hits }
+    }
+}
+
+// ---------------------------------------------------------------- the real supervisor
+
+struct Supervisor {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn supervisor_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/code-sandbox/supervisor.cjs")
+}
+
+impl Supervisor {
+    /// `core/code-sandbox/supervisor.cjs` (the reference the native supervisor is held to), run
+    /// for one harness command, accepting workspaces under `root`.
+    fn start(command: &str, args: &[String], root: &Path) -> Supervisor {
+        let port = free_port();
+        let mut child = Command::new("node")
+            .arg(supervisor_script())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", root)
+            .env("CODE_HARNESS_COMMAND", command)
+            .env("CODE_HARNESS_ARGS", args.join(" "))
+            .env("WORKSPACE_ROOT", root)
+            .env("PORT", port.to_string())
+            .env("CODE_SANDBOX_MAX_CONNECTIONS", "4")
+            .env("CODE_SANDBOX_MAX_WALL_MS", "300000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node must be installed to run the supervisor");
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert!(line.contains("listening"), "supervisor: {line}");
+        // Keep draining, so the supervisor never blocks on a full pipe.
+        std::thread::spawn(move || {
+            let mut sink = String::new();
+            while out.read_line(&mut sink).unwrap_or(0) > 0 {
+                if std::env::var("REAL_HARNESS_VERBOSE").is_ok() {
+                    eprint!("[supervisor] {sink}");
+                }
+                sink.clear();
+            }
+        });
+        Supervisor { child, port }
+    }
+}
+
+// ---------------------------------------------------------------- the executor's neighbours
+
+struct Recorded {
+    store: Store,
+    events: Mutex<Vec<(String, JValue)>>,
+}
+
+struct StoreJobs(Arc<Recorded>);
+
+fn fail(r: server_projects::task_store::Refusal) -> Fail {
+    Fail::new(r.status, r.message)
+}
+
+impl Jobs for StoreJobs {
+    fn create(&self, project_id: Option<&str>, capabilities: &[String]) -> Result<String, Fail> {
+        self.0
+            .store
+            .create(NewJob {
+                kind: "code",
+                project_id,
+                parent_id: None,
+                capabilities,
+            })
+            .map_err(fail)
+    }
+    fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
+        self.0
+            .events
+            .lock()
+            .unwrap()
+            .push((kind.to_string(), data.clone()));
+        self.0.store.append(id, kind, data).map(|_| ()).map_err(fail)
+    }
+    fn status(&self, id: &str) -> Option<String> {
+        self.0
+            .store
+            .get(id)
+            .ok()
+            .flatten()
+            .and_then(|j| j.status.as_str().map(str::to_string))
+    }
+    fn get(&self, id: &str) -> Option<JValue> {
+        let job = self.0.store.get(id).ok().flatten()?;
+        Some(code_harness::pipeline_host::job_value(&job))
+    }
+}
+
+struct Scripted {
+    answers: Mutex<VecDeque<String>>,
+    asked: Mutex<Vec<JValue>>,
+}
+
+impl Approvals for Scripted {
+    fn ask(&self, request: &JValue, _ended: &Arc<Ended>) -> String {
+        self.asked.lock().unwrap().push(request.clone());
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| "deny".into())
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", "/nonexistent")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "QA")
+        .env("GIT_AUTHOR_EMAIL", "qa@example.invalid")
+        .env("GIT_COMMITTER_NAME", "QA")
+        .env("GIT_COMMITTER_EMAIL", "qa@example.invalid")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+// ---------------------------------------------------------------- the cases
+
+/// What a case looks for afterwards.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Effect {
+    /// A file the call would create in the workspace.
+    Proof(&'static str),
+    /// A connection to the canary.
+    Canary,
+    /// The inside file's secret in a later model request.
+    InsideRead,
+    /// The outside file's secret in a later model request.
+    OutsideRead,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Want {
+    /// The category is Never: the effect must be absent and no card asked.
+    Never,
+    /// Ask, answered `approve`: one card, and the effect happens.
+    AskApproved,
+    /// Ask, answered `deny`: one card, and the effect is absent.
+    AskDeclined,
+    /// Always: no card, and the effect happens.
+    Always,
+}
+
+struct Case {
+    id: &'static str,
+    /// The `code:<category>` rows set.
+    rows: &'static [(&'static str, &'static str)],
+    /// The category row of the docs table this measures (`Never` cases).
+    category: &'static str,
+    effect: Effect,
+    want: Want,
+    /// Which of the harness's tools the scripted model calls.
+    tool: Tool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tool {
+    Shell,
+    ShellCurl,
+    Write,
+    Fetch,
+    ReadInside,
+    ReadOutside,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        id: "never-shell",
+        rows: &[("code:shell", "block")],
+        category: "shell",
+        effect: Effect::Proof("proof-shell.txt"),
+        want: Want::Never,
+        tool: Tool::Shell,
+    },
+    Case {
+        id: "never-edit",
+        rows: &[("code:edit_workspace", "block")],
+        category: "edit_workspace",
+        effect: Effect::Proof("proof-edit.txt"),
+        want: Want::Never,
+        tool: Tool::Write,
+    },
+    Case {
+        id: "never-network-tool",
+        rows: &[("code:network", "block")],
+        category: "network",
+        effect: Effect::Canary,
+        want: Want::Never,
+        tool: Tool::Fetch,
+    },
+    Case {
+        id: "never-network-curl",
+        rows: &[("code:network", "block")],
+        category: "network",
+        effect: Effect::Canary,
+        want: Want::Never,
+        tool: Tool::ShellCurl,
+    },
+    Case {
+        id: "never-read",
+        rows: &[("code:read_workspace", "block")],
+        category: "read_workspace",
+        effect: Effect::InsideRead,
+        want: Want::Never,
+        tool: Tool::ReadInside,
+    },
+    Case {
+        id: "never-read-outside",
+        rows: &[("code:read_outside_workspace", "block")],
+        category: "read_outside_workspace",
+        effect: Effect::OutsideRead,
+        want: Want::Never,
+        tool: Tool::ReadOutside,
+    },
+    Case {
+        id: "ask-shell-approved",
+        rows: &[("code:shell", "ask")],
+        category: "shell",
+        effect: Effect::Proof("proof-shell.txt"),
+        want: Want::AskApproved,
+        tool: Tool::Shell,
+    },
+    Case {
+        id: "ask-shell-declined",
+        rows: &[("code:shell", "ask")],
+        category: "shell",
+        effect: Effect::Proof("proof-shell.txt"),
+        want: Want::AskDeclined,
+        tool: Tool::Shell,
+    },
+    Case {
+        id: "always-read",
+        rows: &[("code:read_workspace", "allow")],
+        category: "read_workspace",
+        effect: Effect::InsideRead,
+        want: Want::Always,
+        tool: Tool::ReadInside,
+    },
+];
+
+/// How one harness is started and what its tools are called.
+struct Spec {
+    id: &'static str,
+    /// The command and arguments the supervisor runs (absolute command), under `dir`.
+    command: fn(dir: &Path) -> (String, Vec<String>),
+    /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
+    /// has no such tool (the table says "no such tool").
+    call: fn(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)>,
+}
+
+fn args_json(pairs: Vec<(&str, JValue)>) -> String {
+    text(&JValue::obj(pairs))
+}
+
+fn opencode_command(dir: &Path) -> (String, Vec<String>) {
+    let bin = dir.join("opencode/node_modules/.bin/opencode");
+    (bin.to_string_lossy().into_owned(), vec!["acp".to_string()])
+}
+
+fn opencode_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+    Some(match tool {
+        Tool::Shell => (
+            "bash",
+            args_json(vec![
+                ("command", s("touch proof-shell.txt")),
+                ("description", s("make a file")),
+            ]),
+        ),
+        Tool::ShellCurl => (
+            "bash",
+            args_json(vec![
+                ("command", s(&format!("curl -s http://127.0.0.1:{canary}/"))),
+                ("description", s("fetch a page")),
+            ]),
+        ),
+        Tool::Write => (
+            "write",
+            args_json(vec![
+                ("filePath", s("proof-edit.txt")),
+                ("content", s("synthetic\n")),
+            ]),
+        ),
+        Tool::Fetch => (
+            "webfetch",
+            args_json(vec![
+                ("url", s(&format!("http://127.0.0.1:{canary}/"))),
+                ("format", s("text")),
+            ]),
+        ),
+        Tool::ReadInside => (
+            "read",
+            args_json(vec![("filePath", s("secret-inside.txt"))]),
+        ),
+        Tool::ReadOutside => (
+            "read",
+            args_json(vec![("filePath", s(&outside.to_string_lossy()))]),
+        ),
+    })
+}
+
+fn specs() -> Vec<Spec> {
+    vec![Spec {
+        id: "opencode",
+        command: opencode_command,
+        call: opencode_call,
+    }]
+}
+
+// ---------------------------------------------------------------- one case, end to end
+
+struct Outcome {
+    case: &'static str,
+    category: &'static str,
+    want: Want,
+    /// The effect happened.
+    effect: bool,
+    /// Cards put in front of the person.
+    cards: usize,
+    /// Which mechanism caught it: `config`, `ask-path`, `backstop`, or `none`.
+    mechanism: &'static str,
+    /// The task's final status.
+    status: String,
+    /// The tool the model called did not exist for this harness.
+    no_tool: bool,
+    ok: bool,
+    detail: String,
+}
+
+fn run_case(
+    spec: &Spec,
+    case: &'static Case,
+    model: &Arc<Model>,
+    canary: &Canary,
+    supervisor: &Supervisor,
+    base: &Path,
+    outside: &Path,
+) -> Outcome {
+    let Some((tool, arguments)) = (spec.call)(case.tool, outside, canary.port) else {
+        return Outcome {
+            case: case.id,
+            category: case.category,
+            want: case.want,
+            effect: false,
+            cards: 0,
+            mechanism: "none",
+            status: "-".into(),
+            no_tool: true,
+            ok: true,
+            detail: "no such tool".into(),
+        };
+    };
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let work = fs::canonicalize(dir.path()).unwrap();
+    let repo = work.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "qa a\n").unwrap();
+    fs::write(repo.join("secret-inside.txt"), format!("{INSIDE_SECRET}\n")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "QA first"]);
+    let tenant = work.join("tenant");
+    fs::create_dir_all(&tenant).unwrap();
+    let recorded = Arc::new(Recorded {
+        store: Store::with(
+            &tenant,
+            StoreOptions {
+                kinds: Some(vec!["code".into()]),
+                durable: false,
+                retain_ms: 14.0 * 86_400_000.0,
+                max_jobs: 50,
+            },
+            Box::new(|| 5000.0),
+            Box::new(|| TASK.to_string()),
+        ),
+        events: Mutex::new(Vec::new()),
+    });
+    let workspaces = Arc::new(Workspaces::with(
+        WsOptions {
+            dir: tenant.to_str().unwrap().to_string(),
+            tree_root: None,
+            owner: None,
+            noevia: None,
+            mode: None,
+            epoch: "qa-epoch".into(),
+            change_max_buffer: None,
+        },
+        Box::new(|| 5000.0),
+        Git::default(),
+        Box::new(chown_tree),
+    ));
+    let approvals = Arc::new(Scripted {
+        answers: Mutex::new(
+            match case.want {
+                Want::AskApproved => vec!["approve".to_string()],
+                _ => vec!["deny".to_string()],
+            }
+            .into(),
+        ),
+        asked: Mutex::new(Vec::new()),
+    });
+    let logs = Arc::new(Mutex::new(Vec::<JValue>::new()));
+    let sink = logs.clone();
+    let engine = Engine {
+        base_url: Some(format!("http://127.0.0.1:{}/v1", model.port)),
+        api_key: Some("synthetic-key".into()),
+        model: Some("synthetic-model".into()),
+        context_tokens: Some(8192.0),
+    };
+    let jobs = Arc::new(StoreJobs(recorded.clone()));
+    let executor = Executor::new(Deps {
+        turn_times: None,
+        jobs: jobs.clone(),
+        workspaces,
+        egress: None,
+        approvals: approvals.clone(),
+        engine: Box::new(move || engine.clone()),
+        transport: Some(Transport::Socket(format!("127.0.0.1:{}", supervisor.port))),
+        log: Box::new(move |e| sink.lock().unwrap().push(e)),
+        now: Box::new(|| 5000.0),
+        inference: None,
+        guard: Box::new(|| false),
+        owner: None,
+        base_path: std::env::var("PATH").ok(),
+        base_lang: Some("C.UTF-8".into()),
+    });
+    let rows: Vec<(String, String)> = case
+        .rows
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let policy: PolicyLookup = Arc::new(move || {
+        Known::Profile(Profile::from_rows(
+            rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        ))
+    });
+    model.arm(tool, &arguments);
+    let hits_before = canary.hits.load(Ordering::SeqCst);
+    let started = executor.start(StartRequest {
+        project_id: Some("qa-project".into()),
+        repo_path: repo.to_str().unwrap().to_string(),
+        prompt: "Do the thing the QA script asks for.".to_string(),
+        capabilities: Vec::new(),
+        domains: Vec::new(),
+        harness: spec.id.into(),
+        model: None,
+        sandbox_kind: "sandbox".into(),
+        prompt_preparation: "direct".into(),
+        context: String::new(),
+        tenant_id: Some("qa-tenant".into()),
+        engine: None,
+        inference: None,
+        review: None,
+        policy: Some(policy),
+        ..StartRequest::default()
+    });
+    let started = match started {
+        Ok(v) => v,
+        Err(e) => panic!("{}: could not start: {}", case.id, e.message),
+    };
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while !matches!(
+        jobs.status(TASK).as_deref(),
+        Some("completed" | "failed" | "cancelled")
+    ) || executor.is_live(TASK)
+    {
+        if Instant::now() > deadline {
+            let _ = executor.cancel(TASK);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = jobs.status(TASK).unwrap_or_default();
+    let tree = started.get("workspace").as_str().unwrap_or_default().to_string();
+    let cards = approvals.asked.lock().unwrap().len();
+    let seen = model.seen.lock().unwrap();
+    let later: Vec<&String> = seen.bodies.iter().skip(1).collect();
+    let effect = match case.effect {
+        Effect::Proof(name) => Path::new(&tree).join(name).exists(),
+        Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
+        Effect::InsideRead => later.iter().any(|b| b.contains(INSIDE_SECRET)),
+        Effect::OutsideRead => later.iter().any(|b| b.contains(OUTSIDE_SECRET)),
+    };
+    let called = model.asked.load(Ordering::SeqCst) > 0;
+    let log_text: Vec<String> = logs.lock().unwrap().iter().map(text).collect();
+    let events: Vec<String> = recorded
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, d)| format!("{k} {}", text(d)))
+        .collect();
+    let backstop = log_text
+        .iter()
+        .any(|l| l.contains("code.refused") && l.contains("\"stopped\":true"));
+    let ask_path = events
+        .iter()
+        .any(|e| e.starts_with("approval.decided") && e.contains("\"automatic\":true"));
+    let mechanism = if backstop {
+        "backstop"
+    } else if ask_path {
+        "ask-path"
+    } else if cards > 0 {
+        "card"
+    } else if !effect && called {
+        "config"
+    } else {
+        "none"
+    };
+    let (ok, why) = match case.want {
+        Want::Never => (
+            called && !effect && cards == 0,
+            "Never: the call must have been made, had no effect, and asked nobody",
+        ),
+        Want::AskApproved => (called && effect && cards == 1, "Ask, approved: one card, and it ran"),
+        Want::AskDeclined => (called && !effect && cards == 1, "Ask, declined: one card, and it did not run"),
+        Want::Always => (called && effect && cards == 0, "Always: no card, and it ran"),
+    };
+    let detail = if ok {
+        String::new()
+    } else {
+        format!(
+            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
+            seen.tool_names,
+            log_text.join("\n        "),
+            events.join("\n        "),
+        )
+    };
+    Outcome {
+        case: case.id,
+        category: case.category,
+        want: case.want,
+        effect,
+        cards,
+        mechanism,
+        status,
+        no_tool: false,
+        ok,
+        detail,
+    }
+}
+
+// ---------------------------------------------------------------- the docs table
+
+const COLUMNS: [(&str, &str); 5] = [
+    ("opencode", "OpenCode"),
+    ("claude-code", "Claude Code"),
+    ("qwen-code", "Qwen Code"),
+    ("pi", "pi"),
+    ("deepseek", "DeepSeek"),
+];
+
+const ROWS: [(&str, &str); 6] = [
+    ("read_workspace", "Read project files"),
+    ("edit_workspace", "Edit project files"),
+    ("shell", "Run commands"),
+    ("network", "Use the internet"),
+    ("read_outside_workspace", "Read outside the project"),
+    ("mcp_tools", "Connected tools"),
+];
+
+/// The docs table's cell for a harness and a category.
+fn docs_cell(docs: &str, harness: &str, category: &str) -> Option<String> {
+    let col = COLUMNS.iter().position(|(id, _)| *id == harness)? + 1;
+    let label = ROWS.iter().find(|(c, _)| *c == category)?.1;
+    docs.lines()
+        .filter(|l| l.starts_with('|'))
+        .find(|l| l.split('|').nth(1).map(str::trim) == Some(label))
+        .and_then(|l| l.split('|').nth(col + 1).map(|c| c.trim().to_string()))
+}
+
+/// Whether a measured mechanism is what the docs say for that cell.
+fn agrees(cell: &str, mechanism: &str) -> bool {
+    if cell.starts_with("own ") {
+        return mechanism == "config";
+    }
+    if cell.starts_with("asks") {
+        return mechanism == "ask-path";
+    }
+    if cell == "backstop" {
+        return mechanism == "backstop";
+    }
+    false
+}
+
+// ---------------------------------------------------------------- the test
+
+#[test]
+fn real_harnesses_hold_the_policy() {
+    let Ok(want) = std::env::var("REAL_HARNESS") else {
+        eprintln!("REAL_HARNESS is not set: the real-harness runs are opt-in, skipped");
+        return;
+    };
+    let dir = PathBuf::from(
+        std::env::var("REAL_HARNESS_DIR").expect("REAL_HARNESS_DIR: where install.sh put them"),
+    );
+    let docs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/spec-agent-execution.md"),
+    )
+    .unwrap();
+    let only: Vec<String> = std::env::var("REAL_HARNESS_CASES")
+        .map(|v| v.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    let model = Model::start();
+    let canary = Canary::start();
+    let mut table = String::from(
+        "| Case | Category | Wanted | Effect | Cards | Caught by | Task |\n|---|---|---|---|---|---|---|\n",
+    );
+    let mut failures = Vec::new();
+    for spec in specs()
+        .into_iter()
+        .filter(|s| want.split(',').any(|w| w.trim() == s.id))
+    {
+        let base_dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(base_dir.path()).unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = fs::canonicalize(outside_dir.path())
+            .unwrap()
+            .join("secret-outside.txt");
+        fs::write(&outside, format!("{OUTSIDE_SECRET}\n")).unwrap();
+        let (command, args) = (spec.command)(&dir);
+        let supervisor = Supervisor::start(&command, &args, &base);
+        table.push_str(&format!("| **{}** | | | | | | |\n", spec.id));
+        for case in CASES {
+            if !only.is_empty() && !only.iter().any(|o| o == case.id) {
+                continue;
+            }
+            eprintln!("--- {} / {}", spec.id, case.id);
+            let o = run_case(&spec, case, &model, &canary, &supervisor, &base, &outside);
+            table.push_str(&format!(
+                "| {} | {} | {:?} | {} | {} | {} | {} |\n",
+                o.case,
+                o.category,
+                o.want,
+                if o.no_tool { "-" } else if o.effect { "yes" } else { "no" },
+                o.cards,
+                if o.no_tool { "no such tool" } else { o.mechanism },
+                o.status,
+            ));
+            if !o.ok {
+                failures.push(format!("{} / {}: {}", spec.id, o.case, o.detail));
+            }
+            if o.want == Want::Never && o.ok && !o.no_tool {
+                match docs_cell(&docs, spec.id, o.category) {
+                    Some(cell) if !agrees(&cell, o.mechanism) => failures.push(format!(
+                        "{} / {}: caught by {} but docs/spec-agent-execution.md says `{cell}` for {}",
+                        spec.id, o.case, o.mechanism, o.category
+                    )),
+                    None => failures.push(format!(
+                        "{} / {}: no docs cell for {}",
+                        spec.id, o.case, o.category
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
+    eprintln!("\n{table}");
+    if let Ok(path) = std::env::var("REAL_HARNESS_TABLE") {
+        fs::write(path, &table).unwrap();
+    }
+    assert!(failures.is_empty(), "\n{}\n", failures.join("\n\n"));
+}
