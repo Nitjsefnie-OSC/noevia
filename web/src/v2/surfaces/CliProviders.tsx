@@ -316,6 +316,7 @@ export function CliProviderCards({
               className="max-md:min-h-touch"
               disabled={isRefreshing}
               aria-label={t('ai.cli.refreshNamed', { provider: title })}
+              title={t('ai.cli.refreshNamed', { provider: title })}
               onClick={() => void refresh(p)}
             >
               <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
@@ -330,9 +331,9 @@ export function CliProviderCards({
               data-cli-card={p.cli}
               data-cli-row={p.cli}
               data-cli-detail={p.cli}
-              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+              className={cn('flex flex-col gap-3 rounded-xl bg-surface p-4', only ? 'sm:flex-col sm:items-stretch' : 'sm:flex-row sm:flex-wrap sm:items-center sm:justify-between')}
             >
-              <div className="flex min-w-0 items-start gap-3.5 sm:flex-1 sm:basis-64">
+              <div className={cn('flex min-w-0 items-start gap-3.5', only ? undefined : 'sm:flex-1 sm:basis-64')}>
                 <ProviderMark cli={p.cli} signedIn={p.state === 'signed_in'} />
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -353,7 +354,7 @@ export function CliProviderCards({
                       <span data-cli-email="" hidden={p.state === 'signed_in'} className="truncate text-xs text-fg-subtle">{p.email}</span>
                     )}
                   </div>
-                  {p.state === 'signed_in' && accountKey && (
+                  {p.state === 'signed_in' && p.enabled && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
                       {chatKinds.has(`${p.cli}-cli`)
                         ? t(plainChatSupported ? 'ai.cli.useInAnyChat' : 'ai.cli.useInProject', { account: t(accountKey) })
@@ -373,7 +374,7 @@ export function CliProviderCards({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
+              <div className={cn('flex shrink-0 flex-wrap items-center gap-2', only ? 'sm:ml-14' : 'sm:ml-auto sm:justify-end')}>
                 {showSignIn && (
                   <Button
                     type="button"

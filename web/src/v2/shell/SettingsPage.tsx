@@ -775,7 +775,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           : cat === 'Agent' ? <AgentPane />
           : cat === 'Privacy' ? <PrivacyPane onOpenData={() => openTargetPage('Your data')} />
           : cat === 'Your data' ? <DataPane archive={isMobile} />
-          : cat === 'Providers' ? <ProvidersPagePane />
+          : cat === 'Providers' ? <ProvidersPagePane targetSection={targetSection} targetNonce={targetNonce} />
           : cat === 'Engine' ? <EnginePagePane />
           : cat === 'Integrations' ? <IntegrationsPagePane />
           : cat === 'Service tokens' ? <ServiceTokensPane />

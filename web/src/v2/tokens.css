@@ -737,13 +737,25 @@
   container-type: inline-size;
   container-name: ai-providers;
 }
+/* Stacked (a narrow window): the list is a short scrolling strip so the chosen provider's details, and its Sign in or Add form, stay near the top of the page. */
+.ai-providers-scroll {
+  height: min(15rem, 38dvh);
+}
+/* S4b r2: a touch screen gets 44px tap targets on every button of the Providers page (the on/off switch keeps its own 48px hit area). */
+@media (pointer: coarse) {
+  [data-providers-models] button:not([role="switch"]) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
 @media (min-width: 48rem) {
   @container ai-providers (min-width: 40rem) {
     .ai-providers-grid {
       display: grid;
       grid-template-columns: 17rem minmax(0, 1fr);
-      height: min(44rem, calc(100dvh - 11rem));
-      min-height: 32rem;
+      /* One scroll region: the grid takes the window's height left under the page heading, so the list and the details scroll on their own and the page does not. */
+      height: min(44rem, calc(100dvh - 17rem));
+      min-height: 22rem;
     }
     .ai-providers-list {
       display: flex;
@@ -754,6 +766,7 @@
     }
     .ai-providers-scroll {
       min-height: 0;
+      height: auto;
       flex: 1 1 0%;
     }
     .ai-providers-detail {

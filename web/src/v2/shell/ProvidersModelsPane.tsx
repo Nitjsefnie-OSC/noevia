@@ -48,7 +48,7 @@ const isSwitchableMachine = (m: Machine) => !m.builtIn && m.kind !== 'server' &&
 
 function Mark({ children, on }: { children: ReactNode; on?: boolean }) {
   return (
-    <span aria-hidden className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg select-none', on ? 'bg-selected text-fg' : 'bg-field text-fg-muted')}>
+    <span aria-hidden className={cn('flex size-10 shrink-0 items-center justify-center rounded-lg select-none', on ? 'bg-selected text-fg' : 'bg-field text-fg-muted')}>
       {children}
     </span>
   );
@@ -57,8 +57,8 @@ function Mark({ children, on }: { children: ReactNode; on?: boolean }) {
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="flex flex-col">
-      <h3 className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{title}</h3>
-      {children}
+      <h3 className="px-3 pb-1 pt-3 text-xs font-medium text-fg-muted">{title}</h3>
+      <div role="list" aria-label={title} className="flex flex-col">{children}</div>
     </div>
   );
 }
@@ -73,13 +73,13 @@ function ListRow({ id, selected, onSelect, mark, title, sub, dot, status, toggle
         type="button"
         aria-pressed={selected}
         onClick={onSelect}
-        className="flex min-h-touch min-w-0 flex-1 cursor-pointer items-center gap-3 px-3 py-2.5 text-left outline-none focus-visible:bg-hover"
+        className="flex min-h-touch min-w-0 flex-1 cursor-pointer items-center gap-3 px-3 py-2.5 text-left outline-none focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand"
       >
         {mark}
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-baseline gap-x-2">
             <span data-pm-title="" className="truncate text-sm font-medium text-fg">{title}</span>
-            {sub && <span className="hidden min-w-0 truncate text-xs text-fg-subtle @sm:inline">{sub}</span>}
+            {sub && <span className="hidden min-w-0 truncate text-xs text-fg-muted @sm:inline">{sub}</span>}
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-xs text-fg-muted">
             <span aria-hidden data-status-dot={dot} className={cn('size-2 shrink-0 rounded-full', DOT_CLASS[dot])} />
@@ -92,7 +92,7 @@ function ListRow({ id, selected, onSelect, mark, title, sub, dot, status, toggle
   );
 }
 
-export function ProvidersModelsPane() {
+export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: { targetSection?: string | null; targetNonce?: number }) {
   const t = useT();
   const isAdmin = useSession().user.role === 'admin';
   const aiProviders = useFeature('aiProviders').on;
@@ -103,26 +103,45 @@ export function ProvidersModelsPane() {
   const [machines, setMachines] = useState<MachinesView | null>(null);
   const [readyAgents, setReadyAgents] = useState<number | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [signInFor, setSignInFor] = useState<CliName | null>(null);
-  const [problem, setProblem] = useState<{ id: string; text: string } | null>(null);
+  const [problem, setProblem] = useState<{ id: string; name: string; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [machinesFailed, setMachinesFailed] = useState(false);
+  const [tick, setTick] = useState(0);
   const detailRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const cliRef = useRef<CliProvider[]>([]);
+  cliRef.current = cli.providers;
+  const handledLink = useRef('');
 
   const loadRows = useCallback(async () => {
     try { setRows((await fetchProviders()).providers ?? []); setRowsFailed(false); } catch { setRowsFailed(true); }
   }, []);
   const loadMachines = useCallback(async () => {
     if (!isAdmin) return;
-    try { setMachines(await fetchMachines({ health: true })); } catch { /* the Engine rows simply stay out of the list */ }
+    try { setMachines(await fetchMachines({ health: true })); setMachinesFailed(false); } catch { setMachinesFailed(true); }
   }, [isAdmin]);
   useEffect(() => { void loadRows(); void loadMachines(); }, [loadRows, loadMachines]);
 
   const recheck = async () => {
     setChecking(true);
-    await Promise.all([cli.reload(), loadRows(), loadMachines()]);
-    setChecking(false);
+    setTick((n) => n + 1);
+    try { await Promise.all([cli.reload(), loadRows(), loadMachines()]); } finally { setChecking(false); }
   };
+
+  // The old section links (#/settings/api-providers, #/settings/agent-providers) land on the matching row: the coding agents, or the
+  // first saved service (Add provider when there is none yet).
+  useEffect(() => {
+    if (targetSection !== 'agent-providers' && targetSection !== 'api-providers') return;
+    const key = `${targetSection}:${targetNonce}`;
+    if (handledLink.current === key) return;
+    if (targetSection === 'agent-providers') { handledLink.current = key; setSel('agents'); return; }
+    if (rows === null) return;
+    handledLink.current = key;
+    const first = rows.find((p) => !isSignInRow(p) && !p.isDefault);
+    setSel(first ? `api:${first.id}` : 'add');
+  }, [targetSection, targetNonce, rows]);
 
   const signIns = cli.providers.filter((p) => SWITCHABLE_CLI.includes(p.cli));
   const otherTools = cli.providers.filter((p) => !SWITCHABLE_CLI.includes(p.cli));
@@ -131,31 +150,47 @@ export function ProvidersModelsPane() {
   const firstCli = signIns.find((p) => p.state === 'signed_in') ?? signIns[0];
   const effective: Sel = sel ?? (firstCli ? `cli:${firstCli.cli}` : 'local');
 
+  // Picking a row only moves the selection. When the two panes are stacked (a narrow window) the details sit below the list, so they
+  // are brought up to the top of the page; on a wide window both panes are always in view and nothing scrolls.
   const choose = (next: Sel) => {
     setSel(next);
-    setProblem(null);
-    detailRef.current?.scrollIntoView?.({ block: 'nearest' });
+    const grid = gridRef.current;
+    if (grid && typeof getComputedStyle === 'function' && getComputedStyle(grid).display !== 'grid') {
+      requestAnimationFrame(() => detailRef.current?.scrollIntoView?.({ block: 'start' }));
+    }
   };
 
-  const toggleFail = (id: string, err: unknown) => setProblem({ id, text: plainError(err, t('settings.pm.toggleFailed')) });
+  // Several switches can be in flight at once, so "busy" is a set; a failure is shown in the banner above the list (whichever row is
+  // selected) until that same row is switched again or succeeds.
+  const working = (id: string, on: boolean) => setBusy((prev) => { const next = new Set(prev); if (on) next.add(id); else next.delete(id); return next; });
+  const clearProblem = (id: string) => setProblem((p) => (p && p.id === id ? null : p));
+  const toggleFail = (id: string, name: string, err: unknown) => setProblem({ id, name, text: plainError(err, t('settings.pm.toggleFailed')) });
 
   const switchCli = async (p: CliProvider, enabled: boolean) => {
-    setBusy(`cli:${p.cli}`); setProblem(null);
-    try { await setCliProviderEnabled(p.cli, enabled); cli.update({ ...p, enabled }); }
-    catch (err) { toggleFail(`cli:${p.cli}`, err); }
-    finally { setBusy(null); }
+    const id = `cli:${p.cli}`;
+    working(id, true); clearProblem(id);
+    try {
+      const now = await setCliProviderEnabled(p.cli, enabled);
+      cli.update({ ...(cliRef.current.find((x) => x.cli === p.cli) ?? p), enabled: now });
+    } catch (err) { toggleFail(id, t(SHORT_KEY[p.cli]), err); }
+    finally { working(id, false); }
   };
   const switchService = async (p: Provider, enabled: boolean) => {
-    setBusy(`api:${p.id}`); setProblem(null);
-    try { await setProviderEnabled(p.id, enabled); await loadRows(); }
-    catch (err) { toggleFail(`api:${p.id}`, err); }
-    finally { setBusy(null); }
+    const id = `api:${p.id}`;
+    working(id, true); clearProblem(id);
+    try {
+      const saved = await setProviderEnabled(p.id, enabled);
+      if (saved && saved.id === p.id) setRows((prev) => (prev ? prev.map((r) => (r.id === p.id ? { ...r, ...saved } : r)) : prev));
+      else await loadRows();
+    } catch (err) { toggleFail(id, p.label, err); }
+    finally { working(id, false); }
   };
   const switchMachine = async (m: Machine, enabled: boolean) => {
-    setBusy(`machine:${m.id}`); setProblem(null);
+    const id = `machine:${m.id}`;
+    working(id, true); clearProblem(id);
     try { setMachines(await machineAction({ action: 'enable', id: m.id, enabled })); }
-    catch (err) { toggleFail(`machine:${m.id}`, err); }
-    finally { setBusy(null); }
+    catch (err) { toggleFail(id, machineName(m), err); }
+    finally { working(id, false); }
   };
 
   const sw = (id: string, name: string, checked: boolean, onChange: (v: boolean) => void) => (
@@ -164,7 +199,7 @@ export function ProvidersModelsPane() {
       // The switch is 24px tall; the pseudo-element makes its touch target 48px without moving anything.
       className="relative before:absolute before:-inset-y-3 before:inset-x-0"
       checked={checked}
-      disabled={busy === id}
+      disabled={busy.has(id)}
       aria-label={t('settings.pm.toggleAria', { provider: name })}
       onCheckedChange={onChange}
     />
@@ -185,7 +220,6 @@ export function ProvidersModelsPane() {
     return { dot: 'idle', text: t('settings.pm.machineSub') };
   };
 
-  const waiting = cli.loading || rows === null;
   const selCli = effective.startsWith('cli:') ? cli.providers.find((p) => `cli:${p.cli}` === effective) : undefined;
   const selService = effective.startsWith('api:') ? services.find((p) => `api:${p.id}` === effective) : undefined;
   const selMachine = effective.startsWith('machine:') ? addedMachines.find((m) => `machine:${m.id}` === effective) : undefined;
@@ -196,11 +230,10 @@ export function ProvidersModelsPane() {
       {sub && <p className="text-sm text-fg-muted">{sub}</p>}
     </header>
   );
-  const problemLine = (id: string) => problem?.id === id && <p role="alert" data-pm-error="" className="text-xs text-danger">{problem.text}</p>;
 
   let detail: ReactNode;
   if (effective === 'local') {
-    detail = <div className="flex flex-col gap-4">{heading(t('settings.prov.localEngine'), t('settings.prov.localVia'))}<LocalEngineCard view={machines} failed={false} /></div>;
+    detail = <div className="flex flex-col gap-4">{heading(t('settings.prov.localEngine'), t('settings.prov.localVia'))}<LocalEngineCard view={machines} failed={machinesFailed} hideManage /></div>;
   } else if (effective === 'agents') {
     detail = null; // drawn below, always, so the list can say how many are ready
   } else if (effective === 'add') {
@@ -209,7 +242,7 @@ export function ProvidersModelsPane() {
         allowShared={isAdmin}
         cliProviders={cli.providers}
         onCancel={() => setSel(null)}
-        onConnected={(created) => { void loadRows(); setSel(`api:${created.id}`); }}
+        onConnected={(created) => { setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); }}
         onSignIn={(next) => { setSel(`cli:${next}`); if (cli.providers.find((p) => p.cli === next)?.state !== 'signed_in') setSignInFor(next); }}
       />
     );
@@ -225,7 +258,6 @@ export function ProvidersModelsPane() {
             </SettingRow>
           </SettingCard>
         )}
-        {problemLine(`cli:${selCli.cli}`)}
         <SettingCard title={t('settings.pm.setup')}>
           <SettingRow label={t('settings.prov.runtime')} hint={t('settings.prov.runtimeHint')}>
             <span className="text-sm text-fg-muted">{selCli.installed ? [t('settings.prov.installed'), selCli.version].filter(Boolean).join(' · ') : t('settings.prov.notInstalled')}</span>
@@ -237,8 +269,15 @@ export function ProvidersModelsPane() {
     detail = (
       <div data-pm-detail={effective} className="flex min-w-0 flex-col gap-4">
         {heading(selService.label, selService.defaultModel)}
-        <ApiProviderDetail provider={selService} onChanged={() => void loadRows()} onRemoved={() => { setSel(null); void loadRows(); }} />
-        {problemLine(`api:${selService.id}`)}
+        <ApiProviderDetail
+          key={selService.id}
+          provider={selService}
+          onChanged={() => void loadRows()}
+          onRemoved={() => { setSel((cur) => (cur === `api:${selService.id}` ? null : cur)); void loadRows(); }}
+          useInChat={aiProviders && !selService.managed && (!selService.shared || isAdmin)
+            ? sw(`api:${selService.id}`, selService.label, selService.enabled !== false, (v) => void switchService(selService, v))
+            : undefined}
+        />
       </div>
     );
   } else if (selMachine) {
@@ -256,7 +295,6 @@ export function ProvidersModelsPane() {
         {selMachine.enabled === false && selMachine.services.some((id) => CHAT_SERVICES.has(id)) && (
           <p data-pm-machine-off-note="" className="text-xs text-fg-muted">{t('settings.pm.machineOffNote')}</p>
         )}
-        {problemLine(`machine:${selMachine.id}`)}
         <Button size="sm" variant="outline" className="self-start max-md:min-h-touch" onClick={() => go('engine', 'machines')}>{t('settings.pm.manageMachine')}</Button>
       </div>
     );
@@ -272,12 +310,17 @@ export function ProvidersModelsPane() {
           <RefreshCw strokeWidth={1.75} className={cn(checking && 'animate-spin')} /> {t('settings.prov.recheck')}
         </Button>
       </div>
-      {(cli.error || rowsFailed) && <p role="status" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>}
+      {(cli.error || rowsFailed || machinesFailed) && <p role="status" data-pm-load-failed="" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>}
+      {problem && (
+        <p role="alert" data-pm-error="" className="rounded-lg bg-surface px-3 py-2 text-sm text-danger">
+          <span className="font-medium">{problem.name}</span> {problem.text}
+        </p>
+      )}
       <div className="ai-providers-container">
-        <div className="ai-providers-grid overflow-hidden rounded-lg bg-surface">
+        <div ref={gridRef} className="ai-providers-grid overflow-hidden rounded-lg bg-surface">
           <div className="ai-providers-list border-b border-border bg-field">
             <ScrollArea className="ai-providers-scroll @container min-w-0">
-              <div role="list" aria-label={t('settings.prov.listAria')} className="flex flex-col pb-1">
+              <div aria-label={t('settings.prov.listAria')} role="group" className="flex flex-col pb-1">
                 <ListRow
                   id="local"
                   selected={effective === 'local'}
@@ -287,7 +330,7 @@ export function ProvidersModelsPane() {
                   dot="idle"
                   status={t('settings.prov.localVia')}
                 />
-                {cli.visible && (signIns.length > 0 || waiting) && (
+                {cli.visible && (signIns.length > 0 || otherTools.length > 0) && (
                   <Group title={t('settings.pm.groupSignIns')}>
                     {signIns.map((p) => {
                       const st = cliStatus(p);
@@ -326,7 +369,7 @@ export function ProvidersModelsPane() {
                   <Group title={t('settings.pm.groupServices')}>
                     {services.map((p) => {
                       const off = p.enabled === false;
-                      const canSwitch = isAdmin && aiProviders && !p.managed;
+                      const canSwitch = aiProviders && !p.managed && (!p.shared || isAdmin);
                       return (
                         <ListRow
                           key={p.id}
@@ -375,25 +418,27 @@ export function ProvidersModelsPane() {
                     status={readyAgents === null ? t('settings.accountsAi.agentsDefault') : readyAgents === 0 ? t('settings.accountsAi.agentsNone') : t.plural('settings.accountsAi.agentsReady', readyAgents)}
                   />
                 </Group>
-                <button
-                  type="button"
-                  data-add-service=""
-                  data-pm-row="add"
-                  aria-pressed={effective === 'add'}
-                  onClick={() => choose('add')}
-                  className={cn('mt-2 flex min-h-touch cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm font-medium text-fg outline-none transition-colors duration-instant hover:bg-hover focus-visible:bg-hover', effective === 'add' && 'bg-selected')}
-                >
-                  <Mark><Plus strokeWidth={1.75} className="size-4" /></Mark>
-                  {t('ai.providers.addButton')}
-                </button>
               </div>
             </ScrollArea>
+            <div className="border-t border-border">
+              <button
+                type="button"
+                data-add-service=""
+                data-pm-row="add"
+                aria-pressed={effective === 'add'}
+                onClick={() => choose('add')}
+                className={cn('flex min-h-touch w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm font-medium text-fg outline-none transition-colors duration-instant hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand', effective === 'add' && 'bg-selected')}
+              >
+                <Mark><Plus strokeWidth={1.75} className="size-4" /></Mark>
+                {t('ai.providers.addButton')}
+                </button>
+            </div>
           </div>
           <div ref={detailRef} data-provider-detail="" className="ai-providers-detail min-w-0">
             <ScrollArea className="ai-providers-detail-scroll">
               <div className="min-w-0 p-4">
                 {detail}
-                <div hidden={effective !== 'agents'}><AgentProvidersCard refresh={0} onReady={setReadyAgents} /></div>
+                <div hidden={effective !== 'agents'}><AgentProvidersCard refresh={tick} onReady={setReadyAgents} /></div>
               </div>
             </ScrollArea>
           </div>
