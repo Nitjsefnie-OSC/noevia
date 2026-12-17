@@ -1003,7 +1003,7 @@ fn real_harnesses_hold_the_policy() {
     )
     .unwrap();
     let only: Vec<String> = std::env::var("REAL_HARNESS_CASES")
-        .map(|v| v.split(',').map(str::to_string).collect())
+        .map(|v| v.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect())
         .unwrap_or_default();
     let model = Model::start();
     let canary = Canary::start();
