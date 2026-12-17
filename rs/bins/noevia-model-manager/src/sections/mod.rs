@@ -258,7 +258,11 @@ impl Files {
                 }
                 segs.get(1..).unwrap_or_default().join("/")
             } else {
-                segs.join("/")
+                let rel = segs.join("/");
+                if rel.is_empty() {
+                    return Err(Error::Refused);
+                }
+                rel
             };
             if self.models.file(&relative, false, budget)?.is_some() {
                 return Ok(Some(relative));

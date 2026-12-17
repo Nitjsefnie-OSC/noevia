@@ -260,10 +260,7 @@ mod tests {
             vec!["-fa", "on", "-ts", "13/87"]
         );
         assert_eq!(sweep_args(&cp, "all-sec"), vec!["-ctk", "f16"]);
-        assert_eq!(
-            sweep_args(&cp, "int-sec"),
-            vec!["-fa", "on", "-ngl", "42"]
-        );
+        assert_eq!(sweep_args(&cp, "int-sec"), vec!["-fa", "on", "-ngl", "42"]);
         assert_eq!(sweep_args(&cp, "zero-sec"), vec!["-ngl", "0"]);
     }
 }

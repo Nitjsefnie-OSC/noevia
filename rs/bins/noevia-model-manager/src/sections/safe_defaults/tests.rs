@@ -474,7 +474,11 @@ async fn safe_defaults_refuses_short_m_key_and_in_root_symlink_and_hardlink_dupl
     std::fs::create_dir_all(&subdir).unwrap();
     let real_file = subdir.join("syn-dup.gguf");
     std::fs::write(&real_file, b"synthetic weights").unwrap();
-    symlink("uncensored/inkling/syn-dup.gguf", models.join("inroot-symlink.gguf")).unwrap();
+    symlink(
+        "uncensored/inkling/syn-dup.gguf",
+        models.join("inroot-symlink.gguf"),
+    )
+    .unwrap();
     std::fs::hard_link(&real_file, models.join("inroot-hardlink.gguf")).unwrap();
     let ini = models.join("models.ini");
 
