@@ -42,7 +42,12 @@ function markDiaryTouched(dir, chatKey) {
   fs.writeFileSync(file, '', { mode: 0o600 });
 }
 function diaryMarked(dir, chatKey) {
-  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) {
+    if (e.code === 'ENOENT') return false;
+    // Unreadable counts as marked (the chat stays closed to remote tools); the code only, never a path or any content.
+    console.warn(`[diary] the chat's Diary mark cannot be read (${e.code || 'error'}); remote tools are refused in it`);
+    return true;
+  }
 }
 
 /** The key a Diary tool's mark is written under, and read from: the chat's id, else its space, else none (the

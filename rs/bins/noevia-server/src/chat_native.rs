@@ -1105,11 +1105,7 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
-        diary_turn: AtomicBool::new(
-            p.space_id
-                .as_deref()
-                .is_some_and(|s| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary"))),
-        ),
+        diary_turn: AtomicBool::new(diary_space(p.space_id.as_deref())),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
@@ -1569,6 +1565,12 @@ fn clear_partial(user_dir: &Path, chat: &str) {
     if std::fs::remove_file(&path).is_err() && path.exists() {
         eprintln!("chat native: could not remove a finished reply's partial");
     }
+}
+
+/// noevia#4159: whether a turn's space is the Diary (its id starts with "diary", in any case). The same test core's
+/// `isDiaryScope` makes of a space id; a turn in it never sends a Diary reader's text off this server.
+fn diary_space(space_id: Option<&str>) -> bool {
+    space_id.is_some_and(|s| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary")))
 }
 
 /// One native turn's side of this process.
@@ -3443,6 +3445,8 @@ impl FrontHost {
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
         // noevia#4159: from here on, a call that sends its request off this server is core's.
+        // (Calls batched in parallel are the one gap, and a deliberate one: a batch's arguments are written before any
+        // result of it exists, so no Diary reader's text can be in them. The next batch sees the flag.)
         if crate::chat_graph::is_diary_tool(&run.name) {
             self.diary_turn.store(true, Ordering::SeqCst);
         }
@@ -3622,6 +3626,11 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia#4159: a turn in the Diary, or one that asked for a Diary tool, says so: core's own scope test has only
+        // the chat key, which an ordinary chat id (a project named "diary-x", an API caller's) does not betray.
+        if self.diary_turn.load(Ordering::SeqCst) {
+            body.push(("diaryScope", JValue::Bool(true)));
+        }
         // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
         // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
         // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
@@ -4676,6 +4685,68 @@ mod tests {
     }
 
     type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// noevia#4159: only a space whose id starts with "diary" (any case) is the Diary; nothing else, and no id means no.
+    #[test]
+    fn only_a_diary_space_seeds_the_diary_flag() {
+        for (id, diary) in [
+            (Some("diary"), true),
+            (Some("Diary-extras"), true),
+            (Some("DIARY"), true),
+            (Some("diary-abc"), true),
+            (Some("dia"), false),
+            (Some("diar"), false),
+            (Some("my-diary"), false),
+            (Some(""), false),
+            (Some("diarý"), false),
+            (None, false),
+        ] {
+            assert_eq!(diary_space(id), diary, "{id:?}");
+        }
+        // The constructor uses it (a regression that seeds `false` would let a Diary space's first remote call through).
+        let src = include_str!("chat_native.rs");
+        // (The needle is built in two parts, so this test's own text cannot satisfy it.)
+        let seeded = concat!("diary_turn: AtomicBool::", "new(diary_space(p.space_id.as_deref()))");
+        assert!(
+            src.contains(seeded),
+            "the host's flag is seeded from the turn's space"
+        );
+    }
+
+    /// noevia#4159: a turn in the Diary (or one that asked for a Diary tool) tells core on every call it hands over,
+    /// as `diaryScope: true`; any other turn's call carries no such field.
+    #[tokio::test]
+    async fn a_diary_turns_calls_to_core_say_so() {
+        let call = tool_call("web_search", "{}", &["web_search"]);
+        for diary in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths, bodies) = core_bridge_bodies().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, true);
+            host.diary_turn.store(diary, Ordering::SeqCst);
+            let ran = host.run_tool_with(&call, false).await;
+            assert_eq!(done_text(&ran), "core-answer", "{diary}");
+            assert_eq!(paths.lock().unwrap().clone(), [EXECUTE], "{diary}");
+            let all = bodies.lock().unwrap().clone();
+            let v = wtf16::parse(all.first().unwrap()).unwrap();
+            if diary {
+                assert_eq!(v.get("diaryScope"), &JValue::Bool(true));
+            } else {
+                assert!(!names(&v, "diaryScope"), "{}", js::stringify(&v));
+            }
+        }
+        // A Diary tool asked for in the turn flags the calls after it, not only the first.
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths, bodies) = core_bridge_bodies().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let _ = host
+            .run_tool_with(&tool_call("diary_read_today", "{}", &["diary_read_today"]), false)
+            .await;
+        let _ = host.run_tool_with(&call, false).await;
+        let all = bodies.lock().unwrap().clone();
+        let last = wtf16::parse(all.last().unwrap()).unwrap();
+        assert_eq!(last.get("name").as_str(), Some("web_search"));
+        assert_eq!(last.get("diaryScope"), &JValue::Bool(true));
+    }
 
     /// noevia-rs#957: [`core_bridge`], with each request's body kept as well (in the order of the paths).
     async fn core_bridge_bodies() -> (String, Seen, Seen) {

@@ -1150,6 +1150,35 @@ test('the execute bridge passes an approved edit\'s pinned file in the call\'s o
   assert.equal(seen.length, 3);
 });
 
+// noevia#4159: the front's word that a turn is in the Diary reaches the executor, so a remote tool is refused even on a
+// chat id that does not look like a Diary one (a project that happens to be named "diary-x", an API caller's chat).
+test('the execute bridge hands the front\'s Diary flag to the executor, which then refuses a remote tool on an ordinary chat id', async () => {
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'noevia-diary-bridge-'));
+  const dscope = require('./diary-scope.cjs');
+  const sent = [];
+  const boxes = createToolboxes({ workspace: () => ({ dir }), mcpTools: () => new Map([['qa_remote_search', { tool: {}, readOnly: true, serverId: 'qa-remote' }]]),
+    serverRemote: (id) => dscope.remoteServer(id === 'qa-remote' ? { id, auth: 'bearer:QA' } : undefined),
+    executeMcp: async (name) => { sent.push(name); return 'QA sent'; } });
+  const seen = [];
+  const { call } = bridge({ executeToolCall: async (p, name, a, al, s, o, options) => { seen.push(options.diaryScope === true ? 'diary' : Object.keys(options).includes('diaryScope') ? 'odd' : 'none'); return boxes.executeToolCall(p, name, a, al, s, o, options); } });
+  try {
+    const body = { user: 'qa-user', projectId: 'qa-project', name: 'qa_remote_search', args: '{}', allowed: ['qa_remote_search'], routes: [['qa_remote_search', 'qa-remote']], chatKey: 'qa-ordinary-chat', exchangeKey: 'qa-x' };
+    let r = await call(native.EXECUTE_PATH, { ...body, diaryScope: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.text, dscope.REMOTE_TOOL_TEXT, 'refused with the fixed text');
+    assert.equal(r.body.notRun, true);
+    assert.deepEqual(sent, [], 'nothing went off the box');
+    // Without the flag (or with anything but the boolean true) the same call runs: the flag is the only thing that closes it.
+    for (const flag of [undefined, false, 'true', 1, null]) {
+      r = await call(native.EXECUTE_PATH, { ...body, ...(flag === undefined ? {} : { diaryScope: flag }), exchangeKey: `qa-x-${String(flag)}` });
+      assert.equal(r.status, 200, String(flag));
+      assert.equal(r.body.text, 'QA sent', String(flag));
+    }
+    assert.deepEqual(seen, ['diary', 'none', 'none', 'none', 'none', 'none'], 'the option is set only for a true flag');
+    assert.equal(sent.length, 5);
+  } finally { require('node:fs').rmSync(dir, { recursive: true, force: true }); }
+});
+
 // Instruction skills (#272, #546): synthetic QA skills, one reviewed and enabled, one enabled beside it.
 const skills = require('./instruction-skills.cjs');
 const SKILL = 'qa-skill/SKILL.md', OTHER = 'qa-other/SKILL.md';
