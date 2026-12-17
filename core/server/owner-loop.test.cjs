@@ -419,7 +419,7 @@ describe('AT-3 / B1: Core secret is pipe-only, closed immediately, refuses _SECR
         fileEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FILE === undefined,
       }));
     `;
-    const rClean = spawnSync('bash', ['-c', `exec 6<<<'${VALID_LOOP_SECRET}'; NOEVIA_OWNER_LOOP_SECRET_FD=6 node -e "$1"`, '--', script], {
+    const rClean = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${VALID_LOOP_SECRET}'); NOEVIA_OWNER_LOOP_SECRET_FD=6 node -e "$1"`, '--', script], {
       encoding: 'utf8',
     });
     assert.equal(rClean.status, 0, rClean.stderr);
@@ -438,7 +438,7 @@ describe('AT-3 / B1: Core secret is pipe-only, closed immediately, refuses _SECR
       ['NOEVIA_OWNER_LOOP_SECRET', VALID_LOOP_SECRET],
       ['NOEVIA_OWNER_LOOP_SECRET_FILE', '/tmp/forbidden-secret-file'],
     ]) {
-      const rBad = spawnSync('bash', ['-c', `exec 6<<<'${VALID_LOOP_SECRET}'; NOEVIA_OWNER_LOOP_SECRET_FD=6 ${k}='${v}' node -e "$1"`, '--', script], {
+      const rBad = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${VALID_LOOP_SECRET}'); NOEVIA_OWNER_LOOP_SECRET_FD=6 ${k}='${v}' node -e "$1"`, '--', script], {
         encoding: 'utf8',
       });
       assert.equal(rBad.status, 0, rBad.stderr);
@@ -452,6 +452,124 @@ describe('AT-3 / B1: Core secret is pipe-only, closed immediately, refuses _SECR
       });
       assert.ok(rBad.stderr.includes('reason=secret'), `expected reason=secret in stderr: ${rBad.stderr}`);
       assert.ok(!rBad.stderr.includes(v), `stderr leaked ${k} value: ${rBad.stderr}`);
+    }
+  });
+
+  it('C5: refuses non-pipe loop secret FDs (regular file, socket, tty/char device) with reason=secret and closes FD', () => {
+    const tmp = mkTmp();
+    try {
+      const secretFile = path.join(tmp.base, 'reg-secret');
+      fs.writeFileSync(secretFile, `${VALID_LOOP_SECRET}\n`, { mode: 0o600 });
+
+      const nodeScript = `
+        const fs = require('node:fs');
+        const { takeLoopSecretFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
+        const fdNum = Number(process.env.NOEVIA_OWNER_LOOP_SECRET_FD);
+        const secret = takeLoopSecretFromEnv(process.env);
+        let fdClosed = false;
+        try { fs.fstatSync(fdNum); } catch (e) { fdClosed = (e.code === 'EBADF'); }
+        process.stdout.write(JSON.stringify({
+          empty: secret === '',
+          fdClosed,
+          fdEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FD === undefined,
+        }));
+      `;
+
+      // Use python3 to hand Node an exact inherited FD for each non-pipe type:
+      // regular file (S_IFREG), Unix socket (S_IFSOCK), char device /dev/null (S_IFCHR), and real pty slave (S_IFCHR + isatty).
+      const pyHarness = `
+import os, pty, socket, subprocess, sys, json
+
+node_script = sys.argv[1]
+secret = sys.argv[2]
+secret_file = sys.argv[3]
+results = {}
+
+def run_case(name, fd):
+    env = dict(os.environ)
+    env["NOEVIA_OWNER_LOOP_SECRET_FD"] = str(fd)
+    p = subprocess.run(
+        ["node", "-e", node_script],
+        env=env,
+        pass_fds=(fd,),
+        capture_output=True,
+        text=True,
+    )
+    results[name] = {"rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
+
+# 1. Regular file (S_IFREG)
+reg_fd = os.open(secret_file, os.O_RDONLY)
+try:
+    run_case("regular_file", reg_fd)
+finally:
+    os.close(reg_fd)
+
+# 2. Unix socket (S_IFSOCK)
+s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s2.sendall(secret.encode("utf-8"))
+    s2.shutdown(socket.SHUT_WR)
+    run_case("socket", s1.fileno())
+finally:
+    s1.close()
+    s2.close()
+
+# 3. Char device /dev/null (S_IFCHR)
+null_fd = os.open("/dev/null", os.O_RDONLY)
+try:
+    run_case("char_device", null_fd)
+finally:
+    os.close(null_fd)
+
+# 4. Real PTY slave (S_IFCHR + isatty) when /dev/ptmx is available
+try:
+    master_fd, slave_fd = pty.openpty()
+    try:
+        os.write(master_fd, (secret + chr(10)).encode("utf-8"))
+        run_case("tty", slave_fd)
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
+except OSError:
+    pass
+
+print(json.dumps(results))
+`;
+      const py = spawnSync('python3', ['-c', pyHarness, nodeScript, VALID_LOOP_SECRET, secretFile], {
+        encoding: 'utf8',
+      });
+      assert.equal(py.status, 0, py.stderr);
+      const cases = JSON.parse(py.stdout);
+      for (const required of ['regular_file', 'socket', 'char_device']) {
+        assert.ok(cases[required], `missing C5 test case ${required}`);
+      }
+      for (const [kind, res] of Object.entries(cases)) {
+        assert.equal(res.rc, 0, `C5 ${kind} exited ${res.rc}: ${res.stderr}`);
+        assert.deepEqual(JSON.parse(res.stdout), {
+          empty: true,
+          fdClosed: true,
+          fdEnvRemoved: true,
+        }, `C5 ${kind} failed: ${res.stdout}`);
+        assert.ok(res.stderr.includes('reason=secret'), `C5 ${kind} missing reason=secret: ${res.stderr}`);
+        assert.ok(!res.stderr.includes(VALID_LOOP_SECRET), `C5 ${kind} leaked secret in stderr`);
+      }
+
+      // Confirm Core gate returns reason: 'secret' when the rejected FD yielded ''
+      writeEnableMarker(tmp.stateDir);
+      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
+      const gate = ownerLoop.checkTurnGates({
+        env: {
+          NOEVIA_OWNER_LOOP: '1',
+          NOEVIA_OWNER_LOOP_USER: 'u-owner',
+          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
+        },
+        dataDir: tmp.dataDir,
+        secret: '',
+        authService: makeFakeAuth(users),
+      });
+      assert.deepEqual(gate, { ok: false, status: 403, reason: 'secret' });
+    } finally {
+      tmp.cleanup();
     }
   });
 });

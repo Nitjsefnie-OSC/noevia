@@ -82,6 +82,14 @@ function readFdBounded(fd) {
   const buf = Buffer.alloc(1024);
   let combined = null;
   try {
+    // Spec v2.5 C5: loop secret FD MUST be a pipe (fstat S_ISFIFO).
+    // Refuse regular files, sockets, ttys, and any other descriptor type.
+    const st = fs.fstatSync(fd);
+    if (!st.isFIFO()) {
+      const err = new Error('loop secret fd must be a pipe (S_ISFIFO)');
+      err.code = 'ENOTFIFO';
+      throw err;
+    }
     while (true) {
       let n = 0;
       try {
@@ -139,10 +147,12 @@ function takeLoopSecretFromEnv(env = process.env, logLine = (line) => { try { fs
   if (fd === null) return '';
   try {
     const secret = readFdBounded(fd);
-    return VISIBLE_ASCII_SECRET.test(secret) ? secret : '';
+    if (VISIBLE_ASCII_SECRET.test(secret)) return secret;
   } catch {
-    return '';
+    // fall through to closed refusal below
   }
+  try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
+  return '';
 }
 
 /** Strips any x-noevia-owner-loop* header (defence in depth on /internal/chat/turn, Spec §1.2 item 6). */

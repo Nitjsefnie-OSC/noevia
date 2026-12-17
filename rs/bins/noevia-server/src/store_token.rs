@@ -36,7 +36,7 @@ fn validate_secret(source: &str, raw: &str) -> Result<Zeroizing<String>, String>
     Ok(Zeroizing::new(trimmed.to_owned()))
 }
 
-fn read_bounded(reader: impl Read, source: &str) -> Result<Zeroizing<String>, String> {
+pub(crate) fn read_bounded(reader: impl Read, source: &str) -> Result<Zeroizing<String>, String> {
     let mut buf = Vec::new();
     reader
         .take(MAX_TOKEN_BYTES + 1)

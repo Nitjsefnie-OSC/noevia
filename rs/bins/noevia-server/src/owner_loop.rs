@@ -197,24 +197,32 @@ pub fn is_code_spawn_mode(get: &impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Consumes the dedicated per-start loop secret strictly from `NOEVIA_OWNER_LOOP_SECRET_FD`.
-/// Pipe-only (Spec v2.4 B1): if `NOEVIA_OWNER_LOOP_SECRET` or `NOEVIA_OWNER_LOOP_SECRET_FILE` is
-/// set in the environment, closes any inherited FD unconditionally, logs only a reason code
-/// (`reason=secret`), and refuses (`Ok(None)`, so every loop enable/start fails with `secret`).
+/// Pipe-only (Spec v2.4 B1, v2.5 C5):
+/// - If `NOEVIA_OWNER_LOOP_SECRET` or `NOEVIA_OWNER_LOOP_SECRET_FILE` is set in the environment,
+///   closes any inherited FD unconditionally, logs only a reason code (`reason=secret`), and
+///   refuses (`Ok(None)`).
+/// - Verifies via `stat`/`fstat` (`S_ISFIFO`) that the inherited FD is a pipe; refuses regular
+///   files, sockets, ttys/char devices, or any other descriptor type with `reason=secret`
+///   (`Ok(None)`) while unconditionally closing the inherited FD.
 pub fn resolve_loop_secret_from_fd(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Zeroizing<String>>, String> {
+    use std::os::unix::fs::FileTypeExt;
+
     let forbidden_env =
         get(OWNER_LOOP_SECRET_ENV).is_some() || get(OWNER_LOOP_SECRET_FILE_ENV).is_some();
     let raw_fd = get(OWNER_LOOP_SECRET_FD_ENV).filter(|v| !v.is_empty());
+
+    let parse_fd = |raw: &str| -> Option<i32> {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        raw.parse::<i32>().ok().filter(|&fd| fd >= 3)
+    };
+
     if forbidden_env {
-        if let Some(raw) = raw_fd {
-            if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(fd) = raw.parse::<i32>() {
-                    if fd >= 3 {
-                        let _ = nix::unistd::close(fd);
-                    }
-                }
-            }
+        if let Some(fd) = raw_fd.as_deref().and_then(parse_fd) {
+            let _ = nix::unistd::close(fd);
         }
         eprintln!("noevia-server: owner_loop.refused reason=secret");
         return Ok(None);
@@ -222,7 +230,52 @@ pub fn resolve_loop_secret_from_fd(
     let Some(raw_fd) = raw_fd else {
         return Ok(None);
     };
-    crate::store_token::read_secret_from_fd_named(OWNER_LOOP_SECRET_FD_ENV, &raw_fd).map(Some)
+    let Some(fd) = parse_fd(&raw_fd) else {
+        eprintln!("noevia-server: owner_loop.refused reason=secret");
+        return Ok(None);
+    };
+
+    #[cfg(target_os = "linux")]
+    let fd_path = format!("/proc/self/fd/{fd}");
+    #[cfg(not(target_os = "linux"))]
+    let fd_path = format!("/dev/fd/{fd}");
+
+    // C5: verify S_ISFIFO before opening `/proc/self/fd/{fd}` so sockets (ENXIO), regular files,
+    // and ttys/char devices are rejected immediately without opening them.
+    let is_pipe_before = fs::metadata(&fd_path)
+        .map(|m| m.file_type().is_fifo())
+        .unwrap_or(false);
+    if !is_pipe_before {
+        let _ = nix::unistd::close(fd);
+        eprintln!("noevia-server: owner_loop.refused reason=secret");
+        return Ok(None);
+    }
+
+    // Open and re-verify via fstat (`file.metadata().is_fifo()`) to close any TOCTOU window, then
+    // read bounded bytes and unconditionally close the original inherited descriptor.
+    let read_res = match File::open(&fd_path) {
+        Ok(file) => {
+            let is_pipe_after = file
+                .metadata()
+                .map(|m| m.file_type().is_fifo())
+                .unwrap_or(false);
+            if !is_pipe_after {
+                Err("loop secret fd must be a pipe (S_ISFIFO)".to_string())
+            } else {
+                crate::store_token::read_bounded(file, OWNER_LOOP_SECRET_FD_ENV)
+            }
+        }
+        Err(_) => Err("cannot open loop secret pipe fd".to_string()),
+    };
+    let _ = nix::unistd::close(fd);
+
+    match read_res {
+        Ok(secret) => Ok(Some(secret)),
+        Err(_) => {
+            eprintln!("noevia-server: owner_loop.refused reason=secret");
+            Ok(None)
+        }
+    }
 }
 
 fn parse_strict_switch(raw: Option<String>) -> Result<bool, String> {
@@ -1137,5 +1190,72 @@ mod tests {
             "secret leaked: {rendered}"
         );
         assert!(rendered.contains("has_secret: true"));
+    }
+
+    #[test]
+    fn resolve_loop_secret_refuses_non_pipe_fds_c5() {
+        use std::os::unix::net::UnixStream;
+        let _guard = FD_LOCK.lock().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let reg_path = dir.path().join("reg-secret");
+        fs::write(&reg_path, VALID_SECRET).unwrap();
+
+        // 1. Regular file (S_IFREG) -> refused (Ok(None)) & FD closed.
+        let reg_raw = File::open(&reg_path).unwrap().into_raw_fd();
+        let reg_str = reg_raw.to_string();
+        #[cfg(target_os = "linux")]
+        let reg_link = fs::read_link(format!("/proc/self/fd/{reg_raw}")).unwrap();
+        assert!(
+            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &reg_str)]))
+                .unwrap()
+                .is_none(),
+            "regular file FD must be refused (C5)"
+        );
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{reg_raw}")).ok(),
+            Some(reg_link),
+            "regular file FD must be closed on C5 refusal"
+        );
+
+        // 2. Unix socket (S_IFSOCK) -> refused (Ok(None)) & FD closed.
+        let (s1, mut s2) = UnixStream::pair().unwrap();
+        s2.write_all(VALID_SECRET.as_bytes()).unwrap();
+        drop(s2);
+        let sock_raw = s1.into_raw_fd();
+        let sock_str = sock_raw.to_string();
+        #[cfg(target_os = "linux")]
+        let sock_link = fs::read_link(format!("/proc/self/fd/{sock_raw}")).unwrap();
+        assert!(
+            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &sock_str)]))
+                .unwrap()
+                .is_none(),
+            "socket FD must be refused (C5)"
+        );
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{sock_raw}")).ok(),
+            Some(sock_link),
+            "socket FD must be closed on C5 refusal"
+        );
+
+        // 3. Char device /dev/null (S_IFCHR, same file-type class as tty) -> refused & FD closed.
+        let null_raw = File::open("/dev/null").unwrap().into_raw_fd();
+        let null_str = null_raw.to_string();
+        #[cfg(target_os = "linux")]
+        let null_link = fs::read_link(format!("/proc/self/fd/{null_raw}")).unwrap();
+        assert!(
+            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &null_str)]))
+                .unwrap()
+                .is_none(),
+            "char device / tty FD must be refused (C5)"
+        );
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{null_raw}")).ok(),
+            Some(null_link),
+            "char device FD must be closed on C5 refusal"
+        );
     }
 }

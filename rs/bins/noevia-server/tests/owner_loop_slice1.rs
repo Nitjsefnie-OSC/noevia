@@ -1048,6 +1048,60 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
         );
     }
 
+    // Part 1c (Spec v2.5 C5): non-pipe loop secret FDs (regular file, Unix socket, char device/tty)
+    // MUST be refused by the real binary with loop_loaded=0, loop_fd_closed=1, loop_env_scrubbed=1,
+    // and stderr containing reason=secret without leaking secret bytes.
+    {
+        use std::os::unix::net::UnixStream;
+        let c5_dir = tempfile::tempdir().unwrap();
+        let reg_path = c5_dir.path().join("reg-loop-secret");
+        std::fs::write(&reg_path, LOOP_SECRET).unwrap();
+
+        let reg_fd: OwnedFd = File::open(&reg_path).unwrap().into();
+        fcntl(&reg_fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+
+        let (s1, mut s2) = UnixStream::pair().unwrap();
+        s2.write_all(LOOP_SECRET.as_bytes()).unwrap();
+        drop(s2);
+        let sock_fd: OwnedFd = s1.into();
+        fcntl(&sock_fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+
+        let null_fd: OwnedFd = File::open("/dev/null").unwrap().into();
+        fcntl(&null_fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+
+        for (kind, bad_fd) in [
+            ("regular_file", reg_fd),
+            ("unix_socket", sock_fd),
+            ("char_device_tty", null_fd),
+        ] {
+            let store_fd = open_secret_pipe(STORE_SECRET);
+            let raw_store_fd = store_fd.as_raw_fd();
+            let raw_bad_fd = bad_fd.as_raw_fd();
+
+            let out = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+                .arg("--check-secret-handoff")
+                .env_clear()
+                .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
+                .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_bad_fd.to_string())
+                .output()
+                .unwrap();
+            drop(bad_fd);
+            drop(store_fd);
+
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "C5 {kind} check failed: {stderr}");
+            assert!(stdout.contains("loop_loaded=0\n"), "C5 {kind}: {stdout}");
+            assert!(stdout.contains("loop_fd_closed=1\n"), "C5 {kind}: {stdout}");
+            assert!(stdout.contains("loop_env_scrubbed=1\n"), "C5 {kind}: {stdout}");
+            assert!(stderr.contains("reason=secret"), "C5 {kind} stderr: {stderr}");
+            assert!(
+                !stdout.contains(LOOP_SECRET) && !stderr.contains(LOOP_SECRET),
+                "C5 {kind} leaked loop secret"
+            );
+        }
+    }
+
     // Part 2: full live server boot + --features + non-vacuous /proc verification.
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
