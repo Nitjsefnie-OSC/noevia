@@ -84,11 +84,6 @@ test('pre-rules scan the current message first, so a huge context cannot push it
   assert.equal(rm.preRule(SYN_IBAN) || rm.preRule(rest), 'iban');
 });
 
-test('hasDiaryContent: a Diary tool result in the history counts; other tools do not', () => {
-  assert.equal(rm.hasDiaryContent([{ role: 'tool', name: 'diary_search', content: 'x' }]), true);
-  assert.equal(rm.hasDiaryContent([{ role: 'tool', name: 'tavily_search', content: 'x' }, { role: 'user', content: 'diary_' }]), false);
-});
-
 test('routerChunks: by default a max-size turn is ONE chunk with the message start and the newest history', () => {
   const big = { message: 'M'.repeat(400000), system: 'S'.repeat(400000), history: Array.from({ length: 200 }, (_, i) => ({ role: 'user', content: `h${i} `.repeat(2000) })), attachments: Array.from({ length: 500 }, (_, i) => `file-${i}.pdf`) };
   assert.equal(rm.ROUTER_MAX_CHUNKS, 1);

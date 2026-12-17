@@ -904,9 +904,14 @@ pub async fn serve(
         Target::List => list(app, data_dir, who).await,
         Target::Drivers => answer(200, &crate::provider_drivers::to_json()),
         Target::Status => {
-            let body =
-                crate::provider_status::status_for_caller(app, data_dir, &who.user, who.admin)
-                    .await;
+            let body = crate::provider_status::status_for_caller(
+                app,
+                data_dir,
+                &who.user,
+                who.admin,
+                who.browser,
+            )
+            .await;
             answer(200, &body)
         }
         Target::Discover => {
@@ -991,6 +996,51 @@ fn failed() -> Response<Body> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// noevia#4074: which rows and models a chat may pick as its `source` (`cli:<row>` / `provider:<row>`).
+
+/// The field a row (and a status entry) carries when a chat may pick its models: the `source` to send.
+pub(crate) const CHAT_SOURCE: &str = "chatSource";
+/// The field a status model carries, `true`, when a chat may pick it.
+pub(crate) const PICKABLE: &str = "pickable";
+
+/// Whether a chat may pick `row`'s models (core `chat-model-choice.cjs` `pickRefusal`): never the default
+/// engine row, a row turned off, one whose key cannot be read, or one whose id cannot be written in a pick.
+pub(crate) fn pickable_row(row: &ViewRow, default_id: &str) -> bool {
+    row.raw.get("id").as_str().is_some_and(|id| {
+        id != default_id && id != "lemonade" && crate::gateway::row_id_public_ok(id)
+    }) && server_reasoning_settings::read::is_provider_enabled(&row.raw, true)
+        && !row.unreadable
+}
+
+/// Whether the listing marks `row` for this caller: [`pickable_row`], and a sign-in only for its owner's own
+/// browser while it is connected (it answers no other turn).
+pub(crate) fn pickable_listed(
+    row: &ViewRow,
+    default_id: &str,
+    browser: bool,
+    connection: Option<&str>,
+) -> bool {
+    pickable_row(row, default_id)
+        && (!is_chatgpt(&row.raw) || (browser && connection == Some("connected")))
+}
+
+/// `row` with [`CHAT_SOURCE`]: `cli:<id>` for a CLI subscription, `provider:<id>` for any other row.
+pub(crate) fn marked_chat_source(row: JValue) -> JValue {
+    let kind = if is_cli_row(&row) { "cli" } else { "provider" };
+    let JValue::Obj(mut fields) = row else {
+        return row;
+    };
+    let id = fields
+        .iter()
+        .find(|(k, _)| k == "id")
+        .and_then(|(_, v)| v.as_str());
+    if let Some(source) = id.map(|id| format!("{kind}:{id}")) {
+        fields.push((CHAT_SOURCE.to_owned(), JValue::Str(source)));
+    }
+    JValue::Obj(fields)
+}
+
+// ---------------------------------------------------------------------------------------------
 // GET /api/providers.
 
 async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
@@ -1024,6 +1074,8 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
     };
     let user = who.user.clone();
     let admin = who.admin;
+    let browser = who.browser;
+    let pickable = app.config.per_chat_model;
     let ai_providers = app.config.ai_providers;
     let app_clone = Arc::clone(app);
     let rows = tokio::task::spawn_blocking(move || {
@@ -1039,25 +1091,39 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
             // A ChatGPT row is listed only while the flag is on, and only the account's own.
             .filter(|r| !is_chatgpt(&r.raw) || (chatgpt && !is_shared(r)))
             .map(|r| {
-                list_row(
+                let listed = list_row(
                     &r,
                     &dep,
                     connection.unwrap_or("disconnected"),
                     admin,
                     ai_providers,
                     &engine_host_id,
-                )
+                );
+                if pickable && pickable_listed(&r, &dep.id, browser, connection) {
+                    marked_chat_source(listed)
+                } else {
+                    listed
+                }
             })
             .collect::<Vec<_>>()
     })
     .await;
     match rows {
         Ok(mut rows) => {
+            // Listed only for a signed-in account's browser with `cliSignIn` and `cliTurns` on.
+            let subscription = |id, label| {
+                let row = cli_row(id, label);
+                if pickable {
+                    marked_chat_source(row)
+                } else {
+                    row
+                }
+            };
             if claude_cli {
-                rows.push(cli_row(CLAUDE_CLI, "Claude (your subscription)"));
+                rows.push(subscription(CLAUDE_CLI, "Claude (your subscription)"));
             }
             if codex_cli {
-                rows.push(cli_row(CODEX_CLI, "ChatGPT via Codex (your subscription)"));
+                rows.push(subscription(CODEX_CLI, "ChatGPT via Codex (your subscription)"));
             }
             if gemini_cli {
                 rows.push(cli_row(GEMINI_CLI, "Gemini (your subscription)"));
@@ -2001,6 +2067,63 @@ mod provider_id_tests {
             assert!(
                 !provider_slots::RESERVED_PROVIDER_IDS.contains(&id.as_str()),
                 "{id}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_source_tests {
+    use super::{pickable_listed, JValue, ViewRow, Zeroizing, CHATGPT_KIND};
+
+    fn row(fields: &[(&str, JValue)]) -> ViewRow {
+        ViewRow {
+            raw: JValue::Obj(
+                fields
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect(),
+            ),
+            key: Zeroizing::new(String::new()),
+            unreadable: false,
+            from_shared_file: false,
+        }
+    }
+
+    fn named(id: &str) -> ViewRow {
+        row(&[("id", JValue::Str(id.into()))])
+    }
+
+    /// noevia#4074: the rows core's `pickRefusal` would run a chat's pick on, and no others.
+    #[test]
+    fn only_a_row_a_chat_may_pick_is_listed_so() {
+        let listed = |r: &ViewRow| pickable_listed(r, "default", false, None);
+        assert!(listed(&named("prov-1")));
+        for id in ["default", "lemonade", "a b", "a..b", ""] {
+            assert!(!listed(&named(id)), "{id:?}");
+        }
+        assert!(!listed(&row(&[
+            ("id", JValue::Str("off".into())),
+            ("enabled", JValue::Bool(false)),
+        ])));
+        let mut lost = named("lost");
+        lost.unreadable = true;
+        assert!(!listed(&lost));
+    }
+
+    /// A sign-in answers only its owner's own browser turns, while it is connected.
+    #[test]
+    fn a_sign_in_row_is_listed_so_only_for_a_connected_browser() {
+        let gpt = row(&[
+            ("id", JValue::Str("prov-gpt".into())),
+            ("kind", JValue::Str(CHATGPT_KIND.into())),
+        ]);
+        assert!(pickable_listed(&gpt, "default", true, Some("connected")));
+        assert!(!pickable_listed(&gpt, "default", false, Some("connected")));
+        for connection in [Some("reconnect"), Some("disconnected"), None] {
+            assert!(
+                !pickable_listed(&gpt, "default", true, connection),
+                "{connection:?}"
             );
         }
     }
