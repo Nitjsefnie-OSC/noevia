@@ -220,7 +220,7 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
       assert.equal(d.w.location.hash, '#/chat', 'clicking the Engine pill opens the drawer over the current page without navigating away');
       const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'Engine drawer Model settings button', timeout: 3000 });
       await d.click(settingsBtn);
-      assert.equal(d.w.location.hash, '#/engine', 'Model settings button navigates to #/engine');
+      await d.waitFor(() => d.w.location.hash === '#/settings/engine', { what: 'Model settings opens the Models page', timeout: 3000 });
     });
   }
 });

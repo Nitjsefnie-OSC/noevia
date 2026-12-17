@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, RefreshCw, Server } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Server } from 'lucide-react';
 import { fetchInstalledModels, fetchProviders, fetchStorage } from '../../shared/api';
 import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, type MachinesView } from '../../shared/machines-api';
@@ -25,9 +25,12 @@ import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
 import { isSignInRow } from '../../shared/slots-api';
+import { useIsMobile } from '../lib/use-mobile';
+import { go, useHashFragment } from './routes';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
+const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 
 const PRIMARY_SIGNIN_CLIS: readonly {
@@ -123,7 +126,7 @@ function LocalEngineCard({ view, failed }: { view: MachinesView | null; failed: 
       </SettingCard>
       {!isAdmin && <p data-provider-readonly="" className="text-xs text-fg-subtle">{t('settings.prov.adminNote')}</p>}
       {failed && <p role="status" className="text-xs text-warning">{t('settings.env.loadFailed')}</p>}
-      <Button size="sm" variant="outline" className="self-start" onClick={() => { window.location.hash = '#/ai'; }}>
+      <Button size="sm" variant="outline" className="self-start" onClick={() => go('ai')}>
         {t('settings.prov.manage')}
       </Button>
     </div>
@@ -251,11 +254,17 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
 /** The sidebar's Providers page: sign-ins, API providers and agent providers, all open. */
 export function ProvidersPagePane() {
   const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
+  // #4127: the add form sits under the sign-ins, so the way to it is at the top of the page.
+  const [addRequest, setAddRequest] = useState(0);
+  const t = useT();
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-8">
+      <Button variant="secondary" size="sm" className="self-start" data-add-service="" onClick={() => setAddRequest((n) => n + 1)}>
+        <Plus /> {t('account.prov.add')}
+      </Button>
       <SignInsSection checkedAt={checkedAt} onRecheck={async () => setCheckedAt(Date.now())} />
       <div data-settings-section="api-providers" className="flex flex-col gap-5 border-t border-border pt-6">
-        <ProvidersSection />
+        <ProvidersSection addRequest={addRequest} />
       </div>
       <div data-settings-section="agent-providers" className="flex flex-col gap-5 border-t border-border pt-6">
         <AgentProvidersCard refresh={checkedAt} />
@@ -266,6 +275,19 @@ export function ProvidersPagePane() {
 
 /** The sidebar's Engine page. */
 export function EnginePagePane() {
+  // The dialog's Models page. A phone layout reaches it only by narrowing an open dialog, and keeps what it opened with, so nothing typed is lost.
+  const isMobile = useIsMobile();
+  const [phone] = useState(isMobile);
+  return phone ? <EnginePhonePane /> : <EngineModelsPane />;
+}
+
+/** Everything the full Engine page holds, with the person's own chat defaults on top. */
+function EngineModelsPane() {
+  const section = useHashFragment();
+  return <Later><EngineSurface embedded={{ section, lead: <Later><EnginePane /></Later> }} /></Later>;
+}
+
+function EnginePhonePane() {
   const isAdmin = useSession().user.role === 'admin';
   const [view, setView] = useState<MachinesView | null>(null);
   const [failed, setFailed] = useState(false);

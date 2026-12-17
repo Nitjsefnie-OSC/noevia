@@ -135,3 +135,43 @@ test('search narrows the sidebar, keeps the page while it still matches, and Ent
     assert.deepEqual(adminCalls(d), []);
   });
 });
+
+// #4140 review: the words the six groups used to answer to still find their pages.
+test('the old group words find the pages that hold those things now', async () => {
+  await withDom(server, { hash: '#/chat' }, async (d) => {
+    const { SETTINGS_PAGE_LIST, searchSettingsPages } = await d.ssr('/src/v2/lib/settings-search.ts');
+    const found = (q) => searchSettingsPages(SETTINGS_PAGE_LIST, q, (p) => p).map((m) => m.page);
+    for (const page of ['Providers', 'Engine']) assert.ok(found('ai').includes(page), `"ai" finds ${page}`);
+    for (const word of ['workspaces', 'automation', 'hermes', 'n8n']) assert.ok(found(word).includes('Environments'), `"${word}" finds Environments`);
+  });
+});
+
+test('clearing a search brings the open page back into view in the list', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/about', handler }, async (d) => {
+    await mount(d);
+    const nav = d.q('nav[aria-label="Settings pages"]');
+    let top = 0;
+    Object.defineProperty(nav, 'scrollTop', { configurable: true, get: () => top, set: (v) => { top = v; } });
+    // jsdom has no layout: the list is 100 high and the open page's entry lies below its edge.
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this === nav) return { top: 0, bottom: 100, height: 100 };
+      return this.getAttribute('aria-current') === 'page' ? { top: 500, bottom: 532, height: 32 } : { top: 0, bottom: 0, height: 0 };
+    };
+    const box = d.q('[data-settings-search]');
+    await d.setValue(box, 'about');
+    top = 0;
+    await d.setValue(box, '');
+    assert.ok(top > 0, 'the list scrolled to the open page again');
+  });
+});
+
+test('#4127: adding an AI service is one click from the top of Providers', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler }, async (d) => {
+    await mount(d);
+    const add = await d.waitFor(() => d.q('[data-add-service]'), { what: 'the button at the top' });
+    assert.equal(d.q('form[aria-label="Add an AI service"]'), null);
+    await d.click(add);
+    const form = await d.waitFor(() => d.q('form[aria-label="Add an AI service"]'), { what: 'the add form' });
+    await d.waitFor(() => form.contains(d.w.document.activeElement), { what: 'the cursor in the form' });
+  });
+});

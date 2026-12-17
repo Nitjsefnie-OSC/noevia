@@ -32,9 +32,9 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
   Archive: 'archived chats restore unarchive threads old',
-  Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers',
-  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh',
-  Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download',
+  Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers ai',
+  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n',
+  Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
   Features: 'switches experimental feature flags server deployment',
@@ -185,6 +185,7 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
 /** Desktop and tablet list one entry per page, under the SETTINGS_GROUPS headings. This one opens when the address names none. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 
+const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 const PAGE_BY_SLUG = new Map<string, SettingsPageName>(SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p]));
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */
@@ -213,6 +214,8 @@ export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = '
   const [head = '', inline = ''] = slug.trim().toLowerCase().split('#');
   const raw = head.trim();
   const frag = (fragment || inline).trim().toLowerCase();
+  // The Models page also takes a part of itself as the fragment (`#get`, `#live`, `#ai-who`), and it stays in the address.
+  if (raw === 'engine' && ENGINE_PART.test(frag)) return { page: 'Engine', sectionId: null, canonical: null };
   const allowed = (p: SettingsPageName) => isAdmin || !ADMIN_SET.has(p);
   const find = (s: string): { page: SettingsPageName; sectionId: string | null } | null => {
     const inside = PAGE_SECTIONS[s];

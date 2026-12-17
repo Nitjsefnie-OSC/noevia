@@ -1,3 +1,4 @@
+import { cameFromApp } from './came-from-app';
 import { currentRoute, go } from './routes';
 
 // Settings is a page: `#/settings` (a phone shows the list of pages) and `#/settings/<page>`. Opening it from anywhere remembers that the person came in
@@ -6,13 +7,11 @@ import { currentRoute, go } from './routes';
 /** The address slug of a Settings page: "Your data" is `your-data`. */
 export const settingsSlug = (category: string): string => category.toLowerCase().replace(/ /g, '-');
 
-let cameFromApp = false;
-
 /** Open Settings, on a page when one is named. From inside Settings it only switches the page. */
 export function openSettingsPage(category?: string): void {
   const hash = category ? `/settings/${settingsSlug(category)}` : '/settings';
   if (currentRoute().surface === 'settings') { window.location.replace(`#${hash}`); return; }
-  cameFromApp = true;
+  cameFromApp.current = true;
   go('settings', category ? settingsSlug(category) : undefined);
 }
 
@@ -23,7 +22,7 @@ export function selectSettingsPage(category: string | undefined): void {
 
 /** Leave Settings for the page the person came from; an address typed or bookmarked goes to chat. */
 export function closeSettingsPage(): void {
-  if (cameFromApp && window.history.length > 1) { cameFromApp = false; window.history.back(); return; }
-  cameFromApp = false;
+  if (cameFromApp.current && window.history.length > 1) { cameFromApp.current = false; window.history.back(); return; }
+  cameFromApp.current = false;
   window.location.replace('#/chat');
 }
