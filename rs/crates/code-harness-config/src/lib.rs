@@ -1106,12 +1106,8 @@ mod tests {
                 gate.contains("const NO_ASK = new Set([\"todo_write\",\"get_goal\"]);"),
                 "{gate}"
             );
-            for tool in ["read", "read_image", "glob", "grep"] {
-                assert!(
-                    !gate.contains(&format!("\"{tool}\"")),
-                    "{tool} still skips asking"
-                );
-            }
+            // The read tools stay named in the gate (its confinement list) but no longer skip asking.
+            assert!(!gate.contains("const NO_ASK = new Set([\"read\""), "{gate}");
             assert_ne!(
                 pinned_with("deepseek", &denied),
                 pinned_with("deepseek", &[])

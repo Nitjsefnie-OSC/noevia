@@ -1141,7 +1141,7 @@ fn a_tool_nobody_can_tell_is_stopped_by_a_never_on_any_category() {
 fn the_agents_own_bookkeeping_tools_stay_free_of_every_never() {
     // Fail closed must not stop the tools that touch nothing: a to-do list under Never everywhere.
     let rows: Vec<(&str, &str)> = ALL_SEVEN.iter().map(|c| (*c, "block")).collect();
-    let host = PolicyHost::new(&rows, &["approve"]);
+    let host = PolicyHost::new(&rows, &["approve", "approve"]);
     let s = session_of(&host, "deepseek");
     for (i, title) in ["todo_write", "get_goal"].iter().enumerate() {
         let out = ask_tool(&s, &format!("b{i}"), "other", title, "{}");
