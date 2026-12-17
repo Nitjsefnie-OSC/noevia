@@ -4,7 +4,7 @@ import { Activity, CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, Plu
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
-import { go, useHashFragment, useSubroute } from '../shell/routes';
+import { go, useSubroute } from '../shell/routes';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Progress } from '../components/ui/progress';
 import {
@@ -794,7 +794,12 @@ function TelemetryStrip({
 /** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model. */
 const ALIASES: Record<string, string> = { downloads: 'get' };
 /** The deep links that are plain parts of the page. The older "connections" link is about accounts, so it lands on the API keys. */
-const SECTION_FOR: Record<string, string> = { roles: 'roles', connections: 'keys', machines: 'machines' };
+export const SECTION_FOR: Record<string, string> = { models: 'models', roles: 'roles', connections: 'keys', machines: 'machines' };
+/** Which tab of Provider details an address names: `#ai-models` the model library, `#ai-who` and `#who` the routing slots, anything else (`#models`, `#get`, none) the providers. */
+export function providerPart(section: string): string {
+  const ai = /^ai(-|$)/.test(section) ? section.slice(3) : null;
+  return ai ?? (section === 'who' ? 'who' : '');
+}
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
@@ -841,26 +846,21 @@ function CapabilitiesCard() {
 }
 
 /** The page's parts, one tap away. Scrolls inside the page: the address bar keeps its own deep links. */
-function JumpNav({ admin, defaults }: { admin: boolean; defaults: boolean }) {
+function JumpNav({ admin, defaults, onOpenGet }: { admin: boolean; defaults: boolean; onOpenGet?: () => void }) {
   const t = useT();
   const items: [string, V2Key][] = [
     ...(defaults ? [['defaults', 'settings.engine.routingTitle'] as [string, V2Key]] : []),
     ...(admin ? [['roles', 'engine.jump.roles'] as [string, V2Key]] : []),
     ['models', 'engine.jump.models'],
     // In the Settings dialog, getting a model is one chip: it opens the Get a model panel and brings it into view.
-    ...(admin && defaults ? [['get', 'engine.tab.get'] as [string, V2Key]] : []),
+    ...(admin && defaults && onOpenGet ? [['get', 'engine.tab.get'] as [string, V2Key]] : []),
     ['subscriptions', 'engine.jump.subs'],
     ['keys', 'engine.jump.keys'],
     ['machines', 'engine.jump.services'],
     ['advanced', 'engine.jump.more'],
   ];
-  const fragment = useHashFragment();
   const jump = (id: string) => {
-    if (id === 'get') {
-      // The address names the part (its deep link opens the panel); when it already does, only bring the section into view.
-      if (fragment !== 'get') { go('engine', 'get'); return; }
-      id = 'models';
-    }
+    if (id === 'get') { onOpenGet?.(); return; }
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
     if (!section) return;
@@ -869,7 +869,8 @@ function JumpNav({ admin, defaults }: { admin: boolean; defaults: boolean }) {
     section.focus({ preventScroll: true });
   };
   return (
-    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className="sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 overflow-x-auto bg-bg px-2 py-2">
+    // In the Settings dialog the chips wrap onto a second row, so none is cut off at the edge; the full page (and a phone) scrolls one row.
+    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className={cn('sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 bg-bg px-2 py-2', defaults ? 'flex-wrap' : 'overflow-x-auto')}>
       {items.map(([id, key]) => (
         <button key={id} type="button" data-jump={id} onClick={() => jump(id)} className="min-h-8 shrink-0 rounded-full bg-surface px-3 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
           {t(key)}
@@ -991,6 +992,14 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
     holdInView('[data-engine-disclosure="ai"]', '[data-engine-unified]');
   } : undefined;
 
+  // The "Get a model" chip: the address names the part (its deep link opens the panel). When it already does, no hashchange
+  // follows (the panel may have been hidden since), so open the panel and bring it into view here.
+  const openGet = embedded && isAdmin ? () => {
+    if (sub !== 'get') { go('engine', 'get'); return; }
+    setGetOpen(true);
+    holdInView('[data-engine-section="models"]', '[data-engine-unified]');
+  } : undefined;
+
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
   // Inside the Settings dialog the live view opens in the page: the side drawer would be a second dialog on top.
   const drawer = embedded ? undefined : shell?.setEngineDrawerOpen;
@@ -1022,7 +1031,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
           </div>
         ) : (
           <>
-            <JumpNav admin={isAdmin} defaults={!!embedded} />
+            <JumpNav admin={isAdmin} defaults={!!embedded} onOpenGet={openGet} />
             {embedded && <section data-engine-section="defaults" className="flex scroll-mt-14 flex-col gap-6">{embedded.lead}</section>}
             {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
             <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined}>
@@ -1098,7 +1107,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
                   open={aiOpen}
                   onToggle={() => setAiOpen((v) => !v)}
                 >
-                  <div data-engine-ai-tab=""><AiSurface embedded sub={embedded ? raw : undefined} /></div>
+                  <div data-engine-ai-tab=""><AiSurface embedded sub={embedded ? providerPart(embedded.section) : undefined} /></div>
                 </UnifiedDisclosure>
               )}
               <CapabilitiesCard />

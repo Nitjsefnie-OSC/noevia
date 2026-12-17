@@ -109,7 +109,7 @@ test('a phone keeps the full Engine page', async () => {
   });
 });
 
-test("a phone address for a part of the Models page is that part own full page", async () => {
+test('a phone address for a part of the Models page is that part\u2019s own full page', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     const { modelsPhoneHash } = await d.ssr('/src/v2/shell/routes.ts');
     const want = { '': null, get: '#/engine/get', live: '#/engine/live', machines: '#/engine/machines', ai: '#/ai', 'ai-models': '#/ai/models', 'ai-who': '#/ai/who' };
@@ -124,9 +124,51 @@ test('one chip gets a model: it opens the panel and keeps the address on the par
     await models(d);
     const chip = unified(d).querySelector('[data-engine-jump] [data-jump="get"]');
     assert.ok(chip, 'the chip is there for an administrator');
+    assert.match(unified(d).querySelector('[data-engine-jump]').className, /flex-wrap/, 'inside the dialog the chips wrap instead of running off the edge');
     assert.equal(unified(d).querySelector('[data-engine-get-panel]'), null, 'the panel starts closed');
     await d.click(chip);
     await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the Get a model panel' });
     assert.equal(d.w.location.hash, '#/settings/engine#get');
+  });
+});
+
+test('the Get a model chip opens the panel again after it was hidden, with the address already on the part', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await shell(d);
+    await go(d, '#/settings/engine#get');
+    await models(d);
+    await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel, opened by its address' });
+    await d.click(unified(d).querySelector('[data-engine-toggle="get"]'));
+    await d.waitFor(() => !unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel hidden' });
+    assert.equal(d.w.location.hash, '#/settings/engine#get', 'hiding keeps the address');
+    await d.click(unified(d).querySelector('[data-engine-jump] [data-jump="get"]'));
+    await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel back' });
+    assert.equal(d.w.location.hash, '#/settings/engine#get');
+  });
+});
+
+test('the older #downloads address behaves the same way for the chip', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await shell(d);
+    await go(d, '#/settings/engine#downloads');
+    await models(d);
+    await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel by the older address' });
+    await d.click(unified(d).querySelector('[data-engine-toggle="get"]'));
+    await d.waitFor(() => !unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel hidden' });
+    await d.click(unified(d).querySelector('[data-engine-jump] [data-jump="get"]'));
+    await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the panel back from #downloads' });
+  });
+});
+
+test('#models is the installed models part of the page, and Provider details then opens on Providers', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    const { SECTION_FOR, providerPart } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    assert.equal(SECTION_FOR.models, 'models', 'the address names the installed models section');
+    const want = { models: '', get: '', downloads: '', live: '', ai: '', who: 'who', 'ai-who': 'who', 'ai-models': 'models' };
+    for (const [part, tab] of Object.entries(want)) assert.equal(providerPart(part), tab, part);
+    await shell(d);
+    await go(d, '#/settings/engine#models');
+    await models(d);
+    assert.ok(unified(d).querySelector('[data-engine-section="models"]'), 'that section is on the page');
   });
 });
