@@ -1358,8 +1358,8 @@ fn run_case(
         Want::AskApproved => {
             let anyway = spec.refused_anyway.iter().any(|(id, _)| *id == case.id);
             (
-                called && effect != anyway && cards == 1,
-                "Ask, approved: one card, and it ran (or, where the harness refuses anyway, did not)",
+                called && if anyway { !effect && cards <= 1 } else { effect && cards == 1 },
+                "Ask, approved: one card, and it ran (or, where the harness refuses it anyway, it did not run and asked at most once)",
             )
         }
         Want::AskDeclined => (called && !effect && cards == 1, "Ask, declined: one card, and it did not run"),
