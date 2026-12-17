@@ -144,7 +144,7 @@ pub(crate) async fn front_full(
 pub(crate) async fn front_x(
     data: &Path,
     upstream: Option<SocketAddr>,
-    hermes: Option<SocketAddr>,
+    hermes: Option<impl std::fmt::Display>,
     hermes_token_file: Option<&Path>,
     recheck_ms: Option<u64>,
 ) -> SocketAddr {
@@ -811,8 +811,9 @@ pub(crate) fn token_file(dir: &Path) -> std::path::PathBuf {
 type BodyOut = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
 
 /// A stand-in Hermes dashboard: records every request; `/sse` streams one event, waits for `release`,
-/// then a second; `/ws` completes a WebSocket handshake and echoes the bytes upper-cased;
-/// `/ws-denied` answers an upgrade with 401.
+/// then a second; `/ws` and `/api/ws` complete a WebSocket handshake and echo the bytes upper-cased;
+/// `/ws-denied` answers an upgrade with 401; the socket-ticket route answers the deployment token with
+/// a ticket (`profile=missing` and `profile=junk` make it fail).
 pub(crate) async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen) {
     let seen: Seen = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -846,7 +847,28 @@ pub(crate) async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (Socket
                                 .header("content-type", "text/event-stream")
                                 .body(body.boxed())
                                 .unwrap()
-                        } else if path == "/ws" || path.starts_with("/ws?") {
+                        } else if path.starts_with("/api/webapp/socket-ticket?") {
+                            let signed = r
+                                .headers()
+                                .get("authorization")
+                                .is_some_and(|v| v == format!("Bearer {TOKEN}").as_str());
+                            let (status, body): (u16, &[u8]) = if !signed {
+                                (401, b"no")
+                            } else if path.contains("profile=missing") {
+                                (404, br#"{"ticket":"tkt-on-a-404"}"#)
+                            } else if path.contains("profile=junk") {
+                                (200, b"<html>")
+                            } else {
+                                (200, br#"{"ticket":"tkt-1","ttl_seconds":30}"#)
+                            };
+                            Response::builder()
+                                .status(status)
+                                .body(Full::new(Bytes::from_static(body)).boxed())
+                                .unwrap()
+                        } else if ["/ws", "/api/ws"]
+                            .iter()
+                            .any(|p| path == *p || path.starts_with(&format!("{p}?")))
+                        {
                             let on = hyper::upgrade::on(&mut r);
                             tokio::spawn(async move {
                                 use tokio::io::{AsyncReadExt, AsyncWriteExt};

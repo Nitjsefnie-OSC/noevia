@@ -932,18 +932,52 @@ async fn still_owner(r: &Recheck) -> bool {
     }
 }
 
-/// Hermes's own status, asked without any credential, as the app is told it.
-async fn app_status(app: &App, target: &Target, h: &HeaderMap, peer: SocketAddr) -> Response<Body> {
-    let mut headers = upstream_headers(app, peer, h, HERMES_PREFIX, false, None);
-    headers.remove(header::AUTHORIZATION);
-    headers.remove(header::COOKIE);
-    let mut req = Request::new(Limited::new(Body::empty(), BODY_CAP));
-    *req.uri_mut() = axum::http::Uri::from_static("/api/status");
-    *req.headers_mut() = headers;
-    match send_upstream(target, false, req).await {
-        Ok((res, guard)) => status_answer(res, guard).await,
-        Err((status, msg)) => deny(status, msg),
+/// The handshake's address with a one-use gateway ticket, asked from Hermes with its own token in a
+/// header and nothing else of the caller's but where it came from. `None` when Hermes gave none.
+async fn ticketed(
+    app: &App,
+    target: &Target,
+    h: &HeaderMap,
+    peer: SocketAddr,
+    path_and_query: &str,
+) -> Option<String> {
+    const CAP: usize = 4 * 1024;
+    let all = upstream_headers(
+        app,
+        peer,
+        h,
+        HERMES_PREFIX,
+        workspace_token::TICKET_PATH,
+        false,
+        None,
+    );
+    let mut headers = HeaderMap::new();
+    for name in [
+        "host",
+        "authorization",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-forwarded-prefix",
+    ] {
+        if let Some(v) = all.get(name) {
+            headers.insert(HeaderName::from_static(name), v.clone());
+        }
     }
+    let mut req = Request::new(Limited::new(Body::empty(), BODY_CAP));
+    *req.method_mut() = Method::POST;
+    *req.uri_mut() = workspace_token::ticket_target(path_and_query)
+        .parse()
+        .ok()?;
+    *req.headers_mut() = headers;
+    let (res, guard) = send_upstream(target, false, req).await.ok()?;
+    if res.status() != StatusCode::OK {
+        return None;
+    }
+    let read = tokio::time::timeout(HEADER_TIMEOUT, Limited::new(res.into_body(), CAP).collect());
+    let body = read.await.ok()?.ok()?;
+    drop(guard);
+    workspace_token::with_ticket(path_and_query, &body.to_bytes())
 }
 
 /// The upstream status rewritten for a token client; nothing of the upstream response's headers crosses.
@@ -1212,7 +1246,13 @@ pub async fn serve(
             {
                 match workspace_token::probe_allowed(app, &parts.headers, peer).await {
                     Err(refused) => return *refused,
-                    Ok(true) => return app_status(app, target, &parts.headers, peer).await,
+                    Ok(true) => {
+                        return reply::json(
+                            StatusCode::OK,
+                            &workspace_token::signed_out_status(),
+                            true,
+                        )
+                    }
                     Ok(false) => {}
                 }
             }
@@ -1237,6 +1277,9 @@ pub async fn serve(
         workspace_token::Presented::Token(token) => {
             if workspace_token::foreign_origin(&parts.headers, origin_is_own) {
                 return deny(StatusCode::FORBIDDEN, "cross-origin request refused");
+            }
+            if let Some(refused) = workspace_token::throttled(app, &parts.headers, peer) {
+                return refused;
             }
             match workspace_token::verify(app, token.clone()).await {
                 Ok(info) => (Holder::Token(token), info.user_id),
@@ -1294,13 +1337,18 @@ pub async fn serve(
         .unwrap_or_else(|| "/".into());
     let target_uri = if prefix == HERMES_PREFIX {
         let bare = workspace_token::without_token_params(&target_uri, by_token);
-        if by_token && ws {
-            let deployment = app
-                .config
-                .workspace_hermes_token
-                .as_ref()
-                .map(|t| t.as_str());
-            workspace_token::websocket_target(bare, &up_parts.headers, deployment)
+        if by_token
+            && ws
+            && app.config.workspace_hermes_token.is_some()
+            && workspace_token::needs_ticket(&bare, &up_parts.headers)
+        {
+            let Some(with) = ticketed(app, target, &up_parts.headers, peer, &bare).await else {
+                return deny(
+                    StatusCode::BAD_GATEWAY,
+                    "the workspace did not open a session",
+                );
+            };
+            with
         } else {
             bare
         }

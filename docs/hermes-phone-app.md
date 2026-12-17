@@ -12,8 +12,8 @@ You need: an administrator account, and the Hermes workspace switched on
 
 ## Connect
 
-1. In Noevia: **Settings → Accounts & AI → Hermes phone app → Create app token**. Copy the token; it
-   is shown once.
+1. In Noevia: **Settings → Devices → Hermes phone app → Create app token** (on a phone-sized screen:
+   **Settings → Accounts & AI**). Copy the token; it is shown once.
 2. In the app:
    - **Gateway**: `https://<your Noevia address>/app/hermes` (the same card shows it). Keep the
      `/app/hermes` part.
@@ -31,30 +31,35 @@ Everything you can do in Hermes, including whatever Hermes is allowed to run. Tr
 password. It opens `/app/hermes/` and nothing else in Noevia: no chat, no Diary, no settings, no
 model gateway, no n8n.
 
-It lasts 90 days. It counts toward the five service tokens an account may hold.
+It lasts 30 days. It counts toward the five service tokens an account may hold.
 
 ## Revoke
 
-**Settings → Accounts & AI → Hermes phone app → Revoke** (or the same token under *Service tokens*).
+**Settings → Devices → Hermes phone app → Revoke** (or the same token under *Service tokens*).
 New requests are refused at once. Connections already open close within a minute
 (`NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS`).
 
 ## What a stranger can learn
 
 The app asks `/app/hermes/api/status` how to sign in before it has a token. While at least one app
-token exists, Noevia answers that one address without sign-in, with Hermes's version and whether
-its gateway is running. With no app token, it answers `unauthorized` like the rest of `/app/hermes/`.
+token exists, Noevia answers that one address without sign-in, saying only that no sign-in page is
+in the way: nothing about Hermes. With no app token, it answers `unauthorized` like the rest of
+`/app/hermes/`. Signed in with the token, the app also gets Hermes's version and whether its gateway
+is running.
 
 ## For client authors
 
 | Where | Carrier |
 |---|---|
 | HTTP | `X-Hermes-Session-Token`, `Authorization: Bearer`, or `X-Noevia-Proxy-Token` |
-| WebSocket | any of those, or `?token=` |
+| WebSocket (`/api/ws`) | any of those, or `?token=` |
 
-Noevia removes the token before the request reaches Hermes and puts Hermes's own in its place. A
-request with a token needs no `Origin`; one that names another site is refused. Ten bad tokens from
-one address within a minute are answered `429`.
+Noevia removes the token before the request reaches Hermes and puts Hermes's own in its place, always
+in a header. For each chat connection it asks Hermes for a one-use ticket, so neither token is written
+in an address Hermes could log; if Hermes gives none, the connection is answered `502`. A token opens
+no other WebSocket (not the terminal or the voice streams). A request with a token needs no `Origin`;
+one that names another site is refused. After ten bad tokens from one address within a minute, every
+token from that address is answered `429` until the minute ends.
 
 ## If it does not connect
 

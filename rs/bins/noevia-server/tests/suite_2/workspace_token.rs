@@ -333,43 +333,90 @@ async fn echoes(sock: &mut TcpStream) {
 }
 
 #[tokio::test]
-async fn a_token_opens_websockets_without_an_origin() {
+async fn a_token_opens_the_gateway_socket_with_a_one_use_ticket() {
     let s = stand(None).await;
     let (_, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
     let app = ("x-hermes-session-token", token.as_str());
+    let ticket = "/api/webapp/socket-ticket?socket=gateway";
 
-    // Header: Hermes reads none on a handshake, so it is given its own token in the address.
-    let (st, head, mut sock) = ws_open(s.front, "/app/hermes/ws", &[app]).await;
-    assert_eq!(st, 101, "{head}");
-    echoes(&mut sock).await;
-    // The app's own way: the token in the address, replaced on the way.
-    let path = format!("/app/hermes/ws?token={token}&x=1");
-    let (st, head, _sock) = ws_open(s.front, &path, &[]).await;
-    assert_eq!(st, 101, "{head}");
-    // With a Hermes ticket nothing is added.
-    let (st, head, _sock2) = ws_open(s.front, "/app/hermes/ws?ticket=abc", &[app]).await;
-    assert_eq!(st, 101, "{head}");
-    {
+    // Header carrier, and the app's own way: the token in the address, removed on the way.
+    let in_address = format!("/app/hermes/api/ws?token={token}&profile=a");
+    for (path, headers, asked, opened) in [
+        (
+            "/app/hermes/api/ws",
+            &[app][..],
+            ticket.to_string(),
+            "/api/ws?ticket=tkt-1",
+        ),
+        (
+            in_address.as_str(),
+            &[][..],
+            format!("{ticket}&profile=a"),
+            "/api/ws?profile=a&ticket=tkt-1",
+        ),
+    ] {
+        s.seen.lock().unwrap().clear();
+        let (st, head, mut sock) = ws_open(s.front, path, headers).await;
+        assert_eq!(st, 101, "{head}");
+        echoes(&mut sock).await;
         let seen = s.seen.lock().unwrap();
         let paths: Vec<&str> = seen.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(
-            paths,
-            [
-                format!("/ws?token={TOKEN}").as_str(),
-                format!("/ws?x=1&token={TOKEN}").as_str(),
-                "/ws?ticket=abc"
-            ]
-        );
+        assert_eq!(paths, [asked.as_str(), opened]);
+        // Hermes's token is in the ticket request's header and in no address.
+        assert_eq!(seen[0].1.get("authorization"), Some(&bearer(TOKEN)));
+        assert!(!paths.join(" ").contains(TOKEN));
         assert!(!format!("{seen:?}").contains(&token));
     }
+
+    // The ticket request carries nothing else of the caller's.
     s.seen.lock().unwrap().clear();
-    let (st, head, _) = ws_open(s.front, "/app/hermes/ws", &[app, FOREIGN]).await;
+    let extra = [app, ("user-agent", "phone/1"), ("x-marker", "1")];
+    assert_eq!(ws_open(s.front, "/app/hermes/api/ws", &extra).await.0, 101);
+    let mut names: Vec<String> = s.seen.lock().unwrap()[0].1.keys().cloned().collect();
+    names.sort();
+    names.retain(|n| n != "content-length");
+    assert_eq!(
+        names,
+        [
+            "authorization",
+            "host",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-prefix",
+            "x-forwarded-proto"
+        ]
+    );
+
+    // With the app's own ticket nothing is asked, and another socket is forwarded bare.
+    for (path, opened) in [
+        ("/app/hermes/api/ws?ticket=abc", "/api/ws?ticket=abc"),
+        ("/app/hermes/ws?x=1", "/ws?x=1"),
+    ] {
+        s.seen.lock().unwrap().clear();
+        let (st, head, _sock) = ws_open(s.front, path, &[app]).await;
+        assert_eq!(st, 101, "{head}");
+        let seen = s.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, opened);
+    }
+
+    // No ticket, no socket: 502, and nothing is opened.
+    for profile in ["missing", "junk"] {
+        s.seen.lock().unwrap().clear();
+        let path = format!("/app/hermes/api/ws?profile={profile}");
+        let (st, head, _) = ws_open(s.front, &path, &[app]).await;
+        assert_eq!(st, 502, "{profile}: {head}");
+        assert_eq!(s.seen.lock().unwrap().len(), 1, "{profile}");
+    }
+
+    s.seen.lock().unwrap().clear();
+    let (st, head, _) = ws_open(s.front, "/app/hermes/api/ws", &[app, FOREIGN]).await;
     assert_eq!(st, 403, "{head}");
-    assert_eq!(ws_open(s.front, "/app/hermes/ws", &[]).await.0, 401);
-    let bad = "/app/hermes/ws?token=nvs_nope";
+    assert_eq!(ws_open(s.front, "/app/hermes/api/ws", &[]).await.0, 401);
+    let bad = "/app/hermes/api/ws?token=nvs_nope";
     assert_eq!(ws_open(s.front, bad, &[]).await.0, 401);
     // A cookie alone still needs its own Origin.
-    let st = ws_open(s.front, "/app/hermes/ws", &[("cookie", ADMIN)])
+    let st = ws_open(s.front, "/app/hermes/api/ws", &[("cookie", ADMIN)])
         .await
         .0;
     assert_eq!(st, 403);
@@ -381,7 +428,7 @@ async fn revoking_the_token_closes_its_socket_and_ends_its_requests() {
     let s = stand(Some(100)).await;
     let (id, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
     let app = ("x-hermes-session-token", token.as_str());
-    let (st, head, mut sock) = ws_open(s.front, "/app/hermes/ws", &[app]).await;
+    let (st, head, mut sock) = ws_open(s.front, "/app/hermes/api/ws", &[app]).await;
     assert_eq!(st, 101, "{head}");
     tokio::time::sleep(Duration::from_millis(450)).await;
     echoes(&mut sock).await;
@@ -400,7 +447,7 @@ async fn revoking_the_token_closes_its_socket_and_ends_its_requests() {
     assert!(closed.is_ok(), "closed within the re-check interval");
     let r = get_with(s.front, "/app/hermes/", "x-hermes-session-token", &token).await;
     assert_eq!(r.0, 401, "{}", r.2);
-    assert_eq!(ws_open(s.front, "/app/hermes/ws", &[app]).await.0, 401);
+    assert_eq!(ws_open(s.front, "/app/hermes/api/ws", &[app]).await.0, 401);
 }
 
 #[tokio::test]
@@ -412,7 +459,7 @@ async fn the_apps_first_question_is_answered_only_while_a_token_exists() {
 
     let (id, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
     let want = serde_json::json!({
-        "version": "1.0.4", "auth_required": false, "auth_providers": [], "auth_flows": []
+        "auth_required": false, "auth_providers": [], "auth_flows": []
     });
     let tunnel = [("cookie", "__cf_bm=x")];
     for headers in [&[][..], &tunnel[..]] {
@@ -424,18 +471,17 @@ async fn the_apps_first_question_is_answered_only_while_a_token_exists() {
         );
         assert!(!r.1.contains_key("set-cookie"));
     }
-    for (_, h) in s.seen.lock().unwrap().iter() {
-        assert!(
-            !h.contains_key("authorization") && !h.contains_key("cookie"),
-            "{h:?}"
-        );
-    }
-    // Signed in by the token, the app hears the same; the browser hears Hermes's own.
+    // Hermes is not asked: a stranger reaches nothing.
+    assert!(s.seen.lock().unwrap().is_empty());
+    // Signed in by the token, the app also hears the version; the browser hears Hermes's own.
+    let full = serde_json::json!({
+        "version": "1.0.4", "auth_required": false, "auth_providers": [], "auth_flows": []
+    });
     let r = get_with(s.front, STATUS, "x-hermes-session-token", &token).await;
     assert_eq!(r.0, 200);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&r.2).unwrap(),
-        want
+        full
     );
     let r = get_with(s.front, STATUS, "x-hermes-session-token", "nvs_wrong").await;
     assert_eq!(r.0, 401);
@@ -458,11 +504,12 @@ async fn the_apps_first_question_is_answered_only_while_a_token_exists() {
 }
 
 #[tokio::test]
-async fn repeated_bad_tokens_are_slowed_and_a_good_one_is_not() {
+async fn an_address_that_guesses_is_refused_before_any_token_is_looked_up() {
     let s = stand(None).await;
     let (_, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let good = [("x-noevia-proxy-token", token.as_str())];
     let mut statuses = Vec::new();
-    for n in 0..12 {
+    for n in 0..10 {
         let bad = format!("nvs_guess{n}");
         statuses.push(
             get_with(s.front, "/app/hermes/", "x-noevia-proxy-token", &bad)
@@ -470,8 +517,200 @@ async fn repeated_bad_tokens_are_slowed_and_a_good_one_is_not() {
                 .0,
         );
     }
-    assert_eq!(statuses[..10], [401; 10]);
-    assert_eq!(statuses[10..], [429, 429]);
-    let r = get_with(s.front, "/app/hermes/", "x-noevia-proxy-token", &token).await;
+    assert_eq!(statuses, [401; 10]);
+    // Ten are allowed; a good token still works.
+    assert_eq!(call(s.front, "GET", "/app/hermes/", &good).await.0, 200);
+    for n in 10..12 {
+        let bad = format!("nvs_guess{n}");
+        let r = get_with(s.front, "/app/hermes/", "x-noevia-proxy-token", &bad).await;
+        assert_eq!(r.0, 429, "{n}");
+    }
+    s.seen.lock().unwrap().clear();
+    let r = call(s.front, "GET", "/app/hermes/", &good).await;
+    assert_eq!(r.0, 429);
+    assert_eq!(r.1.get("retry-after").unwrap(), &["60"]);
+    assert!(s.seen.lock().unwrap().is_empty());
+    // The browser is not held back.
+    let r = call(s.front, "GET", "/app/hermes/", &[("cookie", ADMIN)]).await;
     assert_eq!(r.0, 200);
+}
+
+#[tokio::test]
+async fn first_questions_are_counted_whether_or_not_a_token_exists() {
+    let s = stand(None).await;
+    for n in 0..60 {
+        assert_eq!(call(s.front, "GET", STATUS, &[]).await.0, 401, "{n}");
+    }
+    assert_eq!(call(s.front, "GET", STATUS, &[]).await.0, 429);
+}
+
+#[tokio::test]
+async fn a_hermes_token_lives_thirty_days_at_most() {
+    let s = stand(None).await;
+    const DAY: i64 = 86_400_000;
+    let path = "/api/admin/service-tokens";
+    for (label, scope, days, want) in [
+        ("phone", "workspace:hermes", None, 30),
+        ("long", "workspace:hermes", Some(365), 30),
+        ("week", "workspace:hermes", Some(7), 7),
+        ("node", "chat", None, 90),
+    ] {
+        let mut body = serde_json::json!({"label": label, "scopes": [scope]});
+        if let Some(days) = days {
+            body["days"] = days.into();
+        }
+        let before = noevia_server::identity::now_ms();
+        let (status, text) = admin(s.front, "POST", path, &body.to_string()).await;
+        assert_eq!(status, 201, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let lives = v["expiresAt"].as_i64().unwrap() - before;
+        assert!(
+            (want * DAY..want * DAY + 60_000).contains(&lives),
+            "{label}: {lives}"
+        );
+    }
+}
+
+/// One masked text frame from the client (RFC 6455 §5).
+async fn ws_say(sock: &mut TcpStream, text: &str) {
+    const MASK: [u8; 4] = [7, 11, 13, 17];
+    let body = text.as_bytes();
+    let mut frame = vec![0x81];
+    if body.len() < 126 {
+        frame.push(0x80 | body.len() as u8);
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
+    }
+    frame.extend_from_slice(&MASK);
+    frame.extend(body.iter().enumerate().map(|(i, b)| b ^ MASK[i % 4]));
+    sock.write_all(&frame).await.unwrap();
+}
+
+/// Reads the server's JSON messages until `wanted` takes one. Frames of a test's size only.
+async fn ws_hear(
+    sock: &mut TcpStream,
+    wanted: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let mut message = Vec::new();
+    let read = async {
+        loop {
+            let mut head = [0u8; 2];
+            sock.read_exact(&mut head).await.unwrap();
+            let len = match head[1] & 0x7f {
+                126 => usize::from(sock.read_u16().await.unwrap()),
+                127 => usize::try_from(sock.read_u64().await.unwrap()).unwrap(),
+                n => usize::from(n),
+            };
+            assert!(len < 4 * 1024 * 1024, "frame of {len} bytes");
+            let mut body = vec![0u8; len];
+            sock.read_exact(&mut body).await.unwrap();
+            match head[0] & 0x0f {
+                0x8 => panic!("closed by Hermes: {:?}", String::from_utf8_lossy(&body)),
+                0x9 | 0xa => continue,
+                _ => message.extend_from_slice(&body),
+            }
+            if head[0] & 0x80 == 0 {
+                continue;
+            }
+            let value: serde_json::Value = serde_json::from_slice(&message).unwrap();
+            message.clear();
+            if wanted(&value) {
+                return value;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), read)
+        .await
+        .expect("Hermes answered in time")
+}
+
+/// The phone app's path against the real image with sign-in required.
+#[tokio::test]
+#[ignore = "needs a running Hermes: scripts/test-hermes-phone-path.sh"]
+async fn the_real_hermes_serves_the_phone_path() {
+    // A service name, as in production: Noevia takes no other non-loopback address.
+    let name = std::env::var("NOEVIA_IT_HERMES").unwrap();
+    let hermes = tokio::net::lookup_host(name.as_str())
+        .await
+        .unwrap()
+        .next()
+        .unwrap();
+    let token_file =
+        std::path::PathBuf::from(std::env::var("NOEVIA_IT_HERMES_TOKEN_FILE").unwrap());
+    // Hermes itself is behind its sign-in gate, so nothing below passes by accident.
+    let direct = call(hermes, "GET", "/api/status", &[]).await;
+    assert!(direct.2.contains("\"auth_required\":true"), "{}", direct.2);
+    assert_eq!(call(hermes, "GET", "/api/sessions", &[]).await.0, 401);
+
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let front = front_x(data.path(), None, Some(&name), Some(&token_file), None).await;
+    let (_, token) = mint(front, "phone", &["workspace:hermes"]).await;
+    let app = ("x-hermes-session-token", token.as_str());
+
+    let probe = call(front, "GET", STATUS, &[]).await;
+    assert_eq!(
+        (probe.0, probe.2.as_str()),
+        (
+            200,
+            r#"{"auth_flows":[],"auth_providers":[],"auth_required":false}"#
+        )
+    );
+    let status = call(front, "GET", STATUS, &[app]).await;
+    assert_eq!(status.0, 200, "{}", status.2);
+    let status: serde_json::Value = serde_json::from_str(&status.2).unwrap();
+    assert!(
+        status["version"].as_str().unwrap().starts_with("1.0."),
+        "{status}"
+    );
+    let sessions = call(front, "GET", "/app/hermes/api/sessions", &[app]).await;
+    assert_eq!(sessions.0, 200, "{}", sessions.2);
+
+    // Both ways the app can carry the token on a socket, each with a whole chat turn.
+    let in_address = format!("/app/hermes/api/ws?token={token}");
+    for (path, headers) in [
+        (in_address.as_str(), &[][..]),
+        ("/app/hermes/api/ws", &[app][..]),
+    ] {
+        let (st, head, mut sock) = ws_open(front, path, headers).await;
+        assert_eq!(st, 101, "{head}");
+        ws_hear(&mut sock, |m| m["params"]["type"] == "gateway.ready").await;
+        ws_say(
+            &mut sock,
+            r#"{"jsonrpc":"2.0","id":1,"method":"session.create","params":{}}"#,
+        )
+        .await;
+        let made = ws_hear(&mut sock, |m| m["id"] == 1).await;
+        let sid = made["result"]["session_id"]
+            .as_str()
+            .expect("a session")
+            .to_string();
+        let ask = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+            "params": {"session_id": sid, "text": "Say the synthetic words.",
+                "submission_id": format!("it-{sid}")}});
+        ws_say(&mut sock, &ask.to_string()).await;
+        let done = ws_hear(&mut sock, |m| {
+            assert!(m.get("error").is_none(), "{m}");
+            m["params"]["type"] == "message.complete"
+        })
+        .await;
+        let text = done["params"]["payload"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(text.contains("SYNTHETIC-REPLY"), "{done}");
+        println!(
+            "chat turn over {} carrier: ok",
+            if headers.is_empty() {
+                "address"
+            } else {
+                "header"
+            }
+        );
+    }
+
+    // The Noevia token means nothing to Hermes itself, and a bare handshake opens nothing.
+    for path in [format!("/api/ws?token={token}"), "/api/ws".to_string()] {
+        assert_ne!(ws_open(hermes, &path, &[]).await.0, 101);
+    }
 }

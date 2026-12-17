@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Settings > Accounts & AI > "Hermes phone app": connect a phone app to Hermes in two clicks from Settings. Playwright against the built app and the
+// Settings > Devices (a phone: Accounts & AI) > "Hermes phone app": connect a phone app to Hermes in two clicks from Settings. Playwright against the built app and the
 // synthetic stub server with Hermes answering; /api/admin/service-tokens is answered here. At 1280x720, 390x844 (phone) and 820x1180: the section opens,
 // the gateway address and steps show, a token is created once with workspace:hermes alone, a second gets its own name, revoke asks first, nothing
 // scrolls sideways and the phone's buttons are touch-sized. Screenshots when QA_SHOTS is set.
@@ -78,11 +78,12 @@ async function run(browser, base, name, opts) {
 
   await p.goto(`${base}/ui-v2.html#/settings`);
   let clicks = 0;
-  const group = p.locator('[data-settings-group-btn="accounts-ai"]');
-  await group.waitFor({ state: 'visible', timeout: 20000 });
+  // A phone lists groups (the section is under Accounts & AI); a wider screen lists pages (it is on Devices).
+  const entry = p.locator(opts.isMobile ? '[data-settings-group-btn="accounts-ai"]' : '[data-settings-page-btn="devices"]');
+  await entry.waitFor({ state: 'visible', timeout: 20000 });
   if (!(await toggle.isVisible().catch(() => false))) {
     await p.waitForTimeout(600);
-    if (!(await toggle.isVisible())) { await shot('0-groups'); await group.click(); clicks += 1; }
+    if (!(await toggle.isVisible())) { await shot('0-settings'); await entry.click(); clicks += 1; }
   }
   await toggle.waitFor({ state: 'visible', timeout: 20000 });
   await p.waitForTimeout(600);
@@ -96,7 +97,7 @@ async function run(browser, base, name, opts) {
   await once.waitFor({ state: 'visible', timeout: 15000 });
   check(clicks <= 2, `${name}: connected in ${clicks} click(s) from Settings`);
   check((await once.getByRole('textbox', { name: 'Session token' }).inputValue()).startsWith('nvs_'), `${name}: the token is shown`);
-  check(JSON.stringify(posted[0]) === JSON.stringify({ label: 'hermes-app', scopes: ['workspace:hermes'], days: 90 }), `${name}: asked for ${JSON.stringify(posted[0])}`);
+  check(JSON.stringify(posted[0]) === JSON.stringify({ label: 'hermes-app', scopes: ['workspace:hermes'], days: 30 }), `${name}: asked for ${JSON.stringify(posted[0])}`);
   // The whole box, Done included, above the phone's floating tab bar.
   const seenToken = await once.evaluate((el, bar) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight - bar; }, opts.isMobile ? 70 : 0);
   check(seenToken, `${name}: the new token is in view without scrolling`);

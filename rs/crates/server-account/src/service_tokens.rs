@@ -25,6 +25,8 @@ pub const PATH: &str = "/api/admin/service-tokens";
 pub const MAX_PER_ACCOUNT: i64 = 5;
 /// Longest a service token lives, and the default.
 pub const MAX_DAYS: i64 = 90;
+/// The same for a `workspace:hermes` token: shorter, because it reaches whatever Hermes may run.
+pub const MAX_HERMES_DAYS: i64 = 30;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn reply(r: Reply) -> Result<Option<Outcome>, Fault> {
@@ -216,10 +218,15 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             "inference:owner requires inference or inference:local",
         ));
     }
+    let longest = if scopes.contains(&Scope::WorkspaceHermes) {
+        MAX_HERMES_DAYS
+    } else {
+        MAX_DAYS
+    };
     let days = match body.get("days") {
-        JValue::Undefined | JValue::Null => MAX_DAYS,
+        JValue::Undefined | JValue::Null => longest,
         other => match other.as_num() {
-            Some(n) if n.is_finite() && n >= 1.0 => (n.floor() as i64).min(MAX_DAYS),
+            Some(n) if n.is_finite() && n >= 1.0 => (n.floor() as i64).min(longest),
             _ => return reply(Reply::error(400, "days must be a number of at least 1")),
         },
     };

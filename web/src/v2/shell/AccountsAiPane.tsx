@@ -303,6 +303,82 @@ export function IntegrationsPagePane() {
   );
 }
 
+/** "Hermes phone app". The section's own row makes the token, so connecting is one button. */
+function HermesAppSection({
+  tokens,
+  failed,
+  onChanged,
+  open,
+  onToggle,
+  onOpen,
+}: {
+  tokens: ServiceToken[] | null;
+  failed: boolean;
+  onChanged: () => void;
+  open: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+}) {
+  const t = useT();
+  const app = useHermesApp(tokens, onChanged);
+  const count = tokens?.filter(isHermesAppToken).length ?? 0;
+  return (
+    <CollapsibleSection
+      id="hermes-app"
+      title={t('account.hermesApp.title')}
+      summary={count ? t('account.hermesApp.summaryCount', { count: String(count) }) : t('account.hermesApp.summaryNone')}
+      open={open}
+      onToggle={onToggle}
+      action={
+        <Button
+          size="sm"
+          variant={app.created ? 'outline' : 'default'}
+          data-hermes-app-create=""
+          className="max-md:min-h-touch"
+          disabled={!app.ready}
+          onClick={() => {
+            onOpen();
+            void app.create();
+          }}
+        >
+          {app.busy ? t('account.serviceTokens.creating') : t('account.hermesApp.create')}
+        </Button>
+      }
+    >
+      <Later><HermesAppCard tokens={tokens} failed={failed} app={app} /></Later>
+    </CollapsibleSection>
+  );
+}
+
+/** The sidebar's Devices page ends with the same section a phone has under Accounts & AI. */
+export function HermesAppPagePane() {
+  const isAdmin = useSession().user.role === 'admin';
+  const on = useFeature('workspaceHermes').on;
+  return isAdmin && on ? <HermesAppOnPage /> : null;
+}
+
+function HermesAppOnPage() {
+  const [tokens, setTokens] = useState<ServiceToken[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(true);
+  const load = useCallback(() => {
+    void listServiceTokens()
+      .then((list) => { setTokens(Array.isArray(list) ? list : []); setFailed(false); })
+      .catch(() => setFailed(true));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <HermesAppSection
+      tokens={tokens}
+      failed={failed}
+      onChanged={load}
+      open={open}
+      onToggle={() => setOpen((was) => !was)}
+      onOpen={() => setOpen(true)}
+    />
+  );
+}
+
 /** A phone's "Accounts & AI" page:
  *  - Always-expanded Claude / Gemini / ChatGPT sign-in cards at the top with distinct marks, one primary action per state, and a compact
  *    first-run bar (shown only once flags + providers have settled and no account is signed in).
@@ -380,7 +456,6 @@ export function AccountsAiPane({
   useEffect(() => { void loadSummaries(); }, [loadSummaries]);
 
   const refreshSummaries = () => void loadSummaries();
-  const hermesApp = useHermesApp(tokens, refreshSummaries);
 
   const recheck = async () => {
     await loadSummaries();
@@ -420,11 +495,6 @@ export function AccountsAiPane({
     tokenCount === null || tokenCount === 0
       ? t('settings.accountsAi.tokensNone')
       : t.plural('settings.accountsAi.tokensActive', tokenCount);
-
-  const appTokens = tokens?.filter(isHermesAppToken).length ?? 0;
-  const appSummary = appTokens
-    ? t('account.hermesApp.summaryCount', { count: String(appTokens) })
-    : t('account.hermesApp.summaryNone');
 
   const accountSummary = t('settings.accountsAi.accountSummary', { username: user.username });
 
@@ -477,30 +547,14 @@ export function AccountsAiPane({
         </CollapsibleSection>
 
         {isAdmin && hermesOn && (
-          <CollapsibleSection
-            id="hermes-app"
-            title={t('account.hermesApp.title')}
-            summary={appSummary}
+          <HermesAppSection
+            tokens={tokens}
+            failed={tokensFailed}
+            onChanged={refreshSummaries}
             open={Boolean(openSections['hermes-app'])}
             onToggle={() => toggleSection('hermes-app')}
-            action={
-              <Button
-                size="sm"
-                variant={hermesApp.created ? 'outline' : 'default'}
-                data-hermes-app-create=""
-                className="max-md:min-h-touch"
-                disabled={!hermesApp.ready}
-                onClick={() => {
-                  setOpenSections((prev) => ({ ...prev, 'hermes-app': true }));
-                  void hermesApp.create();
-                }}
-              >
-                {hermesApp.busy ? t('account.serviceTokens.creating') : t('account.hermesApp.create')}
-              </Button>
-            }
-          >
-            <Later><HermesAppCard tokens={tokens} failed={tokensFailed} app={hermesApp} /></Later>
-          </CollapsibleSection>
+            onOpen={() => setOpenSections((prev) => ({ ...prev, 'hermes-app': true }))}
+          />
         )}
 
         {isAdmin && (
