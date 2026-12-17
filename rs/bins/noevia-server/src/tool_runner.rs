@@ -352,8 +352,7 @@ fn diary_marked(user_dir: &Path, chat: &str) -> bool {
 /// `diary-scope.cjs` `isDiaryScope` for what a call carries: a chat key (a chat id or a space) that starts `diary`, or the
 /// Diary extras project or a Diary chat's context project.
 fn diary_scope(chat: &str, project_id: Option<&str>) -> bool {
-    chat.get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case("diary"))
+    crate::chat_graph::is_diary_space(chat)
         || project_id.is_some_and(|p| {
             chat_prepare::retrieval::diary_project(&JValue::from(p)).unwrap_or(true)
         })
