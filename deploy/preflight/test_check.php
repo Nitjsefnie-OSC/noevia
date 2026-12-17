@@ -121,6 +121,7 @@ try {
     verify(inferenceGatePublish(['services' => ['inference-gate' => ['networks' => ['models' => null]]]]) === [], 'Internal inference-gate without ports was rejected');
     verify(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => [['host_ip' => '192.0.2.10', 'published' => '18000', 'target' => 8080]]]]]) === [], 'Explicit IPv4 inference-gate publish was rejected');
     verify(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => [['host_ip' => '2001:db8::1', 'published' => '18000', 'target' => 8080]]]]]) === [], 'Explicit IPv6 inference-gate publish was rejected');
+    verify(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => [['host_ip' => '::ffff:127.0.0.1', 'published' => '18000', 'target' => 8080]]]]]) === [], 'IPv4-mapped loopback inference-gate publish was rejected');
     foreach ([
         [['published' => '18000', 'target' => 8080]],
         [['host_ip' => '', 'published' => '18000', 'target' => 8080]],
@@ -130,6 +131,8 @@ try {
         ['18000:8080'],
         ['0.0.0.0:18000:8080'],
         ['[::]:18000:8080'],
+        [['host_ip' => '::ffff:0.0.0.0', 'published' => '18000', 'target' => 8080]],
+        ['[::ffff:0.0.0.0]:18000:8080'],
     ] as $i => $badPorts) {
         verify(count(inferenceGatePublish(['services' => ['inference-gate' => ['ports' => $badPorts]]])) > 0, "Disallowed inference-gate publish $i was accepted");
     }

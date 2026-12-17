@@ -258,12 +258,15 @@ pub fn valid_download_checkpoint(model: &str) -> bool {
         None => (rest, None),
     };
     let valid_seg = |seg: &str| {
-        !seg.is_empty()
-            && seg != "."
-            && seg != ".."
+        let bytes = seg.as_bytes();
+        let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
+            return false;
+        };
+        first.is_ascii_alphanumeric()
+            && last.is_ascii_alphanumeric()
             && !seg.contains("..")
-            && seg
-                .bytes()
+            && bytes
+                .iter()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
     };
     valid_seg(owner) && valid_seg(repo) && quant.is_none_or(valid_seg)
