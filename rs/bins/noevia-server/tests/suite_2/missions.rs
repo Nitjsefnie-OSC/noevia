@@ -18,6 +18,9 @@ use tokio::{
 const ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
 const ADMIN_ID: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
 const FLAG: (&str, &str) = ("NOEVIA_FEATURE_AGENT_MISSIONS", "1");
+const OWNER: (&str, &str) = ("NOEVIA_MISSIONS_OWNER", ADMIN_ID);
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const LEDGER: &str = "missions-replies.json";
 const KEEPER_TOKEN: &str = "synthetic-keeper-token-0123456789abcdef";
 const LEGACY: &str = "synthetic-legacy-token-0123456789abcdef";
 
@@ -87,6 +90,19 @@ async fn keeper() -> (String, Claim) {
     (url, claim)
 }
 
+/// When the run began, beside the stand-in's letters (they are stamped 2).
+fn mark_started(dir: &std::path::Path, run: &str, at: i64) {
+    let db = server_store::rusqlite::Connection::open(dir.join("agents.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE runs SET started_at=?1 WHERE id=?2",
+            server_store::rusqlite::params![at, run],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
 async fn with_bearer(addr: std::net::SocketAddr, token: &str, path: &str) -> u16 {
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(
@@ -113,6 +129,7 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         &[
             ON,
             FLAG,
+            OWNER,
             ("NOEVIA_MISSIONS_KEEPER_URL", &url),
             ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &token_file),
             ("UI_AUTH_TOKEN", LEGACY),
@@ -140,11 +157,24 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     assert_eq!(page["letters"][0]["canReply"], false);
     assert!(page["letters"][0].get("run").is_none());
     let reply = "/api/missions/letters/l1/reply";
-    let first = json!({"text": "Show GB as well", "key": "k1"}).to_string();
+    let first = json!({"text": "Show GB as well", "key": "reply-0001"}).to_string();
     let (status, body) = call(addr, "POST", reply, ADMIN, &first).await;
     assert_eq!(
         (status, body["code"].as_str()),
         (409, Some("not_repliable"))
+    );
+    let unknown = r#"{"text":"x","key":"reply-0008"}"#;
+    let (status, _) = call(
+        addr,
+        "POST",
+        "/api/missions/letters/l9/reply",
+        ADMIN,
+        unknown,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "an unknown letter, whatever the account may do"
     );
 
     let (status, _) = call(
@@ -162,8 +192,7 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let (status, _) = send(addr, "POST", reply, ADMIN, &first, false).await;
     assert_eq!(status, 403, "a reply needs the CSRF token");
     let undo = "/api/missions/tools/disk-report/revert";
-    let sha = "0123456789abcdef0123456789abcdef01234567";
-    let click = json!({"sha": sha, "expectHead": sha, "key": "u1"}).to_string();
+    let click = json!({"sha": SHA, "expectHead": SHA, "key": "undo-0001"}).to_string();
     let (status, _) = send(addr, "POST", undo, ADMIN, &click, false).await;
     assert_eq!(status, 403, "an undo needs the CSRF token");
     let (status, body) = call(addr, "POST", undo, ADMIN, &click).await;
@@ -192,14 +221,40 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         "POST",
         "/api/missions/letters/l9/reply",
         ADMIN,
-        r#"{"text":"x","key":"k9"}"#,
+        r#"{"text":"x","key":"reply-0009"}"#,
     )
     .await;
     assert_eq!(status, 404);
+    assert!(dir.path().join(LEDGER).is_file());
 
-    // A letter naming the run that is now waiting steers it; no second task.
+    // The claim names a run of this person's that is not the sandbox agent's: not steered.
     claim.lock().unwrap().clone_from(&run);
-    let second = json!({"text": "Sort by size", "key": "k2"}).to_string();
+    mark_started(dir.path(), &run, 1);
+    let other = json!({"text": "And by date", "key": "reply-0002"}).to_string();
+    let (status, body) = call(addr, "POST", reply, ADMIN, &other).await;
+    // It asks for a new task instead, which waits for the one still going.
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("busy")),
+        "{body}"
+    );
+
+    // The sandbox agent's own run, going before the letter, is steered; no new task.
+    let spec = dir.path().join("agents-runs").join(&run).join("task.json");
+    let mut task: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
+    task["harness"] = json!("hermes");
+    std::fs::write(&spec, task.to_string()).unwrap();
+    // A run that began after the letter cannot be the one that wrote it.
+    mark_started(dir.path(), &run, 5);
+    let late = json!({"text": "Sort by name", "key": "reply-0004"}).to_string();
+    let (status, body) = call(addr, "POST", reply, ADMIN, &late).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("busy")),
+        "{body}"
+    );
+    mark_started(dir.path(), &run, 1);
+    let second = json!({"text": "Sort by size", "key": "reply-0003"}).to_string();
     let (status, sent) = call(addr, "POST", reply, ADMIN, &second).await;
     assert_eq!(status, 202, "{sent}");
     assert_eq!(
@@ -210,12 +265,50 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
 }
 
+/// Every missions route, reads and writes, as this admin with a valid CSRF token.
+async fn all_refused(addr: std::net::SocketAddr, why: &str) {
+    for path in ["/api/missions/letters", "/api/missions/tools"] {
+        assert_eq!(
+            call(addr, "GET", path, ADMIN, "").await.0,
+            404,
+            "{why}: {path}"
+        );
+    }
+    let reply = json!({"text": "Show GB as well", "key": "reply-0001"}).to_string();
+    let click = json!({"sha": SHA, "expectHead": SHA, "key": "undo-0001"}).to_string();
+    for (path, body) in [
+        ("/api/missions/letters/l1/reply", reply),
+        ("/api/missions/tools/disk-report/revert", click),
+    ] {
+        let (status, answer) = call(addr, "POST", path, ADMIN, &body).await;
+        assert_eq!(status, 404, "{why}: {path} {answer}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn with_the_switch_off_there_is_no_missions_route() {
+async fn without_the_switch_or_for_another_account_there_is_no_missions_route() {
     let dir = tempfile::tempdir().unwrap();
     seed_database(dir.path());
-    let (addr, _stop) = start(dir.path(), &[ON]).await;
-    for path in ["/api/missions/letters", "/api/missions/tools"] {
-        assert_eq!(call(addr, "GET", path, ADMIN, "").await.0, 404, "{path}");
+    let token_file = dir.path().join("keeper-token");
+    std::fs::write(&token_file, KEEPER_TOKEN).unwrap();
+    let token_file = token_file.display().to_string();
+    let (url, _claim) = keeper().await;
+    let near = [
+        ON,
+        ("NOEVIA_MISSIONS_KEEPER_URL", url.as_str()),
+        ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", token_file.as_str()),
+    ];
+    let someone = ("NOEVIA_MISSIONS_OWNER", "someone-else");
+    for (why, extra) in [
+        ("switch off", vec![OWNER]),
+        ("no owner set", vec![FLAG]),
+        ("another account's sandbox", vec![FLAG, someone]),
+    ] {
+        let (addr, _stop) = start(dir.path(), &[near.as_slice(), &extra].concat()).await;
+        all_refused(addr, why).await;
     }
+    assert!(
+        !dir.path().join(LEDGER).exists(),
+        "nothing was written down"
+    );
 }

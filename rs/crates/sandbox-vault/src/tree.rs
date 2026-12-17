@@ -6,8 +6,12 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
@@ -173,6 +177,44 @@ fn copy_file(
     Ok(())
 }
 
+/// A readable handle on the folder `name` in `parent`, after giving its owner full rights: the
+/// sandbox can take those away from a folder the keeper has to remove. Never follows a link.
+#[cfg(target_os = "linux")]
+fn open_unlocked(parent: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
+    // This handle names the folder itself even when it cannot be read, and the mode goes on through
+    // it, so nothing swapped in under the name meanwhile is changed.
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let handle = rustix::fs::openat(parent, name, flags, Mode::empty())?;
+    let own = format!("/proc/self/fd/{}", handle.as_raw_fd());
+    // Best effort: a folder that is already open to us needs no change.
+    let _ = std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700));
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    Ok(rustix::fs::open(own.as_str(), flags, Mode::empty())?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_unlocked(parent: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::openat(parent, name, DIR, Mode::empty())?)
+}
+
+/// Remove the folder at `path` and everything in it, read-only folders included. A link there is
+/// removed, not followed.
+///
+/// # Errors
+/// When something cannot be removed.
+pub fn remove(path: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let parent = open_dir(path.parent().ok_or_else(invalid)?)?;
+    let name =
+        CString::new(path.file_name().ok_or_else(invalid)?.as_bytes()).map_err(|_| invalid())?;
+    let dir = open_unlocked(parent.as_fd(), &name)?;
+    clear(dir.as_fd(), 0).map_err(|_| io::Error::other("the folder could not be emptied"))?;
+    Ok(rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR)?)
+}
+
 /// Delete everything inside `dir`. Links are removed, never followed.
 fn clear(dir: BorrowedFd<'_>, depth: usize) -> Result<(), TreeError> {
     if depth > MAX_DEPTH * 4 {
@@ -186,7 +228,7 @@ fn clear(dir: BorrowedFd<'_>, depth: usize) -> Result<(), TreeError> {
         }
         let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            let inner = rustix::fs::openat(dir, name, DIR, Mode::empty())?;
+            let inner = open_unlocked(dir, name)?;
             clear(inner.as_fd(), depth + 1)?;
             rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
         } else {

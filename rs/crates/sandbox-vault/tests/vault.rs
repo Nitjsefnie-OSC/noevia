@@ -226,39 +226,57 @@ fn one_click_undo_answers_a_key_the_same_way_even_after_a_restart() {
     let mut vault = sandbox.vault();
     let shas = two_changes(&sandbox, &mut vault);
     let (head, second) = (&shas[0], &shas[1]);
-    let done = vault.revert("t", second, head, "key-1").unwrap();
+    // The vault holds the length of a key itself, whatever the server in front lets through.
+    assert!(matches!(
+        vault.revert("t", second, head, "key-001"),
+        Err(Error::KeyReused)
+    ));
+    let done = vault.revert("t", second, head, "key-0001").unwrap();
     assert!(!sandbox.tool("t").join("b").exists());
     assert_eq!(done.head, done.revert_sha);
-    assert_eq!(vault.revert("t", second, head, "key-1").unwrap(), done);
+    assert_eq!(vault.revert("t", second, head, "key-0001").unwrap(), done);
     drop(vault);
     let mut vault = sandbox.vault();
-    assert_eq!(vault.revert("t", second, head, "key-1").unwrap(), done);
+    assert_eq!(vault.revert("t", second, head, "key-0001").unwrap(), done);
     assert_eq!(vault.history("t", None, 30).unwrap().commits.len(), 4);
     assert_eq!(
         reverted_by(&vault, second).as_deref(),
         Some(done.head.as_str())
     );
     assert!(matches!(
-        vault.revert("t", second, &done.head, "key-2"),
+        vault.revert("t", second, &done.head, "key-0002"),
         Err(Error::AlreadyReverted)
     ));
     assert!(matches!(
-        vault.revert("t", head, &done.head, "key-1"),
+        vault.revert("t", head, &done.head, "key-0001"),
         Err(Error::KeyReused)
     ));
     assert!(matches!(
-        vault.revert("t", head, head, "key-3"),
+        vault.revert("t", head, head, "key-0003"),
         Err(Error::HeadMoved)
     ));
+    // A key names one undo in the whole vault, not one per tool.
+    for text in ["1", "2"] {
+        sandbox.write("u", "a", text);
+        sandbox.write("u", ".reason", text);
+        vault.pass();
+    }
+    let newest = vault.history("u", None, 30).unwrap().commits.remove(0).sha;
     assert!(matches!(
-        vault.revert("t", &shas[2], &done.head, "key-4"),
+        vault.revert("u", &newest, &newest, "key-0001"),
+        Err(Error::KeyReused)
+    ));
+    assert!(matches!(
+        vault.revert("t", &shas[2], &done.head, "key-0004"),
         Err(Error::NotRevertable)
     ));
     // Undoing the undo brings the change back, and it can be undone again.
-    let back = vault.revert("t", &done.head, &done.head, "key-5").unwrap();
+    let back = vault
+        .revert("t", &done.head, &done.head, "key-0005")
+        .unwrap();
     assert_eq!(sandbox.read("t", "b"), "2\n");
     assert_eq!(reverted_by(&vault, second), None);
-    vault.revert("t", second, &back.head, "key-6").unwrap();
+    vault.revert("t", second, &back.head, "key-0006").unwrap();
     assert!(!sandbox.tool("t").join("b").exists());
 }
 
@@ -274,12 +292,12 @@ fn undo_never_touches_unsaved_agent_work_and_reports_conflicts() {
     let history = vault.history("t", None, 30).unwrap();
     let (head, second) = (history.head.clone(), history.commits[1].sha.clone());
     assert!(matches!(
-        vault.revert("t", &second, &head, "k-conflict"),
+        vault.revert("t", &second, &head, "key-conflict"),
         Err(Error::RevertConflict)
     ));
     sandbox.write("t", "a.txt", "not yet saved\n");
     assert!(matches!(
-        vault.revert("t", &head, &head, "k-busy"),
+        vault.revert("t", &head, &head, "key-busy-1"),
         Err(Error::ToolBusy)
     ));
     assert_eq!(sandbox.read("t", "a.txt"), "not yet saved\n");
@@ -304,7 +322,7 @@ fn a_reason_cannot_forge_an_undo() {
         .all(|c| c.reverts.is_none() && c.reverted_by.is_none()));
     // The forged key names nothing: the owner's own click with it still works.
     vault
-        .revert("t", &shas[1], &history.head, "stolen")
+        .revert("t", &shas[1], &history.head, "stolen-key")
         .unwrap();
     assert!(!sandbox.tool("t").join("b").exists());
 }
@@ -348,7 +366,7 @@ fn a_tool_holding_a_link_is_not_saved_and_nothing_is_followed() {
     assert_eq!(vault.history("t", None, 30).unwrap().head, head);
     assert_eq!(letters(&vault)[0].verb, Verb::Failed);
     assert!(matches!(
-        vault.revert("t", &head, &head, "k"),
+        vault.revert("t", &head, &head, "key-kkkk"),
         Err(Error::NotRevertable)
     ));
     let shown =
@@ -363,7 +381,7 @@ fn a_tool_holding_a_link_is_not_saved_and_nothing_is_followed() {
     let second = vault.history("t", None, 30).unwrap().head;
     symlink(&outside, sandbox.tool("t").join("dir")).unwrap();
     assert!(matches!(
-        vault.revert("t", &second, &second, "k2"),
+        vault.revert("t", &second, &second, "key-k222"),
         Err(Error::ToolBusy)
     ));
     assert_eq!(
@@ -433,7 +451,7 @@ fn a_tools_own_gitattributes_changes_no_byte_hides_no_diff_and_forces_no_conflic
             "{attributes}"
         );
         // Undoing the middle change merges line by line with the later one.
-        vault.revert("t", &two, &three, "k").unwrap();
+        vault.revert("t", &two, &three, "key-kkkk").unwrap();
         assert_eq!(
             sandbox.read("t", "a.txt"),
             first.replace("end", "later"),

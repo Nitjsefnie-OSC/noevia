@@ -2,10 +2,12 @@
 //! replies. The history lives with the sandbox-keeper beside the sandbox; this front signs the
 //! person in, passes a request it has rebuilt from checked parts, and delivers replies to agents.
 //!
-//! Behind the `agentMissions` switch (default off: every route is 404). Only an administrator's
-//! signed-in browser session may use it: signed out is 401, a write without the CSRF token 403,
-//! and everything else (a member, a device token, the legacy token) 404. No agent holds a
-//! browser session, so an agent can neither undo an undo nor answer itself.
+//! Behind the `agentMissions` switch (default off: every route is 404). There is one sandbox, so
+//! it belongs to one account: `NOEVIA_MISSIONS_OWNER` (a user id), who must also be an
+//! administrator on a signed-in browser session. Signed out is 401, a write without the CSRF
+//! token 403, and everything else (another account, a member, a device token, the legacy token,
+//! no owner set) 404. No agent holds a browser session, so an agent can neither undo an undo nor
+//! answer itself.
 //!
 //! Errors are `{error, code}` with exactly the codes of the web contract: 400 `bad_request`,
 //! `key_reused`; 404 `not_found`; 409 `head_moved`, `revert_conflict`, `already_reverted`,
@@ -13,7 +15,7 @@
 //! `paused`, `cap`; 503 `unavailable`. (401 and 403 are the platform's own answers.)
 //!
 //! `NOEVIA_MISSIONS_KEEPER_URL` (`http://<private IP>:<port>`) and
-//! `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; without both, the routes answer 503.
+//! `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; without both, the routes answer the owner 503.
 
 use crate::{agents_routes, agents_runner, agents_runner::MAX_STEER_CHARS, identity, reply, App};
 use axum::{
@@ -33,6 +35,10 @@ use tokio::io::AsyncReadExt;
 pub const PREFIX: &str = "/api/missions";
 pub const URL_ENV: &str = "NOEVIA_MISSIONS_KEEPER_URL";
 pub const TOKEN_FILE_ENV: &str = "NOEVIA_MISSIONS_KEEPER_TOKEN_FILE";
+pub const OWNER_ENV: &str = "NOEVIA_MISSIONS_OWNER";
+/// The harness of the sandbox's agent. A letter's `run` is that agent's own claim, so a reply
+/// steers it only when the run was recorded as this harness and was already going.
+const SANDBOX_HARNESS: &str = "hermes";
 /// An undo waits for the tool's self-test.
 const TIMEOUT: Duration = Duration::from_secs(90);
 const BODY_LIMIT: usize = 4096;
@@ -250,8 +256,7 @@ fn is_letter(id: &str) -> bool {
 
 /// The keeper's rule for a revert or reply key.
 fn is_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
+    (8..=128).contains(&key.len())
         && key != "."
         && key != ".."
         && key
@@ -432,6 +437,30 @@ async fn steer(
     }
 }
 
+/// Whether the run a letter claims is the sandbox agent's own and started before the letter.
+/// Anything else is left alone: the claim could name any run of this person's.
+async fn sandbox_run(
+    svc: &Arc<agents_runner::Service>,
+    user: &str,
+    run: &str,
+    letter_at: i64,
+) -> Result<bool, Box<Response<Body>>> {
+    let (s, user, run) = (Arc::clone(svc), user.to_owned(), run.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let Some(row) = s.store.run(&user, &run)? else {
+            return Ok::<_, server_agents::Error>(false);
+        };
+        let ours = s
+            .load_task_spec(&run)
+            .is_some_and(|spec| spec.harness == SANDBOX_HARNESS);
+        Ok(ours && row.started_at.is_some_and(|started| started < letter_at))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| Box::new(unavailable()))
+}
+
 /// A new task, asking before it acts, that carries the reply and what it answers.
 async fn follow_up(
     svc: &Arc<agents_runner::Service>,
@@ -492,6 +521,12 @@ async fn answer_letter(
     let Some((text, key)) = reply_body(&bytes) else {
         return fail(StatusCode::BAD_REQUEST, "bad_request");
     };
+    // Asked first, so an unknown letter is 404 whatever this account may do.
+    let letter = match keeper.ask(&Ask::Letter { id: id.to_owned() }, None).await {
+        Some((StatusCode::OK, letter)) => letter,
+        Some((StatusCode::NOT_FOUND, _)) => return fail(StatusCode::NOT_FOUND, "not_found"),
+        _ => return unavailable(),
+    };
     let Some((svc, dir)) = agents_for(app, user).await else {
         return fail(StatusCode::CONFLICT, "not_repliable");
     };
@@ -508,11 +543,6 @@ async fn answer_letter(
             _ => fail(StatusCode::CONFLICT, "reply_pending"),
         };
     }
-    let letter = match keeper.ask(&Ask::Letter { id: id.to_owned() }, None).await {
-        Some((StatusCode::OK, letter)) => letter,
-        Some((StatusCode::NOT_FOUND, _)) => return fail(StatusCode::NOT_FOUND, "not_found"),
-        _ => return unavailable(),
-    };
     let text_of = |name: &str| letter.get(name).and_then(Value::as_str).unwrap_or_default();
     // Written down before anything is delivered, so a crash leaves "unknown", never a second task.
     ledger.push(Sent {
@@ -525,7 +555,14 @@ async fn answer_letter(
     if store(&dir, &mut ledger).is_none() {
         return unavailable();
     }
-    let run = Some(text_of("run")).filter(|r| server_agents::id_shaped(r));
+    let claimed = Some(text_of("run")).filter(|r| server_agents::id_shaped(r));
+    let at = letter.get("at").and_then(Value::as_i64).unwrap_or_default();
+    let run = match claimed {
+        Some(run) => sandbox_run(&svc, user, run, at)
+            .await
+            .map(|ours| ours.then_some(run)),
+        None => Ok(None),
+    };
     let prefixed = format!("About your tool \"{}\": {text}", text_of("tool"));
     let steered = if prefixed.chars().count() <= MAX_STEER_CHARS {
         &prefixed
@@ -533,14 +570,15 @@ async fn answer_letter(
         &text
     };
     let outcome = match run {
-        Some(run) => match steer(&svc, user, run, steered).await {
+        Err(response) => Err(response),
+        Ok(Some(run)) => match steer(&svc, user, run, steered).await {
             Ok(true) => Ok(("steered", run.to_owned())),
             Ok(false) => follow_up(&svc, user, text_of("tool"), text_of("summary"), &text)
                 .await
                 .map(|run| ("task", run)),
             Err(response) => Err(response),
         },
-        None => follow_up(&svc, user, text_of("tool"), text_of("summary"), &text)
+        Ok(None) => follow_up(&svc, user, text_of("tool"), text_of("summary"), &text)
             .await
             .map(|run| ("task", run)),
     };
@@ -581,6 +619,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         || id.user.role != Role::Admin
         || id.account_role != Role::Admin
         || !matches!(id.credential, Credential::Session { .. })
+        || app.config.missions_owner.as_deref() != Some(id.user.id.as_str())
     {
         return fail(StatusCode::NOT_FOUND, "not_found");
     }
@@ -673,19 +712,22 @@ mod tests {
 
     #[test]
     fn bodies_are_checked_and_rebuilt() {
-        let body = format!(r#"{{"sha":"{SHA}","expectHead":"{SHA}","key":"k1","extra":1}}"#);
+        let body = format!(r#"{{"sha":"{SHA}","expectHead":"{SHA}","key":"key-0001","extra":1}}"#);
         let out = revert_body(body.as_bytes()).unwrap();
         assert!(!out.contains("extra"));
         let no_key = format!(r#"{{"sha":"{SHA}","expectHead":"{SHA}"}}"#);
         assert!(revert_body(no_key.as_bytes()).is_none());
+        let short = format!(r#"{{"sha":"{SHA}","expectHead":"{SHA}","key":"1234567"}}"#);
+        assert!(revert_body(short.as_bytes()).is_none());
         assert!(revert_body(br#"{"sha":"HEAD","expectHead":"HEAD","key":"k"}"#).is_none());
         assert_eq!(
-            reply_body(br#"{"text":" go on ","key":"k1"}"#),
-            Some(("go on".to_owned(), "k1".to_owned()))
+            reply_body(br#"{"text":" go on ","key":"key-0001"}"#),
+            Some(("go on".to_owned(), "key-0001".to_owned()))
         );
         for bad in [
-            r#"{"text":" ","key":"k"}"#,
-            r#"{"text":"a","key":"a b"}"#,
+            r#"{"text":" ","key":"key-0001"}"#,
+            r#"{"text":"a","key":"a b c d e"}"#,
+            r#"{"text":"a","key":"1234567"}"#,
             r#"{"text":"a"}"#,
         ] {
             assert!(reply_body(bad.as_bytes()).is_none(), "{bad}");
