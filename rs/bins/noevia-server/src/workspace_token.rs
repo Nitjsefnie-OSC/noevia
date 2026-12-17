@@ -308,6 +308,60 @@ pub(crate) fn without_token_params(path_and_query: &str, every: bool) -> String 
     }
 }
 
+/// What a token holder may do at Hermes, by the path Hermes will see (`path_and_query` after the
+/// prefix). The token opens the chat and nothing else, so only the gateway socket may be upgraded, and
+/// the only ticket it may ask for is the gateway's: Hermes also mints tickets for its host terminal,
+/// voice, relay and plugin sockets, and for the browser-window handoff, and the deployment token
+/// Noevia adds would let it. The answer is the refusal's reason.
+pub(crate) fn token_may(
+    method: &Method,
+    path_and_query: &str,
+    websocket: bool,
+    h: &HeaderMap,
+) -> Result<(), &'static str> {
+    let (path, query) = path_and_query
+        .split_once('?')
+        .unwrap_or((path_and_query, ""));
+    if websocket {
+        return if path == GATEWAY_WS_PATH {
+            Ok(())
+        } else {
+            Err("this token opens the gateway socket only")
+        };
+    }
+    let lower = path.to_ascii_lowercase();
+    let handoff = lower.starts_with("/api/webapp") || lower.starts_with("/webapp");
+    if !handoff {
+        return Ok(());
+    }
+    const ONLY: &str = "this token may ask for a gateway socket ticket only";
+    let mut sockets = Vec::new();
+    let mut profiles = 0;
+    let mut others = 0;
+    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "socket" => sockets.push(v.into_owned()),
+            "profile" => profiles += 1,
+            _ => others += 1,
+        }
+    }
+    let no_body = h.get_all(header::CONTENT_LENGTH).iter().count() <= 1
+        && h.get(header::CONTENT_LENGTH)
+            .is_none_or(|v| v.as_bytes() == b"0")
+        && !h.contains_key(header::TRANSFER_ENCODING);
+    let exact = path == TICKET_PATH
+        && *method == Method::POST
+        && sockets == ["gateway"]
+        && profiles <= 1
+        && others == 0
+        && no_body;
+    if exact {
+        Ok(())
+    } else {
+        Err(ONLY)
+    }
+}
+
 /// Whether a websocket handshake already carries a Hermes one-use ticket.
 fn has_ticket(path_and_query: &str, h: &HeaderMap) -> bool {
     let query = path_and_query.split_once('?').map_or("", |(_, q)| q);
@@ -483,6 +537,72 @@ mod tests {
         ] {
             assert_eq!(with_ticket("/api/ws", bad.as_bytes()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_token_reaches_the_gateway_socket_and_a_gateway_ticket_only() {
+        let none = HeaderMap::new();
+        let ok = |m: &Method, pq: &str, ws: bool| token_may(m, pq, ws, &none).is_ok();
+        // Sockets: only /api/ws.
+        assert!(ok(&Method::GET, "/api/ws", true));
+        assert!(ok(&Method::GET, "/api/ws?ticket=a&profile=b", true));
+        for other in [
+            "/ws",
+            "/ws?x=1",
+            "/api/host-terminal",
+            "/api/host-terminal?ticket=a",
+            "/api/audio/speak",
+            "/api/relay/x/ws",
+            "/api/plugins/p/ws",
+            "/api/ws/",
+            "/api/wsx",
+            "/API/ws",
+        ] {
+            assert!(!ok(&Method::GET, other, true), "{other}");
+        }
+        // Tickets: exactly socket=gateway, optionally a profile, no body.
+        let t = "/api/webapp/socket-ticket";
+        assert!(ok(&Method::POST, &format!("{t}?socket=gateway"), false));
+        assert!(ok(
+            &Method::POST,
+            &format!("{t}?socket=gateway&profile=a"),
+            false
+        ));
+        for bad in [
+            t.to_string(),
+            format!("{t}?socket=host-terminal"),
+            format!("{t}?socket=speak-stream"),
+            format!("{t}?socket=gateway&socket=host-terminal"),
+            format!("{t}?socket=host-terminal&socket=gateway"),
+            format!("{t}?socket=gateway&plugin=x"),
+            format!("{t}?socket=gateway&connection_id=x"),
+            format!("{t}?socket=gateway&profile=a&profile=b"),
+            format!("{t}?socket=Gateway"),
+            format!("{t}/?socket=gateway"),
+            format!("{}?socket=gateway", t.to_uppercase()),
+            "/api/webapp/window-ticket".to_string(),
+            "/webapp/window-session".to_string(),
+            "/api/webapp".to_string(),
+        ] {
+            assert!(!ok(&Method::POST, &bad, false), "{bad}");
+        }
+        assert!(!ok(&Method::GET, &format!("{t}?socket=gateway"), false));
+        // A batch rides in the body.
+        let ask = format!("{t}?socket=gateway");
+        for (name, value) in [("content-length", "40"), ("transfer-encoding", "chunked")] {
+            let h = headers(&[(name, value)]);
+            assert!(token_may(&Method::POST, &ask, false, &h).is_err(), "{name}");
+        }
+        assert!(token_may(
+            &Method::POST,
+            &ask,
+            false,
+            &headers(&[("content-length", "0")])
+        )
+        .is_ok());
+        // Everything else Hermes serves is not this rule's business.
+        assert!(ok(&Method::GET, "/api/sessions", false));
+        assert!(ok(&Method::GET, "/api/status", false));
     }
 
     #[test]

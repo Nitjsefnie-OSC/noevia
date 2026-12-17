@@ -27,8 +27,11 @@ Do **not** use **Browser** sign-in. The app's browser sign-in is not supported b
 
 ## What the token can do
 
-Everything you can do in Hermes, including whatever Hermes is allowed to run. Treat it like a
-password. It opens `/app/hermes/` and nothing else in Noevia: no chat, no Diary, no settings, no
+The chat and the rest of Hermes's web API: sessions, files, whatever Hermes's tools are allowed to
+run. Treat it like a password. It does **not** open Hermes's host terminal, voice streams, relay or
+plugin sockets, or the browser-window handoff: Noevia refuses those for a token (see below), even
+though Hermes would allow them for the credential Noevia adds. Your signed-in browser keeps full
+access. And it opens `/app/hermes/` and nothing else in Noevia: no chat, no Diary, no settings, no
 model gateway, no n8n.
 
 It lasts 30 days. It counts toward the five service tokens an account may hold.
@@ -52,12 +55,17 @@ is running.
 | Where | Carrier |
 |---|---|
 | HTTP | `X-Hermes-Session-Token`, `Authorization: Bearer`, or `X-Noevia-Proxy-Token` |
-| WebSocket (`/api/ws`) | any of those, or `?token=` |
+| WebSocket (`/api/ws`) | any of those (**preferred**), or `?token=` |
+
+Prefer a header. A token in an address (`?token=`) can be written to access logs by anything in
+front of Noevia (a reverse proxy, a tunnel, a CDN); a header is not. Noevia itself never logs it.
 
 Noevia removes the token before the request reaches Hermes and puts Hermes's own in its place, always
 in a header. For each chat connection it asks Hermes for a one-use ticket, so neither token is written
-in an address Hermes could log; if Hermes gives none, the connection is answered `502`. A token opens
-no other WebSocket (not the terminal or the voice streams). A request with a token needs no `Origin`;
+in an address Hermes could log; if Hermes gives none within ten seconds, the connection is answered
+`502`. A token may upgrade `/api/ws` and nothing else, and may ask Hermes for a ticket only with
+`POST /api/webapp/socket-ticket?socket=gateway` (optionally `&profile=`, no body): any other ticket
+or socket is answered `403` and Hermes is not asked. A request with a token needs no `Origin`;
 one that names another site is refused. After ten bad tokens from one address within a minute, every
 token from that address is answered `429` until the minute ends.
 

@@ -81,6 +81,9 @@ const WS_MAX_OPEN: usize = 8;
 const BODY_CAP: usize = 33 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(120);
+/// The whole of asking Hermes for a socket ticket, connect and answer: the client holds a websocket
+/// slot meanwhile.
+const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The strict policy for a proxied n8n page. The editor needs inline and eval'd script (it compiles
 /// workflow expressions), so `script-src` carries them for this subpath only; everything else stays
@@ -1307,6 +1310,21 @@ pub async fn serve(
         reply::security_headers(res.headers_mut(), false);
         return res;
     }
+    // A token opens the chat and nothing else, whatever Hermes would mint for the deployment token.
+    if by_token && prefix == HERMES_PREFIX {
+        let seen_by_hermes = parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| "/".into(), |pq| upstream_target_at(prefix, pq.as_str()));
+        if let Err(why) = workspace_token::token_may(
+            &parts.method,
+            &seen_by_hermes,
+            wants_upgrade(&parts.headers),
+            &parts.headers,
+        ) {
+            return deny(StatusCode::FORBIDDEN, why);
+        }
+    }
     let mut ws_permit = None;
     if wants_upgrade(&parts.headers) {
         if prefix != HERMES_PREFIX || !is_ws_handshake(&parts.method, &parts.headers) {
@@ -1342,7 +1360,11 @@ pub async fn serve(
             && app.config.workspace_hermes_token.is_some()
             && workspace_token::needs_ticket(&bare, &up_parts.headers)
         {
-            let Some(with) = ticketed(app, target, &up_parts.headers, peer, &bare).await else {
+            let asked = tokio::time::timeout(
+                TICKET_TIMEOUT,
+                ticketed(app, target, &up_parts.headers, peer, &bare),
+            );
+            let Some(with) = asked.await.ok().flatten() else {
                 return deny(
                     StatusCode::BAD_GATEWAY,
                     "the workspace did not open a session",

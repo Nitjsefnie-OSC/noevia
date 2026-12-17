@@ -298,7 +298,7 @@ async fn a_token_writes_without_an_origin_but_never_from_another_site() {
     let s = stand(None).await;
     let (_, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
     let app = ("x-hermes-session-token", token.as_str());
-    let path = "/app/hermes/api/webapp/socket-ticket";
+    let path = "/app/hermes/api/sessions";
     assert_eq!(send(s.front, "POST", path, &[app], "{}").await.0, 200);
     assert_eq!(send(s.front, "POST", path, &[app, OWN], "{}").await.0, 200);
     s.seen.lock().unwrap().clear();
@@ -387,17 +387,26 @@ async fn a_token_opens_the_gateway_socket_with_a_one_use_ticket() {
         ]
     );
 
-    // With the app's own ticket nothing is asked, and another socket is forwarded bare.
-    for (path, opened) in [
-        ("/app/hermes/api/ws?ticket=abc", "/api/ws?ticket=abc"),
-        ("/app/hermes/ws?x=1", "/ws?x=1"),
+    // With the app's own ticket nothing is asked.
+    s.seen.lock().unwrap().clear();
+    let (st, head, _sock) = ws_open(s.front, "/app/hermes/api/ws?ticket=abc", &[app]).await;
+    assert_eq!(st, 101, "{head}");
+    assert_eq!(s.seen.lock().unwrap().len(), 1);
+    assert_eq!(s.seen.lock().unwrap()[0].0, "/api/ws?ticket=abc");
+
+    // No other socket is opened for a token, bare or with a ticket: Hermes is not even asked.
+    for path in [
+        "/app/hermes/ws?x=1",
+        "/app/hermes/api/host-terminal",
+        "/app/hermes/api/host-terminal?ticket=abc",
+        "/app/hermes/api/audio/speak?ticket=abc",
+        "/app/hermes/api/plugins/p/ws",
+        "/app/hermes/api/ws/",
     ] {
         s.seen.lock().unwrap().clear();
-        let (st, head, _sock) = ws_open(s.front, path, &[app]).await;
-        assert_eq!(st, 101, "{head}");
-        let seen = s.seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, opened);
+        let (st, head, _) = ws_open(s.front, path, &[app]).await;
+        assert_eq!(st, 403, "{path}: {head}");
+        assert!(s.seen.lock().unwrap().is_empty(), "{path}");
     }
 
     // No ticket, no socket: 502, and nothing is opened.
@@ -421,6 +430,64 @@ async fn a_token_opens_the_gateway_socket_with_a_one_use_ticket() {
         .0;
     assert_eq!(st, 403);
     assert!(s.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_token_may_ask_for_a_gateway_ticket_and_no_other() {
+    let s = stand(None).await;
+    let (_, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let app = [("x-hermes-session-token", token.as_str())];
+    let ticket = "/app/hermes/api/webapp/socket-ticket";
+
+    let (st, text) = send(
+        s.front,
+        "POST",
+        &format!("{ticket}?socket=gateway"),
+        &app,
+        "",
+    )
+    .await;
+    assert_eq!((st, text.contains("tkt-1")), (200, true), "{text}");
+    assert_eq!(s.seen.lock().unwrap().len(), 1);
+
+    // Every other way to a terminal, voice, relay, plugin or window ticket is refused, and Hermes
+    // (which would mint them for the deployment token) is never asked.
+    s.seen.lock().unwrap().clear();
+    let batch = r#"{"sockets":["host-terminal"]}"#;
+    for (method, path, body) in [
+        ("POST", format!("{ticket}?socket=host-terminal"), ""),
+        ("POST", format!("{ticket}?socket=speak-stream"), ""),
+        (
+            "POST",
+            format!("{ticket}?socket=gateway&socket=host-terminal"),
+            "",
+        ),
+        ("POST", format!("{ticket}?socket=gateway&plugin=p"), ""),
+        ("POST", format!("{ticket}?socket=gateway"), batch),
+        ("POST", ticket.to_string(), batch),
+        ("GET", format!("{ticket}?socket=gateway"), ""),
+        ("POST", format!("{ticket}/?socket=gateway"), ""),
+        (
+            "POST",
+            "/app/hermes/api/webapp/window-ticket".to_string(),
+            "",
+        ),
+        ("POST", "/app/hermes/webapp/window-session".to_string(), ""),
+    ] {
+        let (st, text) = send(s.front, method, &path, &app, body).await;
+        assert_eq!(st, 403, "{method} {path}: {text}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+
+    // The administrator's own browser keeps what it had.
+    let cookie = [
+        ("cookie", ADMIN),
+        ("origin", PUBLIC),
+        ("x-csrf-token", "csrf"),
+    ];
+    let path = format!("{ticket}?socket=host-terminal");
+    let (st, text) = send(s.front, "POST", &path, &cookie, "").await;
+    assert_eq!(st, 200, "{text}");
 }
 
 #[tokio::test]
@@ -708,6 +775,56 @@ async fn the_real_hermes_serves_the_phone_path() {
             }
         );
     }
+
+    // The phone token cannot reach the host terminal. Hermes would mint that ticket for the deployment
+    // token Noevia adds, so it is Noevia that must refuse: the ticket, and the socket itself.
+    let ticket = "/app/hermes/api/webapp/socket-ticket";
+    for socket in [
+        "host-terminal",
+        "speak-stream",
+        "transcribe-stream",
+        "relay",
+        "plugin",
+    ] {
+        let path = format!("{ticket}?socket={socket}");
+        let (st, text) = send(front, "POST", &path, &[app], "").await;
+        assert_eq!(st, 403, "{socket}: {text}");
+    }
+    let batch = r#"{"sockets":["host-terminal"]}"#;
+    let (st, text) = send(
+        front,
+        "POST",
+        &format!("{ticket}?socket=gateway"),
+        &[app],
+        batch,
+    )
+    .await;
+    assert_eq!(st, 403, "{text}");
+    let by_address = format!("/app/hermes/api/host-terminal?token={token}");
+    for (path, headers) in [
+        ("/app/hermes/api/host-terminal", &[app][..]),
+        ("/app/hermes/api/host-terminal?ticket=abc", &[app][..]),
+        (by_address.as_str(), &[][..]),
+    ] {
+        let (st, head, _) = ws_open(front, path, headers).await;
+        assert_eq!(st, 403, "{path}: {head}");
+    }
+    // The control: asked straight, with the deployment token, Hermes itself would mint the ticket.
+    let deployment = std::fs::read_to_string(&token_file).unwrap();
+    let bearer = format!("Bearer {}", deployment.trim());
+    let direct = send(
+        hermes,
+        "POST",
+        "/api/webapp/socket-ticket?socket=host-terminal",
+        &[("authorization", bearer.as_str())],
+        "",
+    )
+    .await;
+    println!(
+        "control: Hermes itself answers a host-terminal ticket with {}",
+        direct.0
+    );
+    println!("host terminal refused for the phone token: ok");
 
     // The Noevia token means nothing to Hermes itself, and a bare handshake opens nothing.
     for path in [format!("/api/ws?token={token}"), "/api/ws".to_string()] {
