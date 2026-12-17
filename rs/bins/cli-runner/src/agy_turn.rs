@@ -21,15 +21,19 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// `--app-data-dir`: where agy keeps the sign-in under its `--gemini-dir` (the same as sign-in and sign-out use).
 const STORE: &str = "antigravity-acp";
 
-/// The words agy puts in the result of a call its hook refused.
-const REFUSED: &str = "denied by pre-tool hook";
+/// The whole result the pinned agy reports for a call the hook refused.
+const REFUSED: &str = "tool call denied by pre-tool hook: text only";
 
 /// Refused calls before the turn is given up (the model keeps trying).
 const MAX_REFUSED: u32 = 8;
+/// How long `authenticate` may take. It answers at once, unless it waits for a sign-in in a browser there is not.
+const AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The hook: every tool call, refused. Only a shell and its `printf` are needed.
 pub const HOOKS: &str = r#"{"noevia-text-only":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"printf '{\"decision\":\"deny\",\"reason\":\"text only\"}'"}]}]}}"#;
@@ -53,10 +57,17 @@ pub fn workspace(homes: &Path) -> io::Result<PathBuf> {
     let agents = root.join(".agents");
     std::fs::create_dir_all(&agents)?;
     let hooks = agents.join("hooks.json");
-    std::fs::write(&hooks, HOOKS)?;
-    for (path, mode) in [(&root, 0o755), (&agents, 0o755), (&hooks, 0o644)] {
+    // Written beside it and renamed over it, so no agy ever reads half a hook (a broken hook lets the tool run).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = agents.join(format!(
+        ".hooks.json.{}",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&next, HOOKS)?;
+    for (path, mode) in [(&root, 0o755), (&agents, 0o755), (&next, 0o644)] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
+    std::fs::rename(&next, &hooks)?;
     Ok(root)
 }
 
@@ -108,10 +119,13 @@ fn classify(text: &str) -> Value {
 }
 
 /// Whether a call that ended "failed" never ran: the hook refused it, or its arguments were not the tool's. Read from
-/// the result alone, since the model writes the arguments.
+/// the result alone, since the model writes the arguments, and only as agy words it: a tool that ran writes its own
+/// output, which may quote these. A refusal is the whole result; bad arguments are a call's first and only report,
+/// never one that was in progress.
 fn never_ran(update: &Value) -> bool {
+    let first = update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call");
     let output = update.get("rawOutput").and_then(Value::as_str);
-    output.is_some_and(|o| o.contains(REFUSED) || o.starts_with("invalid arguments:"))
+    output.is_some_and(|o| o == REFUSED || (first && o.starts_with("invalid arguments:\n- ")))
 }
 
 /// agy's `thought_level` for the request's effort.
@@ -132,6 +146,8 @@ pub struct Turn {
     request: TurnRequest,
     cwd: String,
     session: String,
+    /// Between sending `authenticate` and its answer.
+    signing_in: bool,
     model: Value,
     /// Settings still to apply to the session before the prompt, last first.
     to_set: Vec<(&'static str, String)>,
@@ -147,6 +163,7 @@ impl Turn {
             request,
             cwd: cwd.display().to_string(),
             session: String::new(),
+            signing_in: false,
             model: Value::Null,
             to_set: Vec::new(),
             refused: 0,
@@ -235,6 +252,7 @@ impl Turn {
             match id {
                 // Signed in on disk, but this process has not taken the sign-in up yet.
                 NEW_SESSION if e.get("code").and_then(Value::as_i64) == Some(-32000) => {
+                    self.signing_in = true;
                     step.send.push(request(
                         AUTHENTICATE,
                         "authenticate",
@@ -255,7 +273,10 @@ impl Turn {
         };
         match id {
             INITIALIZE => step.send.push(self.new_session(NEW_SESSION)),
-            AUTHENTICATE => step.send.push(self.new_session(NEW_SESSION_SIGNED_IN)),
+            AUTHENTICATE => {
+                self.signing_in = false;
+                step.send.push(self.new_session(NEW_SESSION_SIGNED_IN));
+            }
             NEW_SESSION | NEW_SESSION_SIGNED_IN => self.opened(result, step),
             SET_OPTION => self.advance(step),
             PROMPT => {
@@ -348,6 +369,11 @@ impl Conversation for Turn {
 
     fn failed(&self) -> Value {
         failed_event()
+    }
+
+    fn hurry(&self) -> Option<(Duration, Value)> {
+        self.signing_in
+            .then(|| (AUTHENTICATE_TIMEOUT, not_signed_in()))
     }
 
     fn on(&mut self, m: &Value) -> Step {
@@ -510,15 +536,26 @@ mod tests {
             assert!(!t.on(&denied).done);
         }
         assert!(t.on(&denied).done, "a model that keeps trying");
-        let bad = call("failed", "invalid arguments:\n- missing property 'steps'");
-        assert!(!turn(None, None).on(&bad).done);
+        // Arguments the tool does not take: a first and only report.
+        let bad = "invalid arguments:\n- missing property 'steps'";
+        let first =
+            update(json!({"sessionUpdate": "tool_call", "status": "failed", "rawOutput": bad}));
+        assert!(!turn(None, None).on(&first).done);
         // The hook's words in the arguments are the model's own: they refuse nothing.
         let forged = update(
             json!({"sessionUpdate": "tool_call_update", "status": "failed",
             "rawInput": {"q": "denied by pre-tool hook"}, "rawOutput": "exit status 1"}),
         );
         assert!(turn(None, None).on(&forged).done);
-        for ran in [call("completed", "ok"), call("failed", "exit status 1")] {
+        // A call that ran writes what it likes, agy's own words among it.
+        for ran in [
+            call("completed", "ok"),
+            call("completed", REFUSED),
+            call("failed", "exit status 1"),
+            call("failed", &format!("{REFUSED}\nexit status 1")),
+            call("failed", &format!("exit status 1: {REFUSED}")),
+            call("failed", bad),
+        ] {
             let s = turn(None, None).on(&ran);
             assert!(s.done);
             assert_eq!(s.events[0]["type"], "error");
@@ -530,6 +567,20 @@ mod tests {
         let s = turn(None, None).on(&json!({"id": 9, "method": "fs/read_text_file", "params": {}}));
         assert!(!s.done);
         assert!(s.send[0].get("result").is_none());
+    }
+
+    #[test]
+    fn only_authenticate_is_in_a_hurry() {
+        let mut t = turn(None, None);
+        t.on(&ok(INITIALIZE, json!({})));
+        assert!(t.hurry().is_none());
+        let s = t.on(&json!({"id": NEW_SESSION, "error": {"code": -32000}}));
+        assert_eq!(s.send[0]["method"], "authenticate");
+        let (limit, late) = t.hurry().unwrap();
+        assert_eq!(limit, AUTHENTICATE_TIMEOUT);
+        assert_eq!(late["kind"], "not_signed_in");
+        t.on(&ok(AUTHENTICATE, json!({})));
+        assert!(t.hurry().is_none());
     }
 
     #[test]

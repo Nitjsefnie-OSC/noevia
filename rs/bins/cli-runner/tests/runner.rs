@@ -1284,6 +1284,18 @@ fn sign_out_during_a_running_claude_turn_ends_it_and_then_removes_the_home() {
 /// Sign-out while the account's sidecar is still starting: the turn gives up on it at once, and sign-out is not "busy".
 #[test]
 fn sign_out_while_the_sidecar_is_still_starting_does_not_wait_for_it() {
+    remove_while_the_sidecar_is_starting(Op::Logout, Some(Cli::Claude), "homes/20001/claude");
+}
+
+/// The same for deleting the account.
+#[test]
+fn a_wipe_while_the_sidecar_is_still_starting_does_not_wait_for_it() {
+    remove_while_the_sidecar_is_starting(Op::Wipe, None, "homes/20001");
+}
+
+/// Sends `op` while a turn waits for its sidecar to come up: it answers at once, the sidecar dies, and `removed` is
+/// gone and stays gone.
+fn remove_while_the_sidecar_is_starting(op: Op, cli: Option<Cli>, removed: &str) {
     let py = python3().expect("python3 is needed for the sidecar tests");
     let t = tempfile::tempdir().unwrap();
     let account = t.path().join("homes/20001");
@@ -1307,17 +1319,26 @@ fn sign_out_while_the_sidecar_is_still_starting_does_not_wait_for_it() {
         &account.join("starting"),
         Duration::from_secs(10)
     ));
+    let pid: u32 = read(account.join("starting")).trim().parse().unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
     let asked = Instant::now();
-    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
+    let (a, _, raw) = r.call(&r.req(A, op, cli));
     assert!(a.ok, "{raw}");
     assert!(
         asked.elapsed() < Duration::from_secs(4),
-        "sign-out took {:?}",
+        "it took {:?}",
         asked.elapsed()
     );
     let (turned, _, _) = slow.join().unwrap();
     assert!(!turned.ok, "no turn runs on a removed home");
-    assert!(!account.join("claude").exists(), "the home is deleted");
+    assert!(
+        gone_within(pid, Duration::from_secs(2)),
+        "the starting sidecar was left running"
+    );
+    // Nothing comes back and makes the home again.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!t.path().join(removed).exists(), "the home stays deleted");
 }
 
 /// Starts a turn and returns its answer and the open stream (for a turn the test ends itself).
@@ -1922,6 +1943,19 @@ fn agy_sign_in(r: &Runner, user: &str) {
             .any(|e| matches!(e, Event::Exit { code: 0, .. })),
         "{raw}"
     );
+}
+
+/// A saved sign-in agy cannot take up leaves `authenticate` waiting for a browser: the turn gives that seconds only.
+#[test]
+fn a_gemini_sign_in_that_does_not_answer_is_not_signed_in() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    agy_sign_in(&r, A);
+    std::fs::write(t.path().join("homes/20001/agy.hang-auth"), b"").unwrap();
+    let (a, evs, ended) = turn(&r, A, Cli::Agy, prompt("hi"));
+    assert!(a.ok && ended, "{a:?} {}", r.log_text());
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert_eq!(evs[0]["kind"], "not_signed_in");
 }
 
 /// A Gemini turn: the runner drives `agy acp` itself in the account's swept home, from its own directory with the hook

@@ -29,6 +29,8 @@ struct Seen {
     calls: Vec<Value>,
     /// An HTTP error to answer with instead.
     status: Option<(u16, &'static str)>,
+    /// The host of every request made through the mock as a proxy (`http://host/...`, `CONNECT host:port`).
+    hosts: Vec<String>,
 }
 
 fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
@@ -59,6 +61,14 @@ fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
             };
             let out = 'out: {
                 let mut seen = seen.lock().unwrap();
+                let target = first.split_whitespace().nth(1).unwrap_or_default();
+                let host = match target.split_once("://") {
+                    Some((_, rest)) => rest.split('/').next(),
+                    None => first.starts_with("CONNECT ").then_some(target),
+                };
+                if let Some(host) = host {
+                    seen.hosts.push(host.to_owned());
+                }
                 if !first.starts_with("POST ") || !first.contains("enerateContent") {
                     break 'out reply(404, "application/json", "{}".into());
                 }
@@ -106,8 +116,8 @@ fn pinned() -> PathBuf {
         .into()
 }
 
-/// `agy acp` as the runner starts it, pointed at the mock.
-fn agy(home: &Path, cwd: &Path, base: &str) -> std::process::Command {
+/// `agy acp` as the runner starts it: `base` is the mock, as the proxy, and `model` the model API's address.
+fn agy(home: &Path, cwd: &Path, base: &str, model: &str) -> std::process::Command {
     let mut command = std::process::Command::new(pinned());
     command
         .args(agy_turn::args(home))
@@ -120,7 +130,7 @@ fn agy(home: &Path, cwd: &Path, base: &str) -> std::process::Command {
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")
         .env("GEMINI_API_KEY", "synthetic-key-not-real")
-        .env("GOOGLE_GEMINI_BASE_URL", base)
+        .env("GOOGLE_GEMINI_BASE_URL", model)
         .env("HTTPS_PROXY", base)
         .env("HTTP_PROXY", base)
         .env("NO_PROXY", "127.0.0.1,localhost")
@@ -131,7 +141,7 @@ fn agy(home: &Path, cwd: &Path, base: &str) -> std::process::Command {
 
 /// The stand-in for the owner's sign-in: an API key authenticated once, its state left in the home.
 fn sign_in(home: &Path, cwd: &Path, base: &str) {
-    let mut child = agy(home, cwd, base)
+    let mut child = agy(home, cwd, base, base)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -174,6 +184,8 @@ struct Script {
     effort: Option<&'static str>,
     /// Put in place of the runner's hook.
     hooks: Option<&'static str>,
+    /// The model API is not on this machine: it is reached through the proxy.
+    remote: bool,
 }
 
 /// One turn through the runner's code. `calls` see `OUTSIDE` replaced by a directory outside the home and workspace.
@@ -224,7 +236,13 @@ async fn run(script: Script) -> Ran {
         &workspace,
     );
     let mut out: Vec<u8> = Vec::new();
-    let command = agy(&dirs.cli_home, &workspace, &base);
+    // A name that only the proxy (the mock) can answer, so every request for the model goes through it.
+    let model = if script.remote {
+        "http://gemini.invalid".to_owned()
+    } else {
+        base.clone()
+    };
+    let command = agy(&dirs.cli_home, &workspace, &base, &model);
     codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
     let events = String::from_utf8(out)
         .unwrap()
@@ -334,6 +352,28 @@ async fn the_pinned_agy_runs_no_tool_the_model_calls() {
             "denied by pre-tool hook"
         };
         assert!(told.contains(refused), "{name}: {told}");
+    }
+}
+
+/// No telemetry: with the mock as the proxy for everything that is not this machine, the one host a turn asks it for is
+/// the model's.
+#[tokio::test]
+#[ignore = "needs the pinned agy (NOEVIA_TEST_AGY)"]
+async fn the_pinned_agy_contacts_only_the_model_s_host() {
+    let r = run(Script {
+        calls: vec![command_call()],
+        remote: true,
+        ..Script::default()
+    })
+    .await;
+    assert_eq!(r.events.last().unwrap()["type"], "result", "{:?}", r.events);
+    let seen = r.seen.lock().unwrap();
+    assert!(
+        !seen.hosts.is_empty(),
+        "the model is asked through the proxy"
+    );
+    for host in &seen.hosts {
+        assert_eq!(host, "gemini.invalid", "{:?}", seen.hosts);
     }
 }
 

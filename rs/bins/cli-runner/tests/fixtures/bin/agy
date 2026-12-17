@@ -59,6 +59,13 @@ if [ "$turn" = 1 ]; then
   echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
   read -r line
   printf '%s' "$line" > "$out/agy.session"
+  # <account>/agy.hang-auth: no session without `authenticate`, which then never answers (as when it waits for a browser).
+  if [ -f "$out/agy.hang-auth" ]; then
+    echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+    read -r line
+    sleep 30
+    exit 0
+  fi
   echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","currentValue":"fake-model"}]}}'
   read -r line
   printf '%s' "$line" > "$out/agy.prompt"

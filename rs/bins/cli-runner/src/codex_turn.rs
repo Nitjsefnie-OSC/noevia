@@ -23,6 +23,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 /// The longest a turn may take.
 const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -129,6 +130,10 @@ pub trait Conversation {
     fn on(&mut self, m: &Value) -> Step;
     /// The one event for a turn that did not work.
     fn failed(&self) -> Value;
+    /// While it waits for something that must be quick: how long that may take, and the event if it takes longer.
+    fn hurry(&self) -> Option<(Duration, Value)> {
+        None
+    }
 }
 
 /// What one line from codex means: messages to send back, events to relay, and whether the turn is over.
@@ -431,14 +436,26 @@ async fn drive(
         crate::write_line(out, &fail).await;
         return;
     }
+    // Set while the conversation is in a hurry, from when it began to be.
+    let mut due: Option<Instant> = None;
     loop {
-        let line = tokio::time::timeout(
-            QUIET_TIMEOUT,
+        let (quick, late) = turn.hurry().unzip();
+        due = quick.map(|d| due.unwrap_or_else(|| Instant::now() + d));
+        let quiet = Instant::now() + QUIET_TIMEOUT;
+        let line = tokio::time::timeout_at(
+            due.map_or(quiet, |d| d.min(quiet)),
             sidecar::next_line_max(stdout, MAX_CODEX_LINE),
         )
         .await;
         let Ok(Ok(Some(line))) = line else {
-            crate::write_line(out, &fail).await;
+            match late {
+                Some(ev) if line.is_err() => {
+                    crate::write_line(out, &TurnLine::Turn { ev }).await;
+                }
+                _ => {
+                    crate::write_line(out, &fail).await;
+                }
+            }
             return;
         };
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {

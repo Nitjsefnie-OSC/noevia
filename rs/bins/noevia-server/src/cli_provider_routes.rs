@@ -140,7 +140,7 @@ impl Target {
             [_, "login", _, "input"] => Target::Input(cli, login(2)?),
             [_, "login", _, "resize"] => Target::Resize(cli, login(2)?),
             [_, "login", _, "cancel"] => Target::Cancel(cli, login(2)?),
-            // Turns are Claude's only, for now (agy: slice 4, Codex: slice 8).
+            // Turns for the CLIs that have them (Claude, Codex, agy).
             [_, "turn"] if has_turns(cli) => Target::Turn(cli),
             [_, "turn", "cancel"] if has_turns(cli) => Target::TurnCancel(cli),
             _ => return None,
@@ -1119,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn turns_are_claude_s_and_codex_s_post_paths_and_take_exactly_three_fields() {
+    fn turns_are_post_paths_and_take_exactly_three_fields() {
         assert_eq!(
             Target::parse("/api/cli-providers/codex/turn"),
             Some(Target::Turn(Cli::Codex))
@@ -1136,8 +1136,15 @@ mod tests {
             Target::parse("/api/cli-providers/claude/turn/cancel"),
             Some(Target::TurnCancel(Cli::Claude))
         );
+        assert_eq!(
+            Target::parse("/api/cli-providers/agy/turn"),
+            Some(Target::Turn(Cli::Agy))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/agy/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Agy))
+        );
         for bad in [
-            "/api/cli-providers/agy/turn",
             "/api/cli-providers/freebuff/turn",
             "/api/cli-providers/claude/turn/x",
             "/api/cli-providers/claude/turns",
