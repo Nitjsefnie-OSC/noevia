@@ -2190,7 +2190,10 @@ async fn serve(
     if !space.is_nullish() && space.as_str().is_none() {
         return Outcome::Defer("space");
     }
-    if space.as_str().is_some_and(crate::chat_graph::is_diary_space) {
+    if space
+        .as_str()
+        .is_some_and(crate::chat_graph::is_diary_space)
+    {
         return Outcome::Defer("diary");
     }
     // chat.cjs: `(!message && !body.compactOnly) || typeof message !== 'string'` refuses; a compaction

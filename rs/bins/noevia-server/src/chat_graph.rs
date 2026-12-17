@@ -1269,10 +1269,20 @@ mod tests {
     /// noevia#4166: the Diary-space rule is `diary-scope.cjs` `isDiaryScope`'s, `/^diary/i`, in one place.
     #[test]
     fn a_space_that_starts_with_diary_in_any_case_is_the_diary() {
-        for space in ["diary", "Diary", "DIARY", "diaryX", "Diary-notes", "DIARY_extras", "dIaRy-1"] {
+        for space in [
+            "diary",
+            "Diary",
+            "DIARY",
+            "diaryX",
+            "Diary-notes",
+            "DIARY_extras",
+            "dIaRy-1",
+        ] {
             assert!(is_diary_space(space), "{space}");
         }
-        for space in ["", "dia", "diar", "my-diary", "free", " diary", "diarý", "dаry"] {
+        for space in [
+            "", "dia", "diar", "my-diary", "free", " diary", "diarý", "dаry",
+        ] {
             assert!(!is_diary_space(space), "{space:?}");
         }
     }
@@ -1283,12 +1293,21 @@ mod tests {
     fn the_diary_space_rule_has_no_second_copy() {
         let word = concat!("\"di", "ary\"");
         for (file, src) in [
-            ("chat_prepare_native.rs", include_str!("chat_prepare_native.rs")),
+            (
+                "chat_prepare_native.rs",
+                include_str!("chat_prepare_native.rs"),
+            ),
             ("tool_runner.rs", include_str!("tool_runner.rs")),
             ("chat_native.rs", include_str!("chat_native.rs")),
         ] {
-            for needle in [format!("starts_with({word})"), format!("eq_ignore_ascii_case({word})")] {
-                assert!(!src.contains(&needle), "{file} reads a Diary space by its own rule: {needle}");
+            for needle in [
+                format!("starts_with({word})"),
+                format!("eq_ignore_ascii_case({word})"),
+            ] {
+                assert!(
+                    !src.contains(&needle),
+                    "{file} reads a Diary space by its own rule: {needle}"
+                );
             }
         }
     }

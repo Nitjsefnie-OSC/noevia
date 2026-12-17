@@ -2339,7 +2339,10 @@ impl Host for FrontHost {
     /// noevia#4166: a Diary tool anywhere in a parallel batch makes the whole batch a Diary turn before any of it starts, so
     /// no call beside it sends its request off this server (the calls run side by side, and a result may land in any order).
     fn batch_planned(&self, runs: &[ToolRun]) {
-        if runs.iter().any(|r| crate::chat_graph::is_diary_tool(&r.name)) {
+        if runs
+            .iter()
+            .any(|r| crate::chat_graph::is_diary_tool(&r.name))
+        {
             self.diary_turn.store(true, Ordering::SeqCst);
         }
     }
