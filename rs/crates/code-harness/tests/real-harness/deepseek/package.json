@@ -1,0 +1,9 @@
+{
+  "name": "noevia-real-harness-deepseek",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The pinned DeepSeek Harness the opt-in real-harness test runs (rs/crates/code-harness-config pin files).",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.1.7-alpha.2"
+  }
+}

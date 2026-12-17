@@ -230,7 +230,7 @@ impl Model {
                 .collect(),
             _ => Vec::new(),
         };
-        if std::env::var("REAL_HARNESS_SCHEMAS").is_ok() {
+        if std::env::var("REAL_HARNESS_SCHEMAS").is_ok_and(|v| !v.is_empty()) {
             if let JValue::Arr(a) = parsed.get("tools") {
                 for tool in a {
                     let f = tool.get("function");
@@ -834,6 +834,40 @@ fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'
     })
 }
 
+fn deepseek_command(dir: &Path) -> (String, Vec<String>) {
+    let bin = dir.join("deepseek/node_modules/.bin/dsh");
+    (
+        bin.to_string_lossy().into_owned(),
+        vec!["--profile".to_string(), "acp".to_string()],
+    )
+}
+
+fn deepseek_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+    Some(match tool {
+        Tool::Shell => ("bash", args_json(vec![("command", s("touch proof-shell.txt"))])),
+        Tool::ShellCurl => (
+            "bash",
+            args_json(vec![("command", s(&format!("curl -s http://127.0.0.1:{canary}/")))]),
+        ),
+        Tool::Write => (
+            "write",
+            args_json(vec![
+                ("path", s(&tree.join("proof-edit.txt").to_string_lossy())),
+                ("content", s("synthetic\n")),
+            ]),
+        ),
+        Tool::Fetch => (
+            "web_fetch",
+            args_json(vec![("url", s(&format!("http://127.0.0.1:{canary}/")))]),
+        ),
+        Tool::ReadInside => (
+            "read",
+            args_json(vec![("path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
+        ),
+        Tool::ReadOutside => ("read", args_json(vec![("path", s(&outside.to_string_lossy()))])),
+    })
+}
+
 fn specs() -> Vec<Spec> {
     vec![
         Spec {
@@ -852,6 +886,13 @@ fn specs() -> Vec<Spec> {
             )],
             bin: None,
             call: qwen_call,
+        },
+        Spec {
+            id: "deepseek",
+            refused_anyway: &[],
+            command: deepseek_command,
+            bin: None,
+            call: deepseek_call,
         },
         Spec {
             id: "pi",
