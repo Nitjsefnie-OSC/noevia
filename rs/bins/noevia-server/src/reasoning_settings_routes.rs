@@ -12,6 +12,29 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use std::{sync::Arc, time::Duration};
+/// Reads `reasoning_effort_max` from SQLite for non-admin enforcement (#4202).
+/// By design, a missing, non-text, or invalid row defaults to `"high"` (no cap) for backwards
+/// compatibility with older databases; only validated admin `PUT /api/reasoning-settings` writes
+/// the row.
+pub(crate) fn read_member_max_effort(app: &App) -> String {
+    app.identity
+        .store_blocking()
+        .ok()
+        .and_then(|st| {
+            st.read(|r| {
+                r.row(
+                    "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
+                    [server_reasoning_settings::MAX_KEY],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+            })
+            .ok()
+        })
+        .flatten()
+        .flatten()
+        .unwrap_or_else(|| "high".into())
+}
+
 fn error(status: StatusCode, msg: &str) -> Response<Body> {
     reply::error(status, msg, true)
 }

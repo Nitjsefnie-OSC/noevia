@@ -20,6 +20,9 @@ function resolveEffort(project, globalDefault) {
   return validEffort(project?.reasoningEffort) ? project.reasoningEffort : validEffort(globalDefault) ? globalDefault : 'default';
 }
 /** Clamps a requested effort to at most `maxAllowed` (unknown/empty `maxAllowed` defaults to 'high'). */
+// Clamp member effort against admin maxAllowed (`low` < `default` < `high`).
+// By design, a missing or invalid maxAllowed row defaults to `'high'` (no cap) for backwards
+// compatibility with older databases; only validated admin PUT writes `reasoning_effort_max`.
 function capEffort(requested, maxAllowed) {
   const req = validEffort(requested) ? requested : 'default';
   const cap = validEffort(maxAllowed) ? maxAllowed : 'high';

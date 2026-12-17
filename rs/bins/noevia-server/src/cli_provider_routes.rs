@@ -724,38 +724,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             let capped_effort = if id.user.role == server_auth::Role::Admin {
                 t.effort
             } else {
-                let max_effort = app
-                    .identity
-                    .store_blocking()
-                    .ok()
-                    .and_then(|st| {
-                        st.read(|r| {
-                            r.row(
-                                "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
-                                [server_reasoning_settings::MAX_KEY],
-                                |row| row.get::<_, Option<String>>(0),
-                            )
-                        })
-                        .ok()
-                    })
-                    .flatten()
-                    .flatten()
-                    .unwrap_or_else(|| "high".into());
-                t.effort.and_then(|raw| {
-                    let mapped = match raw.as_str() {
-                        "low" => "low",
-                        "default" | "medium" => "default",
-                        _ => "high",
-                    };
-                    let clamped = server_reasoning_settings::cap_effort(mapped, &max_effort);
-                    if clamped == mapped {
-                        Some(raw)
-                    } else if clamped == "default" {
-                        None
-                    } else {
-                        Some(clamped.to_owned())
-                    }
-                })
+                let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+                cap_cli_effort(id.user.role, t.effort, &max_effort)
             };
             let turn = TurnRequest {
                 prompt: t.prompt,
@@ -1068,19 +1038,25 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     }
     // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
     // only when that is a browser session of exactly this account. A device or service token's turn carries none.
-    if !browser_session_of(app, headers, &b.user_id).await {
+    let Some(role) = browser_session_of(app, headers, &b.user_id).await else {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
-    }
+    };
     let cli = match b.cli.as_deref() {
         None | Some("claude") => Cli::Claude,
         Some("codex") => Cli::Codex,
         Some("agy") => Cli::Agy,
         Some(_) => return refused(Refusal::BadRequest),
     };
+    let capped_effort = if role == server_auth::Role::Admin {
+        b.effort
+    } else {
+        let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+        cap_cli_effort(role, b.effort, &max_effort)
+    };
     let turn = TurnRequest {
         prompt: b.prompt,
         model: b.model,
-        effort: b.effort,
+        effort: capped_effort,
     };
     if !turn.is_valid() {
         return refused(Refusal::BadRequest);
@@ -1093,14 +1069,61 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
 
 /// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
 /// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
-async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool {
+/// Enforces the admin-configured member thinking cap for CLI turns (#4202 MED-1, LOW-2).
+/// - Admins keep their requested effort untouched.
+/// - Non-admins who omit `effort` (`None`) under a `low` cap get `Some("low")`, and under a
+///   `default` cap get `Some("medium")`, so the CLI never falls back to an uncapped provider
+///   default. Under `high` (or missing/corrupt row = uncapped by design), `None` stays `None`.
+/// - Non-admins who send a valid effort above the cap are clamped explicitly to `"low"` or
+///   `"medium"` (never `None`). Invalid effort strings pass through so `TurnRequest::is_valid()`
+///   still rejects them with 400 Bad Request.
+fn cap_cli_effort(
+    role: server_auth::Role,
+    effort: Option<String>,
+    max_effort: &str,
+) -> Option<String> {
+    if role == server_auth::Role::Admin {
+        return effort;
+    }
+    match effort {
+        None => match server_reasoning_settings::cap_effort("high", max_effort) {
+            "low" => Some("low".to_owned()),
+            "default" => Some("medium".to_owned()),
+            _ => None,
+        },
+        Some(raw) => {
+            if !matches!(raw.as_str(), "low" | "medium" | "high" | "xhigh" | "max") {
+                return Some(raw);
+            }
+            let mapped = match raw.as_str() {
+                "low" => "low",
+                "medium" => "default",
+                _ => "high",
+            };
+            let clamped = server_reasoning_settings::cap_effort(mapped, max_effort);
+            if clamped == mapped {
+                Some(raw)
+            } else if clamped == "default" {
+                Some("medium".to_owned())
+            } else {
+                Some("low".to_owned())
+            }
+        }
+    }
+}
+
+async fn browser_session_of(
+    app: &App,
+    headers: &HeaderMap,
+    user: &str,
+) -> Option<server_auth::Role> {
     let cookies: Vec<Vec<u8>> = headers
         .get_all(header::COOKIE)
         .iter()
         .map(|v| v.as_bytes().to_vec())
         .collect();
     if cookies.is_empty() {
-        return false;
+        return None;
     }
     let creds = server_auth::request::Creds::from_headers(
         "GET",
@@ -1110,7 +1133,8 @@ async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool 
     tokio::task::spawn_blocking(move || {
         layer
             .gate_blocking(&creds, BROWSER_TURN_PATH, identity::now_ms())
-            .is_ok_and(|id| {
+            .ok()
+            .filter(|id| {
                 !id.is_device()
                     && matches!(
                         id.credential,
@@ -1118,9 +1142,11 @@ async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool 
                     )
                     && id.user.id == user
             })
+            .map(|id| id.user.role)
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 /// The browser turn path (the session check above reads as a request to it).

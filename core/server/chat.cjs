@@ -1587,6 +1587,7 @@ function createChatHandler({
     const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
     const uncappedEffort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
       : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null);
+    // Missing or invalid `reasoning_effort_max` row intentionally means no cap ('high') for older databases.
     const maxEffortSetting = authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_max'").get()?.value;
     const effort = (authn && authn.user?.role !== 'admin' && typeof reasoningEffort.capEffort === 'function')
       ? reasoningEffort.capEffort(uncappedEffort, maxEffortSetting)

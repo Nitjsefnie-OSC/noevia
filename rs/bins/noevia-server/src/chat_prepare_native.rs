@@ -3382,6 +3382,8 @@ async fn serve(
         effort::effort_for_route(resolved_effort, role_str.filter(|_| wants_auto))
     };
     // #4202: enforce admin-configured maximum thinking level for non-admin members on the server.
+    // A missing or non-text `reasoning_effort_max` row intentionally means no cap ("high") for
+    // backwards compatibility with older databases; only validated admin PUT writes the row.
     let max_effort = effort_max.as_str().unwrap_or("high");
     let chosen_effort = enforce_effort_cap(authn.user.role, chosen_effort, max_effort);
     let kind_env = std::env::var("MODEL_MANAGER_KIND")
