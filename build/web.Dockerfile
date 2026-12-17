@@ -128,6 +128,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b
 # passwd entry, because node's os.userInfo() throws for a uid it cannot name, and Docker takes HOME from it. The home
 # directory is not created here: compose mounts a tmpfs on /srv/noevia-home for it. No shell, no login.
 RUN groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
+# Owner-loop state mount point (slice 1, default-off): pre-create owned by 10001:10001 so Docker
+# initializes a fresh named volume writable by the non-root web profile.
+RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/noevia-owner-loop
 COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./

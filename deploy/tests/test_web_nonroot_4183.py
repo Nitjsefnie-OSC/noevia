@@ -114,6 +114,11 @@ class ComposeTests(unittest.TestCase):
         dockerfile = (ROOT / "build/web.Dockerfile").read_text()
         self.assertRegex(dockerfile, r"groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home")
         self.assertNotRegex(dockerfile, r"(?m)^USER\s", "the image default stays root (restore harness, older compose files)")
+        self.assertRegex(
+            dockerfile,
+            r"(?m)^RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/noevia-owner-loop\s*$",
+            "owner-loop state mount point must be pre-created owned by 10001:10001 for fresh named volumes",
+        )
 
     def override(self, name):
         text = (ROOT / "deploy/examples" / name).read_text()

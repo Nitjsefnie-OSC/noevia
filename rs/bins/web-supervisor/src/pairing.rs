@@ -476,6 +476,18 @@ pub fn check(
             "this noevia-server lacks store-token-fd (--features); update the paired image",
         );
     }
+    let owner_loop = match env.get("NOEVIA_OWNER_LOOP") {
+        "" | "0" => false,
+        "1" => true,
+        _ => {
+            return refuse("NOEVIA_OWNER_LOOP must be unset, empty, 0 or 1; refusing to start");
+        }
+    };
+    if owner_loop && !features.has("owner-loop-secret-fd") {
+        return refuse(
+            "this noevia-server lacks owner-loop-secret-fd (--features); update the paired image",
+        );
+    }
     pair(
         contains(core, INDEX, ".createReadOnlyFeatures("),
         features.has("rust-feature-owner"),

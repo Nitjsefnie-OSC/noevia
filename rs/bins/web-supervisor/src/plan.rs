@@ -109,6 +109,10 @@ pub struct Launch {
     /// instead of the environment (#4174). `supervise` takes it out (leaving `None`) and wipes it as
     /// soon as both pipes are written.
     pub store_token: Option<StoreToken>,
+    /// Dedicated per-start owner-loop secret handed to each child over NOEVIA_OWNER_LOOP_SECRET_FD
+    /// when NOEVIA_OWNER_LOOP=1 (never in the environment). Taken and wiped on drop as soon as
+    /// both pipes are written.
+    pub owner_loop_secret: Option<StoreToken>,
     /// Notes printed before the launch (stderr).
     pub warnings: Vec<String>,
 }
@@ -158,6 +162,18 @@ pub fn plan(
     paired: &Paired,
     store_token: &[u8],
     start_id: &[u8],
+) -> Result<Launch, Refusal> {
+    plan_with_loop_secret(env, bin, paired, store_token, start_id, None)
+}
+
+/// Variant of [`plan`] accepting the 32-byte per-start owner-loop secret when `NOEVIA_OWNER_LOOP=1`.
+pub fn plan_with_loop_secret(
+    env: &Env,
+    bin: &str,
+    paired: &Paired,
+    store_token: &[u8],
+    start_id: &[u8],
+    loop_secret_bytes: Option<&[u8]>,
 ) -> Result<Launch, Refusal> {
     // Core must not be started with a way into its own memory (see NODE_HARDENING_ARGS): the flags may
     // not arrive through NODE_OPTIONS (the supervisor passes the environment on) or Core's argv.
@@ -227,10 +243,25 @@ pub fn plan(
             ));
         }
     };
+    let owner_loop = match env.get("NOEVIA_OWNER_LOOP") {
+        "" | "0" => false,
+        "1" => true,
+        _ => {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP must be unset, empty, 0 or 1; refusing to start"
+                    .to_owned(),
+            ));
+        }
+    };
     let has_code_command = !env.get("CODE_HARNESS_COMMAND").trim().is_empty();
     let has_code_endpoint = !env.get("CODE_HARNESS_ENDPOINT").trim().is_empty();
     if has_code_command && !has_code_endpoint {
-        if allow_unsafe_spawn {
+        if owner_loop {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP=1 refuses Code spawn mode (CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT); configure CODE_HARNESS_ENDPOINT (socket mode)"
+                    .to_owned(),
+            ));
+        } else if allow_unsafe_spawn {
             warnings.push(
                 "web-supervisor: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) inside the web container; use CODE_HARNESS_ENDPOINT (socket mode) in production"
                     .to_owned(),
@@ -242,6 +273,41 @@ pub fn plan(
             ));
         }
     }
+    let owner_loop_secret = if owner_loop {
+        // F1: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR
+        // (no default; must be mounted on a dedicated named volume outside UI_DATA_DIR/backups).
+        let state_raw = env.get("NOEVIA_OWNER_LOOP_STATE_DIR").trim();
+        if state_raw.is_empty()
+            || state_raw.contains(' ')
+            || !std::path::Path::new(state_raw).is_absolute()
+        {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR on a dedicated volume outside UI_DATA_DIR; refusing to start"
+                    .to_owned(),
+            ));
+        }
+        let data_raw = env.get("UI_DATA_DIR").trim();
+        if !data_raw.is_empty() {
+            let sp = std::path::Path::new(state_raw);
+            let dp = std::path::Path::new(data_raw);
+            if dp.is_absolute() && (sp == dp || sp.starts_with(dp)) {
+                return Err(Refusal(
+                    "web-supervisor: NOEVIA_OWNER_LOOP_STATE_DIR must be outside UI_DATA_DIR (excluded from backups); refusing to start"
+                        .to_owned(),
+                ));
+            }
+        }
+        let bytes = loop_secret_bytes.unwrap_or(&[]);
+        let h = hex(bytes);
+        if h.len() != 64 {
+            return Err(Refusal(
+                "web-supervisor: could not make the owner-loop secret".to_owned(),
+            ));
+        }
+        Some(StoreToken::new(h))
+    } else {
+        None
+    };
     // Only a rollback pair with the old listener needs Node on UI_HOST for DAV; the native pair
     // keeps the legacy listener loopback-only even with sharing configured.
     let mut node_host = "127.0.0.1".to_owned();
@@ -301,6 +367,7 @@ pub fn plan(
         legacy_port: legacy,
         store_port,
         store_token: Some(token),
+        owner_loop_secret,
         warnings,
     })
 }
@@ -510,9 +577,22 @@ mod tests {
 
     #[test]
     fn core_starts_with_sigusr1_disabled_and_no_flag_can_reopen_a_way_in() {
-        let l = plan(&Env::default(), "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap();
-        assert_eq!(l.node.args.first().map(String::as_str), Some("--disable-sigusr1"));
-        assert_eq!(l.node.args.last().map(String::as_str), Some("server/index.cjs"));
+        let l = plan(
+            &Env::default(),
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+        )
+        .unwrap();
+        assert_eq!(
+            l.node.args.first().map(String::as_str),
+            Some("--disable-sigusr1")
+        );
+        assert_eq!(
+            l.node.args.last().map(String::as_str),
+            Some("server/index.cjs")
+        );
         for bad in [
             "--inspect",
             "--inspect=0.0.0.0:9229",
@@ -574,7 +654,10 @@ mod tests {
             "--reporter=x --heap-prof",
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", fine)]);
-            assert!(plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok(), "{fine}");
+            assert!(
+                plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok(),
+                "{fine}"
+            );
         }
         assert_eq!(forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"), None);
         assert_eq!(forbidden_node_flag("--required-thing"), None, "preloads are matched by exact name");

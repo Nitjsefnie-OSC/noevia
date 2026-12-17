@@ -103,7 +103,40 @@ pub(crate) fn open_secret_pipes(token: StoreToken) -> Result<(OwnedFd, OwnedFd),
     Ok((node, front))
 }
 
-fn command(spec: &ChildSpec, env: &Env, secret_fd: &OwnedFd) -> tokio::process::Command {
+fn verify_supervisor_hardened() -> Result<(), String> {
+    let (soft, hard) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_CORE)
+        .map_err(|e| {
+            format!(
+                "web-supervisor: cannot verify RLIMIT_CORE before creating loop secret pipe: {e}"
+            )
+        })?;
+    if soft != 0 || hard != 0 {
+        return Err(
+            "web-supervisor: refusing to create owner-loop secret pipe without RLIMIT_CORE=0/0"
+                .to_owned(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dumpable = nix::sys::prctl::get_dumpable().map_err(|e| {
+            format!("web-supervisor: cannot verify PR_GET_DUMPABLE before creating loop secret pipe: {e}")
+        })?;
+        if dumpable {
+            return Err(
+                "web-supervisor: refusing to create owner-loop secret pipe while process is dumpable"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn command(
+    spec: &ChildSpec,
+    env: &Env,
+    secret_fd: &OwnedFd,
+    loop_secret_fd: Option<&OwnedFd>,
+) -> tokio::process::Command {
     let mut cmd = Command::new(&spec.program);
     // stdin from /dev/null, as bash gives its background jobs.
     cmd.args(&spec.args)
@@ -115,6 +148,9 @@ fn command(spec: &ChildSpec, env: &Env, secret_fd: &OwnedFd) -> tokio::process::
             "NOEVIA_PROJECT_STORE_TOKEN_FD",
             secret_fd.as_raw_fd().to_string(),
         );
+    if let Some(lfd) = loop_secret_fd {
+        cmd.env("NOEVIA_OWNER_LOOP_SECRET_FD", lfd.as_raw_fd().to_string());
+    }
     tokio::process::Command::from(cmd)
 }
 
@@ -186,12 +222,38 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
             return 2;
         }
     };
+    // Spec v2.3 decision N1: the loop-secret pipes are created ONLY after the supervisor's own
+    // memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0) has succeeded, and the secret is
+    // wiped from supervisor memory immediately on drop.
+    let (node_loop_fd, front_loop_fd) = match launch.owner_loop_secret.take() {
+        Some(loop_token) => {
+            if let Err(msg) = verify_supervisor_hardened() {
+                eprintln!("{msg}");
+                return 2;
+            }
+            match open_secret_pipes(loop_token) {
+                Ok((n, f)) => (Some(n), Some(f)),
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    return 2;
+                }
+            }
+        }
+        None => (None, None),
+    };
     if let Err(msg) = share(&node_secret_fd) {
         eprintln!("{msg}");
         return 2;
     }
-    let node_spawn = command(&launch.node, env, &node_secret_fd).spawn();
-    // Drop the supervisor's copy before starting the front so the front never inherits Node's fd.
+    if let Some(ref lfd) = node_loop_fd {
+        if let Err(msg) = share(lfd) {
+            eprintln!("{msg}");
+            return 2;
+        }
+    }
+    let node_spawn = command(&launch.node, env, &node_secret_fd, node_loop_fd.as_ref()).spawn();
+    // Drop the supervisor's copies before starting the front so the front never inherits Node's fds.
+    drop(node_loop_fd);
     drop(node_secret_fd);
     let mut node = match node_spawn {
         Ok(child) => child,
@@ -210,7 +272,18 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
         let _ = node.wait().await;
         return 2;
     }
-    let front_spawn = command(&launch.front, env, &front_secret_fd).spawn();
+    if let Some(ref lfd) = front_loop_fd {
+        if let Err(msg) = share(lfd) {
+            eprintln!("{msg}");
+            if let Some(pid) = pid_of(&node) {
+                signal(pid, Signal::SIGTERM);
+            }
+            let _ = node.wait().await;
+            return 2;
+        }
+    }
+    let front_spawn = command(&launch.front, env, &front_secret_fd, front_loop_fd.as_ref()).spawn();
+    drop(front_loop_fd);
     drop(front_secret_fd);
     let mut front = match front_spawn {
         Ok(child) => child,
@@ -284,7 +357,10 @@ mod tests {
         let (node, front) = open_secret_pipes(StoreToken::new(token.clone())).unwrap();
         for fd in [&node, &front] {
             let flags = fcntl(fd.as_fd(), FcntlArg::F_GETFD).unwrap();
-            assert!(FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC), "not inherited by a child it is not for");
+            assert!(
+                FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC),
+                "not inherited by a child it is not for"
+            );
         }
         share(&node).unwrap();
         let flags = fcntl(node.as_fd(), FcntlArg::F_GETFD).unwrap();
