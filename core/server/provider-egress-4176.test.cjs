@@ -39,16 +39,47 @@ test('provider-egress.cjs gains no rule: the Diary view lives beside it, and not
 
 test('the module exports only diaryView, and only chat.cjs requires it: the port and provider-egress.cjs never see it', () => {
   assert.deepEqual(Object.keys(rowView), ['diaryView']);
-  const here = fs.readdirSync(__dirname).filter((f) => /\.cjs$/.test(f) && !/\.test\.cjs$/.test(f));
-  const users = here.filter((f) => /diary-row-view/.test(fs.readFileSync(path.join(__dirname, f), 'utf8')) && f !== 'diary-row-view.cjs');
-  assert.deepEqual(users, ['chat.cjs']);
+  assert.deepEqual(filesNaming(path.join(__dirname, '..')), ['server/chat.cjs']);
+});
+
+/** Every source file under `root` (recursively, but not node_modules or dot-folders; tests aside) that names the module in any
+ *  spelling: `diary-row-view`, or its words with at most a few characters between them (`path.join('diary', 'row', 'view')`,
+ *  `'diary-row' + '-view'`). Relative, `/`-separated; the module itself is not listed. */
+function filesNaming(root) {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(file); continue; }
+      if (!/\.(cjs|mjs|js|jsx|ts|tsx)$/.test(entry.name) || /\.test\.[cm]?[jt]sx?$/.test(entry.name) || entry.name === 'diary-row-view.cjs') continue;
+      if (/diary[^\n]{0,16}row[^\n]{0,16}view/i.test(fs.readFileSync(file, 'utf8'))) found.push(path.relative(root, file).split(path.sep).join('/'));
+    }
+  };
+  walk(root);
+  return found.sort();
+}
+
+test('the pin finds the module wherever a file names it: a sub-folder, a path.join, a split string', () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'qa-row-view-'));
+  try {
+    const put = (rel, text) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    put('server/chat.cjs', "require('./diary-row-view.cjs');");
+    put('server/routes/a.cjs', "require(require('node:path').join(__dirname, '..', 'diary-row-view.cjs'));");
+    put('server/routes/deep/b.cjs', "require(path.join(__dirname, 'diary', 'row', 'view'));");
+    put('server/c.mjs', "await import('./diary-row' + '-view.cjs');");
+    put('server/ok.cjs', "require('./diary-scope.cjs'); // a diary, a row, nothing more");
+    put('server/ok.test.cjs', "require('./diary-row-view.cjs');");
+    put('node_modules/pkg/index.js', "require('diary-row-view');");
+    put('server/diary-row-view.cjs', "module.exports = {};");
+    assert.deepEqual(filesNaming(dir), ['server/c.mjs', 'server/chat.cjs', 'server/routes/a.cjs', 'server/routes/deep/b.cjs']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('an Inference machine row is one with a machine id on the row machine:<id>; an empty, mismatched or non-object machine is not', () => {
   const row = (extra) => ({ id: 'machine:box', baseUrl: 'http://box.invalid:8080/v1', label: 'Box', ...extra });
   const isMachine = (r) => diaryView(r, 'default') === r;
   assert.equal(isMachine(row({ machine: { id: 'box', name: 'Box' } })), true);
-  for (const machine of [{}, [], { id: '' }, { id: 7 }, { name: 'Box' }, 'box', true, 1, null, undefined]) {
+  for (const machine of [{}, [], { id: '' }, { id: 7 }, { name: 'Box' }, 'box', true, 1, null, undefined, Object.create({ id: 'box' }), Object.assign(Object.create({ id: 'box' }), { name: 'Box' })]) {
     assert.equal(isMachine(row({ machine })), false, JSON.stringify(machine));
     assert.deepEqual(diaryView(row({ machine }), 'default'), { ...row({ machine }), external: true }, JSON.stringify(machine));
   }

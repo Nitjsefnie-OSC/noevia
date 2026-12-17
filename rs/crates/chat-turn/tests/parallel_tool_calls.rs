@@ -134,6 +134,8 @@ struct ParallelTestHost {
     skill_checks: AtomicUsize,
     clock_base: Instant,
     uuids: AtomicUsize,
+    /// The names of the calls of each `batch_planned`, in order.
+    planned: Mutex<Vec<Vec<String>>>,
 }
 
 impl ParallelTestHost {
@@ -165,6 +167,7 @@ impl ParallelTestHost {
             skill_checks: AtomicUsize::new(0),
             clock_base: Instant::now(),
             uuids: AtomicUsize::new(0),
+            planned: Mutex::new(Vec::new()),
         }
     }
 
@@ -229,6 +232,13 @@ impl Host for ParallelTestHost {
 
     fn left(&self) -> bool {
         self.left.load(Ordering::SeqCst)
+    }
+
+    fn batch_planned(&self, runs: &[ToolRun]) {
+        self.planned
+            .lock()
+            .unwrap()
+            .push(runs.iter().map(|r| r.name.clone()).collect());
     }
 
     async fn cancelled(&self) {
@@ -1513,6 +1523,33 @@ async fn drain<H: Host>(batch: &mut Batch<'_, H>) -> Vec<(usize, ParallelOutcome
         out.push(result);
     }
     out
+}
+
+/// noevia#4166: a batch tells its host every call it holds, once, in order, before any of them starts, and again for no later call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_plans_all_its_calls_with_the_host_once_before_any_starts() {
+    let host = ParallelTestHost::new(Vec::new(), HashMap::new());
+    let runs: Vec<ToolRun> = ["web_search", "drive_read_file", "diary_read_today"]
+        .iter()
+        .enumerate()
+        .map(|(slot, name)| ToolRun {
+            name: (*name).to_owned(),
+            allowed: vec![(*name).to_owned()],
+            ..direct_run(slot)
+        })
+        .collect();
+    let mut batch = Batch::new(&host, runs, ParallelConfig::default());
+    assert!(host.records().is_empty(), "nothing has started yet");
+    assert_eq!(
+        *host.planned.lock().unwrap(),
+        vec![vec![
+            "web_search".to_owned(),
+            "drive_read_file".to_owned(),
+            "diary_read_today".to_owned()
+        ]]
+    );
+    drain(&mut batch).await;
+    assert_eq!(host.planned.lock().unwrap().len(), 1, "once, not per call");
 }
 
 /// The executor bounds itself: a caller handing it more calls than the cap never has more in flight.

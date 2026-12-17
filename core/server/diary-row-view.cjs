@@ -7,10 +7,11 @@
 // require it: provider-egress.cjs and anything under the port must not (core/server/provider-egress-4176.test.cjs pins both).
 
 /** Whether the row is one the owner's Inference machine builds (chat-machines.cjs `provider()`): a `machine` object with an
- *  id, on the row `machine:<that id>`. A stored row cannot carry the field, and an empty or mismatched one does not count. */
+ *  id of its own (not one inherited), on the row `machine:<that id>`. A stored row cannot carry the field, and an empty or
+ *  mismatched one does not count. */
 function isInferenceMachineRow(provider) {
   const m = provider?.machine;
-  return !!m && typeof m === 'object' && !Array.isArray(m) && typeof m.id === 'string' && m.id !== '' && provider.id === `machine:${m.id}`;
+  return !!m && typeof m === 'object' && !Array.isArray(m) && Object.hasOwn(m, 'id') && typeof m.id === 'string' && m.id !== '' && provider.id === `machine:${m.id}`;
 }
 
 /** The row as the Diary rules read it: external unless it is the built-in local router (`defaultProviderId`) or one of the

@@ -174,9 +174,10 @@ pub trait Host: Sync {
     fn cancelled(&self) -> impl Future<Output = ()> + Send {
         std::future::pending()
     }
-    /// noevia#4166: a batch of tool calls is about to run side by side. Called once with all of them, before any starts, so a
-    /// host can learn from the whole batch what it must know for each call (a Diary tool in it: the others may not send
-    /// their requests off the server). The default does nothing.
+    /// noevia#4166: a parallel chunk of tool calls (the calls the planner lets run side by side; a call that must run alone is a
+    /// chunk of its own) is about to start. Called once with all of the chunk's calls, before any of them starts, so a host can
+    /// learn from the whole chunk what it must know for each call (a Diary tool in it: the others may not send their requests
+    /// off the server). The default does nothing.
     fn batch_planned(&self, _runs: &[ToolRun]) {}
     /// Asks the host to abort any in-flight tool executions for `exchange_key` before their
     /// futures are dropped on run cancellation.
