@@ -186,9 +186,8 @@ test('#4127: adding an AI service is one click from the top of Providers', async
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler }, async (d) => {
     await mount(d);
     const add = await d.waitFor(() => d.q('[data-add-service]'), { what: 'the button at the top' });
-    assert.equal(d.q('form[aria-label="Add an AI service"]'), null);
+    assert.equal(d.q('[data-add-wizard]'), null);
     await d.click(add);
-    const form = await d.waitFor(() => d.q('form[aria-label="Add an AI service"]'), { what: 'the add form' });
-    await d.waitFor(() => form.contains(d.w.document.activeElement), { what: 'the cursor in the form' });
+    await d.waitFor(() => d.q('[data-add-wizard] [data-wizard-tile]'), { what: 'the first step of Add provider' });
   });
 });

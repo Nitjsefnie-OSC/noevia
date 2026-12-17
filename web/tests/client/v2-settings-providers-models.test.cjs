@@ -3,10 +3,24 @@
 // call the S4a switch routes (never a sign-out, a delete or a key change), and a member sees no administrator request.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const path = require('node:path');
+const { withDom, json } = require('./v2-dom-harness.cjs');
 
 let server;
-test.before(async () => { server = await startServer(); });
+// The sign-in sheet draws a terminal (xterm), which cannot run in jsdom: it is aliased to the same small fake the sign-in test uses.
+test.before(async () => {
+  const { createServer } = require('./vite-ssr-server.cjs');
+  const fake = path.join(__dirname, 'fakes', 'xterm.js');
+  server = await createServer({
+    configFile: false, root: path.join(__dirname, '..', '..'), server: { middlewareMode: true }, appType: 'custom',
+    plugins: [(await import('@vitejs/plugin-react')).default()],
+    resolve: { alias: [
+      { find: /^@xterm\/xterm\/css\/xterm\.css$/, replacement: path.join(__dirname, 'fakes', 'empty.css') },
+      { find: /^@xterm\/xterm$/, replacement: fake },
+      { find: /^@xterm\/addon-fit$/, replacement: fake },
+    ] },
+  });
+});
 test.after(async () => { await server.close(); });
 
 const CLI = [
@@ -19,6 +33,7 @@ const CLI = [
 function makeHandler(calls) {
   const cli = CLI.map((p) => ({ ...p }));
   const off = new Set();
+  const created = [];
   const machines = () => ({
     machines: [
       { id: 'local', builtIn: true, name: null, address: null, services: [] },
@@ -38,9 +53,17 @@ function makeHandler(calls) {
       row.enabled = parsed.enabled;
       return { cli: row.cli, enabled: row.enabled };
     }
+    if (rel === '/api/providers/test' && method === 'POST') { calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`); return { ok: true }; }
+    if (rel === '/api/providers' && method === 'POST') {
+      calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
+      const row = { id: `new${created.length + 1}`, label: parsed.label, baseUrl: parsed.baseUrl, defaultModel: parsed.defaultModel, enabled: true };
+      created.push(row);
+      return row;
+    }
     if (rel === '/api/providers') return { providers: [
       { id: 'builtin-local', label: 'Local', baseUrl: 'http://127.0.0.1:8000/v1', enabled: true, isDefault: true },
       { id: 'p1', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…abcd', defaultModel: 'gpt-x', enabled: true },
+      ...created,
     ] };
     if (/^\/api\/providers\/p1$/.test(rel) && method === 'PUT') { calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`); return { id: 'p1', label: 'OpenAI', enabled: parsed.enabled }; }
     if (rel.startsWith('/api/models/machines')) {
@@ -104,15 +127,93 @@ test('a switch calls only the switch route: the account stays signed in, nothing
   });
 });
 
-test('picking a saved service shows its details with Edit and Remove; Add provider opens the add form', async () => {
+test('picking a saved service shows its details with Edit and Remove', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
     await mount(d);
     await d.click(await d.waitFor(() => d.q('[data-pm-row="api:p1"] button'), { what: 'the service row' }));
     const detail = await d.waitFor(() => d.q('[data-api-provider-detail="p1"]'), { what: 'the details' });
     assert.match(detail.textContent, /api\.openai\.com/);
     assert.ok(detail.querySelector('[data-api-provider-edit]') && detail.querySelector('[data-api-provider-remove]'));
+  });
+});
+
+const tile = (d, id) => d.q(`[data-wizard-tile="${id}"]`);
+const step = (d) => d.q('[data-add-wizard]')?.getAttribute('data-wizard-step');
+const button = (d, re) => d.qa('[data-add-wizard] button').find((b) => re.test(b.textContent.trim()));
+
+test('Add provider is three steps: a two-column grid of providers, then a name, then how to set it up', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
     await d.click(d.q('[data-add-service]'));
-    await d.waitFor(() => d.q('form[aria-label="Add an AI service"]'), { what: 'the add form' });
+    await d.waitFor(() => d.q('[data-add-wizard]'), { what: 'the steps' });
+    assert.equal(step(d), '1');
+    assert.deepEqual(d.qa('[data-wizard-tile]').map((b) => b.getAttribute('data-wizard-tile')), ['cli:claude', 'cli:codex', 'cli:agy', 'openrouter', 'ollama', 'lmstudio', 'lemonade', 'nvidia', 'custom']);
+    assert.match(d.q('ul[aria-label="Providers you can add"]').className, /grid-cols-2/);
+    await d.click(tile(d, 'ollama'));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    assert.equal(d.q('[data-add-wizard] input').value, 'Ollama');
+    await d.click(button(d, /^Back$/));
+    await d.waitFor(() => step(d) === '1', { what: 'back to the grid' });
+    await d.click(d.q('[data-add-wizard] [data-wizard-tile="custom"]'));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    assert.equal(button(d, /^Continue$/).disabled, true, 'a service needs a name before it can go on');
+  });
+});
+
+test('a service set up by hand is tested, saved with the same two requests as before, and then shown in the list', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.click(await d.waitFor(() => tile(d, 'ollama'), { what: 'the Ollama tile' }));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+    assert.equal(d.q('[data-wizard-signin]'), null, 'a plain service has no sign-in');
+    const url = d.qa('[data-add-wizard] input').find((i) => /11434/.test(i.value));
+    assert.ok(url, 'the address is filled in from the preset');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-pm-detail="api:new1"], [data-pm-row="api:new1"]'), { what: 'the new service in the list' });
+    assert.equal(calls[0].startsWith('POST /api/providers/test '), true);
+    assert.equal(calls[1].startsWith('POST /api/providers {'), true);
+    assert.match(calls[1], /"label":"Ollama"/);
+    assert.deepEqual(rowIds(d).filter((r) => r.startsWith('api:')), ['api:p1', 'api:new1']);
+  });
+});
+
+test('a sign-in provider offers Sign in (the existing flow) first and Configure manually second', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.click(await d.waitFor(() => tile(d, 'cli:agy'), { what: 'the Gemini tile' }));
+    await d.waitFor(() => step(d) === '2', { what: 'the name step' });
+    assert.equal(d.q('[data-add-wizard] input').value, 'Gemini (API key)');
+    await d.click(button(d, /^Continue$/));
+    await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+    assert.match(d.q('[data-wizard-signin]').textContent, /Sign in to Gemini/);
+    assert.ok(button(d, /^Configure manually$/), 'manual setup is the other way');
+    assert.equal(d.qa('[data-add-wizard] input').some((i) => /generativelanguage/.test(i.value)), false, 'no fields until asked');
+    await d.click(button(d, /^Configure manually$/));
+    await d.waitFor(() => d.qa('[data-add-wizard] input').some((i) => /generativelanguage\.googleapis\.com/.test(i.value)), { what: 'the address of the key flow' });
+    assert.ok(d.q('[data-wizard-signin]'), 'sign-in stays available');
+    await d.click(d.q('[data-wizard-signin]'));
+    await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/cli-providers/agy/login'), { what: 'the official sign-in starting' });
+    assert.deepEqual(calls, [], 'nothing was saved by choosing to sign in');
+  });
+});
+
+test('a provider that is already signed in opens its account page instead of starting a second sign-in', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.click(d.q('[data-add-service]'));
+    await d.click(await d.waitFor(() => tile(d, 'cli:claude'), { what: 'the Claude tile' }));
+    await d.click(await d.waitFor(() => button(d, /^Continue$/), { what: 'continue' }));
+    await d.waitFor(() => step(d) === '3', { what: 'the setup step' });
+    assert.match(d.q('[data-wizard-signin]').textContent, /Open Claude/);
+    await d.click(d.q('[data-wizard-signin]'));
+    await d.waitFor(() => d.q('[data-pm-detail="cli:claude"]'), { what: 'the account page' });
+    assert.equal(d.requests.some((r) => /\/login$/.test(r.url)), false);
   });
 });
 

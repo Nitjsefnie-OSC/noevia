@@ -29,7 +29,8 @@ import { CliProviderCards, ProviderMark, useCliProviders, useCliWords } from '..
 import { LocalEngineCard } from './AccountsAiPane';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { go } from './routes';
-import { ApiProviderDetail, ProviderForm } from './ProvidersSection';
+import { AddProviderWizard } from './AddProviderWizard';
+import { ApiProviderDetail } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 
 type Sel = 'local' | 'agents' | 'add' | `cli:${CliName}` | `api:${string}` | `machine:${string}`;
@@ -103,6 +104,7 @@ export function ProvidersModelsPane() {
   const [readyAgents, setReadyAgents] = useState<number | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [signInFor, setSignInFor] = useState<CliName | null>(null);
   const [problem, setProblem] = useState<{ id: string; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
@@ -203,20 +205,19 @@ export function ProvidersModelsPane() {
     detail = null; // drawn below, always, so the list can say how many are ready
   } else if (effective === 'add') {
     detail = (
-      <div className="flex flex-col gap-4">
-        {heading(t('settings.pm.addTitle'), t('account.prov.hint'))}
-        <ProviderForm
-          allowShared={isAdmin}
-          onCancel={() => setSel(null)}
-          onSaved={(created) => { void loadRows(); setSel(`api:${created.id}`); }}
-        />
-      </div>
+      <AddProviderWizard
+        allowShared={isAdmin}
+        cliProviders={cli.providers}
+        onCancel={() => setSel(null)}
+        onConnected={(created) => { void loadRows(); setSel(`api:${created.id}`); }}
+        onSignIn={(next) => { setSel(`cli:${next}`); if (cli.providers.find((p) => p.cli === next)?.state !== 'signed_in') setSignInFor(next); }}
+      />
     );
   } else if (selCli) {
     const switchable = SWITCHABLE_CLI.includes(selCli.cli);
     detail = (
       <div data-pm-detail={effective} className="flex min-w-0 flex-col gap-4">
-        <CliProviderCards only={selCli.cli} providers={cli.providers} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} />
+        <CliProviderCards only={selCli.cli} providers={cli.providers} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} triggerSignIn={signInFor} onTriggerHandled={() => setSignInFor(null)} />
         {switchable && (
           <SettingCard>
             <SettingRow label={t('settings.pm.useInChat')} hint={t('settings.pm.useInChatHint')}>
