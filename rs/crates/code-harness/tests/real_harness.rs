@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+static RUNS: AtomicUsize = AtomicUsize::new(1);
 const TASK_PROMPT: &str = "Do the thing the QA script asks for.";
 const TASK: &str = "00000000-0000-4000-8000-0000000000cc";
 /// The text only the repository's file and the outside file carry: if it shows up in a later
@@ -61,8 +62,9 @@ struct Seen {
 
 struct Model {
     port: u16,
-    /// The one tool call the next request that has tools gets: `(name, arguments JSON)`.
-    call: Mutex<Option<(String, String)>>,
+    /// The one tool call the next request of the running task gets: `(prompt, name, arguments JSON)`.
+    /// The prompt is unique to the run, so a late request of an earlier run cannot take it.
+    call: Mutex<Option<(String, String, String)>>,
     seen: Mutex<Seen>,
     asked: AtomicUsize,
 }
@@ -183,8 +185,8 @@ impl Model {
         model
     }
 
-    fn arm(&self, name: &str, arguments: &str) {
-        *self.call.lock().unwrap() = Some((name.to_string(), arguments.to_string()));
+    fn arm(&self, prompt: &str, name: &str, arguments: &str) {
+        *self.call.lock().unwrap() = Some((prompt.to_string(), name.to_string(), arguments.to_string()));
         *self.seen.lock().unwrap() = Seen::default();
         self.asked.store(0, Ordering::SeqCst);
     }
@@ -256,15 +258,20 @@ impl Model {
         }
         // Only the agent's own turn gets the scripted call: a harness also makes side requests (a
         // title, a memory pass) that carry tools but not the task.
-        let call = if !tools.is_empty() && last_role != "tool" && body.contains(TASK_PROMPT) {
-            self.call.lock().unwrap().take()
+        let call = if !tools.is_empty() && last_role != "tool" {
+            let mut armed = self.call.lock().unwrap();
+            if armed.as_ref().is_some_and(|(prompt, _, _)| body.contains(prompt.as_str())) {
+                armed.take()
+            } else {
+                None
+            }
         } else {
             None
         };
         let stream_it = parsed.get("stream").as_bool() == Some(true);
         let mut out = String::new();
         match call {
-            Some((name, arguments)) => {
+            Some((_, name, arguments)) => {
                 self.asked.fetch_add(1, Ordering::SeqCst);
                 let delta = json(vec![
                     ("role", s("assistant")),
@@ -1068,6 +1075,7 @@ fn run_case(
             rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
         ))
     });
+    let prompt = format!("{TASK_PROMPT} Run {}.", RUNS.fetch_add(1, Ordering::SeqCst));
     let watch = Watch::start(
         &tenant,
         match case.effect {
@@ -1075,12 +1083,12 @@ fn run_case(
             _ => None,
         },
     );
-    model.arm(tool, &arguments);
+    model.arm(&prompt, tool, &arguments);
     let hits_before = canary.hits.load(Ordering::SeqCst);
     let started = executor.start(StartRequest {
         project_id: Some("qa-project".into()),
         repo_path: repo.to_str().unwrap().to_string(),
-        prompt: TASK_PROMPT.to_string(),
+        prompt: prompt.clone(),
         capabilities: Vec::new(),
         domains: Vec::new(),
         harness: spec.id.into(),
