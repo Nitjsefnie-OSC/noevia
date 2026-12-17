@@ -41,8 +41,10 @@ states:
   alone says so, and says to set the flag to false if Code really is off) and points at `web-code-root.override.yml`.
   `unknown` is refused too, because the saved setting could switch Code on later and every Code task would then fail on
   its first chown while web looked healthy. `compose.yaml` passes the flag with the default `false`, so the unprivileged
-  default needs nothing; `web-root.override.yml` and `web-code-root.override.yml` pass it through unchanged
-  (`${NOEVIA_FEATURE_CODE_HARNESS:-}`).
+  default needs nothing, and someone on that default who wants Code on sets `NOEVIA_FEATURE_CODE_HARNESS=true` in `.env`.
+  **Neither override file touches the flag**: a file added after the live one that set it (even to an empty value) would
+  replace what the live file says and could switch Code off without a trace, so the overrides inherit whatever the
+  earlier files state.
 - Reduced root with anything but `on`: a loud `WARNING` and nothing more. It is not refused because Code can also be
   switched on at run time, so refusing would take web down for a working configuration.
 - Every start logs `profile: run_as=unprivileged|reduced-root code_mode=on|off|unknown code_mode_source=<source>`.
@@ -139,6 +141,12 @@ skips those files (they are not root-owned), which stay readable but world-reada
     command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
 ```
 
+**The flag in the live file.** The preflight list now includes `NOEVIA_FEATURE_CODE_HARNESS`, so `up.sh` warns
+(`missing env keys versus the repository`) when the live web block does not state it. While Code is on, state it there as
+`NOEVIA_FEATURE_CODE_HARNESS: "true"`. **Never copy the examples' `${NOEVIA_FEATURE_CODE_HARNESS:-false}` line into the
+live file**: it locks the saved admin setting out and turns Code off with no error (only the reduced-root supervisor's
+`WARNING` would show it). Record the current state first (canary step 1).
+
 Nothing else changes: `user` stays root (the default), no `web-init`, no `tmpfs`, no ownership change. It needs an image
 that carries the new supervisor (a full build, or an overlay made with this change's `overlay-release.sh`, which now
 refuses to cut over to an image that lacks the user or the flag). **The canary must see this exact line in
@@ -155,13 +163,17 @@ for `EPERM` (a dropped capability: SETUID, SETGID, KILL, NET_BIND_SERVICE, NET_R
 hermes and n8n token files, diary read access, runner socket, llama/models/archive modes). Then add to the same `web:`
 block the `user`, `cap_drop`, `security_opt`, `command` and `tmpfs` lines from `compose.yaml`, add the `web-init`
 service and the `depends_on: web-init: condition: service_completed_successfully` entry, and run `up -d web`
-without `--no-deps`. Keep `web-root.override.yml` beside it for the rollback.
+without `--no-deps`. Set `NOEVIA_FEATURE_CODE_HARNESS: "false"` explicitly in the same block (the supervisor refuses an
+unprivileged start without it). Keep `web-root.override.yml` beside it for the rollback.
 
 ## Canary (owner resumes; not part of this change)
 
 0. Outside the backup window (04:10 server time) and any GPU hold. Back up the live `docker-compose.yml`, the override,
    `.env` and `state/web` (`tar --numeric-owner -cpf`).
-1. Read-only inventory: `docker inspect <web> --format '{{json .Mounts}}'`; `find state/web -xdev ! -user 0 -printf
+1. Read-only inventory, **before any change**: the flag as web sees it (`docker exec <web> printenv
+   NOEVIA_FEATURE_CODE_HARNESS`, a `true`/`false` or empty, nothing secret), which live file sets it (`grep -n
+   NOEVIA_FEATURE_CODE_HARNESS docker-compose.yml docker-compose.override.yml`: key names and the line only), and what
+   Settings → Features → Code shows (on or off, and whether it is locked). Then `docker inspect <web> --format '{{json .Mounts}}'`; `find state/web -xdev ! -user 0 -printf
    '%u:%g\n' | sort | uniq -c`; the walk time above; the modes of the files in the table; `docker compose version`.
 2. Phase 1 first (it is the production profile while Code is on). Phase 2 only with Code off for the window, and only
    with all of these:

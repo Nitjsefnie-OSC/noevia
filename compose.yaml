@@ -151,7 +151,8 @@ services:
       LAYA_API_KEY: ${LAYA_API_KEY:-}
       NOEVIA_FEATURE_STEP_SUPERVISION: ${NOEVIA_FEATURE_STEP_SUPERVISION:-}
       # Code mode, stated explicitly (an explicit value locks the saved admin setting out, and the unprivileged start
-      # refuses unless this is false: web-nonroot.md). Code on: set it true in the override file that adds the Code settings.
+      # refuses unless this is false: web-nonroot.md). Code on: set NOEVIA_FEATURE_CODE_HARNESS=true (in .env, or "true" in a
+      # live file's own web block). Do not copy this :-false line into a live file that has Code on: it would turn Code off.
       NOEVIA_FEATURE_CODE_HARNESS: ${NOEVIA_FEATURE_CODE_HARNESS:-false}
       # Read-only AI quota view for administrators; off while empty. The URL is http://<private IP>:<port>;
       # the token file is a path inside this container (mount it read-only, below).

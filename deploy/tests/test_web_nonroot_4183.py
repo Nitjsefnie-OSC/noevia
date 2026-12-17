@@ -126,7 +126,8 @@ class ComposeTests(unittest.TestCase):
             self.assertRegex(body, rf"(?m)^    {key}: !reset ", key)
         self.assertNotIn("cap_add", body)
         self.assertRegex(body, r"depends_on:\n      web-init: !reset null")
-        self.assertRegex(body, r"(?m)^      NOEVIA_FEATURE_CODE_HARNESS: \$\{NOEVIA_FEATURE_CODE_HARNESS:-\}\s*$", "unset again: the saved setting decides, as before")
+        self.assertNotIn("NOEVIA_FEATURE_CODE_HARNESS", body, "a rollback must not change the flag a live file sets")
+        self.assertNotRegex(body, r"(?m)^    environment:", "an override added after the live file would replace what it says")
         self.assertNotIn("!override", body, "only web-init's wait goes; docling, embed and n8n keep their start order")
         self.assertRegex(body, r'web-init:\n    profiles: \["web-init-off"\]')
 
@@ -141,7 +142,8 @@ class ComposeTests(unittest.TestCase):
         self.assertRegex(body, r'web-init:\n    profiles: \["web-init-off"\]')
         self.assertRegex(body, r"depends_on:\n      web-init: !reset null")
         self.assertNotIn("!override", body)
-        self.assertRegex(body, r"(?m)^      NOEVIA_FEATURE_CODE_HARNESS: \$\{NOEVIA_FEATURE_CODE_HARNESS:-\}\s*$")
+        self.assertNotIn("NOEVIA_FEATURE_CODE_HARNESS", body, "the live file's value must survive this override")
+        self.assertNotRegex(body, r"(?m)^    environment:", "an override added after the live file would replace what it says")
         # the mask is those three bits and nothing more
         self.assertEqual(int(CODE_ROOT_MASK, 16), (1 << 0) | (1 << 1) | (1 << 3))
 
@@ -164,10 +166,17 @@ class ComposeTests(unittest.TestCase):
         self.assertIsNotNone(check, "a failed check must abort the overlay, and the check runs with no network")
         self.assertIn('id -u noevia', check.group(1))
         self.assertIn('= 10001', check.group(1))
-        # markers from the newest supervisor, so a stale script in the release tree is caught too
-        for marker in ("--require-hardened", "profile_gate", "nested_mounts", "still root-owned"):
-            self.assertIn(marker, check.group(1))
-            self.assertIn(marker, SUPERVISOR.read_text(), "the check looks for something the supervisor really has")
+        # the newest functions are asked for by name after sourcing (a word in a comment cannot satisfy that)
+        self.assertIn('. /app/web-supervisor.sh; declare -F', check.group(1))
+        for name in ("check_hardened", "chown_state", "nested_mounts", "code_mode_detect", "profile_gate"):
+            self.assertIn(name, check.group(1))
+            self.assertRegex(SUPERVISOR.read_text(), r"(?m)^%s\(\) " % name, "the check asks for a function the supervisor really defines")
+        self.assertNotIn("grep -q profile_gate", text)
+        # and the image carries the release's own script, byte for byte, before anything is cut over
+        sha = text.index("sha256sum")
+        self.assertLess(built, sha)
+        self.assertLess(sha, cutover)
+        self.assertIn('"$base/releases/$NEW/noevia/build/web-supervisor.sh"', text[sha:cutover])
 
     def test_the_doc_names_the_exact_canary_lines(self):
         doc = (ROOT / "deploy/examples/web-nonroot.md").read_text()
@@ -198,6 +207,10 @@ class ComposeTests(unittest.TestCase):
         sidecar.write("services:\n  web:\n    depends_on:\n      extra-sidecar:\n        condition: service_started\n  extra-sidecar:\n    image: stub\n")
         sidecar.close()
         self.addCleanup(os.unlink, sidecar.name)
+        live_file = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
+        live_file.write('services:\n  web:\n    environment:\n      NOEVIA_FEATURE_CODE_HARNESS: "true"\n')
+        live_file.close()
+        self.addCleanup(os.unlink, live_file.name)
         for rel in FILES:
             with self.subTest(file=rel):
                 def render(*extra):
@@ -231,6 +244,12 @@ class ComposeTests(unittest.TestCase):
                 self.assertIn("diary", reduced["web"]["depends_on"])
                 self.assertNotIn("web-init", reduced)
                 self.assertEqual(reduced["web"]["command"][-2:], ["--root", CODE_ROOT_MASK])
+                # neither override touches the flag: it is what the earlier files say
+                self.assertEqual(rolled["web"]["environment"]["NOEVIA_FEATURE_CODE_HARNESS"], "false", "the base default, inherited")
+                self.assertEqual(reduced["web"]["environment"]["NOEVIA_FEATURE_CODE_HARNESS"], "false")
+                for override in ("deploy/examples/web-root.override.yml", "deploy/examples/web-code-root.override.yml"):
+                    live = render(live_file.name, override)
+                    self.assertEqual(live["web"]["environment"]["NOEVIA_FEATURE_CODE_HARNESS"], "true", "a live file that states true keeps it under %s" % override)
 
 
 class VerdictTests(unittest.TestCase):
@@ -657,6 +676,11 @@ class RealContainerTests(unittest.TestCase):
             bad = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
                        "-v", f"{wrong}:/etc/passwd:ro", "-v", f"{SUPERVISOR}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
             self.assertNotEqual(bad.returncode, 0, "a user named noevia with another uid does not count")
+            stale = pathlib.Path(d) / "stale-supervisor.sh"
+            stale.write_text("#!/usr/bin/env bash\n# --require-hardened profile_gate nested_mounts code_mode_detect: only in this comment\ncheck_hardened() { :; }\n")
+            old_script = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
+                              "-v", f"{passwd}:/etc/passwd:ro", "-v", f"{stale}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
+            self.assertNotEqual(old_script.returncode, 0, "a supervisor that only mentions the new names in a comment is not the new one")
 
     def test_a_chown_that_cannot_happen_fails_the_hand_over_and_names_nothing(self):
         script = r'''

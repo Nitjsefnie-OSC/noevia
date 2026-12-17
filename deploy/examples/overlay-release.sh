@@ -178,10 +178,14 @@ DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 # #4183: the image that was just built must really carry what the hardened compose depends on: the uid 10001 user and a
 # supervisor that knows --require-hardened (an old one ignores it and starts unchecked). Not deploying otherwise.
-# The markers are the newest pieces of the supervisor (the profile gate, the strict web-init, the mount check), so a stale
-# web-supervisor.sh in the release tree is caught too: --require-hardened alone is in every version since the first.
-docker run --rm --network none --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh && grep -q profile_gate /app/web-supervisor.sh && grep -q nested_mounts /app/web-supervisor.sh && grep -q "still root-owned" /app/web-supervisor.sh' >/dev/null 2>&1 \
-  || { echo "cowork-web:$NEW lacks the uid 10001 user or the current web-supervisor.sh (--require-hardened, profile_gate, nested_mounts); not deploying" >&2; exit 1; }
+# The supervisor is sourced and asked for its newest functions (the profile gate, the Code-mode reader, the mount check), so a
+# stale web-supervisor.sh in the release tree is caught too and a word in a comment cannot satisfy it; --require-hardened
+# alone is in every version since the first. Sourcing defines functions only (the script returns before it starts anything).
+docker run --rm --network none --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh && bash -c ". /app/web-supervisor.sh; declare -F check_hardened chown_state nested_mounts code_mode_detect profile_gate" >/dev/null' >/dev/null 2>&1 \
+  || { echo "cowork-web:$NEW lacks the uid 10001 user or the current web-supervisor.sh (--require-hardened; check_hardened, chown_state, nested_mounts, code_mode_detect, profile_gate); not deploying" >&2; exit 1; }
+# And it is the release's own script, byte for byte.
+[ "$(docker run --rm --network none --entrypoint sha256sum "cowork-web:$NEW" /app/web-supervisor.sh 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "$base/releases/$NEW/noevia/build/web-supervisor.sh" | cut -d' ' -f1)" ] \
+  || { echo "cowork-web:$NEW does not carry the release's web-supervisor.sh; not deploying" >&2; exit 1; }
 
 cp -p "$config" "$config.bak.before-$NEW"
 cd "$manager"
