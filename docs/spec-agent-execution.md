@@ -821,6 +821,15 @@ network, connected tools, installs and computer use), so a Never on any of them 
 (#4220; a false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
 here because they can change files or run commands).
 A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
+A read is plain, in the pi and DeepSeek gates, only when the file the harness will open is inside the
+workspace, judged the way that harness spells a path. pi (0.87.0, `utils/paths.js`) turns unusual spaces into
+spaces, drops one leading `@`, reads `~` as the home directory and a `file://` URL as the file it names
+(percent-decoded), then folds `..` as text; the pi gate does exactly that before the check (a value it cannot
+turn into a path counts as outside), so `@/etc/passwd`, `@../x` and `file:///etc/passwd` ask or are refused
+like `/etc/passwd` (#4226). DeepSeek reads none of those specially (an `@` or `file:` is a file name under the
+workspace) but follows a link first and then goes up a `..`, so the DeepSeek gate sends any `..` to the ask.
+Both gates are run by Node in a unit test (a real link tree, and for pi the same spellings pi's own path code
+accepts); the test fails, rather than skips, where there is no `node`.
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen

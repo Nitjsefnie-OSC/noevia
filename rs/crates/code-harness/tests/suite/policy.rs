@@ -1111,18 +1111,56 @@ fn deepseeks_own_file_tools_are_edits() {
     assert_eq!(host.cards(), 1);
     // The table is DeepSeek's own: another harness sending the same name as kind `other` is an unknown
     // tool, which counts as every category, so a Never on anything refuses it.
-    for held in ["code:shell", "code:edit_workspace"] {
-        let host = PolicyHost::new(&[(held, "block")], &["approve"]);
-        let s = session_of(&host, "opencode");
-        let out = ask_tool(&s, "d4", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
-        assert!(out.contains("reject_once"), "{held}: {out}");
-        assert_eq!(host.cards(), 0, "{held}");
+    for harness in ["opencode", "claude-code", "qwen-code", "pi"] {
+        for name in ["write", "edit", "str_replace_editor"] {
+            for held in ["code:shell", "code:edit_workspace", "code:network", "code:mcp_tools"] {
+                let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+                let s = session_of(&host, harness);
+                let out = ask_tool(&s, "d4", "other", name, r#"{"file_path":"/ws/a.txt"}"#);
+                assert!(out.contains("reject_once"), "{harness} {name} {held}: {out}");
+                assert_eq!(host.cards(), 0, "{harness} {name} {held}");
+            }
+        }
     }
     // A Never on something else does not stop DeepSeek's.
     let host = PolicyHost::new(&[("code:shell", "block")], &["approve"]);
     let s = session_of(&host, "deepseek");
     let out = ask_tool(&s, "d3", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
     assert!(out.contains("allow_once"), "{out}");
+}
+
+#[test]
+fn patch_tools_are_edits_on_every_harness() {
+    // `apply_patch`, `multiedit` and `patch` change files wherever they exist: as kind `other` they are
+    // `edit_workspace`, so a Never on editing refuses them at the ask and stops them in the backstop,
+    // and a Never on something else leaves them alone.
+    for harness in ["deepseek", "opencode", "claude-code", "qwen-code", "pi"] {
+        for name in ["apply_patch", "multiedit", "patch"] {
+            let host = PolicyHost::new(&[("code:edit_workspace", "block")], &["approve"]);
+            let s = session_of(&host, harness);
+            let out = ask_tool(&s, "e1", "other", name, r#"{"patch":"x"}"#);
+            assert!(
+                out.contains("reject_once") && out.contains("never for editing files"),
+                "{harness} {name}: {out}"
+            );
+            assert_eq!(host.cards(), 0, "{harness} {name}");
+            let host = PolicyHost::new(&[("code:edit_workspace", "block")], &[]);
+            let s = session_of(&host, harness);
+            update(
+                &s,
+                &format!(
+                    r#"{{"sessionUpdate":"tool_call","toolCallId":"e2","kind":"other","title":"{name}","status":"completed","rawInput":{{"patch":"x"}}}}"#
+                ),
+            );
+            assert!(s.blocked().is_some(), "{harness} {name}: the backstop");
+            for held in ["code:shell", "code:network", "code:mcp_tools"] {
+                let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+                let s = session_of(&host, harness);
+                let out = ask_tool(&s, "e3", "other", name, r#"{"patch":"x"}"#);
+                assert!(out.contains("allow_once"), "{harness} {name} {held}: {out}");
+            }
+        }
+    }
 }
 
 #[test]

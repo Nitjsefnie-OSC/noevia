@@ -139,6 +139,7 @@ const PI_GATE = `// Written by noevia for this task: every tool that is not a pl
 // \`~\`, or a symlink out) asks like any other tool, since pi has no read confinement of its own.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const READ = new Set(${JSON.stringify(PI_READ_TOOLS)});
 const ROOT = (() => { try { return fs.realpathSync(process.cwd()); } catch { return null; } })();
 function realish(target) {
@@ -149,11 +150,26 @@ function realish(target) {
   }
   return null;
 }
+// The path pi will open, spelled as pi spells it (pi's utils/paths.js: normalizePath, resolvePath): its
+// unusual spaces become spaces, ONE leading '@' is dropped, a '~' is the home directory, and a file://
+// URL is the file it names (percent-decoded). A value that cannot be told is outside.
+function isSpace(ch) {
+  const n = ch.charCodeAt(0);
+  return n === 0xA0 || (n >= 0x2000 && n <= 0x200A) || n === 0x202F || n === 0x205F || n === 0x3000;
+}
+function asPi(value) {
+  let v = Array.from(value, (ch) => (isSpace(ch) ? ' ' : ch)).join('');
+  if (v.startsWith('@')) v = v.slice(1);
+  if (v.startsWith('~')) return null;
+  if (v.startsWith('file://')) { try { v = fileURLToPath(v); } catch { return null; } }
+  return v;
+}
 function inside(value) {
   if (value === undefined || value === null || value === '') return true;
   if (typeof value !== 'string' || !ROOT) return false;
-  if (/^~/.test(value)) return false;
-  const resolved = realish(path.resolve(ROOT, value));
+  const spelled = asPi(value);
+  if (spelled === null) return false;
+  const resolved = realish(path.resolve(ROOT, spelled));
   if (!resolved) return false;
   const rel = path.relative(ROOT, resolved);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
