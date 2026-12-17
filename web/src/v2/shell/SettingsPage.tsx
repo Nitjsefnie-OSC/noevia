@@ -32,6 +32,7 @@ const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPa
 const ProvidersPagePane = lazyNamed(() => import('./AccountsAiPane'), 'ProvidersPagePane');
 const EnginePagePane = lazyNamed(() => import('./AccountsAiPane'), 'EnginePagePane');
 const IntegrationsPagePane = lazyNamed(() => import('./AccountsAiPane'), 'IntegrationsPagePane');
+const HermesAppPagePane = lazyNamed(() => import('./AccountsAiPane'), 'HermesAppPagePane');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
@@ -801,6 +802,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
       {renderSectionPane(view.page)}
       {view.page === 'Environments' && <WorkspacesJumpSection />}
+      {view.page === 'Devices' && <Later><HermesAppPagePane /></Later>}
     </section>
   ) : activeGroup === 'accounts-ai' ? (
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /></Later>

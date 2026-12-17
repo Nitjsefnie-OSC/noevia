@@ -75,6 +75,23 @@ test('a member who follows an administrator address gets a page of their own and
   }
 });
 
+test('the Hermes phone app section is on Devices, for an administrator with the workspace on', async () => {
+  const flags = (on) => (rel) => (rel === '/api/features' ? { flags: { workspaceHermes: on } } : json({}, 404));
+  for (const [role, on, shown] of [['admin', true, true], ['admin', false, false], ['member', true, false]]) {
+    await withDom(server, { role, hash: '#/settings/devices', handler: flags(on) }, async (d) => {
+      await mount(d);
+      const section = () => d.q('[data-collapsible-section="hermes-app"]');
+      if (shown) {
+        await d.waitFor(() => section()?.querySelector('[data-hermes-app-create]'), { what: 'the section' });
+        assert.equal(d.q('[data-section-toggle="hermes-app"]').getAttribute('aria-expanded'), 'true');
+      } else {
+        await d.settle(150);
+        assert.equal(section(), null, `${role} ${on}`);
+      }
+    });
+  }
+});
+
 test('older group and section addresses land on the page that holds what they named', async () => {
   const { resolveSettingsPage } = await lib();
   const cases = [
