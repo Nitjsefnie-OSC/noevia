@@ -883,6 +883,24 @@ fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
             .is_some_and(|v| !v.as_bytes().is_empty())
 }
 
+/// Hermes Desktop opens the gateway socket from its `file://` page, so the handshake carries
+/// `Origin: file://` (or `null`) that no setting can remove. For a token holder that is let through
+/// on that one request: a WebSocket handshake to the gateway socket. Every other request, and every
+/// other origin, stays refused; a cookie-only handshake never gets here (it needs its own origin).
+fn desktop_gateway_dial(
+    method: &Method,
+    h: &HeaderMap,
+    uri: &axum::http::Uri,
+    prefix: &str,
+) -> bool {
+    prefix == HERMES_PREFIX
+        && workspace_token::desktop_origin(h)
+        && is_ws_handshake(method, h)
+        && uri.path_and_query().is_some_and(|pq| {
+            workspace_token::is_gateway_socket(&upstream_target_at(prefix, pq.as_str()))
+        })
+}
+
 /// The browser's `Origin` names this very site (same authority as `Host`). A WebSocket is not covered by
 /// CORS or by the CSRF token, so a handshake without a matching `Origin` is refused whatever the cookie says.
 fn origin_is_own(h: &HeaderMap) -> bool {
@@ -1278,7 +1296,9 @@ pub async fn serve(
             (Holder::Session(creds), who.user.id)
         }
         workspace_token::Presented::Token(token) => {
-            if workspace_token::foreign_origin(&parts.headers, origin_is_own) {
+            if workspace_token::foreign_origin(&parts.headers, origin_is_own)
+                && !desktop_gateway_dial(&parts.method, &parts.headers, &parts.uri, prefix)
+            {
                 return deny(StatusCode::FORBIDDEN, "cross-origin request refused");
             }
             if let Some(refused) = workspace_token::throttled(app, &parts.headers, peer) {
@@ -1908,6 +1928,78 @@ mod tests {
             );
         }
         h
+    }
+
+    #[test]
+    fn the_desktop_origin_is_let_through_for_the_gateway_handshake_only() {
+        let shake = [
+            ("connection", "Upgrade"),
+            ("upgrade", "websocket"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("sec-websocket-version", "13"),
+        ];
+        let dial =
+            |method: &Method, origin: Option<&str>, upgrade: bool, uri: &str, prefix: &str| {
+                let mut pairs: Vec<(&str, &str)> =
+                    if upgrade { shake.to_vec() } else { Vec::new() };
+                if let Some(origin) = origin {
+                    pairs.push(("origin", origin));
+                }
+                desktop_gateway_dial(method, &hm(&pairs), &uri.parse().unwrap(), prefix)
+            };
+        let ws = "/app/hermes/api/ws";
+        let hermes = HERMES_PREFIX;
+        for origin in ["file://", "null"] {
+            assert!(
+                dial(&Method::GET, Some(origin), true, ws, hermes),
+                "{origin}"
+            );
+            assert!(dial(
+                &Method::GET,
+                Some(origin),
+                true,
+                "/app/hermes/api/ws?profile=a",
+                hermes
+            ));
+            // Not a handshake: a plain request at the very same address.
+            assert!(
+                !dial(&Method::GET, Some(origin), false, ws, hermes),
+                "plain {origin}"
+            );
+            assert!(
+                !dial(&Method::POST, Some(origin), true, ws, hermes),
+                "post {origin}"
+            );
+            // Another address, the same handshake.
+            for other in [
+                "/app/hermes/api/host-terminal",
+                "/app/hermes/ws",
+                "/app/hermes/api/ws/",
+                "/app/hermes/api/sessions",
+                "/app/hermes/",
+            ] {
+                assert!(
+                    !dial(&Method::GET, Some(origin), true, other, hermes),
+                    "{other}"
+                );
+            }
+            // Another workspace.
+            assert!(!dial(
+                &Method::GET,
+                Some(origin),
+                true,
+                "/app/n8n/api/ws",
+                N8N_PREFIX
+            ));
+        }
+        for origin in [
+            None,
+            Some("https://evil.example"),
+            Some("file:///x"),
+            Some(""),
+        ] {
+            assert!(!dial(&Method::GET, origin, true, ws, hermes), "{origin:?}");
+        }
     }
 
     #[test]

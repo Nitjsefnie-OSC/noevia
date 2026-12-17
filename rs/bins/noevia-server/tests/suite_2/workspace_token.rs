@@ -507,6 +507,91 @@ async fn a_token_may_ask_for_a_gateway_ticket_and_no_other() {
     assert_eq!(st, 200, "{text}");
 }
 
+/// #4169: Hermes Desktop dials the gateway socket from a `file://` page, and its `Origin` cannot be removed.
+#[tokio::test]
+async fn hermes_desktop_opens_the_gateway_socket_from_a_file_page_and_nothing_else() {
+    let s = stand(None).await;
+    let (_, token) = mint(s.front, "desktop", &["workspace:hermes"]).await;
+    let app = ("x-hermes-session-token", token.as_str());
+    let socket = "/app/hermes/api/ws";
+    let in_address = format!("{socket}?token={token}");
+
+    // The desktop's origins, with the token in a header or in the address: the socket opens.
+    for origin in ["file://", "null"] {
+        for (path, carrier) in [(socket, &[app][..]), (in_address.as_str(), &[][..])] {
+            let mut headers = carrier.to_vec();
+            headers.push(("origin", origin));
+            let (st, head, _sock) = ws_open(s.front, path, &headers).await;
+            assert_eq!(st, 101, "{origin} {path}: {head}");
+        }
+    }
+    // The phone app sends none.
+    assert_eq!(ws_open(s.front, socket, &[app]).await.0, 101);
+
+    // Without a token the origin buys nothing: no sign-in, and a cookie alone needs its own site's origin.
+    s.seen.lock().unwrap().clear();
+    for origin in ["file://", "null"] {
+        assert_eq!(
+            ws_open(s.front, socket, &[("origin", origin)]).await.0,
+            401,
+            "{origin}"
+        );
+        let cookie = [("cookie", ADMIN), ("origin", origin)];
+        assert_eq!(
+            ws_open(s.front, socket, &cookie).await.0,
+            403,
+            "cookie {origin}"
+        );
+    }
+    // Any other origin stays foreign, with a token too: other sites, other file addresses, two origins,
+    // look-alikes.
+    for origin in [
+        "https://elsewhere.test",
+        "https://evil.example",
+        "http://front.test.evil.example",
+        "file:///",
+        "file:///etc/passwd",
+        "FILE://",
+        "Null",
+        "app://hermes",
+    ] {
+        let (st, head, _) = ws_open(s.front, socket, &[app, ("origin", origin)]).await;
+        assert_eq!(st, 403, "{origin}: {head}");
+    }
+    let two = [
+        app,
+        ("origin", "file://"),
+        ("origin", "https://evil.example"),
+    ];
+    assert_eq!(ws_open(s.front, socket, &two).await.0, 403, "two origins");
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+
+    // The allowance is for that one handshake: no other route, method or socket takes the desktop origin.
+    let desktop = [app, ("origin", "file://")];
+    for path in [
+        "/app/hermes/api/host-terminal",
+        "/app/hermes/ws",
+        "/app/hermes/api/ws/",
+        "/app/hermes/api/webapp/socket-ticket",
+    ] {
+        let (st, head, _) = ws_open(s.front, path, &desktop).await;
+        assert_eq!(st, 403, "{path}: {head}");
+    }
+    for (method, path) in [
+        ("GET", "/app/hermes/api/sessions"),
+        ("GET", STATUS),
+        (
+            "POST",
+            "/app/hermes/api/webapp/socket-ticket?socket=gateway",
+        ),
+        ("POST", "/app/hermes/api/sessions"),
+    ] {
+        let (st, text) = send(s.front, method, path, &desktop, "").await;
+        assert_eq!(st, 403, "{method} {path}: {text}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+}
+
 #[tokio::test]
 async fn revoking_the_token_closes_its_socket_and_ends_its_requests() {
     let s = stand(Some(100)).await;

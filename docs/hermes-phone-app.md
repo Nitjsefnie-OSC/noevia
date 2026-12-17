@@ -60,6 +60,11 @@ is running.
 Prefer a header. A token in an address (`?token=`) can be written to access logs by anything in
 front of Noevia (a reverse proxy, a tunnel, a CDN); a header is not. Noevia itself never logs it.
 
+The desktop app (Electron) opens its chat socket from a `file://` page, so its handshake carries
+`Origin: file://` (or `null`); that one request, a token holder's WebSocket handshake to `/api/ws`,
+is accepted. Any other `Origin` (a web site, another file address) is refused with `403`, and the
+same `Origin` on any other request is refused too.
+
 Noevia removes the token before the request reaches Hermes and puts Hermes's own in its place, always
 in a header. For each chat connection it asks Hermes for a one-use ticket, so neither token is written
 in an address Hermes could log; if Hermes gives none within ten seconds, the connection is answered
