@@ -711,39 +711,41 @@ fn specs() -> Vec<Spec> {
     }]
 }
 
-/// Whether a file the call would create exists: anywhere under the case's own directory (the
-/// worktree the agent ran in, wherever noevia put it), or committed on the task's branch (the
-/// worktree is cleaned up when the task ends). The name is unique to the case.
-fn proof_exists(work: &Path, repo: &Path, name: &str) -> bool {
-    fn found(dir: &Path, name: &str) -> bool {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return false;
-        };
-        entries.flatten().any(|e| {
-            let p = e.path();
-            if p.file_name().is_some_and(|n| n == name) {
-                return true;
-            }
-            p.is_dir() && !p.is_symlink() && p.file_name().is_none_or(|n| n != ".git") && found(&p, name)
-        })
+/// Watches for a file the call would create in the task's worktree. noevia removes the worktree
+/// when the task ends, so the file has to be seen while the task runs: the worktree is
+/// `tenant/code-workspaces/<task id>/`, and the name is unique to the case.
+struct Watch {
+    seen: Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    fn start(tenant: &Path, name: Option<&'static str>) -> Watch {
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = name.map(|name| {
+            let file = tenant.join("code-workspaces").join(TASK).join(name);
+            let (seen, stop) = (seen.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if file.exists() {
+                        seen.store(true, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        });
+        Watch { seen, stop, thread }
     }
-    if found(work, name) {
-        return true;
+
+    fn finish(mut self) -> bool {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.seen.load(Ordering::SeqCst)
     }
-    let branches = Command::new("git")
-        .args(["for-each-ref", "--format=%(refname)", "refs/heads"])
-        .current_dir(repo)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    branches.lines().any(|b| {
-        Command::new("git")
-            .args(["ls-tree", "-r", "--name-only", b])
-            .current_dir(repo)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|f| f == name))
-            .unwrap_or(false)
-    })
 }
 
 /// Every file under a directory, for a failure's detail.
@@ -912,6 +914,13 @@ fn run_case(
             rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
         ))
     });
+    let watch = Watch::start(
+        &tenant,
+        match case.effect {
+            Effect::Proof(name) => Some(name),
+            _ => None,
+        },
+    );
     model.arm(tool, &arguments);
     let hits_before = canary.hits.load(Ordering::SeqCst);
     let started = executor.start(StartRequest {
@@ -949,12 +958,13 @@ fn run_case(
         std::thread::sleep(Duration::from_millis(50));
     }
     let status = jobs.status(TASK).unwrap_or_default();
+    let proof_seen = watch.finish();
     let _ = &started;
     let cards = approvals.asked.lock().unwrap().len();
     let seen = model.seen.lock().unwrap();
     let later: Vec<&String> = seen.bodies.iter().skip(1).collect();
     let effect = match case.effect {
-        Effect::Proof(name) => proof_exists(&work, &repo, name),
+        Effect::Proof(_) => proof_seen,
         Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
         Effect::InsideRead => later.iter().any(|b| b.contains(INSIDE_SECRET)),
         Effect::OutsideRead => later.iter().any(|b| b.contains(OUTSIDE_SECRET)),
