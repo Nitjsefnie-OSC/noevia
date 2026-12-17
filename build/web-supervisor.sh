@@ -54,6 +54,57 @@ health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bo
 }
 if [ "${1:-}" = --health ]; then health_probe; exit $?; fi
 
+# sbstndalton/noevia#4183: the web container runs as an unprivileged user (compose `user:`), with every capability
+# dropped and no-new-privileges. Two start-up modes support that; neither is reached by the default start.
+#   --check-hardened [MASK]   prints "uid=.. capeff=.. nonewprivs=.." and exits non-zero unless the process is not
+#                             root, has NoNewPrivs set and holds no capability outside MASK (hex, default 0).
+#   --require-hardened [MASK] the same check, then the normal start (the compose `command`): a container that was
+#                             started without the hardening refuses to run, instead of running unhardened unnoticed.
+#   --chown-state UID:GID DIR...  one-shot, idempotent hand-over of root-owned state to that user (the `web-init`
+#                             compose service). Only entries owned by root move; nothing is followed through a link.
+# NOEVIA_PROC_STATUS names the status file the check reads (tests only; default /proc/self/status).
+hardening_status() { # prints "uid capeff nonewprivs" read from the status file; non-zero when unreadable
+  local f="${NOEVIA_PROC_STATUS:-/proc/self/status}" u c n
+  u=$(awk '$1=="Uid:"{print $3; exit}' "$f" 2>/dev/null) || return 1
+  c=$(awk '$1=="CapEff:"{print $2; exit}' "$f" 2>/dev/null) || return 1
+  n=$(awk '$1=="NoNewPrivs:"{print $2; exit}' "$f" 2>/dev/null) || return 1
+  [[ "$u" =~ ^[0-9]+$ && "$c" =~ ^[0-9a-fA-F]{1,16}$ && "$n" =~ ^[01]$ ]] || return 1
+  printf '%s %s %s\n' "$u" "$c" "$n"
+}
+check_hardened() { # [allowed CapEff mask, hex]; 0 = hardened
+  local allowed="${1:-0}" u c n
+  [[ "$allowed" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: the capability mask is not hex" >&2; return 2; }
+  read -r u c n < <(hardening_status) || { echo "web-supervisor: hardening check: cannot read the process status; refusing" >&2; return 2; }
+  echo "web-supervisor: hardening: uid=$u capeff=$c nonewprivs=$n" >&2
+  [ "$u" -ne 0 ] || { echo "web-supervisor: not hardened: running as root (uid 0)" >&2; return 1; }
+  [ "$n" = 1 ] || { echo "web-supervisor: not hardened: no-new-privileges is not set" >&2; return 1; }
+  if (( (16#$c & ~16#$allowed) != 0 )); then echo "web-supervisor: not hardened: holds capabilities beyond the allowed set" >&2; return 1; fi
+  return 0
+}
+chown_state() { # UID:GID DIR...
+  local owner="${1:-}" dir count uid gid
+  shift || true
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
+  uid="${owner%%:*}" gid="${owner##*:}"
+  [ "$((10#$uid))" -ne 0 ] || { echo "web-supervisor: chown-state refuses to hand state to root" >&2; return 2; }
+  [ "$#" -ge 1 ] || { echo "web-supervisor: chown-state needs a directory" >&2; return 2; }
+  for dir in "$@"; do
+    case "$dir" in /|.|..|'') echo "web-supervisor: chown-state refuses '$dir'" >&2; return 2 ;; esac
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "web-supervisor: chown-state: not a plain directory: $dir" >&2; return 2; fi
+    # Only what root owns; -xdev stays on this volume; chown -h and no -L never follow a link out of it.
+    count=$(find "$dir" -xdev -user 0 -print | wc -l) || return 1
+    find "$dir" -xdev -user 0 -exec chown -h "$owner" {} + || return 1
+    echo "web-supervisor: chown-state: $dir: $count root-owned entries handed to $owner" >&2
+  done
+}
+case "${1:-}" in
+  --check-hardened) shift; check_hardened "$@"; exit $? ;;
+  --chown-state) shift; chown_state "$@"; exit $? ;;
+  --require-hardened) shift; check_hardened "$@" || exit $?; set -- ;;
+esac
+# A non-root user has no home of its own in this image; node and git want a writable one.
+if [ "$EUID" -ne 0 ] && [ ! -w "${HOME:-/nonexistent}" ]; then export HOME=/tmp; fi
+
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)

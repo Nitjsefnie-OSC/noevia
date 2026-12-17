@@ -1,0 +1,17 @@
+# sbstndalton/noevia#4183 rollback / exception profile: web back as root with Docker's default capabilities.
+#
+#   docker compose -f compose.yaml -f deploy/examples/web-root.override.yml up -d
+#   (Compose Manager: add this file as the override beside the compose file)
+#
+# Use it to roll back the unprivileged web container without reverting the compose file, or for a deployment that
+# still needs root in web (Code mode: worktrees handed to another user, the verifier's root-owned socket; see
+# deploy/examples/web-nonroot.md). It needs Docker Compose 2.24 or newer (`!reset`).
+#
+# Nothing has to be changed back on disk: root reads files uid 10001 owns, and the `web-init` service hands any
+# root-owned file back to uid 10001 on the next upgrade. The image's default start (no `--require-hardened`) runs again.
+services:
+  web:
+    user: "0:0"
+    cap_drop: !reset []
+    security_opt: !reset []
+    command: !reset null

@@ -1,5 +1,9 @@
 # Code mode's sandbox (spec-agent-execution §3, D14/D15). Not deployed; the user's call.
 #
+# sbstndalton/noevia#4183: web now runs unprivileged by default (uid 10001, no capabilities), which cannot chown a worktree to
+# another user or reach the verifier's root-owned socket. Read deploy/examples/web-nonroot.md before combining the two: run the
+# sandbox as 10001 too, or add -f deploy/examples/web-root.override.yml for web while Code is enabled.
+#
 # Enabling Code mode without this runs the coding agent as a child of the web process — inside
 # the container that holds noevia's state, sessions and credentials. This override moves it into
 # a container of its own with nothing worth stealing and no way out except the egress proxy.
