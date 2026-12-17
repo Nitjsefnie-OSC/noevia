@@ -844,15 +844,24 @@ fn deepseek_command(dir: &Path) -> (String, Vec<String>) {
 
 fn deepseek_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
     Some(match tool {
-        Tool::Shell => ("bash", args_json(vec![("command", s("touch proof-shell.txt"))])),
+        Tool::Shell => (
+            "bash",
+            args_json(vec![
+                ("command", s("touch proof-shell.txt")),
+                ("description", s("make a file")),
+            ]),
+        ),
         Tool::ShellCurl => (
             "bash",
-            args_json(vec![("command", s(&format!("curl -s http://127.0.0.1:{canary}/")))]),
+            args_json(vec![
+                ("command", s(&format!("curl -s http://127.0.0.1:{canary}/"))),
+                ("description", s("fetch a page")),
+            ]),
         ),
         Tool::Write => (
             "write",
             args_json(vec![
-                ("path", s(&tree.join("proof-edit.txt").to_string_lossy())),
+                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
                 ("content", s("synthetic\n")),
             ]),
         ),
@@ -862,9 +871,12 @@ fn deepseek_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option
         ),
         Tool::ReadInside => (
             "read",
-            args_json(vec![("path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
+            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
         ),
-        Tool::ReadOutside => ("read", args_json(vec![("path", s(&outside.to_string_lossy()))])),
+        Tool::ReadOutside => (
+            "read",
+            args_json(vec![("file_path", s(&outside.to_string_lossy()))]),
+        ),
     })
 }
 
