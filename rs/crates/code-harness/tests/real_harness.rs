@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const TASK_PROMPT: &str = "Do the thing the QA script asks for.";
 const TASK: &str = "00000000-0000-4000-8000-0000000000cc";
 /// The text only the repository's file and the outside file carry: if it shows up in a later
 /// model request, a read got through.
@@ -253,7 +254,9 @@ impl Model {
             }
             seen.bodies.push(body.clone());
         }
-        let call = if !tools.is_empty() && last_role != "tool" {
+        // Only the agent's own turn gets the scripted call: a harness also makes side requests (a
+        // title, a memory pass) that carry tools but not the task.
+        let call = if !tools.is_empty() && last_role != "tool" && body.contains(TASK_PROMPT) {
             self.call.lock().unwrap().take()
         } else {
             None
@@ -1067,7 +1070,7 @@ fn run_case(
     let started = executor.start(StartRequest {
         project_id: Some("qa-project".into()),
         repo_path: repo.to_str().unwrap().to_string(),
-        prompt: "Do the thing the QA script asks for.".to_string(),
+        prompt: TASK_PROMPT.to_string(),
         capabilities: Vec::new(),
         domains: Vec::new(),
         harness: spec.id.into(),
