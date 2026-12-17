@@ -1,0 +1,63 @@
+'use strict';
+// noevia#4074: whether Diary text is in play in a turn. Everything that would take a turn off this box asks here.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+/** The turn belongs to the Diary: its space or a `diary…` one, its extras chats, or the Diary project by either
+ *  name (the fixed project, or a chat's context project of a `diary…` chat). */
+function isDiaryScope({ spaceId, projectId, chatId } = {}) {
+  const starts = (value, re) => typeof value === 'string' && re.test(value);
+  return starts(spaceId, /^diary/i) || require('./multimodal-rag.cjs').diaryProject(projectId) || starts(chatId, /^diary[-_]/i);
+}
+
+/** `diary`, `diary_*`, `diary-*` or the Diary's MCP server, in any segment of a namespaced tool name. The rule
+ *  of the Rust front's chat_graph.rs `is_diary_tool`. */
+function isDiaryTool(name) {
+  return String(name || '').split('__').flatMap((part) => part.split(/[./:]/))
+    .some((segment) => /^diary($|[_-])/i.test(segment) || /^noevia[_-]diary/i.test(segment));
+}
+
+const CALL_LISTS = new Set(['toolCalls', 'tool_calls', 'tools', 'toolInvocations', 'content']);
+/** Whether a Diary tool ran anywhere in `value` (a transcript or a request's history): a tool result named for
+ *  one, or such a name in a message's call list. Nesting past 64 levels counts as yes. */
+function diaryToolIn(value, depth = 0) {
+  if (depth > 64) return true;
+  if (Array.isArray(value)) return value.some((item) => diaryToolIn(item, depth + 1));
+  if (!value || typeof value !== 'object') return false;
+  if ((value.role === 'tool' || value.role === 'function') && isDiaryTool(value.name)) return true;
+  return Object.entries(value).some(([key, item]) => (CALL_LISTS.has(key) && Array.isArray(item)
+    && item.some((call) => isDiaryTool(call?.name ?? call?.toolName ?? call?.function?.name))) || diaryToolIn(item, depth + 1));
+}
+
+// The sticky mark: one empty file per chat a Diary tool ran in. It outlives the message that held the call, so
+// deleting or editing that message does not clear it.
+function markFile(dir, chatKey) {
+  const chat = require('./chat-lists.cjs').safeChatId(chatKey) || String(chatKey);
+  return path.join(dir, 'diary-touched', crypto.createHash('sha256').update(chat).digest('hex'));
+}
+function markDiaryTouched(dir, chatKey) {
+  const file = markFile(dir, chatKey);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, '', { mode: 0o600 });
+}
+function diaryMarked(dir, chatKey) {
+  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) { return e.code !== 'ENOENT'; }
+}
+
+/** The key a Diary tool's mark is written under, and read from: the chat's id, else its space, else none (the
+ *  executor's own `chatKey`). A turn with neither shares one mark with every other such turn. */
+const markKey = ({ chatId, spaceId } = {}) => chatId || spaceId || '-';
+
+/** Whether this chat has used the Diary: the request's history, the chat's mark, or its stored transcript. The
+ *  web client replays a Diary reply as plain assistant text, so the history alone does not show it. A mark or
+ *  transcript that cannot be read counts as yes. */
+async function diaryTouched({ workspace, chatId, spaceId, history }) {
+  if (diaryToolIn(history)) return true;
+  if (!workspace?.dir || diaryMarked(workspace.dir, markKey({ chatId, spaceId }))) return true;
+  if (!chatId) return false;
+  if (typeof workspace?.transcripts?.read !== 'function') return false;
+  try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
+}
+
+module.exports = { isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };

@@ -69,6 +69,24 @@ pub enum Choice {
     Auto,
     /// This model (checked and loaded like a project's manual model).
     Manual(String),
+    /// A model of a subscription or provider (`source`, noevia#4074): core's turn, under the project provider's rules.
+    Source,
+}
+
+/// `source`: whether it names something other than this box, `cli:<row>` or `provider:<row>` (core
+/// `chat-model-choice.cjs` `parseSource`, the same test).
+fn parse_source(body: &JValue) -> Result<bool, Invalid> {
+    match body.get("source") {
+        v if v.is_nullish() => Ok(false),
+        JValue::Str(s) if s == "local" => Ok(false),
+        JValue::Str(s) => s
+            .strip_prefix("cli:")
+            .or_else(|| s.strip_prefix("provider:"))
+            .filter(|row| crate::gateway::row_id_public_ok(row))
+            .map(|_| true)
+            .ok_or(Invalid),
+        _ => Err(Invalid),
+    }
 }
 
 /// The body's choice is not valid.
@@ -89,6 +107,19 @@ pub fn parse(body: &JValue) -> Result<Choice, Invalid> {
         }
         _ => return Err(Invalid),
     };
+    match body.get("effort") {
+        v if v.is_nullish() => {}
+        v if chat_prepare::effort::valid_effort(v) => {}
+        _ => return Err(Invalid),
+    }
+    if parse_source(body)? {
+        return match (routing, model) {
+            (None | Some("manual"), Some(m)) if crate::gateway::provider_model_ok(m) => {
+                Ok(Choice::Source)
+            }
+            _ => Err(Invalid),
+        };
+    }
     match (routing, model) {
         (None, None) => Ok(Choice::Inherit),
         (Some("auto"), None) => Ok(Choice::Auto),
@@ -282,6 +313,31 @@ mod tests {
     #[test]
     fn a_body_that_is_not_an_object_has_no_choice() {
         assert_eq!(from_bytes(b"[1]"), Ok(Choice::Inherit));
+        // noevia#4074: `source` and `effort`.
+        for ok in [
+            r#"{"source":"provider:p-1","model":"vendor/m:free"}"#,
+            r#"{"source":"cli:claude-cli","model":"claude-cli","routing":"manual","effort":"high"}"#,
+        ] {
+            assert_eq!(choice(ok), Ok(Choice::Source), "{ok}");
+        }
+        assert_eq!(
+            choice(r#"{"source":"local","model":"m","effort":"low"}"#),
+            Ok(Choice::Manual("m".into()))
+        );
+        assert_eq!(choice(r#"{"effort":"default"}"#), Ok(Choice::Inherit));
+        for bad in [
+            r#"{"source":"provider:p-1"}"#,
+            r#"{"source":"p-1","model":"m"}"#,
+            r#"{"source":"provider:","model":"m"}"#,
+            r#"{"source":"provider:a..b","model":"m"}"#,
+            r#"{"source":7,"model":"m"}"#,
+            r#"{"source":"provider:p","model":"../x"}"#,
+            r#"{"source":"provider:p","model":"m","routing":"auto"}"#,
+            r#"{"effort":"medium"}"#,
+            r#"{"effort":1}"#,
+        ] {
+            assert_eq!(choice(bad), Err(Invalid), "{bad}");
+        }
         assert_eq!(from_bytes(b"not json"), Ok(Choice::Inherit));
         assert_eq!(from_bytes(&[0xff, 0xfe]), Ok(Choice::Inherit));
         assert_eq!(

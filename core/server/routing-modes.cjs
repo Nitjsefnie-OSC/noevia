@@ -212,11 +212,6 @@ function preRule(text, { health = true } = {}) {
   return null;
 }
 
-/** Diary content in what would be sent: a Diary tool's result in the history. */
-function hasDiaryContent(history) {
-  return (Array.isArray(history) ? history : []).some((h) => h && (h.role === 'tool' || h.role === 'function') && /^diary[_-]/i.test(String(h.name || '')));
-}
-
 // ── What the router role reads ──────────────────────────────────────────────
 
 // The decision service rejects a state over its token budget instead of truncating it. Laya's
@@ -516,5 +511,5 @@ function decisionCodes(entry) {
 }
 
 module.exports = { MODES, WHEN_SENSITIVE, OPTIONS, FILE, ALLOWED_KEY, normalize, read, allowedModes,
-  effectiveMode, projectOverride, withProjectOverride, preRule, hasDiaryContent, routerChunks, routerInput, splitSystemByAuthor, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
+  effectiveMode, projectOverride, withProjectOverride, preRule, routerChunks, routerInput, splitSystemByAuthor, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
   SENSITIVITY_DEADLINE_MS, decisionCodes };

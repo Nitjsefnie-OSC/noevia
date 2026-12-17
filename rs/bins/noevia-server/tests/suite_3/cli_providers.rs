@@ -1247,6 +1247,19 @@ async fn the_claude_subscription_row_is_its_signed_in_owner_s_only_with_both_fla
     assert_eq!(row["shared"], false);
     assert_eq!(row["interactiveOnly"], true);
     assert_eq!(row["class"], "cloud_frontier");
+    // noevia#4074: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(row.get("chatSource").is_none(), "{row}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    assert_eq!(
+        claude_rows(per_chat, MEMBER).await[0]["chatSource"],
+        "cli:claude-cli"
+    );
     assert!(
         row.get("baseUrl").is_none() && row.get("apiKeyMasked").is_none(),
         "{row}"

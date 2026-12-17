@@ -461,7 +461,19 @@ function createToolboxes({
     try {
       // The fence is checked as the call is dispatched, and again at each delegated executor's outbound write.
       const fence = require('./tool-write-fence.cjs');
-      text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
+      // noevia#4074: the chat is marked before a Diary tool runs, so no pick can carry its result off this box
+      // later. A call that cannot be marked is not run.
+      const diary = require('./diary-scope.cjs');
+      let unmarked = false;
+      if (diary.isDiaryTool(name)) {
+        try {
+          diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
+        } catch { unmarked = true; }
+      }
+      if (unmarked) {
+        outcome.notRun = true;
+        text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');
+      } else text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;
       outcome.notRun = true;
