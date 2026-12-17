@@ -158,11 +158,15 @@ async fn the_route_reads_and_writes_nothing() {
         .unwrap();
     assert_eq!(get(rig.front.addr, ROUTE, MEMBER).await.0, 200);
     for method in ["POST", "PUT", "DELETE", "PATCH"] {
-        // The route is GET only: any other method is not answered here (it goes to the upstream, which
-        // is down in this rig), and never with the list.
-        let (status, body) = write(rig.front.addr, method, ROUTE, ADMIN, "{}").await;
-        assert_ne!(status, 200, "{method}");
-        assert!(body.get("harnesses").is_none(), "{method}: {body}");
+        // The route is GET only, and the front says so itself: the other methods are pinned to it in
+        // routes.toml, so none falls through to the legacy upstream (down in this rig, where it would be a 502).
+        for who in [ADMIN, MEMBER] {
+            let (status, body) = write(rig.front.addr, method, ROUTE, who, "{}").await;
+            assert_eq!(status, 405, "{method}: {body}");
+            assert!(body.get("harnesses").is_none(), "{method}: {body}");
+        }
+        // Signed out is still the gate's answer.
+        assert_eq!(write(rig.front.addr, method, ROUTE, "", "{}").await.0, 401, "{method}");
     }
     let after: i64 = rig
         .db
@@ -192,4 +196,113 @@ async fn a_device_token_reads_the_list() {
     let (status, body) = raw(rig.front.addr, "GET", ROUTE, "", &bearer, b"").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(row(&body, "opencode")["available"], true);
+}
+
+/// A stand-in for the CLI runner's socket: it counts every connection the front makes and then holds
+/// it open without ever answering (`hold`), or closes it at once. The capability key sits beside it, as
+/// the front reads it before it connects.
+struct FakeRunner {
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    socket: std::path::PathBuf,
+}
+
+fn fake_runner(dir: &std::path::Path, hold: bool) -> FakeRunner {
+    let socket = dir.join("runner.sock");
+    std::fs::write(dir.join("cap.key"), [7u8; 32]).unwrap();
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = connections.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if hold {
+                held.push(stream);
+            }
+        }
+    });
+    FakeRunner {
+        connections,
+        socket,
+    }
+}
+
+async fn rig_with_runner(hold: bool) -> (Rig, FakeRunner) {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = fake_runner(dir.path(), hold);
+    let db = seed(dir.path());
+    let env = vec![
+        ("NOEVIA_FEATURE_CODE_HARNESS", "true".to_owned()),
+        ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true".to_owned()),
+        ("NOEVIA_FEATURE_CLI_SIGN_IN", "1".to_owned()),
+        ("NOEVIA_CLI_RUNNER_SOCKET", runner.socket.display().to_string()),
+        ("TRUST_PROXY", "true".to_owned()),
+    ];
+    let front = front_env(dir.path(), true, &env).await;
+    (
+        Rig {
+            _dir: dir,
+            db,
+            front,
+        },
+        runner,
+    )
+}
+
+#[tokio::test]
+async fn a_device_token_reads_every_row_signed_out_and_the_runner_is_not_asked() {
+    let (rig, runner) = rig_with_runner(false).await;
+    let seen = || runner.connections.load(std::sync::atomic::Ordering::SeqCst);
+    // A person at a browser makes the front ask the runner (so the stand-in is really wired in).
+    assert_eq!(get(rig.front.addr, ROUTE, MEMBER).await.0, 200);
+    assert!(seen() >= 1, "a session asks the runner");
+    let asked = seen();
+    let token = "nva_synthetic-code-harnesses-device-2";
+    let now = noevia_server::identity::now_ms();
+    rig.db
+        .execute(
+            "INSERT INTO device_grants VALUES('g-code-harnesses-2',?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+            (now, now + 86_400_000, B),
+        )
+        .unwrap();
+    rig.db
+        .execute(
+            "INSERT INTO device_tokens VALUES(?1,'g-code-harnesses-2','access',?2,?3,NULL,NULL)",
+            (server_auth::js::digest(token), now, now + 3_600_000),
+        )
+        .unwrap();
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let (status, body) = raw(rig.front.addr, "GET", ROUTE, "", &bearer, b"").await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["harnesses"].as_array().unwrap();
+    assert_eq!(rows.len(), 6, "{body}");
+    assert!(rows.iter().all(|h| h["signedIn"] == false), "{body}");
+    // The rest of the rows are as readable as they are in a browser.
+    assert_eq!(row(&body, "opencode")["available"], true);
+    assert_eq!(seen(), asked, "a device token never reaches the runner");
+}
+
+#[tokio::test]
+async fn a_slow_runner_is_not_signed_in_after_the_three_second_wait() {
+    let (rig, runner) = rig_with_runner(true).await;
+    let started = std::time::Instant::now();
+    let (status, body) = get(rig.front.addr, ROUTE, MEMBER).await;
+    let took = started.elapsed();
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        runner.connections.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the front did ask the runner"
+    );
+    assert!(
+        body["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["signedIn"] == false),
+        "{body}"
+    );
+    assert!(
+        took >= std::time::Duration::from_millis(2900) && took < std::time::Duration::from_secs(8),
+        "waited the listing timeout, not forever: {took:?}"
+    );
 }

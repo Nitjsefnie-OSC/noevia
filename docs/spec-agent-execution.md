@@ -901,9 +901,10 @@ pointed anywhere but the local engine. No `Auto` harness until paired evidence e
 Plan 2026-12-03-9slot-autorouter §3.1, served by the front (`code_harness_routes.rs`). The rows are the compiled-in
 registry (`code_harness_config::REGISTRY`: id, label, ways to sign in, `localEndpoint`); nothing a person or a task wrote is
 in the answer. Order of checks: the session gate (401), `codeHarness` off is 404 (the client reads a 404 or 405 as "not on this
-server"), a method other than GET or HEAD is 405. Every signed-in account reads the same rows (a member reads a project's Code tab;
-starting a task stays the project route's administrator check), through a session or a device token. `Cache-Control: private,
-no-store`, because `signedIn` is the account's own.
+server"), a method other than GET or HEAD is 405 (POST, PUT, DELETE and PATCH are pinned to the front in `routes.toml`, so none
+reaches the legacy server). Every signed-in account reads the same rows (a member reads a project's Code tab; starting a task stays
+the project route's administrator check), through a session or a device token. `Cache-Control: private, no-store`, because
+`signedIn` is the account's own.
 
 - `available` / `reason`: the harness this deployment runs (`CODE_HARNESS_NAME`, default `opencode`) is available and carries
   `CODE_HARNESS_VERSION`; a pinnable harness it does not run is `not_installed` (no version); a harness whose permissions cannot be
@@ -912,5 +913,7 @@ no-store`, because `signedIn` is the account's own.
   CLI runner's status for that CLI, which is the CLI's own status command run in the account's private home and relayed over the
   runner's socket. No file is read, statted or looked at; no token, email, plan or path is in the answer. A harness that signs in
   with a key or none is `false`; so is every harness when `cliSignIn` is off, no runner is configured, or the runner is down or
-  slow (3 s).
+  slow (3 s). It is for a person at a browser, as `/api/cli-providers` is: a device token (or the legacy shared token) reads every row
+  with `signedIn: false` and the runner is not asked. A login the account switched off (its per-CLI switch) is `false` too: the
+  sign-in stays, but the Agents chooser does not offer it as ready.
 - Not yet in the registry: goose and gemini-cli (the plan's PR4 adds them with their pins).

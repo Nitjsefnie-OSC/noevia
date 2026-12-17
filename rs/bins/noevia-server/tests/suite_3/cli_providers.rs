@@ -1967,6 +1967,44 @@ async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login
     }
 }
 
+/// The account's per-CLI switch: a switched-off login is `signedIn: false` (the sign-in itself stays), and
+/// switching back on needs no new sign-in. Another account's switch is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_does_not_show_a_switched_off_login_as_signed_in() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
+    signed_in_to_claude(addr).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        false
+    );
+    // Still signed in underneath: the list of sign-ins says so.
+    let list = cli_list(addr, MEMBER).await;
+    assert_eq!(switch_of(&list, "claude"), false);
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_harness_registry_shows_no_sign_in_while_the_sign_in_flag_is_off() {
     let w = World::new();

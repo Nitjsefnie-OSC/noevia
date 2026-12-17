@@ -12,9 +12,12 @@
 //!   CLI's own status command inside the account's private home, relayed over the runner's socket).
 //!   No file is read or looked at here. A harness that signs in with a key or none is `false`; so
 //!   is any harness while the sign-in flag is off, no runner is configured, or the runner is down
-//!   or slow.
+//!   or slow. It is the account's own and for a browser session only (as `/api/cli-providers` is): a
+//!   device token reads every row with `signedIn: false`. A CLI the account switched off (its per-CLI
+//!   switch) is `false` too: the login stays, but it is not offered as ready.
 //! - Order of checks: the session gate (401), then `codeHarness` off is 404, then a method other
-//!   than GET or HEAD is 405. Every signed-in account may read it (a member reads a project's Code
+//!   than GET or HEAD is 405 (the other methods are pinned to this front in `routes.toml`, so none of
+//!   them falls through to the legacy server). Every signed-in account may read it (a member reads a project's Code
 //!   tab; an administrator starts tasks, which is the project route's own check). A member sees
 //!   the same rows an administrator does: they carry no path, token, email or setting.
 //! - The answer is never cached by a shared cache and carries the account's own `signedIn`.
@@ -102,7 +105,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     if parts.method != Method::GET && parts.method != Method::HEAD {
         return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
     }
-    let signed_in = crate::cli_provider_routes::signed_in_clis(app, &id.user.id).await;
+    // Like `/api/cli-providers`, the sign-in state is for a person at a browser: a device token (or the
+    // legacy shared token) reads the list with `signedIn: false` on every row, and the runner is not asked.
+    let signed_in = if crate::provider_routes::is_browser(&id.credential) {
+        crate::cli_provider_routes::signed_in_clis(app, &id.user.id).await
+    } else {
+        Vec::new()
+    };
     let mut res = reply::json(StatusCode::OK, &view(&installed(app), &signed_in), true);
     // Per account: no shared cache may keep one person's sign-in state for another.
     res.headers_mut().insert(

@@ -1129,7 +1129,8 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
 
 /// The CLIs `user` is signed in to, by the runner's own status for each (the CLI's own status command in the
 /// account's private home), for the harness registry (`GET /api/code/harnesses`). Needs only `cliSignIn` and a
-/// runner: no turns flag, no switch. The runner down or slow, or either missing, is no CLI.
+/// runner, not the turns flag. A CLI the account switched off is left out (the sign-in itself stays, as in
+/// [`turns_signed_in`]). The runner down or slow, or either missing, is no CLI.
 pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
     if !app.config.cli_sign_in {
         return Vec::new();
@@ -1137,6 +1138,7 @@ pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
     let Some(paths) = app.config.cli_runner.as_ref() else {
         return Vec::new();
     };
+    let off = switches(app, user);
     match call_within(
         LISTING_TIMEOUT,
         paths,
@@ -1154,6 +1156,7 @@ pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
             .iter()
             .filter(|f| f.state == "signed_in")
             .map(|f| f.cli)
+            .filter(|cli| !off.is_off(cli.as_str()))
             .collect(),
         _ => Vec::new(),
     }
