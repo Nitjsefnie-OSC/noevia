@@ -175,23 +175,22 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
-    assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
-    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data');
-    assert.equal(d.w.location.hash, '#/settings/privacy-data#backups', 'legacy #/settings/backups redirects to Privacy & Data');
-    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered for admin');
+    assert.ok(d.q('[data-settings-modal] [data-settings-page]'), 'on a desktop Settings is open in its dialog');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'backups');
+    assert.equal(d.w.location.hash, '#/settings/backups', 'the page keeps its address');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups page rendered for admin');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data', 'a member lands on the parent group without admin content');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'privacy', 'a member lands beside it without admin content');
     assert.equal(d.q('[data-settings-section="backups"]'), null, 'Backups admin section is hidden for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });
   await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' });
-    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'accounts-ai', 'an unknown page opens the first group (Accounts & AI)');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'providers', 'an unknown page opens the default page (Providers)');
   });
 });
 

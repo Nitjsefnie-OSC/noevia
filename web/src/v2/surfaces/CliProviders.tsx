@@ -33,6 +33,7 @@ import {
 import { Button, buttonVariants } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { fetchProviders } from '../../shared/api';
+import { serverSupportsChatSource } from '../lib/cloud-models';
 import { useFeature } from '../data/features';
 import { useT, type V2Key } from '../i18n';
 import '../i18n/chat';
@@ -198,12 +199,22 @@ export function CliProviderCards({
   // Which signed-in accounts the model picker already offers (a `<cli>-cli` provider row, listed only while chat turns are on).
   const signedIn = providers.filter((p) => p.state === 'signed_in').map((p) => p.cli).join(',');
   const [chatKinds, setChatKinds] = useState<ReadonlySet<string>>(new Set());
+  const [plainChatSupported, setPlainChatSupported] = useState(false);
   useEffect(() => {
     if (!signedIn) return;
     let alive = true;
     fetchProviders()
-      .then((res) => { if (alive) setChatKinds(new Set((res?.providers ?? []).map((row) => String(row.kind ?? '')))); })
-      .catch(() => { if (alive) setChatKinds(new Set()); });
+      .then((res) => {
+        if (!alive) return;
+        const rows = res?.providers ?? [];
+        setChatKinds(new Set(rows.map((row) => String(row.kind ?? ''))));
+        setPlainChatSupported(serverSupportsChatSource(rows, null));
+      })
+      .catch(() => {
+        if (!alive) return;
+        setChatKinds(new Set());
+        setPlainChatSupported(false);
+      });
     return () => { alive = false; };
   }, [signedIn]);
 
@@ -314,9 +325,9 @@ export function CliProviderCards({
               data-cli-card={p.cli}
               data-cli-row={p.cli}
               data-cli-detail={p.cli}
-              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
             >
-              <div className="flex min-w-0 items-start gap-3.5">
+              <div className="flex min-w-0 items-start gap-3.5 sm:flex-1 sm:basis-64">
                 <ProviderMark cli={p.cli} signedIn={p.state === 'signed_in'} />
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -340,7 +351,7 @@ export function CliProviderCards({
                   {p.state === 'signed_in' && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
                       {chatKinds.has(`${p.cli}-cli`)
-                        ? t('ai.cli.useInProject', { account: t(accountKey), where: t('chat.model.provider') })
+                        ? t(plainChatSupported ? 'ai.cli.useInAnyChat' : 'ai.cli.useInProject', { account: t(accountKey) })
                         : t('ai.cli.useNext', { account: t(accountKey) })}
                     </p>
                   )}
@@ -357,7 +368,7 @@ export function CliProviderCards({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
                 {showSignIn && (
                   <Button
                     type="button"
@@ -670,9 +681,9 @@ function CliSignInSheet({ provider, title, account, onClose, onProvider, reload,
   const ended = phase === 'ended' || phase === 'failed';
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent data-cli-sheet={cli} className="max-h-sheet max-w-2xl overflow-y-auto">
+      <DialogContent data-cli-sheet={cli} className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="pr-8">{t('ai.cli.sheet.title', { provider: title })}</DialogTitle>
+          <DialogTitle>{t('ai.cli.sheet.title', { provider: title })}</DialogTitle>
           <DialogDescription data-cli-member>{t('ai.cli.sheet.member', { account })}</DialogDescription>
         </DialogHeader>
         <ul className="flex flex-col gap-1 text-xs text-fg-muted">

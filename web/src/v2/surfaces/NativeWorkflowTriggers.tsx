@@ -107,7 +107,7 @@ export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-dvh overflow-y-auto" data-flows-when={flow.id}>
+      <DialogContent data-flows-when={flow.id}>
         <DialogHeader>
           <DialogTitle>{t('agents.flows.when.title', { name: flow.name })}</DialogTitle>
           <DialogDescription>{t('agents.flows.when.hint')}</DialogDescription>

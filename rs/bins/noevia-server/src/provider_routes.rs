@@ -413,9 +413,12 @@ pub(crate) const CLAUDE_CLI: &str = "claude-cli";
 /// Not the `chatgpt-oauth` row (Noevia's own sign-in), which stays until this one is proven.
 pub(crate) const CODEX_CLI: &str = "codex-cli";
 
-/// Whether `id` is one of the two CLI subscription rows.
+/// The same for the account's Gemini subscription through Google's official Antigravity CLI.
+pub(crate) const GEMINI_CLI: &str = "gemini-cli";
+
+/// Whether `id` is one of the CLI subscription rows.
 pub(crate) fn is_cli_row_id(id: &str) -> bool {
-    id == CLAUDE_CLI || id == CODEX_CLI
+    id == CLAUDE_CLI || id == CODEX_CLI || id == GEMINI_CLI
 }
 
 /// Whether a stored row claims to be a CLI subscription row (by id or kind). Such a row is dropped from every view
@@ -1009,14 +1012,15 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
         }
     }
     // Owner-started only (T2 #3997 H1): a device or service token never sees the row.
-    let (claude_cli, codex_cli) = if who.browser {
+    let (claude_cli, codex_cli, gemini_cli) = if who.browser {
         use cli_runner_proto::Cli;
         tokio::join!(
             crate::cli_provider_routes::turns_signed_in(app, &who.user, Cli::Claude),
             crate::cli_provider_routes::turns_signed_in(app, &who.user, Cli::Codex),
+            crate::cli_provider_routes::turns_signed_in(app, &who.user, Cli::Agy),
         )
     } else {
-        (false, false)
+        (false, false, false)
     };
     let user = who.user.clone();
     let admin = who.admin;
@@ -1054,6 +1058,9 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
             }
             if codex_cli {
                 rows.push(cli_row(CODEX_CLI, "ChatGPT via Codex (your subscription)"));
+            }
+            if gemini_cli {
+                rows.push(cli_row(GEMINI_CLI, "Gemini (your subscription)"));
             }
             answer(200, &JValue::obj([("providers", JValue::Arr(rows))]))
         }

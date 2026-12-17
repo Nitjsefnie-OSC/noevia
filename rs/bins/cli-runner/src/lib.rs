@@ -8,6 +8,7 @@
 //! stdin are never logged; the log line is `{u: <account hash, 12 hex>, cli, op, exit, ms, bytes}`.
 
 pub mod admission;
+pub mod agy_turn;
 pub mod codex_turn;
 pub mod config;
 pub mod egress;
@@ -45,6 +46,9 @@ const RECHECK_MS: i64 = 30 * 60 * 1000;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
 /// A logout command's limit.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The longest a request waits for the start-up version probes. Under the front's 10 s limit on a runner call, so
+/// that its "starting" answer arrives.
+const PROBE_WAIT: Duration = Duration::from_secs(8);
 /// The most a status command may print.
 const STATUS_MAX: usize = 64 * 1024;
 
@@ -273,10 +277,10 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     let probe = {
         let inner = Arc::clone(&inner);
         tokio::spawn(async move {
+            let _done = ProbesDone(Arc::clone(&inner));
             for cli in [Cli::Claude, Cli::Freebuff, Cli::Codex] {
                 inner.probe_version(cli).await;
             }
-            inner.probed.send_replace(true);
         })
     };
     let upkeep = {
@@ -297,6 +301,15 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         inner,
         tasks: vec![accept, probe, upkeep],
     })
+}
+
+/// Ends the wait for the version probes however their task ends, a panic included.
+struct ProbesDone(Arc<Inner>);
+
+impl Drop for ProbesDone {
+    fn drop(&mut self) {
+        self.0.probed.send_replace(true);
+    }
 }
 
 /// Which output of a short CLI run is read (`codex login status` reports on stderr).
@@ -468,8 +481,13 @@ impl Inner {
         let started = Instant::now();
         let hash = account_hash(&cap.user_id);
         // What takes a process slot waits for the version probes, so that just after start it is not refused as busy.
-        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh) {
-            let _ = self.probed.subscribe().wait_for(|done| *done).await;
+        // Sign-out and account deletion do not: they never need a slot (#4073), so they are not delayed or refused.
+        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh)
+            && !self.probed_within(PROBE_WAIT).await
+        {
+            write_line(&mut write, &Answer::refused(Refusal::Starting)).await;
+            log(&hash, cap.cli, op_name(cap.op), None, started, 0);
+            return;
         }
         if cap.op == Op::Events {
             self.events(&mut write, &hash, &cap, &req).await;
@@ -486,6 +504,13 @@ impl Inner {
         let answer = self.dispatch(&hash, &cap, req).await;
         log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
         write_line(&mut write, &answer).await;
+    }
+
+    /// `false`: the start-up version probes have not finished within `limit`.
+    async fn probed_within(&self, limit: Duration) -> bool {
+        let mut done = self.probed.subscribe();
+        let waited = tokio::time::timeout(limit, done.wait_for(|done| *done)).await;
+        waited.is_ok()
     }
 
     async fn dispatch(self: &Arc<Self>, hash: &str, cap: &Capability, req: Request) -> Answer {
@@ -525,11 +550,11 @@ impl Inner {
                 }
                 Answer::ok()
             }
-            (Op::TurnCancel, Some(Cli::Codex)) => {
+            (Op::TurnCancel, Some(cli @ (Cli::Codex | Cli::Agy))) => {
                 let _gate = self.turn_gate.lock().await;
                 if let Ok(turns) = self.turns.lock() {
                     if let Some(a) = turns.get(hash) {
-                        if a.cli == Cli::Codex && req.turn_id.is_none_or(|id| id == a.id) {
+                        if a.cli == cli && req.turn_id.is_none_or(|id| id == a.id) {
                             a.cancel.notify_one();
                         }
                     }
@@ -655,7 +680,7 @@ impl Inner {
             email: None,
             checked_at: None,
             login_id,
-            turns: installed && matches!(cli, Cli::Claude | Cli::Codex),
+            turns: installed && matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy),
         };
         if !installed {
             f.version = None;
@@ -1135,8 +1160,8 @@ impl Inner {
         cli: Option<Cli>,
         req: Request,
     ) {
-        if cli == Some(Cli::Codex) {
-            self.codex_turn(w, hash, req).await;
+        if let Some(cli @ (Cli::Codex | Cli::Agy)) = cli {
+            self.process_turn(w, hash, cli, req).await;
             return;
         }
         let refuse = |r| Answer::refused(r);
@@ -1213,11 +1238,13 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
-    /// Slice 3b: one owner-started Codex turn (codex_turn.rs). Answer line, events, `End`, like a claude turn.
-    async fn codex_turn(
+    /// Slice 3b: one owner-started turn of a CLI the runner drives itself, one process per turn: codex
+    /// (codex_turn.rs) or agy (agy_turn.rs). Answer line, events, `End`, like a claude turn.
+    async fn process_turn(
         self: &Arc<Self>,
         w: &mut (impl AsyncWriteExt + Unpin),
         hash: &str,
+        cli: Cli,
         req: Request,
     ) {
         let refuse = |r| Answer::refused(r);
@@ -1225,30 +1252,34 @@ impl Inner {
             let Some(turn) = req.turn.filter(cli_runner_proto::TurnRequest::is_valid) else {
                 break 'pre Err(refuse(Refusal::BadRequest));
             };
-            if !is_executable(&self.cfg.bin(Cli::Codex)) {
+            if !is_executable(&self.cfg.bin(cli)) {
                 break 'pre Err(refuse(Refusal::NotInstalled));
             }
             // Like the claude sidecar: no egress grant (or test proxy), no turn.
             let proxied =
-                self.cfg.https_proxy.is_some() || self.cfg.egress_tokens.contains_key(&Cli::Codex);
+                self.cfg.https_proxy.is_some() || self.cfg.egress_tokens.contains_key(&cli);
             if !proxied && (self.cfg.privileged || !self.cfg.sidecar_allow_no_proxy) {
                 break 'pre Err(refuse(Refusal::Unavailable));
             }
-            let Some(guard) = self.begin_turn(hash, Cli::Codex).await else {
+            let Some(guard) = self.begin_turn(hash, cli).await else {
                 break 'pre Err(refuse(Refusal::Busy));
             };
             let Some(uid) = self.uid_for(hash) else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
             let owner = self.cfg.privileged.then_some(uid);
-            // The permit comes before the home is emptied. codex's cap is one process over all accounts (config.rs),
+            // The permit comes before the home is emptied. codex's cap (and agy's) is one process over all accounts (config.rs),
             // and a sign-in, a status read and a turn each hold it for as long as their codex runs: that, and nothing
             // about this account's own state, is what keeps them off a home in use. Raising the cap needs a per-home
             // exclusion first. Sign-out and account deletion don't go by the permit: they claim the home.
-            let Ok(permit) = self.gate.admit(Cli::Codex) else {
+            let Ok(permit) = self.gate.admit(cli) else {
                 break 'pre Err(refuse(Refusal::Busy));
             };
-            let Ok(dirs) = home::fresh_codex_home(&self.cfg.homes, uid, owner) else {
+            let fresh = match cli {
+                Cli::Agy => home::fresh_agy_home,
+                _ => home::fresh_codex_home,
+            };
+            let Ok(dirs) = fresh(&self.cfg.homes, uid, owner) else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
             Ok((turn, uid, dirs, permit, guard))
@@ -1268,30 +1299,58 @@ impl Inner {
             return;
         }
         // Signed out, codex would fall back to the API host and retry without end.
-        if self
-            .known(uid, Cli::Codex)
-            .is_some_and(|k| k.state == "signed_in")
-        {
+        if !self.known(uid, cli).is_some_and(|k| k.state == "signed_in") {
+            let ev = match cli {
+                Cli::Agy => agy_turn::not_signed_in(),
+                _ => codex_turn::not_signed_in(),
+            };
+            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
+        } else if cli == Cli::Agy {
+            let args = agy_turn::args(&dirs.cli_home);
+            let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
+            self.agy_run(w, command, turn, &guard.cancel).await;
+        } else {
             let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
                 .into_iter()
                 .map(OsString::from)
                 .collect();
-            let mut command =
-                spawn::command(&self.cfg, Cli::Codex, uid, &dirs.codex_home, &args, false);
+            let mut command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
             command.current_dir(&dirs.work);
             let turn = codex_turn::Turn::new(turn, &dirs.work);
             codex_turn::run(w, command, turn, &guard.cancel).await;
-        } else {
-            let ev = codex_turn::not_signed_in();
-            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
         }
         // Nothing of the turn stays behind.
-        if home::sweep_codex_home(&dirs.codex_home).is_err() {
-            eprintln!("cli-runner: a codex home could not be emptied after a turn");
+        let sweep = match cli {
+            Cli::Agy => home::sweep_agy_home,
+            _ => home::sweep_codex_home,
+        };
+        if sweep(&dirs.cli_home).is_err() {
+            eprintln!(
+                "cli-runner: a {} home could not be emptied after a turn",
+                cli.as_str()
+            );
         }
         drop(permit);
         drop(guard);
         write_line(w, &cli_runner_proto::TurnLine::End).await;
+    }
+
+    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools.
+    async fn agy_run(
+        &self,
+        w: &mut (impl AsyncWriteExt + Unpin),
+        mut command: std::process::Command,
+        turn: cli_runner_proto::TurnRequest,
+        cancel: &Notify,
+    ) {
+        let Ok(workspace) = agy_turn::workspace(&self.cfg.homes) else {
+            let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(turn, &self.cfg.homes));
+            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
+            return;
+        };
+        command.current_dir(&workspace);
+        let turn = agy_turn::Turn::new(turn, &workspace);
+        codex_turn::run(w, command, turn, cancel).await;
     }
 
     /// Stops the account's turn on `cli` (`None`: on any), if one runs, and waits until it is gone: its home is about
@@ -1462,7 +1521,8 @@ impl Inner {
 
     /// The CLI's own logout, best effort (the home is deleted after it either way). It is what revokes the sign-in at
     /// the provider, so it never waits for, or is skipped for want of, a process slot: it counts in one if one is free.
-    /// The home is claimed, and a sign-out is one short run that a person asked for.
+    /// That also means it runs when memory admission (host or container) would refuse a new CLI process. The home is
+    /// claimed, and a sign-out is one short run that a person asked for.
     async fn cli_logout(&self, uid: u32, cli: Cli) {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
         if !dir.is_dir() || !is_executable(&self.cfg.bin(cli)) {
@@ -1754,6 +1814,28 @@ mod tests {
         inner.refresh(uid, Cli::Codex).await.unwrap();
         assert!(!account.exists());
         assert!(inner.known(uid, Cli::Codex).is_none());
+        runner.shutdown();
+    }
+
+    /// A probe that never finishes does not hold a request for ever: the wait ends, and the refusal says "starting".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_wait_for_the_version_probes_ends() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(30)).await);
+        inner.probed.send_replace(false);
+        assert!(!inner.probed_within(Duration::from_millis(50)).await);
+        // The probe task ending, however it ends, releases the waiters.
+        drop(ProbesDone(Arc::clone(&inner)));
+        assert!(inner.probed_within(Duration::from_millis(50)).await);
+        inner.probed.send_replace(false);
+        assert_eq!(
+            serde_json::to_string(&Refusal::Starting).unwrap(),
+            "\"starting\""
+        );
         runner.shutdown();
     }
 

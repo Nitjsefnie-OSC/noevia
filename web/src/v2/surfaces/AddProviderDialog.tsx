@@ -280,7 +280,7 @@ export function AddProviderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-add-provider-dialog className="max-h-sheet overflow-y-auto">
+      <DialogContent data-add-provider-dialog>
         {!pickedDriver ? (
           <>
             <DialogHeader>

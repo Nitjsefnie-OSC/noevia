@@ -633,7 +633,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_metrics_tests {
     use super::*;
@@ -643,8 +642,13 @@ mod engine_metrics_tests {
         let mut ex = Exchange::new("local-chat", 0.0, true);
         let mut r = Round::default();
         let mut out = Vec::new();
-        let raw = wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#).ok();
-        let timings = wtf16::parse(r#"{"n_ctx":32768,"predicted_per_second":55.0,"draft_n":20,"draft_n_accepted":15}"#).ok();
+        let raw =
+            wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#)
+                .ok();
+        let timings = wtf16::parse(
+            r#"{"n_ctx":32768,"predicted_per_second":55.0,"draft_n":20,"draft_n_accepted":15}"#,
+        )
+        .ok();
         assert!(raw.is_some() && timings.is_some());
         if let (Some(raw_v), Some(tim_v)) = (raw, timings) {
             ex.report_usage(&r, &raw_v, &tim_v, &mut out);

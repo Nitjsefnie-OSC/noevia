@@ -25,7 +25,7 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
   const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
   const canCompact = compactable && !busy && !disabled;
   return (
-    <section aria-label={t('chat.memory.title')} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
+    <section aria-label={t('chat.memory.title')} data-context-meter={view?.level ?? 'ok'} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Popover>
           <PopoverTrigger asChild>

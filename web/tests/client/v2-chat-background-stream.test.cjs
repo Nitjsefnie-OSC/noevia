@@ -451,6 +451,8 @@ test('B1: clearChatStreams / sign-out / 401 / account-switch aborts streams, cle
     await d.act(async () => { streamA.push({ type: 'delta', text: 'Private answer ' }); });
     await d.waitFor(() => d.q('[data-testid="probe-b1"]')?.textContent === 'Private answer ');
 
+    streamsMod.rememberGeneratedTitle('chat-a', 'Private generated title');
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), 'Private generated title');
     const savesBeforeClear = world.saves.length;
     const freePostsBeforeClear = world.freeChatPosts.length;
 
@@ -800,6 +802,8 @@ async function runB1SessionEventTest(eventName, waitForClearedScreen) {
     assert.equal(streamsMod.hasChatStream('chat-a'), false, `entry removed on ${eventName}`);
     assert.equal(streamsMod.getChatStreamSnapshot('chat-a'), null, `snapshot removed on ${eventName}`);
     assert.equal(streamingState.anyChatStreaming(), false, `streaming-state cleared on ${eventName}`);
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), null, `auto-title map cleared on ${eventName}`);
+    assert.equal((await d.ssr('/src/shared/safe-storage.ts')).safeSession.get('noevia:auto-titles'), null, `sessionStorage auto-titles cleared on ${eventName}`);
 
     await d.act(async () => {
       streamA.push({ type: 'delta', text: 'Late secret' });

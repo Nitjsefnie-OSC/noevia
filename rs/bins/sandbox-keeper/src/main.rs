@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sandbox_keeper::{serve, Keeper};
-use sandbox_vault::test_job::{run_ready_jobs, Jobs};
+use sandbox_vault::test_job::{run_ready_jobs, shield, Jobs};
 use sandbox_vault::Vault;
 
 const PASS_EVERY: Duration = Duration::from_secs(2);
@@ -36,6 +36,7 @@ fn dir(name: &str) -> Result<PathBuf, String> {
 }
 
 fn test_runner() -> Result<(), String> {
+    shield().map_err(|e| format!("the test runner cannot shield itself: {e}"))?;
     let (jobs, results, scratch) = (dir("SK_JOBS")?, dir("SK_RESULTS")?, dir("SK_SCRATCH")?);
     loop {
         // A runner that cannot contain what it ran must not run anything else.
@@ -97,7 +98,10 @@ async fn run_keeper() -> Result<(), String> {
         Vault::open(tools.clone(), root.clone(), &agent, Box::new(tester))
             .map_err(|_| "the vault cannot be opened".to_owned())
     };
-    let keeper = Arc::new(Keeper::new(open()?, open()?, token));
+    let writer = open()?;
+    // Once, before anything is replaced; the reader must never do this.
+    writer.recover();
+    let keeper = Arc::new(Keeper::new(writer, open()?, token));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|_| "cannot listen".to_owned())?;

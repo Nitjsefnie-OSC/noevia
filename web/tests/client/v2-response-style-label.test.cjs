@@ -93,9 +93,9 @@ for (const [locale, label] of Object.entries(LABELS)) {
     await withDom(server, { role: 'member', language: locale, hash: '#/settings/assistant', handler }, async (d) => {
       await openSettings(d, 'Assistant');
       // Wait for the words to appear instead of a fixed pause: on a busy machine the language file and the lazy page arrive late (#160).
-      await d.waitFor(() => d.q('[data-settings-section="assistant"] h2')?.textContent.trim() === label, { what: `the "${label}" section heading` });
-      assert.equal(d.q('[data-settings-section="assistant"] h2')?.textContent.trim(), label, `${locale}: the section heading`);
-      const heading = d.q('[data-settings-section="assistant"] h2')?.textContent.trim();
+      await d.waitFor(() => d.q('[data-settings-page] h1')?.textContent.trim() === label, { what: `the "${label}" page heading` });
+      assert.equal(d.q('[data-settings-page-btn="assistant"]')?.textContent.trim(), label, `${locale}: the list entry`);
+      const heading = d.q('[data-settings-page] h1')?.textContent.trim();
       assert.notEqual(heading, locale === 'en-GB' ? 'Assistant' : shell(locale)['shell.nav.assistants'], 'the old word is not used for the section');
     });
   });
@@ -106,7 +106,7 @@ test('searching the old word in Settings still shows the page (by its id), and t
     await openSettings(d, 'Appearance');
     const box = d.q('input[type=search]');
     assert.ok(box, 'the settings search box');
-    const found = () => (d.q('[data-settings-group-btn="chat-assistant"]')?.textContent ?? '').includes('Antwortstil');
+    const found = () => (d.q('[data-settings-page-btn="assistant"]')?.textContent ?? '').includes('Antwortstil');
     await d.setValue(box, 'assistant');
     await d.waitFor(found, { what: 'the old English word to find "Antwortstil"' });
     assert.ok(found(), 'the old English word still finds "Antwortstil"');

@@ -188,7 +188,8 @@ test('the Settings dialog lists the Response style page (id Assistant) for a mem
     const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
-    assert.equal(d.q('[data-settings-section="assistant"] h2')?.textContent.trim(), 'Response style', 'the section is named Response style on screen (#187)');
+    assert.equal(d.q('[data-settings-page] h1')?.textContent.trim(), 'Response style', 'the page is named Response style on screen (#187)');
+    assert.equal(d.q('[data-settings-page-btn="assistant"]')?.textContent.trim(), 'Response style');
     assert.match(d.text(), /Your own instructions/);
     assert.equal(textarea(d).value, 'Prefer metric units.');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []);

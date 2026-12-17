@@ -1,8 +1,7 @@
 'use strict';
 // ── The account's own subscriptions in chats (sign-in slice 3c) ─────────────
-// A chat whose provider is the `claude-cli` or `codex-cli` row runs its turn in the person's own signed-in Claude Code
-// or Codex, through the
-// Rust front's CLI runner (cli_provider_routes.rs `internal_turn`, POST /v1/cli/turn on the internal store listener:
+// A chat whose provider is the `claude-cli`, `codex-cli` or `gemini-cli` row runs its turn in the person's own signed-in
+// Claude Code, Codex or Antigravity, through the Rust front's CLI runner (cli_provider_routes.rs `internal_turn`, POST /v1/cli/turn on the internal store listener:
 // 127.0.0.1:NOEVIA_PROJECT_STORE_PORT, header x-noevia-store-token). The rows are never stored: the Rust provider
 // listing adds one for an account signed in to that subscription while cliSignIn and cliTurns are on, and getProvider
 // (providers.cjs) answers it by id.
@@ -15,10 +14,13 @@
 
 const PROVIDER_ID = 'claude-cli';
 const CODEX_PROVIDER_ID = 'codex-cli';
+const GEMINI_PROVIDER_ID = 'gemini-cli';
 // Each row's id is also its kind. `cli` is the runner's name for the program; `app` and `name` are what people read.
 const ROWS = {
   [PROVIDER_ID]: { cli: 'claude', label: 'Claude (your subscription)', name: 'Claude', app: 'Claude Code', subscription: 'Claude subscription' },
   [CODEX_PROVIDER_ID]: { cli: 'codex', label: 'ChatGPT via Codex (your subscription)', name: 'ChatGPT', app: 'Codex', subscription: 'ChatGPT subscription' },
+  // The runner's name for Google's Antigravity CLI is `agy`.
+  [GEMINI_PROVIDER_ID]: { cli: 'agy', label: 'Gemini (your subscription)', name: 'Gemini', app: 'Antigravity', subscription: 'Gemini subscription' },
 };
 const rowFor = (id) => (typeof id === 'string' && Object.hasOwn(ROWS, id) ? ROWS[id] : null);
 // Never resolvable (RFC 2606 `.invalid`): if any path ever used a row with a plain fetch, nothing would leave.
@@ -135,7 +137,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
       r = await fetchImpl(`http://127.0.0.1:${port}/v1/cli/turn`, {
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
-        // The front takes "claude" when no program is named, so only Codex names one.
+        // The front takes "claude" when no program is named, so only the others name one.
         body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }) }),
       });
     } catch (e) {
@@ -175,4 +177,4 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
   };
 }
 
-module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, BASE_URL, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };

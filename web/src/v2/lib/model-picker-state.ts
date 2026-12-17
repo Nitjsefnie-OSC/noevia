@@ -4,10 +4,10 @@ import type { ProviderStatusEntry } from '../../shared/providers-api';
 import type { CliProvider } from '../../shared/cli-providers-api';
 import type { MachineModel } from '../../shared/api';
 import { isChatModelRow } from '../../shared/model-kind';
-import { isCloudModel, type CloudGroup } from './cloud-models';
-import { CLAUDE_CLI, CODEX_CLI, isCliSource, type ModelSource } from './model-pick';
+import { isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
+import { CLAUDE_CLI, CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
 
-// Pure state helpers for the compact 3-column chat model picker: favourites storage,
+// Pure state helpers for the flat 3-column chat model picker: favourites storage,
 // provider rail entries, unavailable model reasons, and contextual thinking-level support.
 
 export const FAVORITE_MODELS_KEY = 'noevia.v2.favoriteModels';
@@ -78,8 +78,8 @@ export function isLocalProviderRow(p: Pick<Provider, 'isDefault' | 'managed' | '
 }
 
 /** True when a provider row represents a signed-in subscription account. */
-export function isSubscriptionProviderRow(p: Pick<Provider, 'kind'>): boolean {
-  return p.kind === CLAUDE_CLI || p.kind === CODEX_CLI || p.kind === 'chatgpt-oauth';
+export function isSubscriptionProviderRow(p: Pick<Provider, 'id' | 'kind' | 'chatSource'>): boolean {
+  return isCliProviderRow(p) || p.kind === 'chatgpt-oauth';
 }
 
 /** Maps a CLI provider name to its canonical rail/provider id so providers + cli-providers deduplicate cleanly. */
@@ -88,9 +88,36 @@ export function cliProviderRowId(cli: CliProvider['cli']): string {
   if (cli === 'codex') return CODEX_CLI;
   return `${cli}-cli`;
 }
+/** Returns the canonical subscription row ids that are not yet signed in (empty when all three are signed in). */
+export function unsignedSubscriptionIds(args: {
+  providers: readonly Provider[];
+  cliProviders?: readonly CliProvider[];
+}): string[] {
+  const signedIn = new Set<string>();
+  for (const p of args.providers) {
+    if (p.enabled === false) continue;
+    if (p.kind === 'chatgpt-oauth' && p.connection === 'connected') {
+      signedIn.add(CODEX_CLI);
+      continue;
+    }
+    if (isCliProviderRow(p)) {
+      signedIn.add(p.id);
+      if (p.kind) signedIn.add(p.kind);
+    }
+  }
+  for (const cli of args.cliProviders ?? []) {
+    if (cli.state !== 'signed_in') continue;
+    if (cli.cli === 'claude') signedIn.add(CLAUDE_CLI);
+    else if (cli.cli === 'codex') signedIn.add(CODEX_CLI);
+    else if (cli.cli === 'agy') signedIn.add(SUBSCRIPTION_ROW_IDS[2]);
+    else signedIn.add(cliProviderRowId(cli.cli));
+  }
+  return SUBSCRIPTION_ROW_IDS.filter((id) => !signedIn.has(id));
+}
+
 
 /** Maps a provider row to a neutral icon key matching the icon registry. */
-export function providerIconKey(p: Pick<Provider, 'driver' | 'kind' | 'isDefault' | 'managed'> | undefined): string {
+export function providerIconKey(p: Pick<Provider, 'id' | 'driver' | 'kind' | 'isDefault' | 'managed' | 'chatSource'> | undefined): string {
   if (!p || isLocalProviderRow(p)) return 'local';
   if (isSubscriptionProviderRow(p)) return 'sparkles';
   const d = (p.driver || '').toLowerCase();
@@ -126,13 +153,16 @@ export function buildRailProviders(args: {
 
   if (args.includeCloud) {
     for (const p of args.providers) {
-      if (p.enabled === false || isLocalProviderRow(p)) continue;
+      if (p.enabled === false) {
+        seen.add(p.id);
+        continue;
+      }
+      if (isLocalProviderRow(p)) continue;
       if (seen.has(p.id)) continue;
       const isSub = isSubscriptionProviderRow(p);
       const st = statusById.get(p.id);
       const readyGroup = cloudById.get(p.id);
       const isDown = !!st && st.status !== 'ready';
-      // Include every enabled configured third-party provider (API-key, custom-endpoint, and subscription) in the rail.
       seen.add(p.id);
       out.push({
         id: p.id,
@@ -140,7 +170,7 @@ export function buildRailProviders(args: {
         kind: isSub ? 'subscription' : 'cloud',
         icon: providerIconKey(p),
         accentColor: p.accentColor ?? null,
-        available: isSub || !!readyGroup || (!!args.includeHosted && !isDown),
+        available: isSub || !!readyGroup || !!p.chatSource || (!!args.includeHosted && !isDown),
         reason: isDown ? (st.error || undefined) : undefined,
       });
     }
@@ -173,13 +203,14 @@ export function buildRailProviders(args: {
   return out;
 }
 
-/** Collects unavailable local and cloud chat models with human-readable reasons. */
+/** Collects disabled/unavailable local and cloud models together with plain-language reasons. */
 export function collectUnavailableModels(args: {
   allInstalled: readonly InstalledModel[] | null;
   providers: readonly Provider[];
   providerStatus: readonly ProviderStatusEntry[];
   cliProviders?: readonly CliProvider[];
   includeCloud: boolean;
+  projectDefault?: boolean;
   localLabel: string;
   labels: {
     failed: string;
@@ -193,7 +224,6 @@ export function collectUnavailableModels(args: {
 
   for (const m of args.allInstalled ?? []) {
     if (m.system || m.chatCapable === false || !isChatModelRow(m)) continue;
-    // Rows marked failed or missingFile are shown disabled with their reason; rows with only servable:false stay hidden per #228.
     if (!m.failed && !m.missingFile) continue;
     const reason = (m.loadProblemReason && m.loadProblemReason.trim())
       || (m.failedReason && m.failedReason.trim())
@@ -211,30 +241,37 @@ export function collectUnavailableModels(args: {
 
   if (args.includeCloud) {
     const statusById = new Map(args.providerStatus.map((s) => [s.id, s]));
+    const hasChatSourceApi = serverSupportsChatSource(args.providers, args.providerStatus);
     const seenSub = new Set<string>();
     for (const p of args.providers) {
-      if (p.enabled === false || isLocalProviderRow(p)) continue;
+      if (p.enabled === false) {
+        seenSub.add(p.id);
+        continue;
+      }
+      if (isLocalProviderRow(p)) continue;
+      const icon = providerIconKey(p);
+      const st = statusById.get(p.id);
+      const chatSource = p.chatSource || st?.chatSource;
+
       if (isSubscriptionProviderRow(p)) {
         seenSub.add(p.id);
-        const stSub = statusById.get(p.id);
-        const hasReady = p.plainChat === true || (stSub?.status === 'ready' && (stSub.models ?? []).some((m) => m.kind === 'chat' && !m.failed && m.plainChat !== false));
-        if (!hasReady && args.labels.projectOnly) {
+        const canPlainSub = !!chatSource || (!hasChatSourceApi && p.plainChat === true);
+        if (!args.projectDefault && !canPlainSub && args.labels.projectOnly) {
           out.push({
             id: `provider-project-only:${p.id}`,
             name: p.label,
             providerId: p.id,
             providerLabel: p.label,
-            icon: providerIconKey(p),
+            icon,
             reason: args.labels.projectOnly,
           });
         }
         continue;
       }
-      const st = statusById.get(p.id);
-      const icon = providerIconKey(p);
+
       if (st && st.status !== 'ready') {
         out.push({
-          id: `provider-status:${p.id}`,
+          id: `provider-down:${p.id}`,
           name: p.label,
           providerId: p.id,
           providerLabel: p.label,
@@ -243,6 +280,7 @@ export function collectUnavailableModels(args: {
         });
         continue;
       }
+
       const chatModels = (st?.models ?? []).filter((m) => m.kind === 'chat');
       for (const m of chatModels) {
         if (m.failed) {
@@ -254,19 +292,23 @@ export function collectUnavailableModels(args: {
             icon,
             reason: (m.failedReason && m.failedReason.trim()) || args.labels.failed,
           });
-        } else if (m.plainChat === false && args.labels.projectOnly) {
-          out.push({
-            id: `provider-plain-off:${p.id}/${m.id}`,
-            name: m.id,
-            providerId: p.id,
-            providerLabel: p.label,
-            icon,
-            reason: args.labels.projectOnly,
-          });
+        } else if (!args.projectDefault && args.labels.projectOnly) {
+          const unpickable = hasChatSourceApi
+            ? (!chatSource || m.pickable !== true || m.plainChat === false)
+            : (m.pickable === false || m.plainChat === false);
+          if (unpickable) {
+            out.push({
+              id: `provider-plain-off:${p.id}/${m.id}`,
+              name: m.id,
+              providerId: p.id,
+              providerLabel: p.label,
+              icon,
+              reason: args.labels.projectOnly,
+            });
+          }
         }
       }
-      // Custom-endpoint / API-key provider with no listed chat models yet: disabled with "Coming to plain chats" until plainChat:true flips it on.
-      if (chatModels.length === 0 && p.plainChat !== true && args.labels.projectOnly) {
+      if (!args.projectDefault && chatModels.length === 0 && !chatSource && (hasChatSourceApi || p.plainChat !== true) && args.labels.projectOnly) {
         out.push({
           id: `provider-project-only:${p.id}`,
           name: (p.defaultModel && p.defaultModel.trim()) || p.label,
@@ -278,19 +320,21 @@ export function collectUnavailableModels(args: {
       }
     }
 
-    for (const cli of args.cliProviders ?? []) {
-      if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
-      const rowId = cliProviderRowId(cli.cli);
-      if (seenSub.has(rowId) || !args.labels.projectOnly) continue;
-      seenSub.add(rowId);
-      out.push({
-        id: `provider-project-only:${rowId}`,
-        name: cli.title,
-        providerId: rowId,
-        providerLabel: cli.title,
-        icon: 'sparkles',
-        reason: args.labels.projectOnly,
-      });
+    if (!args.projectDefault) {
+      for (const cli of args.cliProviders ?? []) {
+        if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
+        const rowId = cliProviderRowId(cli.cli);
+        if (seenSub.has(rowId) || !args.labels.projectOnly) continue;
+        seenSub.add(rowId);
+        out.push({
+          id: `provider-project-only:${rowId}`,
+          name: cli.title,
+          providerId: rowId,
+          providerLabel: cli.title,
+          icon: 'sparkles',
+          reason: args.labels.projectOnly,
+        });
+      }
     }
   }
 
@@ -301,14 +345,28 @@ export function collectUnavailableModels(args: {
 export function modelSupportsEffort(args: {
   source: ModelSource;
   selectedModelId: string | null;
+  chatSource?: string | null;
   models: readonly InstalledModel[] | null;
   providers: readonly Provider[];
   activeProviderId?: string | null;
   reasoningMode?: string | null;
 }): boolean {
   if (isCliSource(args.source)) return false;
+  if (args.chatSource?.startsWith('cli:')) return false;
 
   const sel = args.selectedModelId;
+  if (args.chatSource?.startsWith('provider:')) {
+    const rowId = args.chatSource.slice('provider:'.length);
+    const provider = args.providers.find((p) => p.id === rowId);
+    if (provider && isSubscriptionProviderRow(provider)) return false;
+    const caps = provider?.capabilities;
+    if (!caps?.reasoningEffortParam) return false;
+    if (sel && Array.isArray(caps.reasoningEffortModels) && caps.reasoningEffortModels.length > 0) {
+      return caps.reasoningEffortModels.includes(sel);
+    }
+    return true;
+  }
+
   if (sel && isCloudModel(sel)) {
     const rest = sel.slice('provider:'.length);
     const slash = rest.indexOf('/');
@@ -346,7 +404,6 @@ export function modelSupportsEffort(args: {
     return args.reasoningMode !== 'off';
   }
 
-  // Auto on local: show effort unless every installed chat model explicitly reports capabilities without 'reasoning'.
   if (args.models && args.models.length > 0 && args.models.every((m) => Array.isArray(m.capabilities))) {
     return args.models.some((m) => m.capabilities!.includes('reasoning'));
   }

@@ -57,9 +57,9 @@ test('the Settings page offers every page in a labelled list; on a phone that li
   // Wide: the list sits beside the page, the open page is marked, and the page has its own heading.
   await withDom(server, { hash: '#/settings/appearance', role: 'admin', handler: () => json({}, 404) }, async (d) => {
     await mountPage(d);
-    const wide = d.qa('nav[aria-label="Settings pages"] [data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
-    assert.deepEqual(wide, ['accounts-ai', 'chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system']);
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-group-btn'), 'appearance');
+    const wide = d.qa('nav[aria-label="Settings pages"] [data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
+    for (const id of ['providers', 'engine', 'general', 'appearance', 'devices', 'members']) assert.ok(wide.includes(id), id);
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-page-btn'), 'appearance');
     assert.equal(d.q('[data-settings-page] h1').textContent, 'Appearance');
     assert.equal(d.q('[data-settings-back]'), null, 'no back control beside the list');
     assert.equal(d.q('select[aria-label="Settings page"]'), null, 'the old phone <select> is gone');

@@ -189,6 +189,9 @@ pub struct Config {
     /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
     /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
     pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
+    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
+    /// nobody.
+    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -1060,8 +1063,18 @@ impl Config {
             get(crate::missions_routes::URL_ENV),
             get(crate::missions_routes::TOKEN_FILE_ENV),
         );
+        let missions_owner = get(crate::missions_routes::OWNER_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        if missions.is_some() && missions_owner.is_none() {
+            eprintln!(
+                "missions: {} is not set, so no account can use it",
+                crate::missions_routes::OWNER_ENV
+            );
+        }
         Ok(Config {
             missions,
+            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,

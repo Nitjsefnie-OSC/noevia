@@ -1063,12 +1063,12 @@ async fn turns_need_their_own_flag_a_post_and_exactly_the_typed_prompt() {
             assert_eq!(r.status, 404, "{p}: {}", r.body);
         }
     }
-    // Both flags on: Claude only, POST only.
+    // Both flags on: not for a CLI without turns, POST only.
     assert_eq!(
         call(
             on,
             "POST",
-            "/api/cli-providers/agy/turn",
+            "/api/cli-providers/freebuff/turn",
             MEMBER,
             r#"{"prompt":"x"}"#
         )
@@ -1381,8 +1381,65 @@ async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
     let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("codex")).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("from codex"), "{body}");
-    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("agy")).await;
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("freebuff")).await;
     assert_eq!(status, 400, "{body}");
+}
+
+/// Gemini turns: the row and the project pick appear only for the account signed in to agy, and the browser and
+/// internal turn paths run on agy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gemini_subscription_shows_its_row_and_runs_a_turn() {
+    const PICK: &str = r#"{"provider":"gemini-cli","routing":"manual","model":"gemini-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    std::fs::write(
+        w.data.join("users").join(B).join("projects.json"),
+        r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+    )
+    .unwrap();
+    assert!(!call(on, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body
+        .contains("gemini-cli"));
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+
+    let (login, _) = sign_in(on, MEMBER, "agy", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("agy", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
+    assert!(listed.contains(r#""id":"gemini-cli""#), "{listed}");
+    let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
+    assert!(!listed.contains("gemini-cli"), "another account: {listed}");
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/agy/turn",
+        MEMBER,
+        r#"{"prompt":"synthetic question"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("from agy"), "{}", r.body);
+
+    let router = store_router(&w, true);
+    let ask = format!(r#"{{"userId":"{B}","prompt":"again","cli":"agy"}}"#);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("from agy"), "{body}");
 }
 
 // ---- Slice 3c: Node's internal turn path (POST /v1/cli/turn on the store listener) ----

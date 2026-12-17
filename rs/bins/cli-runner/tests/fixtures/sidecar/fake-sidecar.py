@@ -103,6 +103,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ])
 
 
+# A sidecar still starting: <account>/slow-start holds the socket back.
+if os.path.exists(os.path.join(home, "..", "slow-start")):
+    # Its pid, whole from the moment the file is there.
+    with open(os.path.join(home, "..", "starting.tmp"), "w") as f:
+        f.write(str(os.getpid()))
+    os.rename(os.path.join(home, "..", "starting.tmp"), os.path.join(home, "..", "starting"))
+    time.sleep(30)
+
 old = os.umask(0o177)
 if os.path.exists(sock):
     os.remove(sock)

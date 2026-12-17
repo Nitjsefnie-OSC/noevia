@@ -115,7 +115,7 @@ async fn the_missions_contract_end_to_end() {
         format!(r#"{{"sha":"{sha}","expectHead":"{head}","key":"{key}"}}"#)
     };
     let path = "/api/missions/tools/disk-report/revert";
-    let revert = body(&head, &head, "key-1");
+    let revert = body(&head, &head, "key-0001");
     let (status, done) = call(addr, TOKEN, "POST", path, &revert).await;
     assert_eq!(status, 200, "{done}");
     assert_eq!(done["head"], done["revertSha"]);
@@ -128,10 +128,10 @@ async fn the_missions_contract_end_to_end() {
     let now = done["head"].as_str().unwrap();
     let first = history["commits"][1]["sha"].as_str().unwrap();
     for (sent, status, code) in [
-        (body(&head, now, "key-2"), 409, "already_reverted"),
-        (body(first, now, "key-3"), 409, "not_revertable"),
-        (body(now, &head, "key-4"), 409, "head_moved"),
-        (body(now, now, "key-1"), 400, "key_reused"),
+        (body(&head, now, "key-0002"), 409, "already_reverted"),
+        (body(first, now, "key-0003"), 409, "not_revertable"),
+        (body(now, &head, "key-0004"), 409, "head_moved"),
+        (body(now, now, "key-0001"), 400, "key_reused"),
         (r#"{"sha":"HEAD"}"#.to_owned(), 400, "bad_request"),
         (body(now, now, "has space"), 400, "bad_request"),
     ] {

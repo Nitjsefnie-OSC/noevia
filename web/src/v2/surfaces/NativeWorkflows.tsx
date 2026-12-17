@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { HeldHash, parseHash } from '../shell/routes';
+import { useIsMobile } from '../lib/use-mobile';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
@@ -159,11 +161,20 @@ export function NativeWorkflowsSurface() {
   // Back (or any other way off this screen) would drop typed text: stay here and ask. Capture runs
   // before the router's own listeners, so they never see the change.
   const dirty = editing !== null && editing.text !== editing.was;
+  const isMobile = useIsMobile();
+  // True while this page sits under the Settings dialog.
+  const held = useContext(HeldHash) !== null;
   useEffect(() => {
     if (!dirty) return;
     const stay = (event: HashChangeEvent) => {
+      // Wider screens keep this page mounted under the Settings dialog, so going there and back loses nothing.
+      const to = parseHash(new URL(event.newURL).hash).surface;
+      const from = parseHash(new URL(event.oldURL).hash).surface;
+      if ((!isMobile || held) && (to === 'settings' || to === 'workflows')) return;
       event.stopImmediatePropagation();
-      window.history.pushState(null, '', event.oldURL);
+      // From the dialog to another page: close the dialog, so the question is asked where it can be seen.
+      if (held && from === 'settings') window.location.replace('#/workflows');
+      else window.history.pushState(null, '', event.oldURL);
       setEditing((open) => (open && !open.busy ? { ...open, discarding: true } : open));
     };
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
@@ -173,7 +184,7 @@ export function NativeWorkflowsSurface() {
       window.removeEventListener('hashchange', stay, true);
       window.removeEventListener('beforeunload', warn);
     };
-  }, [dirty]);
+  }, [dirty, isMobile, held]);
 
   const showRun = (id: string | null) => {
     setSteps([]);
@@ -544,7 +555,7 @@ export function NativeWorkflowsSurface() {
       )}
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
-        <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
+        <DialogContent data-flows-editor>
           <DialogHeader>
             <DialogTitle>{editing?.review ? t('agents.flows.review.title') : editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
             <DialogDescription>{editing?.review ? t('agents.flows.review.hint') : t('agents.flows.edit.hint')}</DialogDescription>

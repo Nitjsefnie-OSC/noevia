@@ -824,7 +824,17 @@ impl<H: Host> Turn<'_, H> {
         let mut round: i32 = 0;
         loop {
             // #844: a held tool result never goes on to the cloud model (chat.cjs's loop condition `!cloudHold`).
-            if round >= if s.final_pass { 4 } else { 3 } || host.left() || gate.held().is_some() {
+            // #4108: allow the single #948 markup_cut retry on round 4 when round 3's final_pass emitted raw tool markup.
+            let round_limit = if s.final_pass {
+                if s.markup_retried {
+                    5
+                } else {
+                    4
+                }
+            } else {
+                3
+            };
+            if round >= round_limit || host.left() || gate.held().is_some() {
                 break;
             }
             // chat.cjs: `new Map([...toolRoutes, ...nextToolRoutes])` (the widened list's routes win from here).
@@ -932,7 +942,9 @@ impl<H: Host> Turn<'_, H> {
             // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
             // or a call, a call the model writes anyway comes back as text and goes through the check.
             self.markup = None;
-            if !offers_any(&body) && (!p.tools.is_empty() || holds_calls(&s.messages)) {
+            if !offers_any(&body)
+                && (!p.tools.is_empty() || holds_calls(&s.messages) || s.markup_retried)
+            {
                 if s.markers.is_none() {
                     s.markers = Some(host.tool_call_markers(&p.model).await);
                 }
@@ -965,7 +977,13 @@ impl<H: Host> Turn<'_, H> {
             };
             let mut current = Round::new(started);
             match self
-                .read_stream(stream_body, &answer.built, &mut current)
+                .read_stream(
+                    stream_body,
+                    &answer.built,
+                    &mut current,
+                    &mut s.markers,
+                    s.markup_retried,
+                )
                 .await
             {
                 StreamEnd::Done => {}
@@ -986,6 +1004,39 @@ impl<H: Host> Turn<'_, H> {
                     }
                     s.last = current;
                     break;
+                }
+                // Cut off by the repetition guard (#4031): trim repeated tail, settle markup, mark any
+                // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
+                // error (so detached/Diary turns are not saved as complete and no title is generated),
+                // and return Ended::Error without running retries/needs_final or close().
+                StreamEnd::Repetition => {
+                    self.settle_markup(&mut current);
+                    current.content = crate::repetition::trim_repeated_tail(&current.content);
+                    current.has_content = js::has_text(&current.content);
+                    for (i, slot) in &current.tool_calls {
+                        host.emit(&event(
+                            "tool_result",
+                            vec![
+                                ("index", js::n(self.exchange.tool_offset + i)),
+                                ("name", js::s(slot.name.clone())),
+                                (
+                                    "text",
+                                    js::s(
+                                        "Not run: the reply stopped because it started repeating.",
+                                    ),
+                                ),
+                                ("notRun", JValue::Bool(true)),
+                            ],
+                        ));
+                    }
+                    host.emit(&event(
+                        "error",
+                        vec![
+                            ("text", js::s(REPETITION_STOP_WARNING)),
+                            ("code", js::s("repetition_loop")),
+                        ],
+                    ));
+                    return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
@@ -1017,17 +1068,17 @@ impl<H: Host> Turn<'_, H> {
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
+                // #4108: if an empty forced answer armed self.markup on a round whose fallback
+                // re-offers tools, disarm it so fallback is not guarded while tools are active.
+                let fallback_tools = self.offers_tools(&s).then_some(s.tools.as_slice());
+                if fallback_tools.is_some() {
+                    self.markup = None;
+                }
                 // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
                 // on the final pass too, as there).
                 let forced = self.forced(&s, round);
-                self.fallback(
-                    &body,
-                    cap,
-                    self.offers_tools(&s).then_some(s.tools.as_slice()),
-                    forced.as_deref(),
-                    &mut current,
-                )
-                .await;
+                self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await;
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
@@ -1047,7 +1098,26 @@ impl<H: Host> Turn<'_, H> {
                         vec![("text", js::s(current.content.clone()))],
                     ));
                 }
-                with_user_note(&mut s.messages, self.helpers.final_answer_note);
+                // #4146: only mention tool results / citations when a tool exchange or prefetch
+                // actually ran; on a round-0 forced answer (thinking cap or reasoning repetition)
+                // before any tool ran, ask for a direct plain-text answer instead.
+                let had_tool_exchange = s.prefetched
+                    || holds_calls(&s.messages)
+                    || s.messages
+                        .iter()
+                        .any(|m| m.get("role").as_str() == Some("tool"));
+                // #4108: remove prior assistant(tool_calls) + role:tool messages before retrying
+                // the no-tools final pass so the model's chat template does not re-render
+                // <tool_call> markup right above the prompt and invite another raw call.
+                fold_tool_exchanges(&mut s.messages);
+                let retry_note = if had_tool_exchange {
+                    self.helpers.final_answer_note
+                } else {
+                    PLAIN_FINAL_ANSWER_NOTE
+                };
+                if !ends_with_user_note(&s.messages, retry_note) {
+                    with_user_note(&mut s.messages, retry_note);
+                }
                 s.final_pass = true;
                 s.changed = true;
                 let mut kept = Round::new(host.now_ms());
@@ -1970,12 +2040,12 @@ impl<H: Host> Turn<'_, H> {
 }
 
 /// #948: whether a request body offers any tool.
-fn offers_any(body: &JValue) -> bool {
+pub(super) fn offers_any(body: &JValue) -> bool {
     matches!(body.get("tools"), JValue::Arr(t) if !t.is_empty())
 }
 
 /// #948: whether the conversation holds an assistant tool call (a template renders it in its call markup).
-fn holds_calls(messages: &[JValue]) -> bool {
+pub(super) fn holds_calls(messages: &[JValue]) -> bool {
     messages
         .iter()
         .any(|m| matches!(m.get("tool_calls"), JValue::Arr(c) if !c.is_empty()))
@@ -2032,6 +2102,149 @@ fn fold_prefetch(messages: &mut Vec<JValue>) {
     };
     messages.truncate(n - 2);
     with_user_note(messages, &text);
+}
+
+/// Extracts plain text from either a string or a structured content-parts array (`[{ type: "text", text }]`).
+fn extract_message_text(content: &JValue) -> Option<String> {
+    match content {
+        JValue::Str(s) if js::has_text(s) => Some(s.clone()),
+        JValue::Arr(parts) => {
+            let mut joined = String::new();
+            for part in parts {
+                let piece = match part {
+                    JValue::Str(s) => Some(s.as_str()),
+                    JValue::Obj(_) => part.get("text").as_str(),
+                    _ => None,
+                };
+                if let Some(t) = piece.filter(|t| js::has_text(t)) {
+                    if !joined.is_empty() {
+                        joined.push('\n');
+                    }
+                    joined.push_str(t);
+                }
+            }
+            (!joined.is_empty()).then_some(joined)
+        }
+        _ => None,
+    }
+}
+
+/// Returns true when the last message is a `user` turn whose trailing text already equals/ends with `note`.
+fn ends_with_user_note(messages: &[JValue], note: &str) -> bool {
+    let Some(last) = messages.last() else {
+        return false;
+    };
+    if last.get("role").as_str() != Some("user") {
+        return false;
+    }
+    match last.get("content") {
+        JValue::Str(s) => s.trim_end().ends_with(note),
+        JValue::Arr(parts) => parts
+            .iter()
+            .rev()
+            .find_map(|p| p.get("text").as_str())
+            .is_some_and(|t| t.trim_end().ends_with(note)),
+        _ => false,
+    }
+}
+
+/// Pushes an `assistant` text turn, coalescing with a preceding `assistant` turn if one exists so
+/// strict role-alternating templates never receive consecutive `assistant` messages.
+fn push_assistant_merged(messages: &mut Vec<JValue>, text: String) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").as_str() == Some("assistant") {
+            if let Some(prev) = last.get("content").as_str() {
+                let merged = if prev.is_empty() {
+                    text
+                } else {
+                    format!("{prev}\n\n{text}")
+                };
+                js::set(last, "content", js::s(merged));
+                return;
+            }
+        }
+    }
+    messages.push(js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s(text)),
+    ]));
+}
+
+/// Merges a `user` message with `JValue::Arr` content onto a preceding `user` message (converting
+/// a preceding `JValue::Str` into a text part if needed) so strict templates never see consecutive `user` turns.
+fn merge_user_parts(last: &mut JValue, extra_parts: Vec<JValue>) {
+    let existing = match last.get("content") {
+        JValue::Arr(parts) => parts.clone(),
+        JValue::Str(s) if !s.is_empty() => vec![js::obj([
+            ("type", js::s("text")),
+            ("text", js::s(s.clone())),
+        ])],
+        _ => Vec::new(),
+    };
+    let mut combined = existing;
+    combined.extend(extra_parts);
+    js::set(last, "content", JValue::Arr(combined));
+}
+
+/// #4108: folds every `assistant` message carrying `tool_calls` and every `role: "tool"` result
+/// message in `messages` into plain `user` context via [`with_user_note`]. Used when retrying a
+/// no-tools final pass after raw `<tool_call>` markup was caught, so the chat template has zero
+/// `tool_calls` turns left to render in tool-call XML. Preserves strict user/assistant alternation
+/// across multimodal (`JValue::Arr`) user messages, structured tool arrays, and empty tool results.
+fn fold_tool_exchanges(messages: &mut Vec<JValue>) {
+    if !holds_calls(messages)
+        && !messages
+            .iter()
+            .any(|m| m.get("role").as_str() == Some("tool"))
+    {
+        return;
+    }
+    let old = std::mem::take(messages);
+    for msg in old {
+        let role = msg.get("role").as_str();
+        if role == Some("assistant")
+            && matches!(msg.get("tool_calls"), JValue::Arr(c) if !c.is_empty())
+        {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                push_assistant_merged(messages, content);
+            }
+            continue;
+        }
+        if role == Some("assistant") {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                push_assistant_merged(messages, content);
+                continue;
+            }
+        }
+        if role == Some("tool") {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                with_user_note(messages, &content);
+            }
+            continue;
+        }
+        if role == Some("user")
+            && messages
+                .last()
+                .is_some_and(|m| m.get("role").as_str() == Some("user"))
+        {
+            match msg.get("content") {
+                JValue::Str(content) => {
+                    if js::has_text(content) {
+                        with_user_note(messages, content);
+                    }
+                    continue;
+                }
+                JValue::Arr(parts) => {
+                    if let Some(last) = messages.last_mut() {
+                        merge_user_parts(last, parts.clone());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        messages.push(msg);
+    }
 }
 
 /// Looped Depth: `loop_depth` (and `loop_cd_omega`) on an engine request, only when the turn's frame carried them and

@@ -12,6 +12,7 @@ use crate::cap::{Cap, Cut, Step, CUT_MARK};
 use crate::effort::{self, Built};
 use crate::host::{Host, Read};
 use crate::js;
+use crate::repetition::RepetitionGuard;
 use crate::round::{Effect, Flow, Round, Slot, MAX_TOOL_ARGS_UNITS};
 use crate::sse::Lines;
 
@@ -37,6 +38,16 @@ pub(crate) enum StreamEnd {
     Failed(String),
     /// A loaded skill was revoked while it streamed (#272): the stream is cancelled.
     Revoked,
+    /// Runaway repetition loop detected (#4031): the stream was cancelled; any partial/streamed
+    /// tool calls must be settled as notRun and no further rounds or retries may run.
+    Repetition,
+}
+
+enum FeedOutcome {
+    Continue,
+    EndTurn,
+    RepetitionContent,
+    RepetitionReasoning,
 }
 
 impl<H: Host> Turn<'_, H> {
@@ -190,9 +201,18 @@ impl<H: Host> Turn<'_, H> {
         }
     }
 
-    /// Feeds bytes to the round's line reader; `false` when an error frame ended the turn.
-    fn feed(&mut self, lines: &mut Lines, round: &mut Round, bytes: &[u8]) -> bool {
+    /// Feeds bytes to the round's line reader, checking repetition guards on every parsed SSE
+    /// frame (so coalesced multi-frame chunks never bypass frame counting, #4031).
+    fn feed(
+        &mut self,
+        lines: &mut Lines,
+        round: &mut Round,
+        bytes: &[u8],
+        mut guards: Option<(&mut RepetitionGuard, &mut RepetitionGuard)>,
+    ) -> FeedOutcome {
         for payload in lines.feed(&mut self.decoder, bytes) {
+            let prev_content = round.content.len();
+            let prev_reasoning = round.reasoning.len();
             let mut out = Vec::new();
             let flow = self.exchange.frame(
                 round,
@@ -204,10 +224,22 @@ impl<H: Host> Turn<'_, H> {
             );
             self.effects(out);
             if flow == Flow::EndTurn {
-                return false;
+                return FeedOutcome::EndTurn;
+            }
+            if let Some((rep_content, rep_reasoning)) = guards.as_mut() {
+                if let Some(delta) = round.content.get(prev_content..) {
+                    if rep_content.push(delta) {
+                        return FeedOutcome::RepetitionContent;
+                    }
+                }
+                if let Some(delta) = round.reasoning.get(prev_reasoning..) {
+                    if rep_reasoning.push(delta) {
+                        return FeedOutcome::RepetitionReasoning;
+                    }
+                }
             }
         }
-        true
+        FeedOutcome::Continue
     }
 
     /// chat.cjs's check before each chunk the round's stream yields: at most once a second, a loaded skill
@@ -222,6 +254,8 @@ impl<H: Host> Turn<'_, H> {
         body: H::Body,
         built: &Built,
         round: &mut Round,
+        markers: &mut Option<Vec<String>>,
+        markup_retried: bool,
     ) -> StreamEnd {
         let idle = (self.p.stream_idle_ms > 0.0).then_some(self.p.stream_idle_ms);
         let mut cap = built
@@ -231,6 +265,12 @@ impl<H: Host> Turn<'_, H> {
         let mut lines = Lines::new();
         let first = self.first_byte_ms();
         let mut started = false;
+        let mut forced_used = built.answer_directly;
+        let rep_on = crate::repetition::guard_enabled(self.p.provider.local_engine);
+        let mut rep_content = RepetitionGuard::for_content(
+            rep_on && !crate::repetition::user_requests_repetition(&self.p.message),
+        );
+        let mut rep_reasoning = RepetitionGuard::for_reasoning(rep_on);
         let mut current = Some(body);
         loop {
             let Some(b) = current.as_mut() else {
@@ -270,25 +310,50 @@ impl<H: Host> Turn<'_, H> {
                     return StreamEnd::Failed(provider_error(&js::s(message), None, self.exchange.shown_text));
                 }
                 Read::End => match cap.as_mut().map(|c| c.step(None)) {
-                    Some(Step::Cut { cut, before }) => (None, Some((cut, before))),
+                    Some(Step::Cut { cut, before }) => (None, Some((cut_warning(cut), before))),
                     _ => return StreamEnd::Done,
                 },
                 Read::Chunk(c) => match cap.as_mut().map(|cp| cp.step(Some(&c))) {
-                    Some(Step::Cut { cut, before }) => (None, Some((cut, before))),
+                    Some(Step::Cut { cut, before }) => (None, Some((cut_warning(cut), before))),
                     _ => (Some(c), None),
                 },
             };
-            if let Some(c) = chunk {
+            let cut_step = if let Some(c) = chunk {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                if !self.feed(&mut lines, round, &c) {
-                    return StreamEnd::EndTurn;
+                match self.feed(
+                    &mut lines,
+                    round,
+                    &c,
+                    Some((&mut rep_content, &mut rep_reasoning)),
+                ) {
+                    FeedOutcome::Continue => {
+                        started = true;
+                        continue;
+                    }
+                    FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::RepetitionContent => {
+                        drop(current.take());
+                        return StreamEnd::Repetition;
+                    }
+                    FeedOutcome::RepetitionReasoning => {
+                        if !round.has_content && round.tool_calls.is_empty() && !forced_used {
+                            cap = None;
+                            Some((REPETITION_REASONING_WARNING, None))
+                        } else {
+                            drop(current.take());
+                            return StreamEnd::Repetition;
+                        }
+                    }
                 }
-                started = true;
+            } else {
+                step
+            };
+            let Some((warning_text, before)) = cut_step else {
                 continue;
-            }
-            let Some((cut, before)) = step else { continue };
+            };
+            forced_used = true;
             // thinking-budget.cjs: the bytes before a held-back [DONE] reach the reader first, the stream
             // is cancelled, the warning is sent, the reader gets the cut mark (closing an open line), and
             // only then is the answer asked for.
@@ -296,22 +361,45 @@ impl<H: Host> Turn<'_, H> {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                if !self.feed(&mut lines, round, &b) {
+                if matches!(self.feed(&mut lines, round, &b, None), FeedOutcome::EndTurn) {
                     return StreamEnd::EndTurn;
                 }
             }
             // The old stream is cancelled before the forced answer is asked for (one engine slot).
             drop(current.take());
             self.host
-                .emit(&event("warning", vec![("text", js::s(cut_warning(cut)))]));
+                .emit(&event("warning", vec![("text", js::s(warning_text))]));
             if self.skill_cut().await {
                 return StreamEnd::Revoked;
             }
-            if !self.feed(&mut lines, round, CUT_MARK) {
+            if matches!(
+                self.feed(&mut lines, round, CUT_MARK, None),
+                FeedOutcome::EndTurn
+            ) {
                 return StreamEnd::EndTurn;
             }
+            rep_reasoning.reset();
+            // Both thinking-cap (`!cap.answered`) and reasoning-loop (`!round.has_content`) cuts
+            // require zero non-empty content deltas prior to the cut, so `rep_content` is already fresh.
+            debug_assert!(!round.has_content && !rep_content.tripped());
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
+            // #4108: forced_answer_body strips `tools` from the request (disabling the engine's
+            // tool-call parser). Arm the markup guard if it was not already active on this round
+            // so any raw `<tool_call>` emitted in the forced answer is cut instead of leaked.
+            if self.markup.is_none()
+                && !super::offers_any(&forced)
+                && (!self.p.tools.is_empty()
+                    || markup_retried
+                    || matches!(forced.get("messages"), JValue::Arr(m) if super::holds_calls(m)))
+            {
+                if markers.is_none() {
+                    *markers = Some(self.host.tool_call_markers(&self.p.model).await);
+                }
+                self.markup = Some(chat_template_caps::markup::Guard::new(
+                    markers.clone().unwrap_or_default(),
+                ));
+            }
             match self.send(&forced, true, None, self.first_byte_ms()).await {
                 Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),
                 Ok(a) => {

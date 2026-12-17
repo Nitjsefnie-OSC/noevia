@@ -1359,7 +1359,7 @@ export function EverythingFeed({
           </form>
 
           {sendError && <p role="alert" data-draft-error="" className="px-2 text-xs text-danger">{sendError}</p>}
-          <p className="px-2 text-center text-xs text-fg-subtle">{t('agents.feed.composerHint')}</p>
+          <p data-composer-hint="" className="px-2 text-center text-xs text-fg-subtle">{t('agents.feed.composerHint')}</p>
         </div>
       </div>
 

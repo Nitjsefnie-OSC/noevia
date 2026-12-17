@@ -123,7 +123,7 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
   return (
     <>
       <Dialog open onOpenChange={(o) => { if (!o) requestClose(); }}>
-        <DialogContent className="max-h-11/12 overflow-y-auto sm:max-w-xl">
+        <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="flex min-w-0 items-center gap-2"><AssistantMark assistant={{ ...draft, name: draft.name || '?' }} /><span className="min-w-0 break-words">{title}</span></DialogTitle>
             <DialogDescription>{t('spaces.asst.form.desc')}</DialogDescription>

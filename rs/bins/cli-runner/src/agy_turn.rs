@@ -1,0 +1,650 @@
+//! Owner-started Gemini turns, text only. The pinned `agy acp` speaks the Agent Client Protocol (JSON-RPC) on its
+//! stdio, so the runner drives it as it drives codex (codex_turn.rs): one process per turn, under the account's uid,
+//! its own egress grant and home, then killed.
+//!
+//! agy is an agent: it offers the model tools and has no switch that turns them off. Text only rests on these, none of
+//! which relies on the model behaving (checked against the pinned build, `tests/agy_pinned.rs`):
+//! - a `PreToolUse` hook that refuses every tool call, in the turn's working directory: the runner's own
+//!   ([`workspace`]), which the account can read and not write;
+//! - a hook that breaks (no shell, a changed format) lets calls through, so the turn also stops on any sign of that:
+//!   a permission request, or a tool call that ends any way but refused by the hook;
+//! - the home holds only the sign-in while a turn starts (`home::sweep_agy_home`), and is swept again afterwards;
+//! - agy is offered no files, no terminal and no MCP server, and every request it makes is refused;
+//! - the egress proxy lets agy reach Google's hosts only.
+//!
+//! Nothing agy says on stderr is read, and its error text is never passed on (fixed sentences).
+
+use crate::codex_turn::{pieces, Conversation, Step, MAX_ANSWER};
+use cli_runner_proto::TurnRequest;
+use serde_json::{json, Value};
+use std::ffi::OsString;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// `--app-data-dir`: where agy keeps the sign-in under its `--gemini-dir` (the same as sign-in and sign-out use).
+const STORE: &str = "antigravity-acp";
+
+/// The whole result the pinned agy reports for a call the hook refused.
+const REFUSED: &str = "tool call denied by pre-tool hook: text only";
+
+/// Refused calls before the turn is given up (the model keeps trying).
+const MAX_REFUSED: u32 = 8;
+/// How long `authenticate` may take. It answers at once, unless it waits for a sign-in in a browser there is not.
+const AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The hook: every tool call, refused. Only a shell and its `printf` are needed.
+pub const HOOKS: &str = r#"{"noevia-text-only":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"printf '{\"decision\":\"deny\",\"reason\":\"text only\"}'"}]}]}}"#;
+
+const INSTRUCTIONS: &str =
+    "You are answering one chat message. You have no tools, files or workspace in this \
+conversation: do not call any tool, answer in text only.";
+
+/// Request ids.
+const INITIALIZE: u64 = 1;
+const NEW_SESSION: u64 = 2;
+const AUTHENTICATE: u64 = 3;
+const NEW_SESSION_SIGNED_IN: u64 = 4;
+const SET_OPTION: u64 = 5;
+const PROMPT: u64 = 6;
+
+/// The turns' working directory, `<homes>/.agy-workspace`: made (again) before each turn. It belongs to the runner and
+/// sits in the homes root, so an account can neither change nor replace it.
+pub fn workspace(homes: &Path) -> io::Result<PathBuf> {
+    let root = homes.join(".agy-workspace");
+    let agents = root.join(".agents");
+    std::fs::create_dir_all(&agents)?;
+    let hooks = agents.join("hooks.json");
+    // Written beside it and renamed over it, so no agy ever reads half a hook (a broken hook lets the tool run).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = agents.join(format!(
+        ".hooks.json.{}",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&next, HOOKS)?;
+    for (path, mode) in [(&root, 0o755), (&agents, 0o755), (&next, 0o644)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    std::fs::rename(&next, &hooks)?;
+    Ok(root)
+}
+
+/// The arguments of `agy acp` for one turn.
+pub fn args(home: &Path) -> Vec<OsString> {
+    vec![
+        "acp".into(),
+        "--gemini-dir".into(),
+        home.as_os_str().to_owned(),
+        "--app-data-dir".into(),
+        STORE.into(),
+        "--disable-telemetry".into(),
+        "--include-default-customizations=false".into(),
+    ]
+}
+
+fn error(kind: &str, message: &str) -> Value {
+    json!({"type": "error", "kind": kind, "message": message})
+}
+
+fn failed_event() -> Value {
+    error("failed", "The Gemini turn failed.")
+}
+
+/// The one sentence for an account that is not signed in.
+pub fn not_signed_in() -> Value {
+    error(
+        "not_signed_in",
+        "Gemini is not signed in. Sign in again from Settings.",
+    )
+}
+
+/// How agy starts the text it puts in the answer when the model API failed. The turn then ends as if it had worked,
+/// and the text carries the server's own words.
+const REPORTED_ERROR: &str = "\u{26a0} agent executor error";
+
+/// The fixed event for a failure described by `text` (agy's words, never passed on).
+fn classify(text: &str) -> Value {
+    if text.contains("Error 429") || text.contains("RESOURCE_EXHAUSTED") {
+        error(
+            "usage_limit",
+            "The subscription's usage limit is reached. Pick another provider until it resets.",
+        )
+    } else if text.contains("Error 401") || text.contains("UNAUTHENTICATED") {
+        not_signed_in()
+    } else {
+        failed_event()
+    }
+}
+
+/// Whether a call that ended "failed" never ran: the hook refused it, or its arguments were not the tool's. Read from
+/// the result alone, since the model writes the arguments, and only as agy words it: a tool that ran writes its own
+/// output, which may quote these. A refusal is the whole result; bad arguments are a call's first and only report,
+/// never one that was in progress.
+fn never_ran(update: &Value) -> bool {
+    let first = update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call");
+    let output = update.get("rawOutput").and_then(Value::as_str);
+    output.is_some_and(|o| o == REFUSED || (first && o.starts_with("invalid arguments:\n- ")))
+}
+
+/// agy's `thought_level` for the request's effort.
+fn thought_level(effort: &str) -> &'static str {
+    match effort {
+        "low" => "low",
+        "medium" => "medium",
+        _ => "high",
+    }
+}
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// The state of one turn's conversation with agy. No process or socket here.
+pub struct Turn {
+    request: TurnRequest,
+    cwd: String,
+    session: String,
+    /// Between sending `authenticate` and its answer.
+    signing_in: bool,
+    model: Value,
+    /// Settings still to apply to the session before the prompt, last first.
+    to_set: Vec<(&'static str, String)>,
+    refused: u32,
+    /// A call was refused since the last text: what follows starts a new paragraph.
+    gap: bool,
+    written: usize,
+}
+
+impl Turn {
+    pub fn new(request: TurnRequest, cwd: &Path) -> Turn {
+        Turn {
+            request,
+            cwd: cwd.display().to_string(),
+            session: String::new(),
+            signing_in: false,
+            model: Value::Null,
+            to_set: Vec::new(),
+            refused: 0,
+            gap: false,
+            written: 0,
+        }
+    }
+
+    fn end(step: &mut Step, event: Value) {
+        step.events.push(event);
+        step.done = true;
+    }
+
+    fn stop_tool(step: &mut Step) {
+        Self::end(
+            step,
+            error(
+                "failed",
+                "Gemini tried to use a tool, so the turn was stopped.",
+            ),
+        );
+    }
+
+    fn new_session(&self, id: u64) -> Value {
+        request(
+            id,
+            "session/new",
+            json!({"cwd": self.cwd, "mcpServers": []}),
+        )
+    }
+
+    /// The next setting, or the prompt once there is none.
+    fn advance(&mut self, step: &mut Step) {
+        if let Some((option, value)) = self.to_set.pop() {
+            step.send.push(request(
+                SET_OPTION,
+                "session/set_config_option",
+                json!({"sessionId": self.session, "configId": option, "value": value}),
+            ));
+            return;
+        }
+        step.events
+            .push(json!({"type": "init", "model": self.model}));
+        step.send.push(request(
+            PROMPT,
+            "session/prompt",
+            json!({"sessionId": self.session, "prompt": [
+                {"type": "text", "text": INSTRUCTIONS},
+                {"type": "text", "text": self.request.prompt},
+            ]}),
+        ));
+    }
+
+    fn opened(&mut self, result: &Value, step: &mut Step) {
+        self.session = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if self.session.is_empty() {
+            Self::end(step, failed_event());
+            return;
+        }
+        self.model = result
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .and_then(|o| o.iter().find(|o| o.get("id") == Some(&json!("model"))))
+            .and_then(|o| o.get("currentValue"))
+            .cloned()
+            .unwrap_or_default();
+        // Popped from the end: the model first, as it decides which levels there are.
+        if let Some(effort) = &self.request.effort {
+            self.to_set
+                .push(("thought_level", thought_level(effort).to_owned()));
+        }
+        if let Some(model) = &self.request.model {
+            self.model = json!(model);
+            self.to_set.push(("model", model.clone()));
+        }
+        self.advance(step);
+    }
+
+    fn answer(&mut self, id: u64, m: &Value, step: &mut Step) {
+        let Some(result) = m.get("result") else {
+            let e = m.get("error").unwrap_or(&Value::Null);
+            match id {
+                // Signed in on disk, but this process has not taken the sign-in up yet.
+                NEW_SESSION if e.get("code").and_then(Value::as_i64) == Some(-32000) => {
+                    self.signing_in = true;
+                    step.send.push(request(
+                        AUTHENTICATE,
+                        "authenticate",
+                        json!({"methodId": "oauth-personal"}),
+                    ));
+                }
+                AUTHENTICATE | NEW_SESSION_SIGNED_IN => Self::end(step, not_signed_in()),
+                SET_OPTION => Self::end(
+                    step,
+                    error("failed", "Gemini does not offer that model or effort."),
+                ),
+                _ if e.get("code").and_then(Value::as_i64) == Some(-32000) => {
+                    Self::end(step, not_signed_in());
+                }
+                _ => Self::end(step, classify(&e.to_string())),
+            }
+            return;
+        };
+        match id {
+            INITIALIZE => step.send.push(self.new_session(NEW_SESSION)),
+            AUTHENTICATE => {
+                self.signing_in = false;
+                step.send.push(self.new_session(NEW_SESSION_SIGNED_IN));
+            }
+            NEW_SESSION | NEW_SESSION_SIGNED_IN => self.opened(result, step),
+            SET_OPTION => self.advance(step),
+            PROMPT => {
+                let reason = result.get("stopReason").and_then(Value::as_str);
+                if !matches!(reason, Some("end_turn" | "max_tokens")) {
+                    Self::end(step, failed_event());
+                    return;
+                }
+                let n = |name: &str| {
+                    result
+                        .pointer(&format!("/usage/{name}"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default()
+                };
+                Self::end(
+                    step,
+                    json!({"type": "result", "ok": true, "usage": {
+                        "input": n("inputTokens"),
+                        "output": n("outputTokens").saturating_add(n("thoughtTokens")),
+                        "cacheRead": n("cachedReadTokens"),
+                        "cacheCreate": n("cachedWriteTokens"),
+                    }}),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn text(&mut self, delta: &str, step: &mut Step) {
+        if delta.is_empty() {
+            return;
+        }
+        let text = if self.gap && self.written > 0 {
+            format!("\n\n{delta}")
+        } else {
+            delta.to_owned()
+        };
+        self.gap = false;
+        self.written = self.written.saturating_add(text.len());
+        if self.written > MAX_ANSWER {
+            Self::end(step, failed_event());
+            return;
+        }
+        for p in pieces(&text) {
+            step.events.push(json!({"type": "text", "text": p}));
+        }
+    }
+
+    fn update(&mut self, u: &Value, step: &mut Step) {
+        match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => {
+                let text = u.pointer("/content/text").and_then(Value::as_str);
+                let text = text.unwrap_or_default();
+                if text.trim_start().starts_with(REPORTED_ERROR) {
+                    Self::end(step, classify(text));
+                    return;
+                }
+                self.text(text, step);
+            }
+            Some("tool_call" | "tool_call_update") => {
+                match u.get("status").and_then(Value::as_str) {
+                    // Nothing ran: the model is told and goes on.
+                    Some("failed") if never_ran(u) => {
+                        self.gap = true;
+                        self.refused += 1;
+                        if self.refused > MAX_REFUSED {
+                            Self::stop_tool(step);
+                        }
+                    }
+                    Some("failed" | "completed") => Self::stop_tool(step),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Conversation for Turn {
+    fn hello(&self) -> Value {
+        request(
+            INITIALIZE,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            }}),
+        )
+    }
+
+    fn failed(&self) -> Value {
+        failed_event()
+    }
+
+    fn hurry(&self) -> Option<(Duration, Value)> {
+        self.signing_in
+            .then(|| (AUTHENTICATE_TIMEOUT, not_signed_in()))
+    }
+
+    fn on(&mut self, m: &Value) -> Step {
+        let mut step = Step::default();
+        let method = m.get("method").and_then(Value::as_str);
+        match (method, m.get("id")) {
+            // agy asks before some tools only when the hook did not refuse them: never given, and the turn is over.
+            (Some("session/request_permission"), Some(id)) => {
+                step.send.push(json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"outcome": {"outcome": "cancelled"}}}));
+                Self::stop_tool(&mut step);
+            }
+            (Some(_), Some(id)) => step.send.push(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": "not available here"}})),
+            (None, Some(id)) => {
+                if let Some(id) = id.as_u64() {
+                    self.answer(id, m, &mut step);
+                }
+            }
+            (Some("session/update"), None) => {
+                if let Some(u) = m.pointer("/params/update") {
+                    self.update(u, &mut step);
+                }
+            }
+            (_, None) => {}
+        }
+        step
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn turn(model: Option<&str>, effort: Option<&str>) -> Turn {
+        Turn::new(
+            TurnRequest {
+                prompt: "hi".into(),
+                model: model.map(Into::into),
+                effort: effort.map(Into::into),
+            },
+            Path::new("/h/.agy-workspace"),
+        )
+    }
+
+    fn ok(id: u64, result: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    }
+
+    fn update(u: Value) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update": u}})
+    }
+
+    fn session() -> Value {
+        json!({"sessionId": "s1", "configOptions": [{"id": "model", "currentValue": "m0"}]})
+    }
+
+    #[test]
+    fn the_handshake_offers_nothing_and_sends_the_prompt_to_a_session_in_the_workspace() {
+        let mut t = turn(None, None);
+        let hello = t.hello();
+        assert_eq!(hello["params"]["clientCapabilities"]["terminal"], false);
+        assert_eq!(
+            hello["params"]["clientCapabilities"]["fs"],
+            json!({"readTextFile": false, "writeTextFile": false})
+        );
+        let s = t.on(&ok(INITIALIZE, json!({})));
+        assert_eq!(s.send[0]["method"], "session/new");
+        assert_eq!(s.send[0]["params"]["cwd"], "/h/.agy-workspace");
+        assert_eq!(s.send[0]["params"]["mcpServers"], json!([]));
+        let s = t.on(&ok(NEW_SESSION, session()));
+        assert_eq!(s.events, vec![json!({"type": "init", "model": "m0"})]);
+        assert_eq!(s.send[0]["method"], "session/prompt");
+        assert_eq!(s.send[0]["params"]["prompt"][1]["text"], "hi");
+    }
+
+    #[test]
+    fn the_model_and_then_the_effort_are_set_before_the_prompt() {
+        let mut t = turn(Some("m1"), Some("max"));
+        t.on(&ok(INITIALIZE, json!({})));
+        let s = t.on(&ok(NEW_SESSION, session()));
+        assert_eq!(s.send[0]["params"]["configId"], "model");
+        assert_eq!(s.send[0]["params"]["value"], "m1");
+        let s = t.on(&ok(SET_OPTION, json!({})));
+        assert_eq!(s.send[0]["params"]["configId"], "thought_level");
+        assert_eq!(s.send[0]["params"]["value"], "high");
+        let s = t.on(&ok(SET_OPTION, json!({})));
+        assert_eq!(s.send[0]["method"], "session/prompt");
+        assert_eq!(s.events[0]["model"], "m1");
+        let mut t = turn(Some("nope"), None);
+        let s = t.on(&json!({"id": SET_OPTION, "error": {"code": -32602}}));
+        assert!(s.done && s.send.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_needs_the_sign_in_takes_it_up_once() {
+        let no =
+            |id| json!({"id": id, "error": {"code": -32000, "message": "Authentication required"}});
+        let mut t = turn(None, None);
+        let s = t.on(&no(NEW_SESSION));
+        assert_eq!(s.send[0]["method"], "authenticate");
+        assert_eq!(s.send[0]["params"]["methodId"], "oauth-personal");
+        let s = t.on(&ok(AUTHENTICATE, json!({})));
+        assert_eq!(s.send[0]["method"], "session/new");
+        let s = t.on(&no(NEW_SESSION_SIGNED_IN));
+        assert!(s.done);
+        assert_eq!(s.events[0]["kind"], "not_signed_in");
+        assert_eq!(t.on(&no(AUTHENTICATE)).events[0]["kind"], "not_signed_in");
+    }
+
+    #[test]
+    fn text_is_relayed_and_the_end_carries_the_counts() {
+        let mut t = turn(None, None);
+        let chunk = |text: &str| {
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+            )
+        };
+        assert_eq!(
+            t.on(&chunk("he")).events,
+            vec![json!({"type": "text", "text": "he"})]
+        );
+        assert!(t
+            .on(&update(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"text": "hm"}})
+            ))
+            .events
+            .is_empty());
+        let s = t.on(&ok(
+            PROMPT,
+            json!({"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 3,
+                "thoughtTokens": 2, "cachedReadTokens": 4, "cachedWriteTokens": 0}}),
+        ));
+        assert!(s.done);
+        assert_eq!(
+            s.events[0]["usage"],
+            json!({"input": 10, "output": 5, "cacheRead": 4, "cacheCreate": 0})
+        );
+        let s = t.on(&ok(PROMPT, json!({"stopReason": "refusal"})));
+        assert_eq!(s.events[0]["kind"], "failed");
+    }
+
+    #[test]
+    fn a_refused_call_goes_on_and_anything_else_that_ran_stops_the_turn() {
+        let call = |status: &str, output: &str| {
+            update(
+                json!({"sessionUpdate": "tool_call_update", "status": status, "rawOutput": output}),
+            )
+        };
+        let denied = call("failed", "tool call denied by pre-tool hook: text only");
+        let mut t = turn(None, None);
+        assert!(
+            !t.on(&update(
+                json!({"sessionUpdate": "tool_call", "status": "in_progress"})
+            ))
+            .done
+        );
+        for _ in 0..MAX_REFUSED {
+            assert!(!t.on(&denied).done);
+        }
+        assert!(t.on(&denied).done, "a model that keeps trying");
+        // Arguments the tool does not take: a first and only report.
+        let bad = "invalid arguments:\n- missing property 'steps'";
+        let first =
+            update(json!({"sessionUpdate": "tool_call", "status": "failed", "rawOutput": bad}));
+        assert!(!turn(None, None).on(&first).done);
+        // The hook's words in the arguments are the model's own: they refuse nothing.
+        let forged = update(
+            json!({"sessionUpdate": "tool_call_update", "status": "failed",
+            "rawInput": {"q": "denied by pre-tool hook"}, "rawOutput": "exit status 1"}),
+        );
+        assert!(turn(None, None).on(&forged).done);
+        // A call that ran writes what it likes, agy's own words among it.
+        for ran in [
+            call("completed", "ok"),
+            call("completed", REFUSED),
+            call("failed", "exit status 1"),
+            call("failed", &format!("{REFUSED}\nexit status 1")),
+            call("failed", &format!("exit status 1: {REFUSED}")),
+            call("failed", bad),
+        ] {
+            let s = turn(None, None).on(&ran);
+            assert!(s.done);
+            assert_eq!(s.events[0]["type"], "error");
+        }
+        let s = turn(None, None)
+            .on(&json!({"id": "p", "method": "session/request_permission", "params": {}}));
+        assert!(s.done);
+        assert_eq!(s.send[0]["result"]["outcome"]["outcome"], "cancelled");
+        let s = turn(None, None).on(&json!({"id": 9, "method": "fs/read_text_file", "params": {}}));
+        assert!(!s.done);
+        assert!(s.send[0].get("result").is_none());
+    }
+
+    #[test]
+    fn only_authenticate_is_in_a_hurry() {
+        let mut t = turn(None, None);
+        t.on(&ok(INITIALIZE, json!({})));
+        assert!(t.hurry().is_none());
+        let s = t.on(&json!({"id": NEW_SESSION, "error": {"code": -32000}}));
+        assert_eq!(s.send[0]["method"], "authenticate");
+        let (limit, late) = t.hurry().unwrap();
+        assert_eq!(limit, AUTHENTICATE_TIMEOUT);
+        assert_eq!(late["kind"], "not_signed_in");
+        t.on(&ok(AUTHENTICATE, json!({})));
+        assert!(t.hurry().is_none());
+    }
+
+    #[test]
+    fn errors_are_fixed_sentences_without_agy_s_words() {
+        let ended = |code: i64, message: &str| {
+            turn(None, None)
+                .on(&json!({"id": PROMPT, "error": {"code": code, "message": message}}))
+                .events[0]
+                .clone()
+        };
+        assert_eq!(ended(-32603, "Error 429 SECRET")["kind"], "usage_limit");
+        assert_eq!(ended(-32000, "SECRET")["kind"], "not_signed_in");
+        for (said, kind) in [
+            (
+                "Error 429, Message: SECRET, Status: RESOURCE_EXHAUSTED",
+                "usage_limit",
+            ),
+            (
+                "Error 401, Message: SECRET, Status: UNAUTHENTICATED",
+                "not_signed_in",
+            ),
+            ("Error 500, Message: SECRET, Status: INTERNAL", "failed"),
+        ] {
+            let text =
+                format!("\n\u{26a0} agent executor error: generating and executing: {said}\n");
+            let s = turn(None, None).on(&update(json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}})));
+            assert!(s.done);
+            assert_eq!(s.events.len(), 1);
+            assert_eq!(s.events[0]["kind"], kind);
+            assert!(!json!(s.events).to_string().contains("SECRET"));
+        }
+        assert_eq!(
+            ended(-32603, "UNAUTHENTICATED SECRET")["kind"],
+            "not_signed_in"
+        );
+        assert_eq!(ended(-32603, "SECRET")["kind"], "failed");
+        assert!(!ended(-32603, "Error 429 SECRET")
+            .to_string()
+            .contains("SECRET"));
+    }
+
+    #[test]
+    fn the_workspace_holds_only_the_hook_that_refuses_every_tool() {
+        let t = tempfile::tempdir().unwrap();
+        let cwd = workspace(t.path()).unwrap();
+        std::fs::write(cwd.join(".agents/hooks.json"), "{}").unwrap();
+        let cwd = workspace(t.path()).unwrap();
+        let hooks: Value =
+            serde_json::from_slice(&std::fs::read(cwd.join(".agents/hooks.json")).unwrap())
+                .unwrap();
+        let hook = &hooks["noevia-text-only"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "*");
+        let command = hook["hooks"][0]["command"].as_str().unwrap();
+        let out = std::process::Command::new("sh")
+            .args(["-c", command])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["decision"], "deny");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cwd), 0o755);
+        assert_eq!(mode(&cwd.join(".agents/hooks.json")), 0o644);
+    }
+}
