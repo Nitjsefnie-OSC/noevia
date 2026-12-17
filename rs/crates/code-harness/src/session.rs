@@ -1308,10 +1308,21 @@ enum Own {
     /// One of the agent's own bookkeeping tools (a to-do list, a sub-task, a skill, a language
     /// server): none of the seven categories.
     Plain,
-    /// A call of kind `other` nobody can tell: it counts as a command, a network call and a
-    /// connected tool all at once, so a Never on any of them stops it and an Ask asks.
+    /// One of DeepSeek's own file-changing tools (`write`, `edit`, `str_replace_editor`), which it
+    /// reports as kind `other`: `edit_workspace`, and whatever its action class says too.
+    Edit,
+    /// A call of kind `other` nobody can tell: it fails closed and counts as all seven categories
+    /// at once (a read, an edit, a command, a network call, a connected tool, ...), so a Never on
+    /// any of them stops it without a card and an Ask asks (#4220).
     Unknown,
 }
+
+/// DeepSeek's own file-changing tools, which it announces as kind `other`, titled by the tool name,
+/// with no path described (`@deepseek-ai/dsh-tool-fs` and `dsh-tool-str-replace-editor` 0.1.7-alpha.2):
+/// `edit_workspace`. Only for that harness: another harness that sends one of these names as kind
+/// `other` is not known to mean the same thing, so there the name stays [`Own::Unknown`], which counts
+/// as every category (#4220).
+const DEEPSEEK_EDIT: [&str; 3] = ["write", "edit", "str_replace_editor"];
 
 /// The agent's own tools that report as kind `other`, by the names the pinned harnesses give them
 /// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
@@ -1468,6 +1479,8 @@ fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
         && !OPENCODE_UNDERSCORED.contains(&name.as_str());
     if shadowed {
         Some(Own::Unknown)
+    } else if harness == "deepseek" && DEEPSEEK_EDIT.contains(&name.as_str()) {
+        Some(Own::Edit)
     } else if OWN_PLAIN.contains(&name.as_str()) {
         Some(Own::Plain)
     } else if OWN_WEB.contains(&name.as_str()) {
@@ -1481,6 +1494,17 @@ fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
     }
 }
 
+/// Every Code category: what a call nobody can tell counts as.
+const ALL_CATEGORIES: [&str; 7] = [
+    "read_workspace",
+    "edit_workspace",
+    "shell",
+    "network",
+    "read_outside_workspace",
+    "mcp_tools",
+    "os_actions",
+];
+
 /// The Code categories a call falls under (#4089):
 /// - a read is `read_outside_workspace` unless every file it names is confirmed inside the
 ///   workspace (`placed`): a path nobody could place counts as outside, and so does a read that
@@ -1488,9 +1512,9 @@ fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
 /// - by the name of the tool ([`own_tool`]): a connected account's tool is `mcp_tools` (a harness's own `other`-kind
 ///   connected tool with a `command` field is not a shell command; any other kind adds what it is
 ///   too), one of the agent's own
-///   network tools is `network`, its own file-reading tools are reads, its own bookkeeping tools
-///   are nothing, and a call of kind `other` nobody can tell is `mcp_tools`, `network` and
-///   whatever its action class says (a command, `shell`) at once.
+///   network tools is `network`, its own file-reading tools are reads, its own file-changing tools
+///   are `edit_workspace`, its own bookkeeping tools are nothing, and a call of kind `other` nobody
+///   can tell is all seven categories at once.
 fn categories_of(
     harness: &str,
     tool_call: &JValue,
@@ -1513,7 +1537,16 @@ fn categories_of(
         Some(Own::Read) => {
             return vec![policy::category_for(Action::Read, outside).unwrap_or("read_workspace")]
         }
-        Some(Own::Unknown) => categories.extend(["mcp_tools", "network"]),
+        // An edit is `edit_workspace`. Kind `other` is classed as a command by default, which a file
+        // edit is not; it keeps its action classes only when it really carries a command.
+        Some(Own::Edit) => {
+            categories.push("edit_workspace");
+            if classified.get("command").as_str().is_none_or(str::is_empty) {
+                return categories;
+            }
+        }
+        // Fail closed (#4220): nobody can say what the call does, so it counts as everything.
+        Some(Own::Unknown) => categories.extend(ALL_CATEGORIES),
         None => {}
     }
     for class in classes_of(classified) {

@@ -1529,6 +1529,26 @@ fn a_runner_without_its_mounted_homes_volume_refuses_to_start() {
     assert!(a.ok);
 }
 
+/// The pinned agy contacts the git remote of the repository it runs in (found against 1.5.31), and its workspace is in
+/// the homes root: a root inside a work tree is refused before anything is made, and starts once it is not.
+#[test]
+fn a_runner_whose_homes_root_is_inside_a_git_work_tree_refuses_to_start() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join(".git")).unwrap();
+    let log = t.path().join("refused.log");
+    let out = Runner::command(t.path(), &log, &[]).status().unwrap();
+    assert_eq!(out.code(), Some(1));
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("git work tree"));
+    assert!(!t.path().join("homes").exists(), "nothing was made");
+    assert!(!t.path().join("run/cap.key").exists());
+    std::fs::remove_dir(t.path().join(".git")).unwrap();
+    let r = Runner::start(t.path());
+    let (a, _, _) = r.call(&r.req(A, Op::Status, None));
+    assert!(a.ok);
+}
+
 /// A runner holding a descriptor without close-on-exec refuses to start: whatever it started would
 /// inherit it (the build-slot lock once kept the build host's slots held by test fixtures).
 #[test]

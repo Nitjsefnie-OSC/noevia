@@ -16,6 +16,7 @@ import { safeSession } from '../../shared/safe-storage';
 // The sheet never builds a per-turn tool list: /api/chat carries `webMode` and nothing else about tools. The server decides, from the saved preferences.
 
 export const WEB_BOX = 'web-search';
+export const PROJECT_DOCS_BOX = 'project-docs';
 export type WebMode = 'auto' | 'on' | 'off';
 
 const WEB_MODES_KEY = 'noevia:chat-web-modes';
@@ -103,9 +104,11 @@ async function drain(): Promise<void> {
   } finally { draining = false; }
 }
 
-/** The boxes the sheet lists, from the server's own permitted list: standard ones (not `core`, not web search, which is the choice above them, not code, not personal) and personal ones. Unavailable boxes stay out of the sheet. */
-export function sheetBoxes(boxes: readonly PermittedBox[] | undefined): { standard: PermittedBox[]; personal: PermittedBox[] } {
-  const usable = (Array.isArray(boxes) ? boxes : []).filter((b) => b && b.state === 'available' && b.id !== 'core' && b.id !== WEB_BOX && b.source !== 'code');
+/** The boxes the sheet lists, from the server's own permitted list: standard ones (not `core`, not web search, which is the choice above them, not code, not personal; `project-docs` only inside a project) and personal ones. Unavailable boxes stay out of the sheet. */
+export function sheetBoxes(boxes: readonly PermittedBox[] | undefined, inProject = true): { standard: PermittedBox[]; personal: PermittedBox[] } {
+  const usable = (Array.isArray(boxes) ? boxes : []).filter(
+    (b) => b && b.state === 'available' && b.id !== 'core' && b.id !== WEB_BOX && b.source !== 'code' && (inProject || b.id !== PROJECT_DOCS_BOX),
+  );
   return { standard: usable.filter((b) => b.personal !== true), personal: usable.filter((b) => b.personal === true) };
 }
 
@@ -125,7 +128,8 @@ export function useChatTools(chatId: string, home: string | null) {
       .catch(() => { if (live) setBoxes('failed'); });
     return () => { live = false; };
   }, [home]);
-  const listed = boxes && boxes !== 'failed' && boxes.scope === home ? sheetBoxes(boxes.list) : { standard: [], personal: [] };
+  const inProject = home !== null;
+  const listed = boxes && boxes !== 'failed' && boxes.scope === home ? sheetBoxes(boxes.list, inProject) : { standard: [], personal: [] };
   const [saveError, setSaveError] = useState(false);
   const save = useCallback((patch: Partial<ToolsPreferences>) => { setSaveError(false); saveTools(patch, () => setSaveError(true)); }, []);
   const setStandard = useCallback((id: string, on: boolean) => { const off = latestTools().off.filter((x) => x !== id); save({ off: on ? off : [...off, id] }); }, [save]);
@@ -137,6 +141,6 @@ export function useChatTools(chatId: string, home: string | null) {
     loading: boxes === null, failed: boxes === 'failed', standard: listed.standard, personal: listed.personal, prefs: tools, saveError,
     webMode: mode, setWebMode, savedWebOff: savedOff, webBackOn, setStandard, setPersonal,
     /** True when something differs from the defaults (a pin for this chat, a standard tool off, a personal tool on): the button then shows as on. An old saved web opt-out is shown as the Off choice, so it does not count twice. */
-    customised: pinned !== null || tools.off.some((id) => id !== WEB_BOX) || tools.personal.length > 0,
+    customised: pinned !== null || tools.off.some((id) => id !== WEB_BOX && (inProject || id !== PROJECT_DOCS_BOX)) || tools.personal.length > 0,
   };
 }

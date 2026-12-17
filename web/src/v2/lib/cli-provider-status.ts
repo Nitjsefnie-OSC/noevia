@@ -29,8 +29,14 @@ export function cliStatusLine(p: Pick<CliProvider, 'cli' | 'state' | 'plan'>): C
 
 /** Whether the row offers Sign in: the server says it can, and the account is not already signed in. */
 export const canStartSignIn = (p: CliProvider) => p.canSignIn && p.state !== 'signed_in' && p.state !== 'checking';
-/** Whether the row offers Sign out: a program that is installed and may hold a sign-in (agy's `unknown` may). */
-export const canSignOut = (p: CliProvider) => p.cli !== 'freebuff' && p.installed && (p.state === 'signed_in' || p.state === 'needs_attention' || p.state === 'unknown');
+/** Whether the row offers Sign out: a program that is installed and may hold a sign-in
+ *  (agy's `unknown` after a check, `checkedAt != null`, can mean checked but unreadable and must
+ *  keep the user's Sign out / wipe path; an unchecked `unknown` with `checkedAt == null` has never
+ *  been checked and must not offer Sign out). */
+export const canSignOut = (p: CliProvider) =>
+  p.cli !== 'freebuff' &&
+  p.installed &&
+  (p.state === 'signed_in' || p.state === 'needs_attention' || (p.state === 'unknown' && p.checkedAt != null));
 
 /** "9:05" for the time left before a sign-in times out. */
 export function formatTimeLeft(ms: number): string {
