@@ -227,6 +227,54 @@ fn now_ms() -> u64 {
 
 /// What every folder the keeper makes beside a tool starts with. The dot means none is a tool.
 const LEFTOVER: &str = ".keeper-";
+/// The most leftover folders the vault keeps, and their total size. The sandbox can make folders
+/// that look like leftovers, so what recovery copies has a limit; the rest stays where it is.
+const MAX_LEFTOVERS: usize = 32;
+const MAX_LEFTOVER_BYTES: u64 = 4 * tree::MAX_TOTAL_BYTES;
+
+/// `(moved aside, tool)` for a name the keeper itself makes, `.keeper-(new|old)-<32 hex>.<tool>`.
+/// Any other name is the sandbox's own, whatever it starts with.
+fn leftover(name: &str) -> Option<(bool, &str)> {
+    let rest = name.strip_prefix(LEFTOVER)?;
+    let (aside, rest) = match rest.strip_prefix("old-") {
+        Some(rest) => (true, rest),
+        None => (false, rest.strip_prefix("new-")?),
+    };
+    let (hex, tool) = rest.split_once('.')?;
+    let ours = hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (ours && is_tool_name(tool)).then_some((aside, tool))
+}
+
+/// The size of what `dir`, a folder only the keeper writes, holds. Links are not followed.
+fn bytes_under(dir: &Path) -> io::Result<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        total = total.saturating_add(if meta.is_dir() {
+            bytes_under(&entry.path())?
+        } else {
+            meta.len()
+        });
+    }
+    Ok(total)
+}
+
+/// Lets a test act between two steps the sandbox could race; nothing outside tests.
+#[cfg(test)]
+type Seam = Box<dyn Fn(&str, &Path) -> bool>;
+#[cfg(test)]
+thread_local! {
+    static SEAM: std::cell::RefCell<Option<Seam>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn seam(point: &str, at: &Path) -> bool {
+    SEAM.with_borrow(|hook| hook.as_ref().is_some_and(|hook| hook(point, at)))
+}
+#[cfg(not(test))]
+fn seam(_point: &str, _at: &Path) -> bool {
+    false
+}
 
 pub struct Vault {
     tools: PathBuf,
@@ -265,7 +313,6 @@ impl Vault {
             seen: BTreeMap::new(),
         };
         vault.last_letter_at = vault.read_letters().iter().map(|l| l.at).max().unwrap_or(0);
-        vault.recover();
         Ok(vault)
     }
 
@@ -279,25 +326,25 @@ impl Vault {
     /// Clear what a crash left beside the tools. A folder moved aside goes back when its tool is
     /// missing. Anything else may hold work that was never committed, so it is copied into the
     /// vault before it is removed; what cannot be copied stays where it is.
-    fn recover(&self) {
+    ///
+    /// For the one writer, before its first pass: run while a folder is being replaced, it would
+    /// take the working copies for leftovers.
+    pub fn recover(&self) {
         let Ok(folders) = tree::sub_directories(&self.tools) else {
             return;
         };
-        for name in folders.iter().filter(|n| n.starts_with(LEFTOVER)) {
-            let left = self.tools.join(name);
-            let tool = name
-                .strip_prefix(LEFTOVER)
-                .and_then(|rest| rest.strip_prefix("old-"))
-                .and_then(|rest| rest.split_once('.'))
-                .map(|(_, tool)| tool)
-                .filter(|tool| is_tool_name(tool));
-            let missing = |tool: &&str| {
-                std::fs::symlink_metadata(self.tools.join(tool))
-                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        for name in &folders {
+            let Some((aside, tool)) = leftover(name) else {
+                continue;
             };
-            let done = match tool.filter(missing) {
-                Some(tool) => std::fs::rename(&left, self.tools.join(tool)).map(|()| "restored"),
-                None => self.set_aside(name, &left).map(|()| "kept in the vault"),
+            let left = self.tools.join(name);
+            let target = self.tools.join(tool);
+            let missing = std::fs::symlink_metadata(&target)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            let done = if aside && missing {
+                std::fs::rename(&left, &target).map(|()| "restored")
+            } else {
+                self.set_aside(name, &left).map(|()| "kept in the vault")
             };
             let done = done.unwrap_or("left in place");
             eprintln!(
@@ -307,13 +354,30 @@ impl Vault {
         }
     }
 
-    /// Copy a leftover folder into the vault without following a link, then remove it.
+    /// Copy a leftover folder into the vault without following a link, then remove it. Nothing the
+    /// vault already keeps is overwritten, and a copy that fails or passes the limit is taken away.
     fn set_aside(&self, name: &str, left: &Path) -> io::Result<()> {
-        let keep = self.root.join("leftovers").join(name);
-        fresh_dir(&keep)?;
-        let from = tree::open_dir(left)?;
-        tree::copy_in(from.as_fd(), &keep).map_err(|_| io::Error::other("not copied"))?;
-        std::fs::remove_dir_all(left)
+        let kept = self.root.join("leftovers");
+        std::fs::create_dir_all(&kept)?;
+        let full = || io::Error::other("the vault keeps no more leftovers");
+        if std::fs::read_dir(&kept)?.count() >= MAX_LEFTOVERS {
+            return Err(full());
+        }
+        let keep = kept.join(format!("{name}.{}", random_hex()?));
+        std::fs::create_dir(&keep)?;
+        let copied = tree::open_dir(left)
+            .and_then(|from| {
+                tree::copy_in(from.as_fd(), &keep).map_err(|_| io::Error::other("not copied"))
+            })
+            .and_then(|()| match bytes_under(&kept)? {
+                size if size > MAX_LEFTOVER_BYTES => Err(full()),
+                _ => Ok(()),
+            });
+        if copied.is_err() {
+            let _ = std::fs::remove_dir_all(&keep);
+            return copied;
+        }
+        tree::remove(left)
     }
 
     fn repo(&self, tool: &str) -> Repo {
@@ -397,7 +461,9 @@ impl Vault {
 
     fn drop_reason(&self, tool: &str) {
         // Through the folder's own handle: a link put in its place must not lead elsewhere.
-        if let Ok(dir) = tree::open_dir(&self.tools.join(tool)) {
+        let folder = self.tools.join(tool);
+        if let Ok(dir) = tree::open_dir(&folder) {
+            seam("tool-opened", &folder);
             let _ = rustix::fs::unlinkat(&dir, tree::REASON_FILE, rustix::fs::AtFlags::empty());
         }
     }
@@ -670,7 +736,7 @@ impl Vault {
                 .map_err(|_| io::Error::other("the folder could not be written"))
         });
         if let Err(error) = filled {
-            let _ = std::fs::remove_dir_all(&spare);
+            let _ = tree::remove(&spare);
             return Err(error);
         }
         self.swap_in(tool, &spare, expected)
@@ -682,7 +748,8 @@ impl Vault {
     /// Whatever is left under the spare name is removed only once it is known to be unwanted.
     fn swap_in(&self, tool: &str, spare: &Path, expected: &str) -> io::Result<bool> {
         let target = self.tools.join(tool);
-        let aside = self.beside("old", tool)?;
+        // The names a swap in three renames needs, should the mount not swap in one.
+        let (aside, park) = (self.beside("old", tool)?, self.beside("new", tool)?);
         let old = match std::fs::symlink_metadata(&target) {
             Ok(old) => old,
             // The tool's folder is gone, which the caller saw. A rename only replaces an empty
@@ -690,7 +757,7 @@ impl Vault {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return match std::fs::rename(spare, &target) {
                     Ok(()) => Ok(true),
-                    Err(_) => std::fs::remove_dir_all(spare).map(|()| false),
+                    Err(_) => tree::remove(spare).map(|()| false),
                 };
             }
             Err(e) => return Err(e),
@@ -698,22 +765,24 @@ impl Vault {
         // The mode goes on by handle, never by name: the agent can swap a link in under the spare
         // name, and a mode set by path would land on whatever it points at.
         let swapped = tree::open_dir(spare).and_then(|dir| {
+            seam("spare-opened", spare);
             if old.is_dir() {
                 let mode = old.permissions().mode() & 0o777;
                 rustix::fs::fchmod(&dir, rustix::fs::Mode::from_raw_mode(mode as _))?;
             }
-            exchange(spare, &target, &aside)
+            exchange(spare, &target, &aside, &park)
         });
         if let Err(error) = swapped {
-            let _ = std::fs::remove_dir_all(spare);
+            let _ = tree::remove(spare);
             return Err(error);
         }
         let same = self.holds(tool, spare, expected);
         if !matches!(same, Ok(true)) {
             // The names the other way round, so the agent's folder is again the one moved aside.
-            exchange(&target, spare, &aside)?;
+            let (aside, park) = (self.beside("old", tool)?, self.beside("new", tool)?);
+            exchange(&target, spare, &aside, &park)?;
         }
-        let _ = std::fs::remove_dir_all(spare);
+        let _ = tree::remove(spare);
         same
     }
 
@@ -1103,24 +1172,38 @@ fn random_hex() -> io::Result<String> {
 
 /// Swap what two names in one folder hold. Some mounts (FUSE, network) cannot do it in one step:
 /// then `b` is moved to `aside` first, so after a crash `aside` holds what `b` held.
-fn exchange(a: &Path, b: &Path, aside: &Path) -> io::Result<()> {
+fn exchange(a: &Path, b: &Path, aside: &Path, park: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     use rustix::io::Errno;
+    if seam("exchange", a) {
+        return exchange_by_moves(a, b, aside, park);
+    }
     match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
         Ok(()) => Ok(()),
-        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => exchange_by_moves(a, b, aside),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => exchange_by_moves(a, b, aside, park),
         Err(e) => Err(e.into()),
     }
 }
 
-/// The same in three renames through a third name.
-fn exchange_by_moves(a: &Path, b: &Path, aside: &Path) -> io::Result<()> {
+/// The same in three renames through `aside`. A failure undoes the moves made; if the sandbox
+/// took the name `a` meanwhile, what it put there is kept under `park`.
+fn exchange_by_moves(a: &Path, b: &Path, aside: &Path, park: &Path) -> io::Result<()> {
     std::fs::rename(b, aside)?;
+    seam("first-move", aside);
     if let Err(error) = std::fs::rename(a, b) {
         std::fs::rename(aside, b)?;
         return Err(error);
     }
-    std::fs::rename(aside, a)
+    seam("second-move", a);
+    if let Err(error) = std::fs::rename(aside, a) {
+        if std::fs::symlink_metadata(a).is_ok() {
+            std::fs::rename(a, park)?;
+        }
+        std::fs::rename(b, a)?;
+        std::fs::rename(aside, b)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// A trailer below the subject line. An agent's reason is one line, so it cannot write one.
@@ -1212,8 +1295,22 @@ mod tests {
 
     impl Drop for Dir {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            let _ = tree::remove(&self.0);
         }
+    }
+
+    fn hook(f: impl Fn(&str, &Path) -> bool + 'static) {
+        SEAM.set(Some(Box::new(f)));
+    }
+
+    fn reopened(dir: &Dir) -> Vault {
+        let (tools, root) = (dir.0.join("tools"), dir.0.join("vault"));
+        Vault::open(tools, root, "Agent", Box::new(NoTests)).unwrap()
+    }
+
+    fn folder(path: &Path, file: &str, text: &str) {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join(file), text).unwrap();
     }
 
     /// A vault holding one tool, "t", with `a` saying "one"; and the tree of that.
@@ -1311,30 +1408,186 @@ mod tests {
         let built = vault.beside("new", "t").unwrap();
         fs::create_dir(&built).unwrap();
         fs::write(built.join("half"), "written").unwrap();
-        let reopen = || {
-            Vault::open(
-                tools.clone(),
-                dir.0.join("vault"),
-                "Agent",
-                Box::new(NoTests),
-            )
-            .unwrap()
-        };
-        reopen();
+        reopened(&dir).recover();
         assert_eq!(names(&tools), ["t"]);
         assert_eq!(fs::read_to_string(tools.join("t/a")).unwrap(), "one");
+        // The half-built folder is not lost either.
+        let kept = dir.0.join("vault/leftovers");
+        assert_eq!(names(&kept).len(), 1);
 
         // With the tool in place, a leftover is kept in the vault: it may hold unsaved work.
         let aside = vault.beside("old", "t").unwrap();
-        fs::create_dir(&aside).unwrap();
-        fs::write(aside.join("a"), "unsaved").unwrap();
-        reopen();
+        folder(&aside, "a", "unsaved");
+        // Opening alone touches nothing: a second vault must not take a working copy.
+        let second = reopened(&dir);
+        assert_eq!(names(&tools).len(), 2);
+        second.recover();
         assert_eq!(names(&tools), ["t"]);
-        let kept = dir
-            .0
-            .join("vault/leftovers")
-            .join(aside.file_name().unwrap());
-        assert_eq!(fs::read_to_string(kept.join("a")).unwrap(), "unsaved");
+        let of_aside = || {
+            let stem = aside.file_name().unwrap().to_str().unwrap();
+            let mut all = names(&kept);
+            all.retain(|n| n.starts_with(stem));
+            all
+        };
+        let name = of_aside().remove(0);
+        assert_eq!(
+            fs::read_to_string(kept.join(&name).join("a")).unwrap(),
+            "unsaved"
+        );
+
+        // The same name again is kept beside the first, not over it.
+        folder(&aside, "a", "later");
+        second.recover();
+        assert_eq!(of_aside().len(), 2);
+        assert_eq!(
+            fs::read_to_string(kept.join(&name).join("a")).unwrap(),
+            "unsaved"
+        );
+    }
+
+    #[test]
+    fn a_leftover_that_cannot_be_copied_stays_and_leaves_no_half_copy() {
+        let (dir, vault, _) = saved("uncopyable");
+        let left = vault.beside("old", "t").unwrap();
+        folder(&left, "a", "work");
+        symlink("a", left.join("z")).unwrap();
+        vault.recover();
+        assert_eq!(fs::read_to_string(left.join("a")).unwrap(), "work");
+        assert_eq!(names(&dir.0.join("vault/leftovers")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_keepers_own_names_are_treated_as_leftovers() {
+        let (dir, vault, _) = saved("names");
+        let tools = dir.0.join("tools");
+        let hex = "0".repeat(32);
+        let others = [
+            ".keeper-aside".to_owned(),
+            ".keeper-new-abc.t".to_owned(),
+            format!(".keeper-tmp-{hex}.t"),
+            format!(".keeper-new-{hex}"),
+            format!(".keeper-new-{}.t", "G".repeat(32)),
+        ];
+        for name in &others {
+            folder(&tools.join(name), "a", "mine");
+        }
+        vault.recover();
+        assert_eq!(names(&tools).len(), others.len() + 1);
+    }
+
+    #[test]
+    fn what_recovery_keeps_is_limited() {
+        let (dir, vault, _) = saved("limit");
+        let kept = dir.0.join("vault/leftovers");
+        for n in 0..MAX_LEFTOVERS {
+            fs::create_dir_all(kept.join(n.to_string())).unwrap();
+        }
+        let left = vault.beside("new", "t").unwrap();
+        folder(&left, "a", "more");
+        vault.recover();
+        assert!(left.join("a").is_file());
+        assert_eq!(names(&kept).len(), MAX_LEFTOVERS);
+
+        // The size counts too.
+        fs::remove_dir_all(&kept).unwrap();
+        fs::create_dir_all(kept.join("big")).unwrap();
+        let file = fs::File::create(kept.join("big/f")).unwrap();
+        file.set_len(MAX_LEFTOVER_BYTES).unwrap();
+        vault.recover();
+        assert!(left.join("a").is_file());
+        assert_eq!(names(&kept), ["big"]);
+    }
+
+    #[test]
+    fn a_read_only_folder_is_still_replaced_and_leaves_nothing() {
+        let (dir, vault, _) = saved("readonly");
+        let tools = dir.0.join("tools");
+        let source = dir.0.join("source");
+        folder(&source, "b", "new");
+        folder(&tools.join("t/sub"), "c", "kept");
+        set_mode(&tools.join("t/sub"), 0o500);
+        set_mode(&tools.join("t"), 0o555);
+        assert!(vault.copy_from("t", &tools.join("t")).is_ok());
+        let tree = vault.repo("t").stage().unwrap();
+        assert!(vault.replace("t", &source, &tree).unwrap());
+        assert_eq!(names(&tools), ["t"]);
+        assert_eq!(names(&tools.join("t")), ["b"]);
+        assert_eq!(mode(&tools.join("t")), 0o555);
+    }
+
+    #[test]
+    fn a_folder_closed_before_the_swap_leaves_no_copy_behind() {
+        let (dir, vault, tree) = saved("closed");
+        let tools = dir.0.join("tools");
+        let source = dir.0.join("source");
+        folder(&source, "b", "new");
+        set_mode(&tools.join("t"), 0o000);
+        let _ = vault.replace("t", &source, &tree);
+        assert_eq!(names(&tools), ["t"]);
+        set_mode(&tools.join("t"), 0o700);
+        assert_eq!(names(&tools.join("t")), ["a"]);
+    }
+
+    #[test]
+    fn the_mode_goes_on_the_spare_folder_opened_not_on_what_takes_its_name() {
+        let (dir, vault, tree) = saved("race-mode");
+        let victim = dir.0.join("victim");
+        fs::create_dir(&victim).unwrap();
+        set_mode(&victim, 0o700);
+        set_mode(&dir.0.join("tools/t"), 0o750);
+        let source = dir.0.join("source");
+        folder(&source, "b", "new");
+        let (link_to, away) = (victim.clone(), dir.0.join("tools/away"));
+        hook(move |point, spare| {
+            if point == "spare-opened" {
+                fs::rename(spare, &away).unwrap();
+                symlink(&link_to, spare).unwrap();
+            }
+            false
+        });
+        let _ = vault.replace("t", &source, &tree);
+        assert_eq!(mode(&victim), 0o700);
+    }
+
+    #[test]
+    fn the_reason_is_removed_from_the_folder_opened_not_from_what_takes_its_name() {
+        let (dir, vault, _) = saved("race-reason");
+        let victim = dir.0.join("victim");
+        folder(&victim, tree::REASON_FILE, "keep");
+        let tool = dir.0.join("tools/t");
+        fs::write(tool.join(tree::REASON_FILE), "why").unwrap();
+        let (link_to, away) = (victim.clone(), dir.0.join("tools/away"));
+        hook(move |point, folder| {
+            if point == "tool-opened" {
+                fs::rename(folder, &away).unwrap();
+                symlink(&link_to, folder).unwrap();
+            }
+            false
+        });
+        vault.drop_reason("t");
+        assert_eq!(names(&victim), [tree::REASON_FILE]);
+        assert_eq!(names(&dir.0.join("tools/away")), ["a"]);
+    }
+
+    #[test]
+    fn swapping_back_in_three_renames_moves_the_agents_folder_aside() {
+        let (dir, vault, _) = saved("swap-back");
+        let source = dir.0.join("source");
+        folder(&source, "b", "new");
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = std::rc::Rc::clone(&seen);
+        hook(move |point, at| {
+            if point == "first-move" {
+                record.borrow_mut().push(names(at));
+            }
+            point == "exchange"
+        });
+        // Not what the folder holds: it must be put back.
+        assert!(!vault.replace("t", &source, &"0".repeat(40)).unwrap());
+        // After a crash, what was moved aside is restored: both times it is the agent's folder.
+        assert_eq!(*seen.borrow(), [vec!["a"], vec!["a"]]);
+        assert_eq!(names(&dir.0.join("tools")), ["t"]);
+        assert_eq!(names(&dir.0.join("tools/t")), ["a"]);
     }
 
     #[test]
@@ -1342,8 +1595,8 @@ mod tests {
         let (dir, _, _) = saved("moves");
         let (a, b) = (dir.0.join("tools/t"), dir.0.join("tools/other"));
         fs::create_dir(&b).unwrap();
-        let aside = dir.0.join("tools/.keeper-aside");
-        exchange_by_moves(&a, &b, &aside).unwrap();
+        let (aside, park) = (dir.0.join("tools/.aside"), dir.0.join("tools/.park"));
+        exchange_by_moves(&a, &b, &aside, &park).unwrap();
         assert_eq!(names(&a), Vec::<String>::new());
         assert_eq!(names(&b), ["a"]);
         assert_eq!(names(&dir.0.join("tools")), ["other", "t"]);
@@ -1353,9 +1606,29 @@ mod tests {
     fn three_renames_that_fail_part_way_leave_the_folder_in_place() {
         let (dir, _, _) = saved("rollback");
         let (gone, tool) = (dir.0.join("tools/gone"), dir.0.join("tools/t"));
-        let aside = dir.0.join("tools/.keeper-aside");
-        assert!(exchange_by_moves(&gone, &tool, &aside).is_err());
+        let (aside, park) = (dir.0.join("tools/.aside"), dir.0.join("tools/.park"));
+        assert!(exchange_by_moves(&gone, &tool, &aside, &park).is_err());
         assert_eq!(names(&dir.0.join("tools")), ["t"]);
         assert_eq!(names(&tool), ["a"]);
+    }
+
+    #[test]
+    fn a_name_taken_before_the_last_rename_undoes_the_swap_and_keeps_what_took_it() {
+        let (dir, _, _) = saved("taken");
+        let tools = dir.0.join("tools");
+        let (a, b) = (tools.join("new"), tools.join("t"));
+        folder(&a, "b", "new");
+        hook(|point, name| {
+            if point == "second-move" {
+                folder(name, "c", "squatter");
+            }
+            false
+        });
+        let (aside, park) = (tools.join(".aside"), tools.join(".park"));
+        assert!(exchange_by_moves(&a, &b, &aside, &park).is_err());
+        assert_eq!(names(&tools), [".park", "new", "t"]);
+        assert_eq!(names(&a), ["b"]);
+        assert_eq!(names(&b), ["a"]);
+        assert_eq!(names(&park), ["c"]);
     }
 }
