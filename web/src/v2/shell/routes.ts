@@ -117,6 +117,14 @@ export function useFreshChatNonce(): number {
   );
 }
 
+/** The other way round, for a phone layout: the full page that holds the part a dialog address names (`#/settings/engine#ai-models` is `#/ai/models`). */
+export function modelsPhoneHash(part: string): string | null {
+  if (!part) return null;
+  const ai = /^ai(?:-(models|who))?$/.exec(part);
+  if (ai) return ai[1] ? `#/ai/${ai[1]}` : '#/ai';
+  return `#/engine/${part}`;
+}
+
 /** `#/engine` and `#/ai` are not pages on a wide screen: the Settings dialog's Models page holds them. The part asked for becomes the fragment
  *  (`#/engine/get` → `#/settings/engine#get`, `#/ai/who` → `#/settings/engine#ai-who`). Null: not one of those addresses. */
 export function modelsModalHash(hash: string): string | null {

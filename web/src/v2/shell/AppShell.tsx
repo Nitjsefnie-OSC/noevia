@@ -374,7 +374,8 @@ export function AppShell() {
                 </>
               ) : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
-            <Later fallback={null}><DownloadsTray /></Later>
+            {/* One tray at a time: the Settings dialog has its own. */}
+            {!(overlaid && surface === 'settings') && <Later fallback={null}><DownloadsTray /></Later>}
             {layout.preset === 'pro' && (
               <div
                 role="status"

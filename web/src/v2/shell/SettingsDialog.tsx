@@ -5,6 +5,9 @@ import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog';
 import { ScrollArea } from '../components/ui/scroll-area';
 import '../i18n/common';
 import { useT } from '../i18n';
+import { Later, lazyNamed } from './lazy';
+
+const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
 
 const TYPING = 'input,textarea,select,[contenteditable="true"]';
 
@@ -31,7 +34,7 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
         data-settings-modal=""
         // Its own header and scroller: Close stays in the header corner, and the height is the one set below.
         pinnedClose={false}
-        className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0 focus-visible:outline-none [&>[data-slot=dialog-close]]:top-7 [&>[data-slot=dialog-close]]:-translate-y-1/2 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
+        className="w-settings h-settings max-w-none gap-0 overflow-clip bg-bg p-0 focus-visible:outline-none [&>[data-slot=dialog-close]]:top-7 [&>[data-slot=dialog-close]]:-translate-y-1/2 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
         // The page's own heading takes focus, not the close button.
         onOpenAutoFocus={(e) => {
           e.preventDefault();
@@ -57,7 +60,10 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
           )}
           <DialogTitle className="text-base">{title}</DialogTitle>
         </div>
-        <ScrollArea className="min-h-0 flex-1">{children}</ScrollArea>
+        {/* The viewport is the containing block of what is inside it, so nothing hidden far down stretches the dialog itself. */}
+        <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:relative">{children}</ScrollArea>
+        {/* The dialog covers the tray under the page, so a download started here is followed here. */}
+        <Later fallback={null}><DownloadsTray inDialog /></Later>
       </DialogContent>
     </Dialog>
   );

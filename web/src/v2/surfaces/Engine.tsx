@@ -4,7 +4,7 @@ import { Activity, CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, Plu
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
-import { go, useSubroute } from '../shell/routes';
+import { go, useHashFragment, useSubroute } from '../shell/routes';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Progress } from '../components/ui/progress';
 import {
@@ -227,8 +227,8 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
         <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-fast', open && 'rotate-180')} />
       </button>
       {open && (
-        <div id={panel} className="flex flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
+        <div id={panel} className="@container flex min-w-0 flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:@md:grid-cols-4">
             <div><dt className="text-fg-subtle">{t('engine.col.status')}</dt><dd className={cn('text-fg', loadFailed && 'text-danger')}>{loadFailed ? t('engine.st.failedLoadTitle') : modelState(model, 'engine.st.failedLoad')}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.size')}</dt><dd className="tabular-nums text-fg">{gb(model.sizeGB)}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.context')}</dt><dd className="tabular-nums text-fg">{model.maxContext != null ? t('engine.row.tokens', { n: ctxLabel(model.maxContext) }) : '—'}</dd></div>
@@ -567,13 +567,15 @@ function UsageBody({ aggregate }: { aggregate: boolean }) {
           {data.aggregate.unreadableAccounts > 0 ? ` · ${t.plural('engine.use.unreadableAccounts', data.aggregate.unreadableAccounts)}` : ''}
         </p>
       )}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="@container">
+      <div className="grid grid-cols-2 gap-4 md:@lg:grid-cols-4">
         {tiles.map((tile) => (
           <div key={tile.label} className="min-w-0">
             <div className="text-xs text-fg-subtle">{tile.label}</div>
             <div className="truncate text-lg font-heading tabular-nums">{tile.value}</div>
           </div>
         ))}
+      </div>
       </div>
       {data.allTime.replies === 0 && <p className="text-sm text-fg-subtle">{t('engine.use.noReplies')}</p>}
       <div className="flex flex-col gap-2 border-t border-border pt-4">
@@ -742,7 +744,8 @@ function TelemetryStrip({
     : (engineHost ? t('engine.tel.hostDown', { host: engineHost }) : t('engine.tel.down'));
   const noReadings = gpuPct == null && stats.vramGb == null && stats.memoryGb == null;
   return (
-    <div className="grid gap-3 rounded-lg bg-surface p-3 md:grid-cols-3">
+    <div className="@container">
+    <div className="grid gap-3 rounded-lg bg-surface p-3 md:@xl:grid-cols-telemetry">
       <div className="flex flex-col justify-center gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {statusHeadline}
@@ -778,11 +781,12 @@ function TelemetryStrip({
         </div>
       </div>
       {noReadings
-        ? <p className="flex items-center text-xs text-fg-subtle md:col-span-2">{t('engine.tel.noReadings')}</p>
+        ? <p className="flex items-center text-xs text-fg-subtle md:@xl:col-span-2">{t('engine.tel.noReadings')}</p>
         : gpuPct != null
           ? cell(t('engine.tel.gpu'), `${Math.round(gpuPct)}%`, gpuPct)
           : cell(t('engine.tel.gpu'), t('engine.tel.gpuNotMeasured'), null, t('engine.tel.gpuNotMeasuredTip'))}
       {!noReadings && cell(t('engine.tel.memory'), stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${formatSizeGB(stats.vramGb)}` : null, stats.memoryGb != null ? `RAM ${formatSizeGB(stats.memoryGb)}` : null].filter(Boolean).join(' · ') : '—', null)}
+    </div>
     </div>
   );
 }
@@ -843,12 +847,20 @@ function JumpNav({ admin, defaults }: { admin: boolean; defaults: boolean }) {
     ...(defaults ? [['defaults', 'settings.engine.routingTitle'] as [string, V2Key]] : []),
     ...(admin ? [['roles', 'engine.jump.roles'] as [string, V2Key]] : []),
     ['models', 'engine.jump.models'],
+    // In the Settings dialog, getting a model is one chip: it opens the Get a model panel and brings it into view.
+    ...(admin && defaults ? [['get', 'engine.tab.get'] as [string, V2Key]] : []),
     ['subscriptions', 'engine.jump.subs'],
     ['keys', 'engine.jump.keys'],
     ['machines', 'engine.jump.services'],
     ['advanced', 'engine.jump.more'],
   ];
+  const fragment = useHashFragment();
   const jump = (id: string) => {
+    if (id === 'get') {
+      // The address names the part (its deep link opens the panel); when it already does, only bring the section into view.
+      if (fragment !== 'get') { go('engine', 'get'); return; }
+      id = 'models';
+    }
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
     if (!section) return;

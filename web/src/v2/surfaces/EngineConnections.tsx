@@ -243,7 +243,8 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
       {error && !view && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={load}>{t('common.tryAgain')}</Button></p>}
       {!error && !view && <p className={note}>{t('engine.mach.reading')}</p>}
       {merged && (
-        <ul className="grid gap-2 md:grid-cols-2">
+        <div className="@container">
+        <ul className="grid gap-2 md:@lg:grid-cols-2">
           {merged.machines.map((m) => {
             const here = servicesOnMachine(m, merged.services, merged.idMap);
             const h = health(m.id);
@@ -270,6 +271,7 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
             );
           })}
         </ul>
+        </div>
       )}
       {adding ? (
         <form className="flex flex-col gap-2 rounded-lg bg-field p-3" aria-label={t('engine.mach.add')} onSubmit={(e) => { e.preventDefault(); void add(); }}>

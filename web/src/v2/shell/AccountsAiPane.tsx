@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, RefreshCw, Server } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Server } from 'lucide-react';
 import { fetchInstalledModels, fetchProviders, fetchStorage } from '../../shared/api';
 import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, type MachinesView } from '../../shared/machines-api';
@@ -254,11 +254,17 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
 /** The sidebar's Providers page: sign-ins, API providers and agent providers, all open. */
 export function ProvidersPagePane() {
   const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
+  // #4127: the add form sits under the sign-ins, so the way to it is at the top of the page.
+  const [addRequest, setAddRequest] = useState(0);
+  const t = useT();
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-8">
+      <Button variant="secondary" size="sm" className="self-start" data-add-service="" onClick={() => setAddRequest((n) => n + 1)}>
+        <Plus /> {t('account.prov.add')}
+      </Button>
       <SignInsSection checkedAt={checkedAt} onRecheck={async () => setCheckedAt(Date.now())} />
       <div data-settings-section="api-providers" className="flex flex-col gap-5 border-t border-border pt-6">
-        <ProvidersSection />
+        <ProvidersSection addRequest={addRequest} />
       </div>
       <div data-settings-section="agent-providers" className="flex flex-col gap-5 border-t border-border pt-6">
         <AgentProvidersCard refresh={checkedAt} />

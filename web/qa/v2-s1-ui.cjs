@@ -186,7 +186,8 @@ async function measureToolbar(p) {
     await p.waitForSelector('[data-model="alpha-27b-q4"]', { timeout: 10000 });
     await p.waitForTimeout(400);
 
-    const modelsText = await p.locator('main').textContent();
+    // The Engine address opens the Settings dialog's Models page (outside main).
+    const modelsText = await p.locator((await p.locator('[data-settings-modal]').count()) ? '[data-settings-modal]' : 'main').textContent();
     check(/GpuNode · Engine up/.test(modelsText), '1.4 telemetry strip prefixes engine host from machines data');
     check(/No active reply/.test(modelsText), '1.3/1.4 telemetry strip replaces bare idle with No active reply');
     check(/GPU: not measured yet/.test(modelsText), '1.4 telemetry strip replaces bare dash with GPU: not measured yet');

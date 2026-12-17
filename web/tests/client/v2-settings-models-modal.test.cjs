@@ -108,3 +108,25 @@ test('a phone keeps the full Engine page', async () => {
     assert.equal(modal(d), null);
   });
 });
+
+test("a phone address for a part of the Models page is that part own full page", async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    const { modelsPhoneHash } = await d.ssr('/src/v2/shell/routes.ts');
+    const want = { '': null, get: '#/engine/get', live: '#/engine/live', machines: '#/engine/machines', ai: '#/ai', 'ai-models': '#/ai/models', 'ai-who': '#/ai/who' };
+    for (const [part, to] of Object.entries(want)) assert.equal(modelsPhoneHash(part), to, part || '(none)');
+  });
+});
+
+test('one chip gets a model: it opens the panel and keeps the address on the part', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await shell(d);
+    await go(d, '#/settings/engine');
+    await models(d);
+    const chip = unified(d).querySelector('[data-engine-jump] [data-jump="get"]');
+    assert.ok(chip, 'the chip is there for an administrator');
+    assert.equal(unified(d).querySelector('[data-engine-get-panel]'), null, 'the panel starts closed');
+    await d.click(chip);
+    await d.waitFor(() => unified(d).querySelector('[data-engine-get-panel]'), { what: 'the Get a model panel' });
+    assert.equal(d.w.location.hash, '#/settings/engine#get');
+  });
+});

@@ -78,7 +78,8 @@ async function walk(browser, size, scheme) {
   const at = `${size} ${scheme}`;
   const { ctx, p, seen } = await open(browser, size, scheme, '#/ai/models');
   await p.locator('[data-model-library]').waitFor({ state: 'visible', timeout: 30000 });
-  check(/#\/ai\/models/.test(p.url()), `${at}: the address stays on #/ai/models (${p.url().split('#')[1]})`);
+  const want = size === 'desktop' ? '#/settings/engine#ai-models' : '#/ai/models';
+  check(p.url().endsWith(want), `${at}: the address is ${want} (${p.url().slice(p.url().indexOf('#'))})`);
   check(await p.locator('[data-providers-off]').isVisible(), `${at}: the quiet note says providers are not set up`);
   check(/Providers are not set up on this server/.test(await p.locator('[data-providers-off]').innerText()), `${at}: the note's words`);
   check(await p.locator('[data-library-type]').count() >= 3, `${at}: sections by type (${await p.locator('[data-library-type]').count()})`);
