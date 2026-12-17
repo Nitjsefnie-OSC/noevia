@@ -100,8 +100,23 @@ check_hardened() { # [--root] [MASK]
   if [ "${1:-}" = --root ]; then root=1; shift; fi
   hardening_verdict /proc/self/status "$root" "${1:-0}"
 }
+# nested_mounts DIR [MOUNTINFO] -> prints how many mounts lie strictly below DIR (a count, never names); rc 1 if the table
+# cannot be read. Field 5 of a mountinfo line is the mount point, with space, tab, newline and backslash written as \040,
+# \011, \012 and \134.
+nested_mounts() {
+  local d info="${2:-/proc/self/mountinfo}" n=0 mp line f
+  d=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+  [ -r "$info" ] || return 1
+  while IFS= read -r line; do
+    read -r -a f <<< "$line"
+    mp=${f[4]:-}
+    mp=${mp//\\040/ }; mp=${mp//\\011/$'\t'}; mp=${mp//\\012/$'\n'}; mp=${mp//\\134/\\}
+    case "$mp" in "${d%/}"/*) n=$((n + 1)) ;; esac
+  done < "$info"
+  echo "$n"
+}
 chown_state() { # UID:GID DIR...
-  local owner="${1:-}" dir dots left rc rc2 uid matched handed
+  local owner="${1:-}" dir dots left rc rc2 uid matched handed nested
   shift || true
   [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
   uid="${owner%%:*}"
@@ -110,6 +125,17 @@ chown_state() { # UID:GID DIR...
   for dir in "$@"; do
     case "$dir" in /|.|..|'') echo "web-supervisor: chown-state refuses '$dir'" >&2; return 2 ;; esac
     if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "web-supervisor: chown-state: not a plain directory: $dir" >&2; return 2; fi
+    # An opt-out that is left in place must show on every start, with nothing left over or not.
+    if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
+      echo "web-supervisor: chown-state: $dir: WARNING: NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 is set: leftovers and nested mounts will not stop this start. Remove the override once the state directory is clean" >&2
+    fi
+    # Both walks stay on this filesystem (-xdev), but web sees a mount below the directory too, with whatever root owns
+    # there. Count them (a count only) and refuse, so strict mode cannot pass while web fails on a mount it never walked.
+    nested=$(nested_mounts "$dir") || { echo "web-supervisor: chown-state: $dir: cannot read the mount table; refusing" >&2; [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ] || return 1; nested=0; }
+    if [ "$nested" -gt 0 ]; then
+      echo "web-supervisor: chown-state: $dir: $nested mount(s) lie below it; this hand-over does not cross filesystems, but web does. Keep the state directory on one filesystem (no sub-dataset or bind inside it), or hand those mounts over on the host" >&2
+      [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ] || return 1
+    fi
     # One walk. Only what root owns; -xdev stays on this volume; no -L. -execdir runs chown from the entry's own
     # directory with a bare ./name, so nothing is resolved from the top again at chown time and a directory renamed
     # to a link in between cannot send the chown elsewhere; -h changes a link itself, never its target.
@@ -130,7 +156,7 @@ chown_state() { # UID:GID DIR...
       if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
         echo "web-supervisor: chown-state: $dir: WARNING: $left root-owned entries remain (find exit $rc/$rc2); continuing because NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1" >&2
       else
-        echo "web-supervisor: chown-state: $dir: refusing: $left root-owned entries remain (find exit $rc/$rc2); web would fail on them later. Fix the entries, or set NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 on web-init to continue anyway" >&2
+        echo "web-supervisor: chown-state: $dir: refusing: $left root-owned entries remain (find exit $rc/$rc2); web would fail on them later. On the host, list them with: find <host state dir> -xdev -user 0 (and lsattr -d on any that will not change: an immutable or append-only flag, a read-only bind or a file system that refuses chown). Fix them, or set NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 on web-init to continue anyway" >&2
         return 1
       fi
     fi
@@ -138,28 +164,48 @@ chown_state() { # UID:GID DIR...
 }
 # The profile must match Code mode. Code on needs root (the reduced-root profile): the hand-over of worktrees to the
 # sandbox user, taking them back and sealing them need capabilities an unprivileged web does not have. The check reads
-# the environment and can only make the start stricter: it refuses an unprivileged start with Code on, and it never lets
-# anything through that the hardening check refused. Code is "on" when NOEVIA_FEATURE_CODE_HARNESS is true/1/yes/on, or
-# CODE_HARNESS_USER is set and the feature is not explicitly false/0/no/off (an explicit "off" is the operator's answer).
-# The reverse (root profile, Code off) is a warning and a log field, not a refusal: Code can also be switched on at
-# run time, so the environment cannot prove it is off, and refusing would take web down for a configuration that works.
-code_mode_state() { # prints "on", "off"
-  local f="${NOEVIA_FEATURE_CODE_HARNESS:-}" u="${CODE_HARNESS_USER:-}"
-  f="${f,,}"
-  case "$f" in true|1|yes|on) echo on; return ;; esac
-  case "$f" in false|0|no|off) echo off; return ;; esac
-  [ -n "$u" ] && echo on || echo off
+# the environment and can only make the start stricter: it never lets anything through that the hardening check refused.
+#
+# What the supervisor can see is the environment; the app turns Code on from the environment flag OR, when the flag is
+# unset, from the saved admin setting, which is out of sight here (an explicit flag locks the setting out). So:
+#   - "on":      NOEVIA_FEATURE_CODE_HARNESS is true/1/yes/on, or (flag unset) CODE_HARNESS_ENDPOINT or CODE_HARNESS_USER is set
+#   - "off":     the flag is explicitly false/0/no/off (the app then ignores the saved setting)
+#   - "unknown": nothing says either way; the saved setting could still turn Code on
+# The flag is read the way the app reads it (trimmed, case-insensitive; ASCII spaces only here, so an exotic space leaves
+# the value unparsed, which lands on the stricter "unknown"). Unprivileged needs "off". Reduced root with anything but
+# "on" gets a warning only: Code can be switched on later, and refusing would take web down for a working configuration.
+trim_ws() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+code_mode_detect() { # prints "STATE SOURCE": on|off|unknown, and what it came from
+  local f e u
+  f=$(trim_ws "${NOEVIA_FEATURE_CODE_HARNESS:-}"); f="${f,,}"
+  e=$(trim_ws "${CODE_HARNESS_ENDPOINT:-}"); u=$(trim_ws "${CODE_HARNESS_USER:-}")
+  case "$f" in
+    true|1|yes|on) echo "on flag"; return ;;
+    false|0|no|off) echo "off flag"; return ;;
+  esac
+  if [ -n "$e" ]; then echo "on endpoint"; return; fi
+  if [ -n "$u" ]; then echo "on user"; return; fi
+  if [ -n "$f" ]; then echo "unknown flag-unparsed"; else echo "unknown unset"; fi
 }
+code_mode_state() { local st; st=$(code_mode_detect); echo "${st%% *}"; }
 profile_gate() { # ROOT(0|1) -> 0 ok, 1 refused; logs the profile
-  local root="$1" code
-  code=$(code_mode_state)
-  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code" >&2
+  local root="$1" code why
+  read -r code why <<< "$(code_mode_detect)"
+  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code code_mode_source=$why" >&2
   if [ "$root" != 1 ] && [ "$code" = on ]; then
-    echo "web-supervisor: refusing: Code mode is on, and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or turn Code mode off" >&2
+    case "$why" in
+      endpoint) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_ENDPOINT is set and NOEVIA_FEATURE_CODE_HARNESS is not. An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      user) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_USER is set and NOEVIA_FEATURE_CODE_HARNESS is not (detected from CODE_HARNESS_USER alone). An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      *) echo "web-supervisor: refusing: Code mode is on (NOEVIA_FEATURE_CODE_HARNESS), and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+    esac
     return 1
   fi
-  if [ "$root" = 1 ] && [ "$code" = off ]; then
-    echo "web-supervisor: WARNING: the reduced-root profile (uid 0 with CHOWN, DAC_OVERRIDE, FOWNER) is in use but Code mode looks off in the environment; if it is off, switch to the unprivileged profile (remove web-code-root.override.yml)" >&2
+  if [ "$root" != 1 ] && [ "$code" = unknown ]; then
+    echo "web-supervisor: refusing: the unprivileged profile needs NOEVIA_FEATURE_CODE_HARNESS=false set explicitly ($([ "$why" = flag-unparsed ] && echo "its value is not true/false" || echo "it is not set")). The saved admin setting can also turn Code on and is not visible from here; an explicit false locks it out. If Code is on, use deploy/examples/web-code-root.override.yml" >&2
+    return 1
+  fi
+  if [ "$root" = 1 ] && [ "$code" != on ]; then
+    echo "web-supervisor: WARNING: the reduced-root profile (uid 0 with CHOWN, DAC_OVERRIDE, FOWNER) is in use but Code mode is not on in the environment (code_mode=$code); if Code is off, switch to the unprivileged profile (remove web-code-root.override.yml). The saved admin setting is not visible from here" >&2
   fi
   return 0
 }
