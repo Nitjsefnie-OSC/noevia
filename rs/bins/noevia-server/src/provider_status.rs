@@ -510,7 +510,8 @@ pub fn spawn(
         return None;
     }
     let interval = Duration::from_secs(app.config.provider_status_interval_secs.max(15));
-    Some(tokio::spawn(async move {
+    let app_for_ctx = Arc::clone(&app);
+    Some(crate::egress::spawn_for_app(&app_for_ctx, async move {
         loop {
             if *stop_rx.borrow() {
                 break;

@@ -891,206 +891,215 @@ pub async fn serve(
     };
     // The per-chat model switch: a saved chat keeps its own `routing` / `model` only while it is on.
     let per_chat_model = app.config.per_chat_model;
+    let blocking_egress_ctx = crate::egress::EgressContext::for_tenant(app, &user);
     let done = tokio::task::spawn_blocking(move || {
-        if writes {
-            regate(&regate_layer, &regate_creds, &path, now, &data_dir, &user)?;
-        }
-        let ctx = Ctx {
-            data_dir: &data_dir,
-            user_id: &user,
-            switch,
-            now_ms: now,
-        };
-        let create_env = create_inputs.map(|(app, authn)| {
-            (
-                catalogue_source.clone(),
-                storage_kind(&app, &authn),
-                lifecycle::project_root_folder(),
-                (app, authn),
-            )
-        });
-        Ok(match (route, upload) {
-            (Route::Upload { project }, Some(b)) => assets::post(ctx, &project, &b.bytes, b.over),
-            (Route::One { project, asset }, _) if method == "DELETE" => {
-                assets::delete(ctx, &project, &asset)
+        crate::extraction::with_blocking_egress_context(Some(blocking_egress_ctx), move || {
+            if writes {
+                regate(&regate_layer, &regate_creds, &path, now, &data_dir, &user)?;
             }
-            (Route::One { project, asset }, _) => assets::get(ctx, &project, &asset),
-            (Route::Chats { project }, _) => chats::get(ctx, &project),
-            (Route::SaveChats { project }, Some(b)) => {
-                chats::post_with(ctx, &project, &b.bytes, b.over, admin, per_chat_model)
-            }
-            (Route::FreeChats, _) => free_chats::get(ctx),
-            (Route::SaveFreeChats, Some(b)) => {
-                free_chats::post_with(ctx, &b.bytes, b.over, admin, per_chat_model)
-            }
-            (Route::Context { chat, create: true }, _) => context::post(ctx, &chat),
-            (
-                Route::Context {
-                    chat,
-                    create: false,
+            let ctx = Ctx {
+                data_dir: &data_dir,
+                user_id: &user,
+                switch,
+                now_ms: now,
+            };
+            let create_env = create_inputs.map(|(app, authn)| {
+                (
+                    catalogue_source.clone(),
+                    storage_kind(&app, &authn),
+                    lifecycle::project_root_folder(),
+                    (app, authn),
+                )
+            });
+            Ok(match (route, upload) {
+                (Route::Upload { project }, Some(b)) => {
+                    assets::post(ctx, &project, &b.bytes, b.over)
+                }
+                (Route::One { project, asset }, _) if method == "DELETE" => {
+                    assets::delete(ctx, &project, &asset)
+                }
+                (Route::One { project, asset }, _) => assets::get(ctx, &project, &asset),
+                (Route::Chats { project }, _) => chats::get(ctx, &project),
+                (Route::SaveChats { project }, Some(b)) => {
+                    chats::post_with(ctx, &project, &b.bytes, b.over, admin, per_chat_model)
+                }
+                (Route::FreeChats, _) => free_chats::get(ctx),
+                (Route::SaveFreeChats, Some(b)) => {
+                    free_chats::post_with(ctx, &b.bytes, b.over, admin, per_chat_model)
+                }
+                (Route::Context { chat, create: true }, _) => context::post(ctx, &chat),
+                (
+                    Route::Context {
+                        chat,
+                        create: false,
+                    },
+                    _,
+                ) => context::get(ctx, &chat),
+                (Route::ContextWindow { chat }, _) => context_window::get(ctx, &chat),
+                (Route::History { chat }, _) => history::get(ctx, &chat, &start_id),
+                (Route::SaveHistory { chat }, Some(b)) => {
+                    history::post(ctx, &chat, &b.bytes, b.over, &start_id)
+                }
+                (Route::Retention, Some(b)) => retention::put_collected(ctx, &b.bytes, b.over),
+                (Route::Retention, _) => retention::get(ctx),
+                (Route::Workspace, _) => workspace::get(ctx),
+                (Route::ChatSearch, _) => workspace::search(ctx, &search),
+                (Route::FileSearch, _) => server_projects::file_search::search(ctx, &search),
+                (Route::ChatExport { chat }, _) => chat_export(ctx, &chat),
+                (Route::MoveChat { chat }, Some(b)) => {
+                    chat_move::post(ctx, &chat, &b.bytes, b.over, &start_id)
+                }
+                (Route::DeleteFreeChat { chat }, _) => chat_delete::delete_free_route(ctx, &chat),
+                (Route::DeleteChat { project, chat }, _) => {
+                    chat_delete::delete_project_route(ctx, &project, &chat)
+                }
+                (Route::SourceText { project }, _) => {
+                    server_projects::sources::get(ctx, &project, name.as_deref())
+                }
+                (Route::DocumentOriginal { project }, _) => {
+                    originals::document(ctx, &project, name.as_deref())
+                }
+                (Route::UploadOriginal { project }, _) => {
+                    originals::upload(ctx, &project, name.as_deref())
+                }
+                (Route::DocumentPages { project }, _) => {
+                    server_projects::document_pages::get(ctx, &project, query.as_deref())
+                }
+                (Route::CreateProject, Some(b)) => match &create_env {
+                    Some((catalogue, storage, root, (app, authn))) => {
+                        let opener = opener(app, authn);
+                        lifecycle::create(
+                            ctx,
+                            &b.bytes,
+                            b.over,
+                            &lifecycle::CreateEnv {
+                                catalogue: catalogue.as_ref(),
+                                storage: *storage,
+                                root,
+                                with_remote: Some(&opener),
+                            },
+                        )
+                    }
+                    None => Reply::internal(),
                 },
-                _,
-            ) => context::get(ctx, &chat),
-            (Route::ContextWindow { chat }, _) => context_window::get(ctx, &chat),
-            (Route::History { chat }, _) => history::get(ctx, &chat, &start_id),
-            (Route::SaveHistory { chat }, Some(b)) => {
-                history::post(ctx, &chat, &b.bytes, b.over, &start_id)
-            }
-            (Route::Retention, Some(b)) => retention::put_collected(ctx, &b.bytes, b.over),
-            (Route::Retention, _) => retention::get(ctx),
-            (Route::Workspace, _) => workspace::get(ctx),
-            (Route::ChatSearch, _) => workspace::search(ctx, &search),
-            (Route::FileSearch, _) => server_projects::file_search::search(ctx, &search),
-            (Route::ChatExport { chat }, _) => chat_export(ctx, &chat),
-            (Route::MoveChat { chat }, Some(b)) => {
-                chat_move::post(ctx, &chat, &b.bytes, b.over, &start_id)
-            }
-            (Route::DeleteFreeChat { chat }, _) => chat_delete::delete_free_route(ctx, &chat),
-            (Route::DeleteChat { project, chat }, _) => {
-                chat_delete::delete_project_route(ctx, &project, &chat)
-            }
-            (Route::SourceText { project }, _) => {
-                server_projects::sources::get(ctx, &project, name.as_deref())
-            }
-            (Route::DocumentOriginal { project }, _) => {
-                originals::document(ctx, &project, name.as_deref())
-            }
-            (Route::UploadOriginal { project }, _) => {
-                originals::upload(ctx, &project, name.as_deref())
-            }
-            (Route::DocumentPages { project }, _) => {
-                server_projects::document_pages::get(ctx, &project, query.as_deref())
-            }
-            (Route::CreateProject, Some(b)) => match &create_env {
-                Some((catalogue, storage, root, (app, authn))) => {
-                    let opener = opener(app, authn);
-                    lifecycle::create(
-                        ctx,
-                        &b.bytes,
-                        b.over,
-                        &lifecycle::CreateEnv {
+                (Route::ImportConversations, Some(b)) => match &create_env {
+                    Some((catalogue, storage, root, (app, authn))) => {
+                        let opener = opener(app, authn);
+                        let env = lifecycle::CreateEnv {
                             catalogue: catalogue.as_ref(),
                             storage: *storage,
                             root,
                             with_remote: Some(&opener),
-                        },
+                        };
+                        // conversation-import.cjs `ctx.createProject({ name, toolboxes: [] })`.
+                        let create = |name: &str| {
+                            let body = js_json::wtf16::stringify(&js_json::JValue::obj([
+                                ("name", js_json::JValue::Str(name.to_string())),
+                                ("toolboxes", js_json::JValue::Arr(Vec::new())),
+                            ]))
+                            .unwrap_or_default();
+                            let made = lifecycle::create(ctx, body.as_bytes(), false, &env);
+                            let id = match (&made.status, &made.body) {
+                                (200, server_projects::Body::Json(text)) => {
+                                    js_json::wtf16::parse(text)
+                                        .ok()
+                                        .and_then(|v| v.get("id").as_str().map(str::to_owned))
+                                }
+                                _ => None,
+                            };
+                            id.ok_or(if made.status == 400 { 400 } else { 503 })
+                        };
+                        let audit =
+                            |result: &js_json::JValue| import_audit(app, &authn.user.id, result);
+                        server_projects::import::post(
+                            ctx,
+                            &b.bytes,
+                            b.over,
+                            &server_projects::import::ImportEnv {
+                                create: &create,
+                                audit: &audit,
+                            },
+                        )
+                    }
+                    None => Reply::internal(),
+                },
+                (Route::FolderImportPlan { project }, Some(b)) => {
+                    // Whether the account's storage is browsable (core `isBrowsable(getStorage(...))`).
+                    let remote = plan_inputs
+                        .as_ref()
+                        .is_some_and(|(app, authn)| storage_kind(app, authn).is_some());
+                    server_projects::upload::plan(ctx, &project, &b.bytes, b.over, remote)
+                }
+                (Route::SkillList { project }, _) => {
+                    server_projects::skill_routes::list(ctx, &project)
+                }
+                (Route::SkillSelect { project }, Some(b)) => {
+                    server_projects::skill_routes::select(ctx, &project, &b.bytes, b.over)
+                }
+                (Route::SkillManifests { project }, _) => {
+                    let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
+                    server_projects::skill_routes::manifests(ctx, &project, known.as_deref())
+                }
+                (Route::SkillContent { project, skill }, _) => {
+                    let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
+                    server_projects::skill_routes::content(
+                        ctx,
+                        &project,
+                        &skill,
+                        version.as_deref(),
+                        known.as_deref(),
                     )
                 }
-                None => Reply::internal(),
-            },
-            (Route::ImportConversations, Some(b)) => match &create_env {
-                Some((catalogue, storage, root, (app, authn))) => {
-                    let opener = opener(app, authn);
-                    let env = lifecycle::CreateEnv {
-                        catalogue: catalogue.as_ref(),
-                        storage: *storage,
-                        root,
-                        with_remote: Some(&opener),
-                    };
-                    // conversation-import.cjs `ctx.createProject({ name, toolboxes: [] })`.
-                    let create = |name: &str| {
-                        let body = js_json::wtf16::stringify(&js_json::JValue::obj([
-                            ("name", js_json::JValue::Str(name.to_string())),
-                            ("toolboxes", js_json::JValue::Arr(Vec::new())),
-                        ]))
-                        .unwrap_or_default();
-                        let made = lifecycle::create(ctx, body.as_bytes(), false, &env);
-                        let id = match (&made.status, &made.body) {
-                            (200, server_projects::Body::Json(text)) => js_json::wtf16::parse(text)
-                                .ok()
-                                .and_then(|v| v.get("id").as_str().map(str::to_owned)),
-                            _ => None,
-                        };
-                        id.ok_or(if made.status == 400 { 400 } else { 503 })
-                    };
-                    let audit =
-                        |result: &js_json::JValue| import_audit(app, &authn.user.id, result);
-                    server_projects::import::post(
+                (Route::DeleteProject { project }, _) => lifecycle::delete(ctx, &project),
+                (Route::DeleteFile { project }, Some(b)) => match &file_inputs {
+                    Some((app, authn)) => {
+                        let opener = opener(app, authn);
+                        server_projects::files::delete(ctx, &project, &b.bytes, b.over, &opener)
+                    }
+                    None => Reply::internal(),
+                },
+                (Route::Documents { project }, Some(b)) => match &engine {
+                    Some(engine) => server_projects::project_documents::post(
                         ctx,
+                        &project,
                         &b.bytes,
                         b.over,
-                        &server_projects::import::ImportEnv {
-                            create: &create,
-                            audit: &audit,
-                        },
-                    )
-                }
-                None => Reply::internal(),
-            },
-            (Route::FolderImportPlan { project }, Some(b)) => {
-                // Whether the account's storage is browsable (core `isBrowsable(getStorage(...))`).
-                let remote = plan_inputs
-                    .as_ref()
-                    .is_some_and(|(app, authn)| storage_kind(app, authn).is_some());
-                server_projects::upload::plan(ctx, &project, &b.bytes, b.over, remote)
-            }
-            (Route::SkillList { project }, _) => server_projects::skill_routes::list(ctx, &project),
-            (Route::SkillSelect { project }, Some(b)) => {
-                server_projects::skill_routes::select(ctx, &project, &b.bytes, b.over)
-            }
-            (Route::SkillManifests { project }, _) => {
-                let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
-                server_projects::skill_routes::manifests(ctx, &project, known.as_deref())
-            }
-            (Route::SkillContent { project, skill }, _) => {
-                let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
-                server_projects::skill_routes::content(
-                    ctx,
-                    &project,
-                    &skill,
-                    version.as_deref(),
-                    known.as_deref(),
-                )
-            }
-            (Route::DeleteProject { project }, _) => lifecycle::delete(ctx, &project),
-            (Route::DeleteFile { project }, Some(b)) => match &file_inputs {
-                Some((app, authn)) => {
-                    let opener = opener(app, authn);
-                    server_projects::files::delete(ctx, &project, &b.bytes, b.over, &opener)
-                }
-                None => Reply::internal(),
-            },
-            (Route::Documents { project }, Some(b)) => match &engine {
-                Some(engine) => server_projects::project_documents::post(
-                    ctx,
-                    &project,
-                    &b.bytes,
-                    b.over,
-                    engine.as_ref(),
-                    &server_projects::extract::Limits::from_env(),
-                ),
-                None => Reply::error(503, "Document extraction is unavailable; retry shortly."),
-            },
-            (
-                Route::CreateProject
-                | Route::ImportConversations
-                | Route::Documents { .. }
-                | Route::DeleteFile { .. }
-                | Route::FolderImportPlan { .. }
-                | Route::Upload { .. }
-                | Route::SaveChats { .. }
-                | Route::SaveFreeChats
-                | Route::SaveHistory { .. }
-                | Route::MoveChat { .. }
-                | Route::SkillSelect { .. },
-                None,
-            ) => Reply::internal(),
-            // Answered above (project_config_routes, research_routes).
-            (
-                Route::Config { .. }
-                | Route::SkillInstall { .. }
-                | Route::Research { .. }
-                | Route::Tasks(_)
-                | Route::Code(_)
-                | Route::Browser
-                | Route::BrowserRefused,
-                _,
-            ) => Reply::internal(),
-            // Answered above (source_job_routes).
-            (
-                Route::SourceUpload { .. } | Route::SourceSync { .. } | Route::SourceJob { .. },
-                _,
-            ) => Reply::internal(),
+                        engine.as_ref(),
+                        &server_projects::extract::Limits::from_env(),
+                    ),
+                    None => Reply::error(503, "Document extraction is unavailable; retry shortly."),
+                },
+                (
+                    Route::CreateProject
+                    | Route::ImportConversations
+                    | Route::Documents { .. }
+                    | Route::DeleteFile { .. }
+                    | Route::FolderImportPlan { .. }
+                    | Route::Upload { .. }
+                    | Route::SaveChats { .. }
+                    | Route::SaveFreeChats
+                    | Route::SaveHistory { .. }
+                    | Route::MoveChat { .. }
+                    | Route::SkillSelect { .. },
+                    None,
+                ) => Reply::internal(),
+                // Answered above (project_config_routes, research_routes).
+                (
+                    Route::Config { .. }
+                    | Route::SkillInstall { .. }
+                    | Route::Research { .. }
+                    | Route::Tasks(_)
+                    | Route::Code(_)
+                    | Route::Browser
+                    | Route::BrowserRefused,
+                    _,
+                ) => Reply::internal(),
+                // Answered above (source_job_routes).
+                (
+                    Route::SourceUpload { .. } | Route::SourceSync { .. } | Route::SourceJob { .. },
+                    _,
+                ) => Reply::internal(),
+            })
         })
     })
     .await;

@@ -112,6 +112,22 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
     }
     let user = authn.user.id.clone();
+    if let Some(target) = crate::chat_framing_suggest_native::embedding_target(app).await {
+        let resolved_url = target
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| app.config.maint.gate.as_ref().map(|g| g.base()))
+            .or_else(|| app.config.default_provider_row.1.get("baseUrl").as_str())
+            .unwrap_or("");
+        if crate::egress::check_outbound_url_async(resolved_url, &[])
+            .await
+            .is_err()
+        {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
+    }
     let limited = app
         .llm_rate
         .lock()

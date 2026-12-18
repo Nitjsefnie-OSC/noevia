@@ -284,7 +284,7 @@ impl Issuer {
     /// front: until it succeeds every request is refused.
     pub fn start(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             loop {
                 let attempt = Arc::clone(&me);
                 let opened = tokio::task::spawn_blocking(move || attempt.open_once()).await;
@@ -342,6 +342,12 @@ impl Issuer {
     }
 
     pub async fn grant(&self, task: &str, domains: &[String]) -> Result<Handle, ControlError> {
+        if crate::egress::check_external_egress_allowed_async()
+            .await
+            .is_err()
+        {
+            return Err(ControlError(Reason::Unavailable));
+        }
         self.client()?.grant(task, domains).await
     }
     pub async fn activity(&self, handle: &str, budget: Option<f64>) -> Result<Value, ControlError> {

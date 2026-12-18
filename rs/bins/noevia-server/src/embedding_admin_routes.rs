@@ -970,8 +970,8 @@ async fn loader(
         };
         text.to_string()
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = crate::egress::Client::builder()
+        .no_redirects()
         .no_proxy()
         .timeout(Duration::from_millis(timeout_ms))
         .build()
@@ -1120,9 +1120,12 @@ pub async fn check_address(raw: &str) -> Result<(), (String, bool)> {
     if host.trim_end_matches('.').split('.').any(str::is_empty) {
         return refuse("not a valid host name");
     }
-    let lookup = tokio::net::lookup_host((host.as_str(), 0));
+    let lookup = crate::egress::lookup_host(host.as_str(), 0);
     let answers: Vec<IpAddr> = match tokio::time::timeout(Duration::from_secs(5), lookup).await {
-        Ok(Ok(a)) => a.map(|a| a.ip()).collect(),
+        Ok(Ok(a)) => a.into_iter().map(|a| a.ip()).collect(),
+        Ok(Err(e)) if crate::egress::is_diary_tainted_error(&e) => {
+            return Err(("diary_tainted_external_refused".into(), false));
+        }
         Ok(Err(_)) => {
             return Err(("the name does not resolve (ENOTFOUND)".into(), true));
         }

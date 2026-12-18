@@ -371,12 +371,21 @@ async fn validate_fetch_url(url: &str, qa_loopback: bool) -> Result<(), &'static
         }
         let lookup = tokio::time::timeout(
             DNS_TIMEOUT,
-            tokio::net::lookup_host((accepted.host.as_str(), 80)),
+            crate::egress::lookup_host(accepted.host.as_str(), 80),
         )
         .await
         .map_err(|_| "URL host resolution timed out.")?
-        .map_err(|_| "URL host could not be resolved.")?;
-        let ips: Vec<String> = lookup.map(|addr| addr.ip().to_string()).collect();
+        .map_err(|e| {
+            if crate::egress::is_diary_tainted_error(&e) {
+                "diary_tainted_external_refused"
+            } else {
+                "URL host could not be resolved."
+            }
+        })?;
+        let ips: Vec<String> = lookup
+            .into_iter()
+            .map(|addr| addr.ip().to_string())
+            .collect();
         if !ssrf_policy::addresses_public(&ips) {
             return Err("URL resolves to a private or non-public address.");
         }
@@ -515,12 +524,7 @@ async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> 
 
     // 2. Secondary path: self-hosted local-search sidecar when enabled.
     if app.config.local_search.config.enabled {
-        let provider = app.local_search.get_or_init(|| {
-            crate::local_search::LocalSearchProvider::new(app.config.local_search.config.clone())
-                .ok()
-                .map(Arc::new)
-        });
-        if let Some(provider) = provider.as_ref() {
+        if let Some(provider) = crate::local_search::shared_provider(app) {
             let payload = json!({
                 "name": tool_name,
                 "arguments": args,
@@ -529,7 +533,7 @@ async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> 
             let raw = serde_json::to_vec(&payload).unwrap_or_default();
             match tokio::time::timeout(
                 WEB_TIMEOUT,
-                crate::local_search::run_with_provider(provider, &raw),
+                crate::local_search::run_with_provider(&provider, &raw),
             )
             .await
             {
@@ -611,6 +615,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         Ok(info) => info,
         Err(why) => return denied_response(why),
     };
+
+    // R3-1: Refuse external web search/fetch while this tenant is Diary-tainted (or corrupt store).
+    crate::egress::set_current_tenant(&info.user_id);
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
 
     if let Err(retry_after) = take_rate_slot(&info.token_id) {
         let mut res = json_response(

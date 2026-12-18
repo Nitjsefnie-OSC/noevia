@@ -99,7 +99,7 @@ fn provider_registered(
 }
 
 pub async fn config(work: Config) -> Response<Body> {
-    match tokio::spawn(run_config(work)).await {
+    match crate::egress::spawn_in_context(run_config(work)).await {
         Ok(response) => response,
         Err(_) => internal(),
     }
@@ -226,7 +226,7 @@ async fn run_config(work: Config) -> Response<Body> {
 }
 
 pub async fn install(work: Install) -> Response<Body> {
-    match tokio::spawn(run_install(work)).await {
+    match crate::egress::spawn_in_context(run_install(work)).await {
         Ok(response) => response,
         Err(_) => internal(),
     }

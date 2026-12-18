@@ -117,9 +117,9 @@ impl Notifier {
                 t.set_sensitive(true);
                 t
             });
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .timeout(WINDOW)
             .build()
             .ok();

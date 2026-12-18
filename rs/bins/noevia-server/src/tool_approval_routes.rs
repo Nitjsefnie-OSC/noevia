@@ -52,6 +52,9 @@ pub async fn serve(
         Ok(id) => id,
         Err(r) => return r.into_response(),
     };
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return refused;
+    }
     let Some(id) = server_projects::js::decode_uri_component(raw.unwrap_or_default()) else {
         return error(StatusCode::BAD_REQUEST, "invalid approval id");
     };

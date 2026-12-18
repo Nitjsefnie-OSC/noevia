@@ -71,7 +71,7 @@ pub fn owns(path: &str) -> bool {
 pub struct Keeper {
     base: String,
     token_file: PathBuf,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     /// One reply at a time, from reading the ledger to writing the outcome.
     replies: tokio::sync::Mutex<()>,
 }
@@ -104,8 +104,8 @@ impl Keeper {
             .as_deref()
             .and_then(address)
             .zip(token_file.map(PathBuf::from).filter(|p| p.is_absolute()));
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .timeout(TIMEOUT)
             .build()
@@ -631,7 +631,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
     let user = id.user.id;
     let upstream_body = match &ask {
-        Ask::Reply { id } => return answer_letter(app, &keeper, &user, id, body).await,
+        Ask::Reply { id } => {
+            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
+            return answer_letter(app, &keeper, &user, id, body).await;
+        }
         Ask::Revert { .. } => {
             let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
                 return fail(StatusCode::BAD_REQUEST, "bad_request");

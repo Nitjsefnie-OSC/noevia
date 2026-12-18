@@ -36,6 +36,14 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 /// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
 /// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
+/// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
+pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
+/// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
+pub const HERMES_DIARY_ALLOWED_IPS: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
+/// Dedicated unpublished internal bind address for Hermes Diary bridge Surface B.
+pub const HERMES_DIARY_BIND: &str = "NOEVIA_HERMES_DIARY_BIND";
+/// Explicit opt-in (`^1$`) to allow loopback/Docker-bridge CIDRs or loopback bind.
+pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).
@@ -179,6 +187,12 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
     /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
     pub cli_turns: bool,
+    /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
+    /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
+    pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
+    /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
+    /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
+    pub default_provider_row: (String, js_json::JValue),
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
@@ -1143,6 +1157,9 @@ impl Config {
         let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
+        let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
+        let default_dep = crate::provider_deployment::deployment_from(&get);
+        let default_provider_row = (default_dep.id.clone(), default_dep.row_for_classification());
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
@@ -1273,6 +1290,8 @@ impl Config {
             cli_sign_in,
             native_workflows,
             cli_turns,
+            hermes_diary_bridge,
+            default_provider_row,
             cli_runner,
             workspace_n8n,
             n8n_api_key,

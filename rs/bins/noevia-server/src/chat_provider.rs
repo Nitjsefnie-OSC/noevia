@@ -462,7 +462,7 @@ pub enum Setup {
 pub struct ProviderTurn {
     cut: Cut,
     rows: FrontRows<AppAccounts>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     default_id: String,
     /// #844 PR-B: an external row's or a cloud route's egress gate.
     egress: Option<chat_turn::egress::Egress>,
@@ -476,7 +476,7 @@ impl ProviderTurn {
     }
 
     /// The engine client the front host of this turn must use (no proxy, no redirect followed).
-    pub fn client(&self) -> reqwest::Client {
+    pub fn client(&self) -> crate::egress::Client {
         self.client.clone()
     }
 
@@ -824,7 +824,7 @@ pub fn read_facts<A: Accounts>(
 pub async fn row_client(
     data_dir: Option<&Path>,
     url: &str,
-) -> Result<reqwest::Client, &'static str> {
+) -> Result<crate::egress::Client, &'static str> {
     use crate::provider_probe::{check_row_address, pinned_client, Refusal};
     let deadline = tokio::time::Instant::now() + ADDRESS_DEADLINE;
     match check_row_address(data_dir, url, deadline).await {
@@ -842,13 +842,13 @@ pub async fn row_client(
 /// client that follows redirects.
 ///
 /// [`ProviderHost`]: chat_upstream::host::ProviderHost
-pub fn provider_client() -> Option<reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+pub fn provider_client() -> Option<crate::egress::Client> {
+    static CLIENT: std::sync::OnceLock<Option<crate::egress::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })

@@ -40,7 +40,7 @@ const METERS: usize = 32;
 pub struct Hub {
     url: String,
     token_file: PathBuf,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     last: tokio::sync::Mutex<Option<(Instant, Value)>>,
 }
 
@@ -74,8 +74,8 @@ impl Hub {
             .as_deref()
             .and_then(address)
             .zip(token_file.map(PathBuf::from).filter(|p| p.is_absolute()));
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .timeout(TIMEOUT)
             .build()
