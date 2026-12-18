@@ -188,3 +188,16 @@ To match Pino's verified guarantees (`0` no-change repeats; no reason emitted 3 
 | **Speak step still leaks extra tokens or latency** | Low | Routine alerts use 0-LLM templates (D5); LLM Speak is capped at `256` tokens, `thinking = off`, and yields to interactive chat. |
 | **False-positive truthfulness rejection on harmless prose** | Low | Post-check checks concrete action-claim patterns against `ExecutionReceipt.move_results` (e.g., claiming a tool ran when `move_results` is empty or `ok == false`), rather than brittle keyword matching on general prose. |
 | **Log leakage of private text in repetition ring** | High | Store only SHA-256 hashes (`world_state_hash`, `rationale_hash`) and 3-gram numeric hashes in `agent_repetition_ring`; zero raw user/journal prose in audit tables. |
+
+---
+
+## Implementation Alignment Notes (Wave 4 PR 2)
+
+- **Rhythm-Tick Dispatch Under `NOEVIA_DECIDE_SPEAK_V1=1` (Decision D1):**
+  - When a rhythm tick produces `TickDecision::Propose`, `run_decide_execute_speak` executes as the Phase-A/B/C gate before run dispatch:
+    - `Silent` / `DeferToWaitingRoom`: `TickState` is CAS-committed and **no** task run is spawned.
+    - `NotifyOwner` / `RunToolProposal` with an open Phase-B `ToolDecision::Ask` approval run: `TickState` and the Phase-B setback are CAS-committed atomically, and the real `needs-input` approval run owns execution (on owner approve, the tool runs through the normal Diary-guarded `execute_one_tool` + `ToolHost` path and finishes in terminal state `"done"`/`"failed"`; on reject/expiry/stale drop, it finishes `"cancelled"`).
+    - `NotifyOwner` / `RunToolProposal` without a pending Ask run: the proposal proceeds through the existing two-phase stage -> CAS commit -> spawn path (`commit_validated_bundle_with_admission`) so task-producing rhythm ticks continue dispatching real runs, followed by any deferred Phase-B setback.
+- **D1 Scope Across Proactive vs. Non-Autonomous Feed Posts:**
+  - **Gated by Decide-Then-Speak when `NOEVIA_DECIDE_SPEAK_V1=1`:** rhythm-tick proposals (`agents_tick.rs`), scheduled briefings (`agents_runner.rs`, `kind: "briefing"` with `trigger != "manual"`), and Flow `notify` notes (`flows.rs`).
+  - **Exempt as non-autonomous / user-initiated or operational:** user-clicked manual briefings (`trigger == "manual"`), user-initiated manual tasks, and operational failure/waiting-for-model notices (`fail_with_notice`, `add_feed_if_waiting`).

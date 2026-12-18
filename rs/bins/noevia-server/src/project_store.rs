@@ -1293,7 +1293,7 @@ async fn approvals_op(
             // #2958: what a Node turn's card shows, for the owner's other or reloaded tab. Only a write
             // question keeps one, and only the registry's own `show` rules decide (same owner, the card's
             // id is the question's, the caps again); anything else is opened without it.
-            let card = (kind == Kind::Write)
+            let card = matches!(kind, Kind::Write | Kind::Read | Kind::Network)
                 .then(|| {
                     body.get("card")
                         .filter(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))

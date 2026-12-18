@@ -149,6 +149,9 @@ pub struct BrainHarnessState {
     tick_gen: AtomicU64,
     tick_flight: Arc<tokio::sync::Mutex<()>>,
     tick_constants_digest: Result<&'static str, TickError>,
+    decide_gen: AtomicU64,
+    decide_flight: Arc<tokio::sync::Mutex<()>>,
+    decide_constants_digest: Result<&'static str, autorouter::decide_speak::DecideSpeakError>,
     gate: Arc<Semaphore>,
 }
 
@@ -176,6 +179,9 @@ impl BrainHarnessState {
             tick_gen: AtomicU64::new(1),
             tick_flight: Arc::new(tokio::sync::Mutex::new(())),
             tick_constants_digest,
+            decide_gen: AtomicU64::new(1),
+            decide_flight: Arc::new(tokio::sync::Mutex::new(())),
+            decide_constants_digest: autorouter::decide_speak::verify_compiled_constants(),
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
     }
@@ -188,6 +194,42 @@ impl BrainHarnessState {
     /// Startup-verified 64-char SHA-256 digest of the shared tick constants.
     pub fn tick_constants_digest(&self) -> Result<&'static str, TickError> {
         self.tick_constants_digest.clone()
+    }
+
+    /// Acquire the single-flight async mutex serializing Decide -> Execute -> Speak flights.
+    pub async fn lock_decide_flight(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.decide_flight).lock_owned().await
+    }
+
+    /// Startup-verified 64-char SHA-256 digest of the shared Decide-Then-Speak constants.
+    pub fn decide_constants_digest(
+        &self,
+    ) -> Result<&'static str, autorouter::decide_speak::DecideSpeakError> {
+        self.decide_constants_digest.clone()
+    }
+
+    /// Current monotonic CAS generation for Decide-Then-Speak flights.
+    #[must_use]
+    pub fn current_decide_gen(&self) -> u64 {
+        self.decide_gen.load(Ordering::SeqCst)
+    }
+
+    /// Bump the Decide-Then-Speak CAS generation (invalidating any in-flight stale decision).
+    pub fn bump_decide_gen(&self) -> u64 {
+        self.decide_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Compare-and-swap the Decide-Then-Speak generation; returns `true` only if unchanged.
+    #[must_use]
+    pub fn cas_decide_gen(&self, expected: u64) -> bool {
+        self.decide_gen
+            .compare_exchange(
+                expected,
+                expected.saturating_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
     }
 
     /// Read the current monotonic CAS generation for `TickState`.
@@ -218,8 +260,25 @@ impl BrainHarnessState {
         expected_gen: u64,
         state: TickState,
     ) -> Result<bool, TickError> {
+        self.apply_verified_tick_state_cas_with_setback(expected_gen, state, None, 0)
+    }
+
+    /// Atomically replace server `TickEngine` state with a verified runner state ONLY if
+    /// `tick_gen == expected_gen`, and optionally apply a Phase-B setback onto the newly committed
+    /// state in the **same** lock acquisition (`r2-MED-1`: a Phase-B failed/Ask move never causes
+    /// the tick runner's state CAS to fail or lose `TickState`).
+    pub fn apply_verified_tick_state_cas_with_setback(
+        &self,
+        expected_gen: u64,
+        state: TickState,
+        setback_family: Option<TickActionFamily>,
+        now_ms: u64,
+    ) -> Result<bool, TickError> {
         self.tick_constants_digest.as_ref().map_err(|e| e.clone())?;
-        let engine = TickEngine::try_from_state(state)?;
+        let mut engine = TickEngine::try_from_state(state)?;
+        if let Some(fam) = setback_family {
+            engine.record_outcome(SessionPrivacy::StandardLocal, fam, false, false, now_ms)?;
+        }
         let fatigue = engine.fatigue_factor();
         {
             let mut tick = self
@@ -232,6 +291,7 @@ impl BrainHarnessState {
             *tick = engine;
             self.tick_gen.fetch_add(1, Ordering::SeqCst);
         }
+        self.bump_decide_gen();
         if let Ok(mut mind) = self.mind.lock() {
             mind.set_fatigue_factor(fatigue);
         }
@@ -285,7 +345,8 @@ impl BrainHarnessState {
         Some(tick.telemetry_now(now_ms))
     }
 
-    /// Record a background tick run outcome (or approval rejection) and sync fatigue to MindHarness.
+    /// Record a background tick run outcome (or approval rejection), bump `decide_gen` so any
+    /// in-flight Decide-Then-Speak flight sees the state change (`H4`), and sync fatigue to MindHarness.
     pub fn record_tick_outcome(
         &self,
         privacy: SessionPrivacy,
@@ -293,6 +354,32 @@ impl BrainHarnessState {
         ok: bool,
         rejected_approval: bool,
         now_ms: u64,
+    ) -> Result<(), TickError> {
+        self.record_tick_outcome_inner(privacy, family, ok, rejected_approval, now_ms, true)
+    }
+
+    /// Record a Phase-B setback originating from the currently executing Decide-Then-Speak flight
+    /// without bumping `decide_gen` (avoids self-invalidating the active flight's own `snap_gen`
+    /// while still updating `TickEngine` backoff, `tick_gen`, and `MindHarness` fatigue).
+    pub(crate) fn record_tick_outcome_for_decide_flight(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+    ) -> Result<(), TickError> {
+        self.record_tick_outcome_inner(privacy, family, ok, rejected_approval, now_ms, false)
+    }
+
+    fn record_tick_outcome_inner(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+        bump_decide: bool,
     ) -> Result<(), TickError> {
         let fatigue = {
             let mut tick = self
@@ -303,6 +390,9 @@ impl BrainHarnessState {
             self.tick_gen.fetch_add(1, Ordering::SeqCst);
             tick.fatigue_factor()
         };
+        if bump_decide {
+            self.bump_decide_gen();
+        }
         if let Ok(mut mind) = self.mind.lock() {
             mind.set_fatigue_factor(fatigue);
         }

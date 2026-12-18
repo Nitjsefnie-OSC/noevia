@@ -7,6 +7,7 @@ pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_decide;
 pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
@@ -1212,6 +1213,10 @@ impl App {
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
             agents.set_tick_harness(Arc::clone(&app.brain_harness));
+            if app.config.decide_speak_v1 {
+                agents.set_decide_speak_v1(true);
+            }
+            agents.set_owner_tz(app.config.owner_tz);
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);

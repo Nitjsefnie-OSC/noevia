@@ -2368,6 +2368,8 @@ fn settings_json(s: &Settings, used: i64) -> Value {
         "usedToday": used,
         "runTokenCap": server_agents::RUN_TOKEN_CAP,
         "maxRunSecs": s.max_run_secs,
+        "quietStartHour": s.quiet_start_hour,
+        "quietEndHour": s.quiet_end_hour,
     })
 }
 
@@ -2389,7 +2391,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "paused" | "fullAuto" | "dailyTokenCap" | "confirm"
+            "paused" | "fullAuto" | "dailyTokenCap" | "confirm" | "quietStartHour" | "quietEndHour"
         )
     }) {
         return Err(Box::new(bad("unknown setting", "bad_body")));
@@ -2424,6 +2426,30 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
         },
     };
+    let quiet_start = match o.get("quietStartHour") {
+        None => None,
+        Some(v) => match v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&h| h < 24) {
+            Some(h) => Some(h),
+            None => {
+                return Err(Box::new(bad(
+                    "quietStartHour must be an integer 0..=23",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let quiet_end = match o.get("quietEndHour") {
+        None => None,
+        Some(v) => match v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&h| h < 24) {
+            Some(h) => Some(h),
+            None => {
+                return Err(Box::new(bad(
+                    "quietEndHour must be an integer 0..=23",
+                    "bad_body",
+                )));
+            }
+        },
+    };
     let now = identity::now_ms();
     let (s, used) = blocking(move || {
         let mut s = svc.store.settings(&user)?;
@@ -2433,7 +2459,17 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
         if let Some(c) = cap {
             s.daily_token_cap = c;
         }
-        svc.store.put_settings(&user, &s)?;
+        let allow_quiet = svc.decide_speak_v1();
+        if allow_quiet {
+            if let Some(qs) = quiet_start {
+                s.quiet_start_hour = qs;
+            }
+            if let Some(qe) = quiet_end {
+                s.quiet_end_hour = qe;
+            }
+        }
+        svc.store.put_settings_with_quiet(&user, &s, allow_quiet)?;
+        svc.bump_decide_gen();
         let code = format!(
             "paused:{}{}",
             if s.paused { "on" } else { "off" },
@@ -2557,6 +2593,7 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
                 a.allowed_users = u;
             }
         })?;
+        svc.bump_decide_gen();
         svc.store.audit(
             &admin,
             now,

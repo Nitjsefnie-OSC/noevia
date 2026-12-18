@@ -346,9 +346,10 @@ impl Service {
         let today = today(now_ms(), timezone);
         let svc = Arc::clone(self);
         let owner_for_ctx = user.to_owned();
-        let (user, id) = (user.to_owned(), run_id.clone());
+        let (user, id, trigger) = (user.to_owned(), run_id.clone(), trigger.to_owned());
         let fut = async move {
-            svc.run(user, id, workflow, inputs, today, cancel).await;
+            svc.run(user, id, trigger, workflow, inputs, today, cancel)
+                .await;
         };
         if let Some(src) = self.egress_source.get().cloned() {
             crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
@@ -358,10 +359,12 @@ impl Service {
         Ok(run_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         self: Arc<Self>,
         user: String,
         run_id: String,
+        trigger: String,
         workflow: Workflow,
         inputs: HashMap<String, String>,
         today: String,
@@ -385,6 +388,7 @@ impl Service {
                 let ports = ServerPorts {
                     svc: &self,
                     user: &user,
+                    trigger: &trigger,
                 };
                 let report = |step: runner::StepReport<'_>| {
                     if let Err(e) = self.store.put_step(&run_id, &step, now_ms()) {
@@ -458,6 +462,7 @@ fn today(now: i64, timezone: Option<&str>) -> String {
 struct ServerPorts<'s> {
     svc: &'s Service,
     user: &'s str,
+    trigger: &'s str,
 }
 
 impl ServerPorts<'_> {
@@ -609,6 +614,29 @@ impl Ports for ServerPorts<'_> {
                 .agents
                 .as_ref()
                 .ok_or_else(|| StepError::fixed("The Noevia feed is switched off."))?;
+            let now = now_ms();
+            // r3-MED-1: User-clicked `"manual"` flow runs are never autonomous and must bypass
+            // the Decide-Then-Speak gate even during quiet hours or when autonomous agents are paused.
+            if self.trigger != "manual" && agents.decide_speak_v1() {
+                match agents.decide_gate_feed_post(
+                    self.user,
+                    "tasks",
+                    "flow_notify",
+                    "flow-note",
+                    false,
+                    title,
+                    body,
+                    now,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()),
+                    Err(_) => {
+                        return Err(StepError::fixed(
+                            "The note was blocked by Decide-Then-Speak policy.",
+                        ));
+                    }
+                }
+            }
             let body = json!({ "body": body });
             agents
                 .store
@@ -621,7 +649,7 @@ impl Ports for ServerPorts<'_> {
                         title,
                         body: &body,
                     },
-                    now_ms(),
+                    now,
                 )
                 .map(|_| ())
                 .map_err(|_| StepError::transient("The note could not be saved to the feed."))

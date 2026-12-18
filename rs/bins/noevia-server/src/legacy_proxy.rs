@@ -163,7 +163,8 @@ fn hex_nibble(b: u8) -> Option<u8> {
 /// 2. Rejects double-encoded `%` sequences.
 /// 3. Collapses repeated slashes (`//` -> `/`).
 /// 4. Resolves `.` and `..` dot segments (failing closed if `..` climbs above root).
-/// 5. Lowercases ASCII to match Express's default case-insensitive routing.
+/// 5. Preserves exact segment case (R9-2) so mixed-case dynamic segments (e.g. Vite asset hashes
+///    or model IDs) match while uppercase static prefixes remain refused by exact allowlist checks.
 ///
 /// Returns `None` on any malformed or non-canonicalisable input (caller MUST treat `None` as denied).
 pub fn normalize_legacy_path(raw: &str) -> Option<String> {
