@@ -940,7 +940,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.cli.revokeUnconfirmed.claude": "Logget ut på denne enheten; leverandøren bekreftet ikke tilbakekallingen. Claude kan fortsatt ha tilgang til du tilbakekaller den i Claude-kontoinnstillingene dine (claude.ai).",
   "ai.cli.revokeUnconfirmed.codex": "Logget ut på denne enheten; leverandøren bekreftet ikke tilbakekallingen. OpenAI kan fortsatt ha tilgang til du tilbakekaller den i OpenAI-kontoinnstillingene dine (chatgpt.com).",
   "ai.cli.revokeUnconfirmed.agy": "Logget ut på denne enheten; leverandøren bekreftet ikke tilbakekallingen. Google kan fortsatt ha tilgang til du tilbakekaller den i sikkerhetsinnstillingene for Google-kontoen din (myaccount.google.com).",
-  "ai.cli.revokeUnconfirmed.other": "Logget ut på denne enheten; leverandøren bekreftet ikke tilbakekallingen. Leverandøren kan fortsatt ha tilgang til du tilbakekaller denne appen i kontoinnstillingene hos leverandøren.",
+  "ai.cli.revokeUnconfirmed.generic": "Logget ut på denne enheten; leverandøren bekreftet ikke tilbakekallingen. Leverandøren kan fortsatt ha tilgang til du tilbakekaller denne appen i kontoinnstillingene hos leverandøren.",
   "ai.cli.signOutFailed": "Kunne ikke logge ut.",
   "ai.cli.sheet.title": "Logg inn på {provider}",
   "ai.cli.sheet.member": "Dette logger inn din egen {account}-konto. Hver person bruker sin egen konto; det er ikke lov å dele en.",

@@ -204,7 +204,7 @@ export function CliProviderCards({
       case 'claude': return 'ai.cli.revokeUnconfirmed.claude';
       case 'codex': return 'ai.cli.revokeUnconfirmed.codex';
       case 'agy': return 'ai.cli.revokeUnconfirmed.agy';
-      default: return 'ai.cli.revokeUnconfirmed.other';
+      default: return 'ai.cli.revokeUnconfirmed.generic';
     }
   };
   const [sheetCli, setSheetCli] = useState<CliName | null>(null);

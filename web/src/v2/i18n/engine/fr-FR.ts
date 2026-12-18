@@ -940,7 +940,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.cli.revokeUnconfirmed.claude": "Déconnecté sur cet appareil ; le fournisseur n’a pas confirmé la révocation. Claude peut encore avoir accès tant que vous ne l’avez pas révoqué dans les paramètres de votre compte Claude (claude.ai).",
   "ai.cli.revokeUnconfirmed.codex": "Déconnecté sur cet appareil ; le fournisseur n’a pas confirmé la révocation. OpenAI peut encore avoir accès tant que vous ne l’avez pas révoqué dans les paramètres de votre compte OpenAI (chatgpt.com).",
   "ai.cli.revokeUnconfirmed.agy": "Déconnecté sur cet appareil ; le fournisseur n’a pas confirmé la révocation. Google peut encore avoir accès tant que vous ne l’avez pas révoqué dans les paramètres de sécurité de votre compte Google (myaccount.google.com).",
-  "ai.cli.revokeUnconfirmed.other": "Déconnecté sur cet appareil ; le fournisseur n’a pas confirmé la révocation. Le fournisseur peut encore avoir accès tant que vous n’avez pas révoqué cette application dans les paramètres de votre compte.",
+  "ai.cli.revokeUnconfirmed.generic": "Déconnecté sur cet appareil ; le fournisseur n’a pas confirmé la révocation. Le fournisseur peut encore avoir accès tant que vous n’avez pas révoqué cette application dans les paramètres de votre compte.",
   "ai.cli.signOutFailed": "Impossible de se déconnecter.",
   "ai.cli.sheet.title": "Se connecter à {provider}",
   "ai.cli.sheet.member": "Cela connecte votre propre compte {account}. Chaque personne utilise son propre compte ; le partage est interdit.",

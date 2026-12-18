@@ -940,7 +940,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.cli.revokeUnconfirmed.claude": "Auf diesem Gerät abgemeldet; der Anbieter hat den Widerruf nicht bestätigt. Claude hat möglicherweise noch Zugriff, bis du ihn in deinen Claude-Kontoeinstellungen (claude.ai) widerrufst.",
   "ai.cli.revokeUnconfirmed.codex": "Auf diesem Gerät abgemeldet; der Anbieter hat den Widerruf nicht bestätigt. OpenAI hat möglicherweise noch Zugriff, bis du ihn in deinen OpenAI-Kontoeinstellungen (chatgpt.com) widerrufst.",
   "ai.cli.revokeUnconfirmed.agy": "Auf diesem Gerät abgemeldet; der Anbieter hat den Widerruf nicht bestätigt. Google hat möglicherweise noch Zugriff, bis du ihn in den Sicherheitseinstellungen deines Google-Kontos (myaccount.google.com) widerrufst.",
-  "ai.cli.revokeUnconfirmed.other": "Auf diesem Gerät abgemeldet; der Anbieter hat den Widerruf nicht bestätigt. Der Anbieter hat möglicherweise noch Zugriff, bis du diese App in deinen Anbieter-Kontoeinstellungen widerrufst.",
+  "ai.cli.revokeUnconfirmed.generic": "Auf diesem Gerät abgemeldet; der Anbieter hat den Widerruf nicht bestätigt. Der Anbieter hat möglicherweise noch Zugriff, bis du diese App in deinen Anbieter-Kontoeinstellungen widerrufst.",
   "ai.cli.signOutFailed": "Abmelden fehlgeschlagen.",
   "ai.cli.sheet.title": "Bei {provider} anmelden",
   "ai.cli.sheet.member": "Damit meldest du dein eigenes {account}-Konto an. Jede Person nutzt ihr eigenes Konto; ein gemeinsames Konto ist nicht erlaubt.",

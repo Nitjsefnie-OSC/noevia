@@ -940,7 +940,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.cli.revokeUnconfirmed.claude": "Sesión cerrada en este dispositivo; el proveedor no confirmó la revocación. Claude podría conservar acceso hasta que lo revoques en la configuración de tu cuenta de Claude (claude.ai).",
   "ai.cli.revokeUnconfirmed.codex": "Sesión cerrada en este dispositivo; el proveedor no confirmó la revocación. OpenAI podría conservar acceso hasta que lo revoques en la configuración de tu cuenta de OpenAI (chatgpt.com).",
   "ai.cli.revokeUnconfirmed.agy": "Sesión cerrada en este dispositivo; el proveedor no confirmó la revocación. Google podría conservar acceso hasta que lo revoques en la configuración de seguridad de tu cuenta de Google (myaccount.google.com).",
-  "ai.cli.revokeUnconfirmed.other": "Sesión cerrada en este dispositivo; el proveedor no confirmó la revocación. El proveedor podría conservar acceso hasta que revoques esta aplicación en la configuración de tu cuenta.",
+  "ai.cli.revokeUnconfirmed.generic": "Sesión cerrada en este dispositivo; el proveedor no confirmó la revocación. El proveedor podría conservar acceso hasta que revoques esta aplicación en la configuración de tu cuenta.",
   "ai.cli.signOutFailed": "No se pudo cerrar la sesión.",
   "ai.cli.sheet.title": "Iniciar sesión en {provider}",
   "ai.cli.sheet.member": "Esto inicia sesión con tu propia cuenta de {account}. Cada persona usa su propia cuenta; no se permite compartirla.",
