@@ -374,12 +374,25 @@ test('#3562: symlink at lock path is refused immediately via O_NOFOLLOW (never s
 });
 
 test('#3562: crashed holder (SIGKILL) releases kernel flock immediately with zero stale wait', async (t) => {
+  const { spawn } = require('node:child_process');
   const dir = tmp(t), stateFile = path.join(dir, 'state.json');
-  const held = await acquireLock(stateFile, { waitMs: 200 });
-  t.after(() => held.release());
+  const modPath = path.join(__dirname, 'preset-reload.cjs');
+  const child = spawn(
+    process.execPath,
+    ['-e', 'const { acquireLock } = require(process.argv[1]); acquireLock(process.argv[2]).then(() => { process.stdout.write("READY\\n"); setInterval(() => {}, 60000); });', modPath, stateFile],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  await new Promise((resolve, reject) => {
+    let out = '';
+    child.stdout.on('data', (c) => { out += c.toString('utf8'); if (out.includes('READY\n')) resolve(); });
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
+  });
   await assert.rejects(acquireLock(stateFile, { waitMs: 50 }), (e) => e?.code === 'EAGAIN');
-  // Simulate hard crash of the holder process.
-  process.kill(held.pid, 'SIGKILL');
+  // Simulate hard crash of the holder Node process: kernel releases flock on fd close immediately.
+  child.kill('SIGKILL');
+  await new Promise((resolve) => child.once('exit', resolve));
   const started = Date.now();
   const next = await acquireLock(stateFile, { waitMs: 300 });
   try {
@@ -387,6 +400,23 @@ test('#3562: crashed holder (SIGKILL) releases kernel flock immediately with zer
   } finally {
     await next.release();
   }
+});
+
+test('#3562 R3-1/R3-2: fd-bound flock leaves no child holding the lock and supports leading-dash paths', async (t) => {
+  const dir = tmp(t);
+  const prevCwd = process.cwd();
+  process.chdir(dir);
+  t.after(() => process.chdir(prevCwd));
+  const stateFile = '-leading-dash-state.json';
+  const held = await acquireLock(stateFile, { waitMs: 200 });
+  assert.equal(typeof held.fd, 'number', 'Node holds the open O_NOFOLLOW fd directly');
+  // While held, a second writer is blocked.
+  await assert.rejects(acquireLock(stateFile, { waitMs: 50 }), (e) => e?.code === 'EAGAIN');
+  // Releasing closes the fd directly (no grandchild sh can stay wedged holding the lock).
+  await held.release();
+  await held.release(); // idempotent
+  const next = await acquireLock(stateFile, { waitMs: 200 });
+  await next.release();
 });
 
 test('#3562: concurrent Node writers serialize cleanly under contention with zero torn writes', async (t) => {
