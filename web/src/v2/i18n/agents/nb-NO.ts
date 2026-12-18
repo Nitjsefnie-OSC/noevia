@@ -398,6 +398,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Token-grense nådd",
   "agents.tasksPanel.scheduleResult.notAllowed": "Ikke tillatt",
   "agents.tasksPanel.scheduleResult.channelMissing": "Kanal fjernet",
+  "agents.tasksPanel.scheduleResult.missed": "Hoppet over",
   "agents.tasksPanel.scheduleResult.error": "Feil",
   "agents.feed.composerPlaceholder": "Skriv til Noevia",
   "agents.feed.composerHint": "Noevia kan gjøre feil. Sjekk viktige handlinger før du godkjenner.",

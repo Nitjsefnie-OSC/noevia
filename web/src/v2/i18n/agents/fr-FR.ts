@@ -398,6 +398,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Plafond de jetons atteint",
   "agents.tasksPanel.scheduleResult.notAllowed": "Non autorisé",
   "agents.tasksPanel.scheduleResult.channelMissing": "Canal supprimé",
+  "agents.tasksPanel.scheduleResult.missed": "Manqué",
   "agents.tasksPanel.scheduleResult.error": "Erreur",
   "agents.feed.composerPlaceholder": "Message à Noevia",
   "agents.feed.composerHint": "Noevia peut faire des erreurs. Vérifie les actions importantes avant d'approuver.",

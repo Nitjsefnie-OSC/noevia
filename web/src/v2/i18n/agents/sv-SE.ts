@@ -398,6 +398,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Tokengräns nådd",
   "agents.tasksPanel.scheduleResult.notAllowed": "Ej tillåten",
   "agents.tasksPanel.scheduleResult.channelMissing": "Kanal borttagen",
+  "agents.tasksPanel.scheduleResult.missed": "Missad",
   "agents.tasksPanel.scheduleResult.error": "Fel",
   "agents.feed.composerPlaceholder": "Skriv till Noevia",
   "agents.feed.composerHint": "Noevia kan göra misstag. Kontrollera viktiga åtgärder innan du godkänner.",

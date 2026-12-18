@@ -894,3 +894,63 @@ fn legacy_put_preserves_richer_brief_on_enabled_toggle_and_returns_conflict_on_f
     ));
     assert_eq!(brief_of(d.path(), "u-dom").unwrap().rule, "0 8 1 * *");
 }
+
+#[test]
+fn resolve_pending_drops_disabled_or_deleted_and_picks_up_edited_prompt_and_title_3970() {
+    let d = tempfile::tempdir().unwrap();
+    let mut keep_in = input("0 8 * * *", "UTC", "Original prompt");
+    keep_in.title = Some("Original title".to_owned());
+    let keep = create(d.path(), "qa-a", &keep_in, NOW).unwrap();
+
+    let mut pause_in = input("0 8 * * *", "UTC", "Paused task");
+    pause_in.title = Some("Paused title".to_owned());
+    let paused = create(d.path(), "qa-a", &pause_in, NOW + 1).unwrap();
+
+    let mut del_in = input("0 8 * * *", "UTC", "Deleted task");
+    del_in.title = Some("Deleted title".to_owned());
+    let deleted = create(d.path(), "qa-a", &del_in, NOW + 2).unwrap();
+
+    // Edit title + prompt on `keep`, disable `paused`, and delete `deleted`.
+    let mut edit = Patch::default();
+    edit.title = Some("Edited title".to_owned());
+    edit.prompt = Some("Edited prompt".to_owned());
+    update(d.path(), "qa-a", &keep.id, &edit, NOW + 3).unwrap();
+
+    let mut disable = Patch::default();
+    disable.enabled = Some(false);
+    update(d.path(), "qa-a", &paused.id, &disable, NOW + 4).unwrap();
+
+    remove(d.path(), "qa-a", &deleted.id, NOW + 5).unwrap();
+
+    let pending = vec![
+        (
+            "qa-a".to_owned(),
+            keep.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+        (
+            "qa-a".to_owned(),
+            paused.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+        (
+            "qa-a".to_owned(),
+            deleted.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+    ];
+    let resolved = resolve_pending(d.path(), NOW + 60_000, &pending).unwrap();
+    assert_eq!(
+        resolved.len(),
+        1,
+        "disabled and deleted schedules must be dropped: {resolved:?}"
+    );
+    assert_eq!(resolved[0].id, keep.id);
+    assert_eq!(resolved[0].title, "Edited title");
+    assert_eq!(resolved[0].prompt, "Edited prompt");
+    assert_eq!(resolved[0].due_at_ms, NOW);
+    assert_eq!(resolved[0].slot, "2026-12-18:08:00");
+}

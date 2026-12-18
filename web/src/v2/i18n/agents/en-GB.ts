@@ -397,6 +397,7 @@ export const EN_GB_AGENTS = {
   "agents.tasksPanel.scheduleResult.cap": "Token cap reached",
   "agents.tasksPanel.scheduleResult.notAllowed": "Not allowed",
   "agents.tasksPanel.scheduleResult.channelMissing": "Channel removed",
+  "agents.tasksPanel.scheduleResult.missed": "Missed",
   "agents.tasksPanel.scheduleResult.error": "Error",
   "agents.feed.composerPlaceholder": "Message Noevia",
   "agents.feed.composerHint": "Noevia can make mistakes. Check important actions before approving.",

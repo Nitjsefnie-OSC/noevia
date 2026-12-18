@@ -398,6 +398,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Tokenlimiet bereikt",
   "agents.tasksPanel.scheduleResult.notAllowed": "Niet toegestaan",
   "agents.tasksPanel.scheduleResult.channelMissing": "Kanaal verwijderd",
+  "agents.tasksPanel.scheduleResult.missed": "Gemist",
   "agents.tasksPanel.scheduleResult.error": "Fout",
   "agents.feed.composerPlaceholder": "Bericht aan Noevia",
   "agents.feed.composerHint": "Noevia kan fouten maken. Controleer belangrijke acties voordat je ze goedkeurt.",

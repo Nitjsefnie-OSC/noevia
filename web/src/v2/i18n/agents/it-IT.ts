@@ -398,6 +398,7 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Limite di token raggiunto",
   "agents.tasksPanel.scheduleResult.notAllowed": "Non consentito",
   "agents.tasksPanel.scheduleResult.channelMissing": "Canale rimosso",
+  "agents.tasksPanel.scheduleResult.missed": "Mancato",
   "agents.tasksPanel.scheduleResult.error": "Errore",
   "agents.feed.composerPlaceholder": "Scrivi a Noevia",
   "agents.feed.composerHint": "Noevia può commettere errori. Controlla le azioni importanti prima di approvare.",

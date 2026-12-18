@@ -489,6 +489,7 @@ export function TasksPanel({
       case 'cap': return t('agents.tasksPanel.scheduleResult.cap');
       case 'not_allowed': return t('agents.tasksPanel.scheduleResult.notAllowed');
       case 'channel_missing': return t('agents.tasksPanel.scheduleResult.channelMissing');
+      case 'missed': return t('agents.tasksPanel.scheduleResult.missed');
       case 'error': return t('agents.tasksPanel.scheduleResult.error');
       default: return result;
     }

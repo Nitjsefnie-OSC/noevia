@@ -398,6 +398,7 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.tasksPanel.scheduleResult.cap": "Token-Limit erreicht",
   "agents.tasksPanel.scheduleResult.notAllowed": "Nicht erlaubt",
   "agents.tasksPanel.scheduleResult.channelMissing": "Kanal entfernt",
+  "agents.tasksPanel.scheduleResult.missed": "Verpasst",
   "agents.tasksPanel.scheduleResult.error": "Fehler",
   "agents.feed.composerPlaceholder": "Nachricht an Noevia",
   "agents.feed.composerHint": "Noevia kann Fehler machen. Prüfe wichtige Aktionen vor dem Freigeben.",

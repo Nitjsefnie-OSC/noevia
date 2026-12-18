@@ -385,10 +385,17 @@ test('backend-off Agents surface does not mount Tasks panel or probe schedules',
   });
 });
 
-test('Scheduled tab displays lastResult including busy retry state (#3970)', async () => {
+test('Scheduled tab displays lastResult including busy retry and missed states (#3970)', async () => {
   const schedules = [
     { ...SAMPLE_SCHEDULES[0], lastRunAt: now - 60_000, lastResult: 'started' },
     { ...SAMPLE_SCHEDULES[1], lastRunAt: now - 30_000, lastResult: 'busy' },
+    {
+      ...SAMPLE_SCHEDULES[1],
+      id: 'sched-missed',
+      title: 'Missed sweep',
+      lastRunAt: now - 20_000,
+      lastResult: 'missed',
+    },
   ];
   const { handler } = makeServer({ schedules });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
@@ -404,5 +411,9 @@ test('Scheduled tab displays lastResult including busy retry state (#3970)', asy
     const busyRes = panel.querySelector('[data-schedule-row="sched-custom"] [data-schedule-last-result="busy"]');
     assert.ok(busyRes, 'busy lastResult should render on custom schedule row');
     assert.match(busyRes.textContent, /Busy \(will retry\)/);
+
+    const missedRes = panel.querySelector('[data-schedule-row="sched-missed"] [data-schedule-last-result="missed"]');
+    assert.ok(missedRes, 'missed lastResult should render on dropped schedule row');
+    assert.match(missedRes.textContent, /Last: Missed/);
   });
 });
