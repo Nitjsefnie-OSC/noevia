@@ -680,7 +680,7 @@ impl Runtime {
                     .store
                     .tool_mode(binding, name, tool.mutating())
                     .is_ok_and(|m| m != policy_leaves::Mode::Block)
-                && !(external && (tool.private() || name.starts_with("diary_")))
+                && !(external && (tool.private() || policy_leaves::diary_scope::is_diary_tool(name)))
                 && match tool.toolbox() {
                     None => true,
                     Some(id) => self.store.project(binding).is_ok_and(|project| {
@@ -708,7 +708,7 @@ impl Runtime {
                     call.pointer("/function/name")
                         .and_then(Value::as_str)
                         .is_some_and(|name| {
-                            name.starts_with("diary_")
+                            policy_leaves::diary_scope::is_diary_tool(name)
                                 || self.tools.get(name).is_none_or(|t| t.private())
                         })
                 })
@@ -860,14 +860,28 @@ impl Runtime {
                                 serde_json::from_str(raw)?
                             };
                             let tool = self.tools.get(name).ok_or(Fault::Forbidden)?;
-                            if let Some(refusal) = provider_egress::tool_refusal(
-                                Some(&provider),
-                                &name_units,
-                                &prompt_framing::json::Value::Str(raw_units.clone()),
-                                None,
-                            ) {
-                                let text =
-                                    String::from_utf16(&refusal).map_err(|_| Fault::Protocol)?;
+                            let refusal = if external
+                                && policy_leaves::diary_scope::is_diary_tool(name)
+                            {
+                                let label = if provider.label.is_empty() {
+                                    "an external provider".to_string()
+                                } else {
+                                    String::from_utf16_lossy(&provider.label)
+                                };
+                                Some(format!(
+                                    "ERROR: {name} is not available with {label}: Diary content is never sent to an external provider."
+                                ))
+                            } else {
+                                provider_egress::tool_refusal(
+                                    Some(&provider),
+                                    &name_units,
+                                    &prompt_framing::json::Value::Str(raw_units.clone()),
+                                    None,
+                                )
+                                .map(|r| String::from_utf16(&r).map_err(|_| Fault::Protocol))
+                                .transpose()?
+                            };
+                            if let Some(text) = refusal {
                                 results.insert(
                                     key,
                                     CachedToolResult {

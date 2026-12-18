@@ -549,6 +549,7 @@ name = "chat-egress"
 version = "0.1.0"
 dependencies = [
  "js-json",
+ "policy-leaves",
  "prompt-framing",
  "provider-egress",
  "regex",

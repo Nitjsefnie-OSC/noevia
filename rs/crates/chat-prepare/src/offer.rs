@@ -828,7 +828,7 @@ pub const DIARY_GROUNDING: &str = "Diary content may come only from a diary tool
 /// and no Diary tool runs on it: `gate_tool` is the tool the gate prefetches (its result is in the turn before
 /// the model) or requires (the first round calls it), `None` when it picked none.
 pub fn grounded_route_note(note: String, grounding: bool, gate_tool: Option<&str>) -> String {
-    let on = grounding && !gate_tool.is_some_and(|t| t.starts_with("diary_"));
+    let on = grounding && !gate_tool.is_some_and(policy_leaves::diary_scope::is_diary_tool);
     match (on, note.is_empty()) {
         (false, _) => note,
         (true, true) => DIARY_GROUNDING.to_string(),
