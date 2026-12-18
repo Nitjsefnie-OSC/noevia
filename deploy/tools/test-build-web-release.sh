@@ -20,7 +20,20 @@ log="$work/calls"
 cat > "$work/bin/docker" <<SHIM
 #!/usr/bin/env bash
 echo "\$*" >> "$log"
-if [ "\$1" = run ]; then cat "$work/versionjson"; fi
+if [ "\$1" = run ]; then
+  case "\$*" in
+    *"--entrypoint /usr/local/bin/noevia-web-supervisor"*)
+      cat "$work/supcheck"
+      exit "\$(cat "$work/supcheck.rc" 2>/dev/null || echo 0)" ;;
+    *"/app/web-supervisor.sh --check"*)
+      cat "$work/supcheck"
+      exit "\$(cat "$work/supcheck.rc" 2>/dev/null || echo 0)" ;;
+    *"NOEVIA_WEB_SUPERVISOR_RUST=SECRET_INVALID_SENTINEL"*)
+      echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" >&2
+      exit 2 ;;
+    *) cat "$work/versionjson" ;;
+  esac
+fi
 SHIM
 chmod +x "$work/bin/docker"
 export PATH="$work/bin:$PATH"
@@ -149,6 +162,26 @@ check "guard fails release build with dev COWORK_VERSION" '! guard_run 1 dev'
 check "guard passes release build with the tree's sha" 'guard_run 1 "$sha"'
 check "guard fails a build stamped with another sha" '! guard_run 1 1234567'
 check "guard leaves plain builds alone" 'guard_run 0 ""'
+
+
+# sbstndalton/noevia#4205: image build verifies noevia-web-supervisor --check (test hook absent + RLIMIT_CORE=0/0 dumpable=0).
+mkdir -p "$work/sup/noevia/build"
+printf 'COPY rs-pins/ /pins/\nCOPY --from=web-supervisor /out/noevia-web-supervisor /usr/local/bin/noevia-web-supervisor\n' > "$work/sup/noevia/build/web.Dockerfile"
+printf 'NOEVIA_SHA=%s\nNOEVIA_LAYOUT=monorepo\n' "$sha" > "$work/sup/release-refs"
+printf 'web-supervisor: pair ok\nweb-supervisor: memory: RLIMIT_CORE=0/0 dumpable=0\n' > "$work/supcheck"
+printf '0\n' > "$work/supcheck.rc"
+: > "$log"
+NOEVIA_READ_TOKEN= bash "$script" "$sha" "$work/sup" >/dev/null 2>&1; rc=$?
+check "#4205: web image with noevia-web-supervisor runs the hardening/hook check and passes" \
+  '[ $rc -eq 0 ] && grep -q -- "WEB_SUPERVISOR_TEST_FAIL_HARDENING=1" "$log" && grep -q -- "--entrypoint /usr/local/bin/noevia-web-supervisor" "$log"'
+printf 'web-supervisor: pair ok\nweb-supervisor: memory: RLIMIT_CORE=0/0 dumpable=1\n' > "$work/supcheck"
+NOEVIA_READ_TOKEN= bash "$script" "$sha" "$work/sup" >/dev/null 2>&1; rc=$?
+check "#4205: dumpable=1 fails the image build" '[ $rc -ne 0 ]'
+printf 'web-supervisor: pair ok\nweb-supervisor: memory: RLIMIT_CORE=0/0 dumpable=0\n' > "$work/supcheck"
+printf '2\n' > "$work/supcheck.rc"
+NOEVIA_READ_TOKEN= bash "$script" "$sha" "$work/sup" >/dev/null 2>&1; rc=$?
+check "#4205: non-zero exit under WEB_SUPERVISOR_TEST_FAIL_HARDENING=1 (test hook compiled in) fails the image build" '[ $rc -ne 0 ]'
+printf '0\n' > "$work/supcheck.rc"
 
 echo "passed=$passes failed=$fails"
 [ "$fails" -eq 0 ]

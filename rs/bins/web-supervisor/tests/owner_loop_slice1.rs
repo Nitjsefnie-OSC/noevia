@@ -675,3 +675,129 @@ exit 3
     assert!(nr2.contains("HAD_FD=false\n"), "{nr2}");
     assert!(nr2.contains("GATE_REASON=secret\n"), "{nr2}");
 }
+
+/// Issue #4205: with `NOEVIA_WEB_SUPERVISOR_RUST=1`, `build/web-supervisor.sh` execs the Rust
+/// `noevia-web-supervisor` binary so BOTH Core and the front have the Rust binary (not bash) as
+/// parent, the supervisor is non-dumpable, and `NOEVIA_OWNER_LOOP=1` delivers the matching loop
+/// secret FD to both children (passing Core's owner-loop gate).
+#[cfg(target_os = "linux")]
+#[test]
+fn n1_cutover_switch_execs_rust_supervisor_and_delivers_loop_secret() {
+    if !have_node() {
+        assert!(std::env::var_os("CI").is_none(), "node required under CI");
+        return;
+    }
+    let root = repo_root();
+    let sup_sh = root.join("build/web-supervisor.sh");
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir_all(d.join("server/ui-data")).unwrap();
+    fs::create_dir_all(d.join("state")).unwrap();
+    fs::set_permissions(d.join("state"), fs::Permissions::from_mode(0o700)).unwrap();
+    let enabled = d.join("state/enabled");
+    fs::write(
+        &enabled,
+        "{\"v\":1,\"enabledAt\":1,\"enabledBy\":\"u-owner\"}\n",
+    )
+    .unwrap();
+    fs::set_permissions(&enabled, fs::Permissions::from_mode(0o600)).unwrap();
+
+    fs::write(
+        d.join("server/index.cjs"),
+        format!(
+            r#"'use strict';
+const fs = require('node:fs');
+const ol = require({ol:?});
+const hadFd = process.env.NOEVIA_OWNER_LOOP_SECRET_FD !== undefined;
+const secret = ol.takeLoopSecretFromEnv(process.env);
+const gate = ol.checkTurnGates({{
+  env: process.env,
+  dataDir: process.env.UI_DATA_DIR,
+  authService: {{ db: {{ prepare: () => ({{ get: () => ({{ id: 'u-owner', role: 'admin', disabled_at: null }}) }}) }} }},
+  secret,
+  autoSetOff: false,
+}});
+const pcomm = fs.readFileSync('/proc/' + process.ppid + '/comm', 'utf8').trim();
+fs.writeFileSync({report:?}, [
+  `PARENT_COMM=${{pcomm}}`,
+  `HAD_FD=${{hadFd}}`,
+  `SECRET_HEX=${{secret}}`,
+  `GATE_OK=${{gate.ok}}`,
+  `GATE_REASON=${{gate.reason || ''}}`,
+].join('\n') + '\n');
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {{}}, 1000);
+"#,
+            ol = root.join("core/server/owner-loop.cjs").to_str().unwrap(),
+            report = d.join("node-cutover.txt").to_str().unwrap(),
+        ),
+    )
+    .unwrap();
+
+    write_exec(
+        &d.join("noevia-server"),
+        &format!(
+            r#"#!/usr/bin/env bash
+set -u
+if [ "${{1:-}}" = --features ]; then printf '%s\n' {LOOP_FEATURES}; exit 0; fi
+lsec=""
+if [ -n "${{NOEVIA_OWNER_LOOP_SECRET_FD:-}}" ]; then
+  IFS= read -r -u "$NOEVIA_OWNER_LOOP_SECRET_FD" lsec || true
+  exec {{NOEVIA_OWNER_LOOP_SECRET_FD}}<&- 2>/dev/null || true
+fi
+for _ in $(seq 1 200); do [ -s "{node_report}" ] && break; sleep 0.05; done
+printf 'FRONT_PARENT_COMM=%s\nFRONT_SECRET_HEX=%s\n' "$(cat "/proc/$PPID/comm" 2>/dev/null || echo unknown)" "$lsec" > "{front_report}"
+exit 3
+"#,
+            node_report = d.join("node-cutover.txt").display(),
+            front_report = d.join("front-cutover.txt").display(),
+        ),
+    );
+
+    let out = Command::new("bash")
+        .arg(&sup_sh)
+        .current_dir(d)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("UI_DATA_DIR", d.join("server/ui-data"))
+        .env("NOEVIA_FRONT", "rust")
+        .env("NOEVIA_SERVER_BIN", d.join("noevia-server"))
+        .env("NOEVIA_WEB_SUPERVISOR_RUST", "1")
+        .env(
+            "NOEVIA_WEB_SUPERVISOR_BIN",
+            env!("CARGO_BIN_EXE_noevia-web-supervisor"),
+        )
+        .env("UI_PORT", "8021")
+        .env("NOEVIA_OWNER_LOOP", "1")
+        .env("NOEVIA_OWNER_LOOP_USER", "u-owner")
+        .env("NOEVIA_OWNER_LOOP_STATE_DIR", d.join("state"))
+        .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "NOEVIA_WEB_SUPERVISOR_RUST=1 stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let nr = fs::read_to_string(d.join("node-cutover.txt")).unwrap();
+    let fr = fs::read_to_string(d.join("front-cutover.txt")).unwrap();
+    // /proc/<pid>/comm is 15 chars max: "noevia-web-supervisor" -> "noevia-web-supe"
+    assert!(nr.contains("PARENT_COMM=noevia-web-supe\n"), "{nr}");
+    assert!(fr.contains("FRONT_PARENT_COMM=noevia-web-supe\n"), "{fr}");
+    assert!(nr.contains("HAD_FD=true\n"), "{nr}");
+    assert!(nr.contains("GATE_OK=true\n"), "{nr}");
+    let node_sec = nr
+        .lines()
+        .find_map(|l| l.strip_prefix("SECRET_HEX="))
+        .unwrap_or("");
+    let front_sec = fr
+        .lines()
+        .find_map(|l| l.strip_prefix("FRONT_SECRET_HEX="))
+        .unwrap_or("");
+    assert_eq!(node_sec.len(), 64, "{nr}");
+    assert_eq!(
+        node_sec, front_sec,
+        "Core and front must receive identical loop secret"
+    );
+}

@@ -117,8 +117,8 @@ pub struct Launch {
     pub warnings: Vec<String>,
 }
 
-/// `UI_PORT` as the script reads it: digits only, 1..=64535 so UI_PORT+1000 fits. Leading zeros
-/// read as decimal (the script's `$((port + 1000))` read them as octal; noevia issue filed).
+/// `UI_PORT` as the script reads it: 1 to 5 ASCII digits (#3512), decimal (#2690), 1..=64535 so
+/// UI_PORT+1000 fits.
 pub fn ui_port(env: &Env) -> Result<(String, u32), Refusal> {
     let raw = env.get_or("UI_PORT", "8021").to_owned();
     let bad = || {
@@ -126,15 +126,10 @@ pub fn ui_port(env: &Env) -> Result<(String, u32), Refusal> {
             "web-supervisor: UI_PORT '{raw}' leaves no room for the legacy port UI_PORT+1000"
         ))
     };
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+    if raw.is_empty() || raw.len() > 5 || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(bad());
     }
-    let digits = raw.trim_start_matches('0');
-    let port = if digits.len() > 6 {
-        u32::MAX
-    } else {
-        digits.parse::<u32>().unwrap_or(0)
-    };
+    let port = raw.parse::<u32>().unwrap_or(0);
     if !(1..=64535).contains(&port) {
         return Err(bad());
     }
@@ -436,7 +431,7 @@ mod tests {
 
     #[test]
     fn ports_outside_the_room_for_both_offsets_are_refused() {
-        for bad in ["0", "64536", "abc", "-1", "80 21", "99999999999999999999"] {
+        for bad in ["0", "64536", "abc", "-1", "80 21", "99999999999999999999", "18446744073709559637", "000000000000000008021"] {
             let env = Env::from_pairs([("UI_PORT", bad)]);
             let err = plan(&env, "/f", &paired(), &[0; 32], &[0; 16])
                 .err()
@@ -456,10 +451,13 @@ mod tests {
 
     #[test]
     fn leading_zeros_are_decimal() {
-        let env = Env::from_pairs([("UI_PORT", "0100")]);
-        let l = plan(&env, "/f", &paired(), &[0; 32], &[0; 16])
-            .unwrap_or_else(|r| unreachable!("{r:?}"));
-        assert_eq!(l.legacy_port, 1100);
+        for raw in ["0100", "00100"] {
+            let env = Env::from_pairs([("UI_PORT", raw)]);
+            let l = plan(&env, "/f", &paired(), &[0; 32], &[0; 16])
+                .unwrap_or_else(|r| unreachable!("{r:?}"));
+            assert_eq!(l.legacy_port, 1100);
+            assert_eq!(l.store_port, 2100);
+        }
     }
 
     #[test]

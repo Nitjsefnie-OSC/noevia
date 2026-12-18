@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { readCappedText, discardBody } = require('./http.cjs');
 const thinkingBudget = require('./thinking-budget.cjs');
+const { heuristicWantsReasoning } = require('./auto-router.cjs');
 // Only the start of a provider's 4xx body is checked for the rejected parameter (#903).
 const ERROR_BODY_CAP = 64 * 1024;
 const EFFORTS = ['default', 'low', 'high'];
@@ -32,13 +33,17 @@ function capEffort(requested, maxAllowed) {
 // default effort used to apply anyway, so a greeting got the High hint and its thinking cap and thought for ~19 s.
 // An Automatic turn routed Fast runs at Low (its hint and its cap); Smart, Code and non-Automatic turns keep theirs.
 // It only ever lowers.
-function effortForRoute(effort, routedRole) {
+function effortForRoute(effort, routedRole, message) {
+  // #3635: an explicit think/reason request keeps the resolved effort instead of lowering to Low
+  // (Low injects the "skip step-by-step reasoning" hint and disables Qwen3 native thinking).
+  if (routedRole === 'fast' && heuristicWantsReasoning(message)) return effort;
   return routedRole === 'fast' && effort !== 'low' ? 'low' : effort;
 }
-// #1788 reopen: an Automatic turn routed Fast whose effort is the account default (no explicit project effort) runs
-// with thinking off, not only at Low: Low's hint and cap still left ~28 s of thinking on a greeting.
-function fastRouteThinkingOff({ auto, routedRole, projectEffort }) {
-  return auto === true && routedRole === 'fast' && !validEffort(projectEffort);
+// #1788 reopen + #3635: an Automatic turn routed Fast whose effort is the account default (no explicit project effort) runs
+// with thinking off, not only at Low: Low's hint and cap still left ~28 s of thinking on a greeting — unless the user
+// explicitly asked to think/reason (#3635).
+function fastRouteThinkingOff({ auto, routedRole, projectEffort, message }) {
+  return auto === true && routedRole === 'fast' && !validEffort(projectEffort) && !heuristicWantsReasoning(message);
 }
 function capabilityKey(provider, model) {
   // Credential digest prevents one tenant's rejection from changing another's

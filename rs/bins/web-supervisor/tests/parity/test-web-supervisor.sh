@@ -51,10 +51,14 @@ if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
 fi
 echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
 echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
+echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset}" >> "$work/log"
+echo "\$name FONLY=\${NOEVIA_FRONT_ONLY-unset}" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
+echo "\$name ULIMIT_C=\$(ulimit -c)" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
+echo "\$name TFENCE=\${NOEVIA_RUST_TURN_FENCE-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
 trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_SLOW:-}" = 1 ]; then sleep 5.5; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
@@ -968,6 +972,110 @@ check "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows spawn mode with a warning (#4174)
 reset
 run UI_PORT=8021 NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=yes >/dev/null 2>"$work/err"; rc=$?
 check "invalid NOEVIA_ALLOW_UNSAFE_CODE_SPAWN is refused (#4174)" '[ $rc -eq 2 ] && grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be" "$work/err" && [ ! -s "$work/log" ]'
+
+
+# sbstndalton/noevia#2690 & #3512: UI_PORT is 1 to 5 decimal digits.
+reset; touch "$work/die-front"
+run UI_PORT=00100 >/dev/null 2>"$work/err"; rc=$?
+check "UI_PORT=00100 (5 digits) is decimal port 100: store port 2100" '[ $rc -eq 3 ] && grep -q "^node SSTORE= SPORT=2100 STOKLEN=64$" "$work/log"'
+for bad_port in 18446744073709559637 000000000000000008021; do
+  reset
+  run UI_PORT="$bad_port" >/dev/null 2>"$work/err"; rc=$?
+  check "UI_PORT=$bad_port (>5 digits) refuses (2) with no launch" '[ $rc -eq 2 ] && grep -q "leaves no room for the legacy port" "$work/err" && [ ! -s "$work/log" ]'
+done
+
+# sbstndalton/noevia#2436: strict JS require tokenizer for project storage split.
+for storage_fake in 'const keep = /* require('\''./rust-project-storage.cjs'\'') */ 1;' 'const note = "require('\''./rust-project-storage.cjs'\'')";' 'const note = `require('\''./rust-project-storage.cjs'\'')`;' "const x = 1; // require('./rust-project-storage.cjs')"; do
+  printf '%s\n' "$storage_fake" > "$work/server/index.cjs"
+  reset
+  run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) is no split (native front refused)" '[ $rc -eq 2 ] && grep -q "project storage write ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+  reset; touch "$work/die-front"
+  run >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) leaves an old pair that still starts" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+done
+printf '%s\n' "const real = /* before */ require('./rust-project-storage.cjs'); // after" > "$work/server/index.cjs"
+reset; touch "$work/die-front"
+run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+check "a real storage require with comments around it pairs with the native front" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+printf '%s\n' "const broken = require('./rust-project-storage.cjs'" "const s = \`unterminated" > "$work/server/index.cjs"
+reset
+run >/dev/null 2>"$work/err"; rc=$?
+check "an index.cjs the tokenizer cannot read refuses before launch (never an old pair by accident)" '[ $rc -eq 2 ] && grep -q "project storage write ownership" "$work/err" && [ ! -s "$work/log" ]'
+rm -f "$work/server/index.cjs"
+
+# port-15 step C: NOEVIA_RUST_TURN_FENCE reaches both processes; one Node per pair.
+reset
+(run UI_PORT=8021 NOEVIA_RUST_TURN_FENCE=1 >/dev/null 2>&1; echo $? > "$work/rc") &
+wait_log "^front KCONF=" && wait_log "^node KCONF="
+touch "$work/die-node"
+for _ in $(seq 1 100); do [ -s "$work/rc" ] && break; sleep 0.05; done
+check "turn fence: the switch reaches both processes" 'grep -q "^node TFENCE=1$" "$work/log" && grep -q "^front TFENCE=1$" "$work/log"'
+check "turn fence: one Node per pair, and Node exit stops the front" '[ "$(grep -c "^node PID=" "$work/log")" = 1 ] && [ "$(grep -c "^front PID=" "$work/log")" = 1 ] && grep -q "^front TERM" "$work/log" && [ "$(cat "$work/rc")" = 3 ]'
+
+# Owner-loop secret scrubbing (when NOEVIA_OWNER_LOOP is off) and NOEVIA_FRONT_ONLY scrubbing.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 NOEVIA_FRONT_ONLY=1 >/dev/null 2>"$work/err"; rc=$?
+check "inherited NOEVIA_OWNER_LOOP_SECRET, _FILE, _FD and NOEVIA_FRONT_ONLY are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^node FONLY=unset$" "$work/log" && grep -q "^front FONLY=unset$" "$work/log" && ! grep -q "inherited-0123" "$work/log"'
+
+# sbstndalton/noevia#4204: Core --disable-sigusr1, NODE_OPTIONS refusals (incl. quotes/backslashes/preloads/snapshots/openssl-config), OPENSSL_CONF, RLIMIT_CORE=0.
+reset; touch "$work/die-front"
+run >/dev/null 2>"$work/err"; rc=$?
+check "Core is started with --disable-sigusr1 and its script last" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=.* ARGS=--disable-sigusr1 server/index.cjs " "$work/log"'
+reset; touch "$work/die-front"
+run NODE_OPTIONS="--max-old-space-size=4096" >/dev/null 2>"$work/err"; rc=$?
+check "a harmless NODE_OPTIONS still starts" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+for opt in --inspect --inspect=0.0.0.0:9229 --inspect-brk=9230 --inspect_port=9231 --debug-port=9229 --heapsnapshot-signal=SIGUSR2 --heapsnapshot-near-heap-limit=3 --report-on-signal --report-signal=SIGUSR2 --report-uncaught-exception --report_dir=/tmp --diagnostic-dir=/tmp/d "--max-old-space-size=100 --inspect" "--require ./x.cjs" --require=./x.cjs "-r ./x.cjs" --import=./x.mjs "--import ./x.mjs" --loader=./l.mjs "--experimental-loader ./l.mjs" --experimental_loader=./l.mjs --snapshot-blob=./s.blob "--snapshot-blob ./s.blob" --snapshot_blob=./s.blob --build-snapshot --build-snapshot-config=./c.json --openssl-config=./o.cnf "--openssl-config ./o.cnf" --openssl-shared-config=x; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries -[a-z-]*: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+reset
+run OPENSSL_CONF=/etc/ssl/evil.cnf >/dev/null 2>"$work/err"; rc=$?
+check "a set OPENSSL_CONF is refused, nothing started, its value not printed" '[ $rc -eq 2 ] && grep -q "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start" "$work/err" && ! grep -q "evil.cnf" "$work/err" && [ ! -s "$work/log" ]'
+reset; touch "$work/die-front"
+run OPENSSL_CONF= >/dev/null 2>"$work/err"; rc=$?
+check "an empty OPENSSL_CONF is not a config: the start goes on" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+for opt in '--ins"pect"' '"--report"-on-signal' '--"heapsnapshot-signal"=SIGUSR2' '"--inspect"' '"--max-old-space-size=1 --inspect"' '--insp\ect'; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' (a quote or a backslash) is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+reset
+run NODE_OPTIONS="--debug_port=1" >/dev/null 2>"$work/err"; rc=$?
+check "the refusal names the flag as Node reads it (_ is -)" '[ $rc -eq 2 ] && grep -q "NODE_OPTIONS carries --debug-port:" "$work/err"'
+
+# F1: RLIMIT_CORE=0 inherited by both children even when started with ulimit -c unlimited.
+reset; touch "$work/die-front"
+(cd "$work" && ulimit -c unlimited 2>/dev/null; env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" "${sup_cmd[@]}") >/dev/null 2>"$work/err"
+check "Core and the front see RLIMIT_CORE 0 even when it started unlimited" 'grep -q "^node ULIMIT_C=0$" "$work/log" && grep -q "^front ULIMIT_C=0$" "$work/log"'
+
+# --health parity: GET /api/setup/status without node or curl on PATH (fails on closed port, passes on 200, fails on 500).
+mkdir -p "$work/nonode"
+for t in bash env grep cat rm sleep; do
+  p="$(command -v "$t" 2>/dev/null)" && [ -n "$p" ] && [ "${p#/}" != "$p" ] && ln -sf "$p" "$work/nonode/$t"
+done
+env -i PATH="$work/nonode" UI_PORT=1 "${sup_cmd[@]}" --health >/dev/null 2>&1; rc=$?
+check "--health fails when nothing listens (no node, no curl)" '[ $rc -ne 0 ]'
+hp="$work/hport"
+"$real_node" -e '
+const http = require("node:http"), fs = require("node:fs");
+let n = 0;
+const srv = http.createServer((req, res) => {
+  n++;
+  const ok = req.url === "/api/setup/status" && n === 1;
+  res.writeHead(ok ? 200 : 500, { "Content-Length": "2" });
+  res.end("{}");
+  if (n >= 2) srv.close();
+});
+srv.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[1], String(srv.address().port)));
+' "$hp" & hpid=$!
+for _ in $(seq 1 100); do [ -s "$hp" ] && break; sleep 0.05; done
+env -i PATH="$work/nonode" UI_PORT="$(cat "$hp")" "${sup_cmd[@]}" --health >/dev/null 2>&1; rc=$?
+check "--health passes on HTTP 200 /api/setup/status (no node, no curl)" '[ $rc -eq 0 ]'
+env -i PATH="$work/nonode" UI_PORT="$(cat "$hp")" "${sup_cmd[@]}" --health >/dev/null 2>&1; rc=$?
+check "--health fails on HTTP 500 /api/setup/status (no node, no curl)" '[ $rc -ne 0 ]'
+kill "$hpid" 2>/dev/null; wait "$hpid" 2>/dev/null || true
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

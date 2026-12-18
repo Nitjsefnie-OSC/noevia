@@ -384,7 +384,7 @@ fn is_diary(o: &Origin, policy: &Policy) -> bool {
             &diary_project,
         )
         .is_some()
-        || o.space_id.to_ascii_lowercase().starts_with("diary")
+        || policy_leaves::diary_scope::is_diary_space(&o.space_id)
         || o.toolbox.as_deref().is_some_and(|t| {
             PRIVATE_TOOLBOXES
                 .iter()
