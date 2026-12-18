@@ -146,7 +146,11 @@ fn prod_offer_with(extra: Vec<Tool>) -> Vec<Tool> {
 
 fn run_options(tools: &[Tool], prefer: &[&str], hint: Option<&str>, limits: Limits) -> Vec<Opt> {
     let offered = Offered::new(tools, &mut work());
-    assert!(offered.is_ok(), "Offered::new failed: {offered:?}");
+    assert!(
+        offered.is_ok(),
+        "Offered::new failed: {:?}",
+        offered.as_ref().err()
+    );
     let Ok(offered) = offered else {
         return Vec::new();
     };
