@@ -540,6 +540,7 @@ async fn many_short_connections_leave_listener_responsive() {
 
 #[tokio::test]
 async fn large_final_output_survives_slow_reader_after_leader_exit() {
+    let _orphan_guard = orphan_test_lock().await;
     const BYTES: usize = 8 * 1024 * 1024;
     let h = Harness::with_options(
         "/usr/bin/head -c 8388608 /dev/zero",
@@ -573,6 +574,7 @@ async fn large_final_output_survives_slow_reader_after_leader_exit() {
 
 #[tokio::test]
 async fn stalled_final_output_resets_instead_of_clean_eof() {
+    let _orphan_guard = orphan_test_lock().await;
     // The leader exits immediately; an uncooperative descendant keeps the
     // pipe busy. A client that never reads must get a reset on the bounded
     // post-exit write stall, not a successful EOF on a partial ACP stream.
@@ -586,7 +588,9 @@ async fn stalled_final_output_resets_instead_of_clean_eof() {
     .await;
     let mut socket = h.connect().await;
     socket.write_all(h.start("{}").as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Wait past reaper grace (600ms) + OUTPUT_WRITE_STALL (2s) with startup headroom,
+    // still well below max_wall (10s).
+    tokio::time::sleep(Duration::from_secs(4)).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     let mut chunk = [0_u8; 16 * 1024];
     loop {
@@ -610,14 +614,24 @@ async fn stalled_final_output_resets_instead_of_clean_eof() {
     h.close().await;
 }
 
+// Tests that deliberately kill a session reaper (creating rootless orphans under the shared
+// test-binary PID while inspecting post-exit drain behavior) serialize via this test-only lock
+// so another test's orphan sweep cannot reap their orphan before their drain window ends.
+static ORPHAN_TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+async fn orphan_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    let guard = ORPHAN_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    code_sandbox_supervisor::wait_for_cleanup_idle().await;
+    guard
+}
+
 fn pid_is_alive(pid: i32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let Some((_, rest)) = stat.rsplit_once(')') else {
-        return false;
-    };
-    !matches!(rest.split_whitespace().next(), Some("Z" | "X"))
+    // Any /proc/<pid> entry — including zombies (state Z) — counts as alive so
+    // tests prove descendants/orphans are both killed AND reaped (#4293 R66).
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
 async fn wait_pid_dead(pid: i32, timeout: Duration) -> bool {
@@ -652,13 +666,18 @@ async fn read_pid_file(path: &std::path::Path) -> i32 {
 
 #[tokio::test]
 async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
+    let _orphan_guard = orphan_test_lock().await;
     let marker = tempfile::tempdir().unwrap();
     let pid_file = marker.path().join("escaped-writer.pid");
     let cleanup = EscapedChildCleanup {
         pid_file: pid_file.clone(),
     };
+    // Hostile leader spawns a continuous setsid writer holding stdout open and
+    // SIGKILLs its own session reaper so the supervisor sees abnormal reaper exit
+    // while stdout is still flooded: connection must RST (never clean EOF) AND
+    // the supervisor orphan sweep must kill and reap the writer.
     let script = format!(
-        r#"setsid /bin/sh -c 'trap "" TERM; echo $$ > "{0}"; exec yes "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; exit 0"#,
+        r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec yes "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; kill -9 "$PPID"; exit 0"#,
         pid_file.display()
     );
     let h = Harness::with_options(
@@ -676,13 +695,16 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     let mut chunk = [0_u8; 16 * 1024];
+    let mut bytes = 0_usize;
     loop {
         match tokio::time::timeout_at(deadline, socket.read(&mut chunk))
             .await
-            .expect("continuous setsid writer held the connection indefinitely")
+            .expect("continuous escaped writer held the connection indefinitely")
         {
-            Ok(0) => break,
-            Ok(_) => {}
+            Ok(count) => {
+                assert_ne!(count, 0, "truncated stream ended with clean EOF");
+                bytes += count;
+            }
             Err(error) => {
                 assert!(
                     matches!(
@@ -695,9 +717,10 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
             }
         }
     }
+    assert!(bytes > 0, "escaped writer produced no output");
     assert!(
         wait_pid_dead(pid, Duration::from_secs(2)).await,
-        "setsid writer (pid {pid}) survived leader exit"
+        "setsid writer (pid {pid}) was not killed and reaped after RST"
     );
     h.close().await;
     drop(cleanup);
@@ -705,13 +728,17 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
 
 #[tokio::test]
 async fn quiet_escaped_stdout_pipe_resets_before_grace() {
+    let _orphan_guard = orphan_test_lock().await;
     let marker = tempfile::tempdir().unwrap();
     let pid_file = marker.path().join("quiet-escaped.pid");
     let cleanup = EscapedChildCleanup {
         pid_file: pid_file.clone(),
     };
+    // Hostile leader leaves a quiet setsid descendant holding stdout open and
+    // SIGKILLs its own session reaper: supervisor must RST on idle (< 500ms,
+    // before the 600ms grace) rather than clean EOF, then kill and reap it.
     let script = format!(
-        r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec tail -f "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; exit 0"#,
+        r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec tail -f "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; kill -9 "$PPID"; exit 0"#,
         pid_file.display()
     );
     let h = Harness::with_options(
@@ -730,10 +757,9 @@ async fn quiet_escaped_stdout_pipe_resets_before_grace() {
     loop {
         match tokio::time::timeout(Duration::from_secs(1), socket.read(&mut chunk))
             .await
-            .expect("quiet setsid pipe did not close promptly")
+            .expect("quiet escaped pipe did not close promptly")
         {
-            Ok(0) => break,
-            Ok(_) => {}
+            Ok(count) => assert_ne!(count, 0, "open stdout pipe ended with clean EOF"),
             Err(error) => {
                 assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
                 break;
@@ -742,11 +768,11 @@ async fn quiet_escaped_stdout_pipe_resets_before_grace() {
     }
     assert!(
         started.elapsed() < Duration::from_millis(500),
-        "quiet setsid pipe waited for group grace"
+        "quiet escaped pipe waited for group grace"
     );
     assert!(
         wait_pid_dead(pid, Duration::from_secs(2)).await,
-        "setsid tail (pid {pid}) survived leader exit"
+        "setsid tail (pid {pid}) was not killed and reaped after RST"
     );
     h.close().await;
     drop(cleanup);
@@ -803,6 +829,7 @@ async fn direct_invalid_deadlines_fail_before_accepting() {
 
 #[tokio::test]
 async fn aborting_server_closes_io_held_by_an_escaped_writer() {
+    let _orphan_guard = orphan_test_lock().await;
     let files = tempfile::tempdir().unwrap();
     let pid_file = files.path().join("cancel-escaped.pid");
     let _cleanup = EscapedChildCleanup {
@@ -870,6 +897,7 @@ time.sleep(5)
         wait_pid_dead(pid.as_raw(), Duration::from_secs(2)).await,
         "cancelled connection leaked its setsid descendant"
     );
+    code_sandbox_supervisor::wait_for_cleanup_idle().await;
 }
 
 #[tokio::test]
@@ -1163,6 +1191,7 @@ async fn concurrent_task_isolation_on_setsid_teardown() {
 
 #[tokio::test]
 async fn hostile_reaper_kill_swept_by_supervisor() {
+    let _orphan_guard = orphan_test_lock().await;
     let files = tempfile::tempdir().unwrap();
     let p1_file = files.path().join("hostile.pid");
     let p2_file = files.path().join("sibling.pid");
@@ -1257,5 +1286,79 @@ time.sleep(600)
     drop(hostile);
     drop(sibling);
     assert!(wait_pid_dead(sibling_pid, Duration::from_secs(3)).await);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_kills_fork_relay() {
+    let files = tempfile::tempdir().unwrap();
+    let marker = format!("NOEVIA_RS_RELAY_{}", std::process::id());
+    let py_path = files.path().join("relay.py");
+    std::fs::write(
+        &py_path,
+        r#"import os, sys, time
+tag = sys.argv[1]
+if os.fork() == 0:
+    os.setsid()
+    for _ in range(10000):
+        pid = os.fork()
+        if pid > 0:
+            os._exit(0)
+        time.sleep(0.002)
+    os._exit(0)
+print("ready", flush=True)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!("exec /usr/bin/python3 '{}' '{}'", py_path.display(), marker);
+    let h = Harness::with_options(
+        &script,
+        1,
+        Duration::from_secs(10),
+        Duration::from_millis(40),
+        false,
+    )
+    .await;
+    let mut socket = h.connect().await;
+    socket.write_all(h.start("{}").as_bytes()).await.unwrap();
+    let mut ready = [0_u8; 6];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ready,
+        b"ready
+"
+    );
+
+    let count_relay = || -> usize {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .filter(|e| {
+                std::fs::read(e.path().join("cmdline"))
+                    .map(|raw| raw.windows(marker.len()).any(|w| w == marker.as_bytes()))
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    assert!(count_relay() >= 1, "fork relay must be running before stop");
+
+    drop(socket);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline && count_relay() > 0 {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(count_relay(), 0, "fork relay survived task stop");
     h.close().await;
 }

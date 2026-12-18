@@ -24,7 +24,7 @@
 // deployment that lets anything but noevia reach this port has already lost, and a shared
 // secret in an env var would suggest otherwise. The compose override is the control.
 const net = require('node:net'), fs = require('node:fs'), path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile, execFileSync } = require('node:child_process');
 
 const MAX_START_LINE = 64 * 1024;
 const DEFAULT_MAX_CONNECTIONS = 4;
@@ -92,61 +92,49 @@ function validateReaper(reaperPath, pythonBin) {
   return py.isFile() && (py.mode & 0o111) !== 0;
 }
 
-function readPpid(pid) {
+// Process-wide tracking so multiple createSupervisor() instances in one Node process
+// never sweep each other's live session reapers.
+const MODULE_ACTIVE_REAPERS = new Set();
+
+/**
+ * Multi-pass pidfd + starttime-verified orphan sweep via `python3 -I -S session-reaper.py --sweep`.
+ * Never uses raw numeric `process.kill` (eliminating PID-reuse TOCTOU against sibling tasks).
+ */
+function sweepOrphans(supervisorPid, activeReapers = MODULE_ACTIVE_REAPERS, {
+  reaperPath = DEFAULT_REAPER_PATH,
+  pythonBin = DEFAULT_PYTHON_BIN,
+} = {}) {
+  if (process.platform !== 'linux') return [];
+  if (!validateReaper(reaperPath, pythonBin)) return [];
+  const exclude = Array.from(activeReapers || []).filter((n) => Number.isInteger(n) && n > 1).join(',');
   try {
-    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const rparen = raw.lastIndexOf(')');
-    if (rparen < 0) return null;
-    const parts = raw.slice(rparen + 1).trim().split(/\s+/);
-    if (parts.length < 2) return null;
-    const ppid = Number(parts[1]);
-    return Number.isInteger(ppid) ? ppid : null;
+    const out = execFileSync(pythonBin, [
+      '-I', '-S', reaperPath, '--sweep',
+      '--root-pid', String(supervisorPid),
+      '--exclude', exclude,
+    ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const parsed = JSON.parse(String(out || '[]').trim() || '[]');
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-/**
- * Fallback orphan sweep on Linux: if a per-task subreaper dies abnormally (e.g. SIGKILLed by a
- * hostile child), any orphaned descendant reparented to this supervisor (PID 1 inside the sandbox
- * container) has PPID === supervisorPid and is NOT in activeReapers. Kill those subtrees without
- * touching any live sibling task in activeReapers.
- */
-function sweepOrphans(supervisorPid, activeReapers, killFn = process.kill.bind(process)) {
-  if (process.platform !== 'linux') return [];
-  let entries;
-  try { entries = fs.readdirSync('/proc'); } catch { return []; }
-  const parents = new Map();
-  for (const name of entries) {
-    if (!/^\d+$/.test(name)) continue;
-    const pid = Number(name);
-    if (pid === supervisorPid) continue;
-    const ppid = readPpid(pid);
-    if (ppid !== null) parents.set(pid, ppid);
+function triggerGuardianOrSweep(reaperPath, pythonBin) {
+  if (process.platform !== 'linux') return;
+  // When launched under `session-reaper.py --supervise-node`, the guardian parent holds
+  // PR_SET_CHILD_SUBREAPER=1 and owns all adopted orphans (and reaps their zombies).
+  if (process.env.NOEVIA_SUPERVISOR_GUARDIAN === '1' && process.ppid > 1) {
+    try { process.kill(process.ppid, 'SIGUSR1'); return; } catch { /* fall through */ }
   }
-  const orphans = [];
-  for (const pid of parents.keys()) {
-    if (activeReapers.has(pid)) continue;
-    let cur = pid;
-    const seen = new Set();
-    while (parents.has(cur) && !seen.has(cur)) {
-      seen.add(cur);
-      if (activeReapers.has(cur)) break;
-      const parent = parents.get(cur);
-      if (parent === supervisorPid) {
-        orphans.push(pid);
-        break;
-      }
-      if (activeReapers.has(parent)) break;
-      cur = parent;
-    }
-  }
-  for (const sig of ['SIGSTOP', 'SIGKILL']) {
-    for (const pid of orphans) {
-      try { killFn(pid, sig); } catch { /* ESRCH */ }
-    }
-  }
-  return orphans;
+  if (!validateReaper(reaperPath, pythonBin)) return;
+  const exclude = Array.from(MODULE_ACTIVE_REAPERS).filter((n) => Number.isInteger(n) && n > 1).join(',');
+  const child = execFile(pythonBin, [
+    '-I', '-S', reaperPath, '--sweep',
+    '--root-pid', String(process.pid),
+    '--exclude', exclude,
+  ], { timeout: 5000, windowsHide: true }, () => {});
+  child.unref?.();
 }
 
 function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () => {}, graceMs = 5000,
@@ -163,7 +151,6 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
   const wall = positive(maxWallMs, DEFAULT_MAX_WALL_MS);
   let live = 0;
   const sockets = new Set();
-  const activeReapers = new Set();
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -212,8 +199,8 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           if (exited) return;
           try { kill(targetPid, 'SIGKILL'); } catch { /* gone */ }
           try { kill(-targetPid, 'SIGKILL'); } catch { /* gone */ }
-          activeReapers.delete(targetPid);
-          sweepOrphans(process.pid, activeReapers, kill);
+          MODULE_ACTIVE_REAPERS.delete(targetPid);
+          triggerGuardianOrSweep(reaperPath, pythonBin);
         }, Math.max(0, Number(graceMs) || 0) + 2000);
         killTimer.unref?.();
         return;
@@ -254,12 +241,12 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           return refuse('the sandbox session reaper is unavailable');
         }
         spawnCmd = pythonBin;
-        spawnArgs = [reaperPath, '--grace-ms', String(Math.max(0, Number(graceMs) || 0)), '--', command, ...args];
+        spawnArgs = ['-I', '-S', reaperPath, '--grace-ms', String(Math.floor(Math.max(0, Number(graceMs) || 0))), '--', command, ...args];
       }
       const child = spawnFn(spawnCmd, spawnArgs, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       agent = child;
       pid = child.pid || null;
-      if (useReaper && pid) activeReapers.add(pid);
+      if (useReaper && pid) MODULE_ACTIVE_REAPERS.add(pid);
       log(`started ${command} in ${cwd}`);
       wallTimer = setTimeout(() => {
         wallTimer = null;
@@ -275,15 +262,16 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
       child.stdout.on('data', (out) => socket.write(out));
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (out) => log(`agent: ${String(out).slice(0, 2000).trimEnd()}`));
-      child.on('error', (error) => { log(`agent failed: ${error.message}`); stopAgent(); socket.destroy(); });
+      child.on('error', (error) => { exited = true; if (useReaper && pid) MODULE_ACTIVE_REAPERS.delete(pid); release(); log(`agent failed: ${error.message}`); stopAgent(); socket.destroy(); });
       child.on('exit', (code, sig) => {
         exited = true;
         if (killTimer) { clearTimeout(killTimer); killTimer = null; }
         if (useReaper && pid) {
-          activeReapers.delete(pid);
-          // If the reaper died from a signal (e.g. SIGKILL by a hostile child), sweep any
-          // orphans reparented to this supervisor without touching active sibling tasks.
-          if (sig) sweepOrphans(process.pid, activeReapers, kill);
+          MODULE_ACTIVE_REAPERS.delete(pid);
+          // If the reaper died from a signal (e.g. SIGKILL by a hostile child or SIGABRT
+          // on teardown cap), trigger the supervisor/guardian orphan sweep immediately.
+          if (sig) triggerGuardianOrSweep(reaperPath, pythonBin);
+          release();
         }
         log(`agent exited (${sig || code})`);
         // Its children may still be running in its group; stop them now, not only at close.
@@ -295,7 +283,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
 
     // The connection IS the lifetime. noevia hanging up, the task being cancelled and the web
     // container restarting all look the same from here, and all mean: stop the agent.
-    socket.on('close', () => { release(); stopAgent(); });
+    socket.on('close', () => { if (!useReaper || !pid || exited) release(); stopAgent(); });
     socket.on('error', () => { stopAgent(); socket.destroy(); });
   });
 

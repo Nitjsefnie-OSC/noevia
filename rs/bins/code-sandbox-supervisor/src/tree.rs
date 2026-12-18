@@ -1,8 +1,9 @@
 //! Whole-process-tree containment and teardown for the native Code sandbox (#4195).
 //!
-//! Uses Linux `PR_SET_CHILD_SUBREAPER`, `PR_SET_DUMPABLE=0`, `pidfd_open`/`pidfd_send_signal`,
-//! and the kernel `waitpid(-1, WNOHANG | __WALL) == ECHILD` barrier so `setsid` children and
-//! double-forked daemons cannot survive task stop.
+//! Uses Linux `PR_SET_CHILD_SUBREAPER`, `PR_SET_DUMPABLE=0`, startup `pidfd` probing,
+//! `O(N)` memoized `starttime`-monotonic `/proc` lineage verification, tight `SIGSTOP`
+//! quiescing (defeating fork relays), `pidfd_open`/`pidfd_send_signal`, and the kernel
+//! `waitpid(-1, WNOHANG | __WALL) == ECHILD` barrier.
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
@@ -10,12 +11,28 @@ use std::time::{Duration, Instant};
 
 use nix::unistd::Pid;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub ppid: i32,
+    pub starttime: u64,
+    pub state: u8,
+}
+
 #[cfg(target_os = "linux")]
 pub fn enable_subreaper_and_shield() -> std::io::Result<()> {
-    use rustix::process::{set_child_subreaper, set_dumpable_behavior, DumpableBehavior};
-    set_child_subreaper(Some(rustix::process::getpid()))
+    use rustix::process::{
+        getpid, pidfd_open, pidfd_send_signal, set_child_subreaper, set_dumpable_behavior,
+        DumpableBehavior, PidfdFlags, Signal,
+    };
+    set_child_subreaper(Some(getpid()))
         .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
     set_dumpable_behavior(DumpableBehavior::NotDumpable)
+        .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
+    // Probe pidfd_open + pidfd_send_signal at startup so restricted runtimes
+    // fail closed immediately instead of silently skipping teardown signals.
+    let self_fd = pidfd_open(getpid(), PidfdFlags::empty())
+        .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
+    pidfd_send_signal(&self_fd, Signal::CONT)
         .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
     Ok(())
 }
@@ -26,46 +43,151 @@ pub fn enable_subreaper_and_shield() -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_ppid(pid: i32) -> Option<i32> {
+pub fn read_proc_info(pid: i32) -> Option<ProcInfo> {
     let raw = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let text = String::from_utf8_lossy(&raw);
     let (_, rest) = text.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse::<i32>().ok()
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.as_bytes().first().copied()?;
+    let ppid = fields.next()?.parse::<i32>().ok()?;
+    // Field 22 of /proc/<pid>/stat is starttime; index 19 after ')'.
+    // We already consumed index 0 (state) and index 1 (ppid), so skip 17 more.
+    let starttime = fields.nth(17)?.parse::<u64>().ok()?;
+    Some(ProcInfo {
+        ppid,
+        starttime,
+        state,
+    })
 }
 
-#[cfg(target_os = "linux")]
-fn is_descendant_of(pid: i32, root_pid: i32, exclude_roots: &HashSet<i32>) -> bool {
-    if pid <= 1 || pid == root_pid || exclude_roots.contains(&pid) {
-        return false;
-    }
-    let mut cur = pid;
-    let mut seen = HashSet::new();
-    while cur > 1 && seen.insert(cur) {
-        if exclude_roots.contains(&cur) {
-            return false;
+#[cfg(not(target_os = "linux"))]
+pub fn read_proc_info(_pid: i32) -> Option<ProcInfo> {
+    None
+}
+
+/// `O(N)` memoized lineage walk enforcing `child.starttime >= parent.starttime` at every hop.
+pub fn compute_descendants(
+    snap: &HashMap<i32, ProcInfo>,
+    root_pid: i32,
+    root_starttime: u64,
+    exclude_roots: &HashSet<i32>,
+) -> Vec<i32> {
+    let mut memo: HashMap<i32, bool> = HashMap::with_capacity(snap.len());
+    let mut path: Vec<i32> = Vec::new();
+    let mut in_path: HashSet<i32> = HashSet::new();
+
+    for &start_pid in snap.keys() {
+        if memo.contains_key(&start_pid) {
+            continue;
         }
-        let Some(ppid) = read_ppid(cur) else {
-            return false;
+        path.clear();
+        in_path.clear();
+        let mut cur = start_pid;
+        let result = loop {
+            if let Some(&known) = memo.get(&cur) {
+                break known;
+            }
+            if cur <= 1 || cur == root_pid || exclude_roots.contains(&cur) || !in_path.insert(cur) {
+                break false;
+            }
+            let Some(&info) = snap.get(&cur) else {
+                break false;
+            };
+            path.push(cur);
+            if exclude_roots.contains(&info.ppid) {
+                break false;
+            }
+            if info.ppid == root_pid {
+                break info.starttime >= root_starttime;
+            }
+            let Some(&parent_info) = snap.get(&info.ppid) else {
+                break false;
+            };
+            if info.starttime < parent_info.starttime {
+                break false;
+            }
+            cur = info.ppid;
         };
-        if ppid == root_pid {
-            return true;
+        for pid in &path {
+            memo.insert(*pid, result);
         }
-        if exclude_roots.contains(&ppid) {
-            return false;
-        }
-        cur = ppid;
     }
-    false
+
+    snap.keys()
+        .copied()
+        .filter(|pid| memo.get(pid).copied().unwrap_or(false))
+        .collect()
 }
 
-/// Return every PID whose `/proc/<pid>/stat` parent chain reaches `root_pid` without
-/// passing through any PID in `exclude_roots`.
 #[cfg(target_os = "linux")]
-pub fn descendants_of(root_pid: i32, exclude_roots: &HashSet<i32>) -> Vec<i32> {
+fn direct_children_fast(pid: i32) -> Option<Vec<i32>> {
+    let entries = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    let mut out = Vec::new();
+    let mut saw_children_file = false;
+    for entry in entries.flatten() {
+        let path = entry.path().join("children");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        saw_children_file = true;
+        for tok in raw.split_whitespace() {
+            if let Ok(cpid) = tok.parse::<i32>() {
+                out.push(cpid);
+            }
+        }
+    }
+    saw_children_file.then_some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_subtree_fast(
+    root_pid: i32,
+    root_starttime: u64,
+    exclude_roots: &HashSet<i32>,
+) -> Option<HashMap<i32, ProcInfo>> {
+    let first = direct_children_fast(root_pid)?;
+    let mut snap = HashMap::new();
+    let mut stack: Vec<(i32, i32, u64)> = Vec::new();
+    for cpid in first {
+        if cpid > 1 && cpid != root_pid && !exclude_roots.contains(&cpid) {
+            stack.push((cpid, root_pid, root_starttime));
+        }
+    }
+    while let Some((pid, expected_parent, parent_start)) = stack.pop() {
+        if snap.contains_key(&pid) || exclude_roots.contains(&pid) {
+            continue;
+        }
+        let Some(info) = read_proc_info(pid) else {
+            continue;
+        };
+        if info.starttime < parent_start {
+            continue;
+        }
+        if info.ppid != expected_parent && info.ppid != root_pid {
+            continue;
+        }
+        snap.insert(pid, info);
+        if let Some(kids) = direct_children_fast(pid) {
+            for kpid in kids {
+                if kpid > 1
+                    && kpid != root_pid
+                    && !exclude_roots.contains(&kpid)
+                    && !snap.contains_key(&kpid)
+                {
+                    stack.push((kpid, pid, info.starttime));
+                }
+            }
+        }
+    }
+    Some(snap)
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_proc() -> HashMap<i32, ProcInfo> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
+        return HashMap::new();
     };
-    let mut parents = HashMap::new();
+    let mut snap = HashMap::new();
     for entry in entries.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -74,72 +196,148 @@ pub fn descendants_of(root_pid: i32, exclude_roots: &HashSet<i32>) -> Vec<i32> {
         else {
             continue;
         };
-        if pid == root_pid {
-            continue;
-        }
-        if let Some(ppid) = read_ppid(pid) {
-            parents.insert(pid, ppid);
+        if let Some(info) = read_proc_info(pid) {
+            snap.insert(pid, info);
         }
     }
-    let mut out = Vec::new();
-    for &pid in parents.keys() {
-        if exclude_roots.contains(&pid) {
-            continue;
-        }
-        let mut cur = pid;
-        let mut seen = HashSet::new();
-        while let Some(&parent) = parents.get(&cur) {
-            if !seen.insert(cur) || exclude_roots.contains(&cur) {
-                break;
-            }
-            if parent == root_pid {
-                out.push(pid);
-                break;
-            }
-            if exclude_roots.contains(&parent) {
-                break;
-            }
-            cur = parent;
-        }
-    }
-    out
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn descendants_of(_root_pid: i32, _exclude_roots: &HashSet<i32>) -> Vec<i32> {
-    Vec::new()
+    snap
 }
 
 #[cfg(target_os = "linux")]
-fn signal_pid_safe(
-    pid_raw: i32,
+fn snapshot_for_root(
     root_pid: i32,
+    root_starttime: u64,
     exclude_roots: &HashSet<i32>,
-    sig: rustix::process::Signal,
-) {
-    let Some(pid) = rustix::process::Pid::from_raw(pid_raw) else {
-        return;
-    };
-    let Ok(fd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else {
-        return;
-    };
-    // Re-verify ancestry AFTER pinning the process instance with pidfd to
-    // eliminate PID-reuse TOCTOU across concurrent sandbox sessions.
-    if !is_descendant_of(pid_raw, root_pid, exclude_roots) {
-        return;
-    }
-    let _ = rustix::process::pidfd_send_signal(&fd, sig);
+) -> HashMap<i32, ProcInfo> {
+    snapshot_subtree_fast(root_pid, root_starttime, exclude_roots).unwrap_or_else(snapshot_proc)
 }
 
 #[cfg(target_os = "linux")]
-fn signal_descendants_safe(
+fn read_lineage_subset(
+    pids: &[i32],
+    snap_out: &mut HashMap<i32, ProcInfo>,
     root_pid: i32,
     exclude_roots: &HashSet<i32>,
-    sig: rustix::process::Signal,
 ) {
-    for pid in descendants_of(root_pid, exclude_roots) {
-        signal_pid_safe(pid, root_pid, exclude_roots, sig);
+    let mut stack: Vec<i32> = pids.to_vec();
+    while let Some(pid) = stack.pop() {
+        if pid <= 1
+            || pid == root_pid
+            || exclude_roots.contains(&pid)
+            || snap_out.contains_key(&pid)
+        {
+            continue;
+        }
+        let Some(info) = read_proc_info(pid) else {
+            continue;
+        };
+        let ppid = info.ppid;
+        snap_out.insert(pid, info);
+        if ppid > 1
+            && ppid != root_pid
+            && !exclude_roots.contains(&ppid)
+            && !snap_out.contains_key(&ppid)
+        {
+            stack.push(ppid);
+        }
     }
+}
+
+/// Pin each target with `pidfd_open`, re-verify `O(N)` `starttime`-monotonic lineage, then signal.
+/// Returns `true` if any unexpected non-`ESRCH` pidfd error occurred (fail closed).
+#[cfg(target_os = "linux")]
+fn signal_wave_safe(
+    target_pids: &[i32],
+    root_pid: i32,
+    root_starttime: u64,
+    exclude_roots: &HashSet<i32>,
+    sig: rustix::process::Signal,
+) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{pidfd_open, pidfd_send_signal, Pid as RustixPid, PidfdFlags};
+
+    if target_pids.is_empty() {
+        return false;
+    }
+    let mut opened = Vec::with_capacity(target_pids.len());
+    let mut pidfd_error = false;
+    for &pid_raw in target_pids {
+        let Some(pid) = RustixPid::from_raw(pid_raw) else {
+            continue;
+        };
+        match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => opened.push((pid_raw, fd)),
+            Err(Errno::SRCH) => {}
+            Err(error) => {
+                eprintln!("code-sandbox: pidfd_open({pid_raw}) failed: {error}");
+                pidfd_error = true;
+            }
+        }
+    }
+    if opened.is_empty() {
+        return pidfd_error;
+    }
+    let opened_pids: Vec<i32> = opened.iter().map(|(pid, _)| *pid).collect();
+    let mut verify_snap = HashMap::with_capacity(opened_pids.len());
+    read_lineage_subset(&opened_pids, &mut verify_snap, root_pid, exclude_roots);
+    let verified: HashSet<i32> =
+        compute_descendants(&verify_snap, root_pid, root_starttime, exclude_roots)
+            .into_iter()
+            .collect();
+    for (pid_raw, fd) in &opened {
+        if !verified.contains(pid_raw) {
+            continue;
+        }
+        match pidfd_send_signal(fd, sig) {
+            Ok(()) | Err(Errno::SRCH) => {}
+            Err(error) => {
+                eprintln!("code-sandbox: pidfd_send_signal({pid_raw}) failed: {error}");
+                pidfd_error = true;
+            }
+        }
+    }
+    pidfd_error
+}
+
+/// Tightly `SIGSTOP` every live non-stopped descendant (no sleep while unstopped PIDs exist)
+/// so fork relays cannot outrun teardown.
+#[cfg(target_os = "linux")]
+fn quiesce_subtree(
+    root_pid: i32,
+    root_starttime: u64,
+    exclude_roots: &HashSet<i32>,
+) -> (HashSet<i32>, bool) {
+    let mut seen = HashSet::new();
+    let mut pidfd_error = false;
+    for _ in 0..200 {
+        let snap = snapshot_for_root(root_pid, root_starttime, exclude_roots);
+        let desc = compute_descendants(&snap, root_pid, root_starttime, exclude_roots);
+        if desc.is_empty() {
+            break;
+        }
+        seen.extend(desc.iter().copied());
+        let unstopped: Vec<i32> = desc
+            .into_iter()
+            .filter(|pid| {
+                snap.get(pid)
+                    .is_some_and(|info| !matches!(info.state, b'T' | b't' | b'Z' | b'X'))
+            })
+            .collect();
+        if unstopped.is_empty() {
+            break;
+        }
+        if signal_wave_safe(
+            &unstopped,
+            root_pid,
+            root_starttime,
+            exclude_roots,
+            rustix::process::Signal::STOP,
+        ) {
+            pidfd_error = true;
+            break;
+        }
+    }
+    (seen, pidfd_error)
 }
 
 /// Reap all exited children/adopted descendants of a dedicated per-session subreaper.
@@ -173,10 +371,12 @@ pub fn reap_all_children(_harness_pid: Pid) -> (bool, Option<nix::sys::wait::Wai
 }
 
 /// Tear down every descendant of a per-session subreaper: `SIGTERM` for up to `grace`, then
-/// `SIGSTOP` + `SIGKILL` in a loop until `waitpid(-1, WNOHANG | __WALL)` returns `ECHILD`.
+/// tight `SIGSTOP` quiesce + `SIGKILL` in a loop until `waitpid(-1, WNOHANG | __WALL)` returns
+/// `ECHILD`. Returns `true` ONLY when `ECHILD` was reached without unexpected pidfd errors.
 #[cfg(target_os = "linux")]
 pub fn kill_subtree_until_echild(
     root_pid: i32,
+    root_starttime: u64,
     harness_pid: Pid,
     harness_exited: &mut bool,
     harness_status: &mut Option<nix::sys::wait::WaitStatus>,
@@ -186,10 +386,15 @@ pub fn kill_subtree_until_echild(
     use rustix::process::Signal;
 
     let empty = HashSet::new();
+    let mut pidfd_error = false;
     if !*harness_exited {
         let _ = killpg(harness_pid, NixSignal::SIGTERM);
     }
-    signal_descendants_safe(root_pid, &empty, Signal::TERM);
+    let snap = snapshot_for_root(root_pid, root_starttime, &empty);
+    let desc = compute_descendants(&snap, root_pid, root_starttime, &empty);
+    if signal_wave_safe(&desc, root_pid, root_starttime, &empty, Signal::TERM) {
+        pidfd_error = true;
+    }
 
     let deadline = Instant::now()
         .checked_add(grace)
@@ -201,7 +406,7 @@ pub fn kill_subtree_until_echild(
             *harness_status = Some(s);
         }
         if done {
-            return true;
+            return !pidfd_error;
         }
         let now = Instant::now();
         if now >= deadline {
@@ -214,16 +419,20 @@ pub fn kill_subtree_until_echild(
     }
 
     for _ in 0..500 {
-        let first = descendants_of(root_pid, &empty);
-        for &pid in &first {
-            signal_pid_safe(pid, root_pid, &empty, Signal::STOP);
+        let (seen, q_err) = quiesce_subtree(root_pid, root_starttime, &empty);
+        if q_err {
+            pidfd_error = true;
         }
-        let second = descendants_of(root_pid, &empty);
-        let mut targets = HashSet::with_capacity(first.len() + second.len());
-        targets.extend(first);
-        targets.extend(second);
-        for pid in targets {
-            signal_pid_safe(pid, root_pid, &empty, Signal::KILL);
+        let snap = snapshot_for_root(root_pid, root_starttime, &empty);
+        let desc = compute_descendants(&snap, root_pid, root_starttime, &empty);
+        let mut targets: Vec<i32> = seen.into_iter().collect();
+        for pid in desc {
+            if !targets.contains(&pid) {
+                targets.push(pid);
+            }
+        }
+        if signal_wave_safe(&targets, root_pid, root_starttime, &empty, Signal::KILL) {
+            pidfd_error = true;
         }
         if !*harness_exited {
             let _ = killpg(harness_pid, NixSignal::SIGKILL);
@@ -234,21 +443,25 @@ pub fn kill_subtree_until_echild(
             *harness_status = Some(s);
         }
         if done {
-            return true;
+            return !pidfd_error;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !*harness_exited {
+        let _ = killpg(harness_pid, NixSignal::SIGKILL);
     }
     let (done, st) = reap_all_children(harness_pid);
     if let Some(s) = st {
         *harness_exited = true;
         *harness_status = Some(s);
     }
-    done
+    done && !pidfd_error
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn kill_subtree_until_echild(
     _root_pid: i32,
+    _root_starttime: u64,
     harness_pid: Pid,
     _harness_exited: &mut bool,
     _harness_status: &mut Option<nix::sys::wait::WaitStatus>,
@@ -260,42 +473,140 @@ pub fn kill_subtree_until_echild(
     true
 }
 
-/// Supervisor-level fallback sweep: if a session subreaper died abnormally (e.g. `SIGKILL`ed by a
-/// hostile child or dropped on server abort), kill every descendant reparented to `supervisor_pid`
-/// that does NOT belong to `active_reapers`, and reap only those direct orphan PIDs (never
-/// `waitpid(-1)` which would steal active connections' children).
+/// Run ONE non-sleeping pass of the supervisor-level orphan sweep: quiesce + `SIGKILL` every
+/// descendant of `supervisor_pid` outside `active_reapers`, and reap direct non-active zombies.
+/// Returns `true` if any orphans still remain (caller sleeps asynchronously outside any lock).
 #[cfg(target_os = "linux")]
-pub fn sweep_orphaned_subtrees(supervisor_pid: i32, active_reapers: &HashSet<i32>) {
+pub fn sweep_orphaned_pass(
+    supervisor_pid: i32,
+    supervisor_starttime: u64,
+    active_reapers: &HashSet<i32>,
+) -> bool {
     use nix::sys::wait::{waitpid, WaitPidFlag};
     use rustix::process::Signal;
 
-    for _ in 0..100 {
-        let orphans = descendants_of(supervisor_pid, active_reapers);
-        if orphans.is_empty() {
-            return;
-        }
-        for &pid in &orphans {
-            signal_pid_safe(pid, supervisor_pid, active_reapers, Signal::STOP);
-        }
-        let again = descendants_of(supervisor_pid, active_reapers);
-        let mut targets = HashSet::with_capacity(orphans.len() + again.len());
-        targets.extend(orphans);
-        targets.extend(again);
-        for &pid in &targets {
-            signal_pid_safe(pid, supervisor_pid, active_reapers, Signal::KILL);
-        }
-        // Reap direct orphans whose PPID is supervisor_pid and that are not active reapers.
-        for &pid in &targets {
-            if !active_reapers.contains(&pid) && read_ppid(pid) == Some(supervisor_pid) {
-                let _ = waitpid(
-                    Pid::from_raw(pid),
-                    Some(WaitPidFlag::WNOHANG | WaitPidFlag::__WALL),
-                );
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let (seen, _q_err) = quiesce_subtree(supervisor_pid, supervisor_starttime, active_reapers);
+    let snap = snapshot_for_root(supervisor_pid, supervisor_starttime, active_reapers);
+    let desc = compute_descendants(&snap, supervisor_pid, supervisor_starttime, active_reapers);
+    if desc.is_empty() && seen.is_empty() {
+        return false;
     }
+    let mut targets: Vec<i32> = seen.into_iter().collect();
+    for pid in desc {
+        if !targets.contains(&pid) {
+            targets.push(pid);
+        }
+    }
+    let _ = signal_wave_safe(
+        &targets,
+        supervisor_pid,
+        supervisor_starttime,
+        active_reapers,
+        Signal::KILL,
+    );
+    // Reap ONLY direct orphans whose PPID is supervisor_pid, starttime >= supervisor_starttime,
+    // and PID is NOT in active_reapers (never waitpid(-1) which would steal active Tokio children).
+    for &pid in &targets {
+        if !active_reapers.contains(&pid)
+            && read_proc_info(pid)
+                .is_some_and(|i| i.ppid == supervisor_pid && i.starttime >= supervisor_starttime)
+        {
+            let _ = waitpid(
+                Pid::from_raw(pid),
+                Some(WaitPidFlag::WNOHANG | WaitPidFlag::__WALL),
+            );
+        }
+    }
+    let after = snapshot_for_root(supervisor_pid, supervisor_starttime, active_reapers);
+    !compute_descendants(&after, supervisor_pid, supervisor_starttime, active_reapers).is_empty()
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn sweep_orphaned_subtrees(_supervisor_pid: i32, _active_reapers: &HashSet<i32>) {}
+pub fn sweep_orphaned_pass(
+    _supervisor_pid: i32,
+    _supervisor_starttime: u64,
+    _active_reapers: &HashSet<i32>,
+) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starttime_monotonicity_rejects_recycled_intermediate_ancestor() {
+        // Root (pid 100, start 10) -> recycled M (pid 200, start 500) -> sibling B (pid 300, start 200).
+        // Because B started BEFORE recycled M (200 < 500), B cannot be a true descendant of M.
+        let mut snap = HashMap::new();
+        snap.insert(
+            200,
+            ProcInfo {
+                ppid: 100,
+                starttime: 500,
+                state: b'S',
+            },
+        );
+        snap.insert(
+            300,
+            ProcInfo {
+                ppid: 200,
+                starttime: 200,
+                state: b'S',
+            },
+        );
+        // True child C (pid 301, start 600) started AFTER M (600 >= 500).
+        snap.insert(
+            301,
+            ProcInfo {
+                ppid: 200,
+                starttime: 600,
+                state: b'S',
+            },
+        );
+        let empty = HashSet::new();
+        let mut desc = compute_descendants(&snap, 100, 10, &empty);
+        desc.sort_unstable();
+        assert_eq!(desc, vec![200, 301]);
+    }
+
+    #[test]
+    fn exclude_roots_isolates_sibling_subtrees_and_handles_deep_chains() {
+        let mut snap = HashMap::new();
+        // Sibling reaper (pid 50) + its child (pid 51) must be excluded.
+        snap.insert(
+            50,
+            ProcInfo {
+                ppid: 10,
+                starttime: 20,
+                state: b'S',
+            },
+        );
+        snap.insert(
+            51,
+            ProcInfo {
+                ppid: 50,
+                starttime: 25,
+                state: b'S',
+            },
+        );
+        // Deep 450-node orphan chain under root 10.
+        for i in 0..450_i32 {
+            let pid = 1000 + i;
+            let ppid = if i == 0 { 10 } else { pid - 1 };
+            snap.insert(
+                pid,
+                ProcInfo {
+                    ppid,
+                    starttime: 30 + u64::try_from(i).unwrap_or(0),
+                    state: b'S',
+                },
+            );
+        }
+        let exclude = HashSet::from([50]);
+        let desc = compute_descendants(&snap, 10, 15, &exclude);
+        assert_eq!(desc.len(), 450);
+        assert!(!desc.contains(&50));
+        assert!(!desc.contains(&51));
+    }
+}

@@ -11,6 +11,8 @@ const selectorSource = fs.readFileSync(path.join(__dirname, 'native-supervisor-e
 const dockerfile = fs.readFileSync(path.join(__dirname, 'Dockerfile'), 'utf8');
 const image = Object.freeze({
   node: '/usr/local/bin/node',
+  python: '/usr/bin/python3',
+  sessionReaper: '/srv/session-reaper.py',
   oldSupervisor: '/srv/supervisor.cjs',
   wasmLoader: '/srv/sandbox-bridge-wasm.cjs',
   nativeSupervisor: '/usr/local/libexec/noevia/code-sandbox-supervisor',
@@ -39,7 +41,12 @@ function fixture(t) {
     'printf "native:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$SANDBOX_BRIDGE_IMPL" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
-  for (const key of ['sessionHelper', 'opencode', 'oldSupervisor', 'wasmLoader']) {
+  fs.writeFileSync(files.python, [
+    '#!/bin/sh',
+    'printf "python:%s\n" "$*" >> "$NOEVIA_TEST_EVENTS"',
+    'exit 0',
+  ].join('\n') + '\n', { mode: 0o555 });
+  for (const key of ['sessionHelper', 'sessionReaper', 'opencode', 'oldSupervisor', 'wasmLoader']) {
     fs.writeFileSync(files[key], '#!/bin/sh\nexit 0\n', { mode: 0o555 });
   }
   let selector = selectorSource;
@@ -115,7 +122,7 @@ test('default and explicit Node rollback exec the existing supervisor, even with
     const env = mode === undefined ? {} : { CODE_SANDBOX_SUPERVISOR_IMPL: mode };
     const run = f.run(env);
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.events, ['node:' + f.files.oldSupervisor]);
+    assert.deepEqual(run.events, [`python:-I -S ${f.files.sessionReaper} --supervise-node ${f.files.node} ${f.files.oldSupervisor}`]);
   }
 });
 
@@ -188,4 +195,19 @@ test('symlinked helper is refused before preflight or native start', (t) => {
   const run = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
   assert.equal(run.status, 2);
   assert.deepEqual(run.events, []);
+});
+
+test('node mode refuses missing or symlinked session-reaper without starting supervisor', (t) => {
+  const f = fixture(t);
+  f.remove('sessionReaper');
+  const missing = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(missing.status, 2);
+  assert.deepEqual(missing.events, []);
+
+  fs.chmodSync(f.immutable, 0o755);
+  fs.symlinkSync(f.files.oldSupervisor, f.files.sessionReaper);
+  fs.chmodSync(f.immutable, 0o555);
+  const linked = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(linked.status, 2);
+  assert.deepEqual(linked.events, []);
 });

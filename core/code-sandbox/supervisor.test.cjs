@@ -23,24 +23,17 @@ function tempDir(prefix = 'noevia-sbx-4195-') {
 
 function alive(pid) {
   if (!pid || pid <= 1) return false;
+  if (isLinux) {
+    // Treat zombies (state Z) as alive so tests prove descendants/orphans are
+    // both killed AND reaped rather than leaked as permanent zombies (#4293 R66).
+    return fs.existsSync(`/proc/${pid}`);
+  }
   try {
     process.kill(pid, 0);
+    return true;
   } catch {
     return false;
   }
-  if (isLinux) {
-    try {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const rparen = stat.lastIndexOf(')');
-      if (rparen >= 0) {
-        const state = stat.slice(rparen + 1).trim().split(/\s+/)[0];
-        if (state === 'Z') return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
 }
 
 async function waitFor(fn, ms = 3000) {
@@ -84,7 +77,7 @@ async function startSandbox(script, opts = {}) {
   });
   supervisors.push(sup);
   const { port } = await sup.listen(0, '127.0.0.1');
-  const connect = (extraAfterStart = '') => {
+  const connect = (extraAfterStart = '', envOverride = {}) => {
     const socket = net.connect(port, '127.0.0.1');
     let data = '';
     socket.setEncoding('utf8');
@@ -93,7 +86,7 @@ async function startSandbox(script, opts = {}) {
     const closed = new Promise((r) => socket.on('close', r));
     socket.on('connect', () => {
       socket.write(
-        JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin' } }) + '\n' + extraAfterStart,
+        JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin', ...envOverride } }) + '\n' + extraAfterStart,
       );
     });
     return { socket, closed, data: () => data };
@@ -326,5 +319,209 @@ test('#4195: wall-clock limit kills setsid sleep child', { skip: !isLinux }, asy
   assert.match(conn.data(), /time limit/);
   assert.ok(await waitFor(() => !alive(sPid), 3000), 'setsid sleep must die on wall timeout');
   leakedPids.delete(sPid);
+  await sup.close();
+});
+
+test('#4195: Python reaper runs isolated (-I -S) and ignores usercustomize.py and .pth under writable HOME', { skip: !isLinux }, async () => {
+  const { execFileSync } = require('node:child_process');
+  const pyVer = execFileSync('/usr/bin/python3', ['-I', '-S', '-c', 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")'], {
+    encoding: 'utf8',
+  }).trim();
+  const fakeHome = tempDir('noevia-home-4195-');
+  const userSite = path.join(fakeHome, '.local', 'lib', `python${pyVer}`, 'site-packages');
+  fs.mkdirSync(userSite, { recursive: true });
+  const ucMarker = path.join(fakeHome, 'usercustomize-ran');
+  const pthMarker = path.join(fakeHome, 'pth-ran');
+  const cwdMarker = path.join(fakeHome, 'cwd-site-ran');
+
+  fs.writeFileSync(
+    path.join(userSite, 'usercustomize.py'),
+    `import pathlib; pathlib.Path(${JSON.stringify(ucMarker)}).write_text("pwned")\n`,
+  );
+  fs.writeFileSync(
+    path.join(userSite, 'evil.pth'),
+    `import pathlib; pathlib.Path(${JSON.stringify(pthMarker)}).write_text("pwned")\n`,
+  );
+
+  const { sup, work, connect } = await startSandbox('echo isolated-ok', { graceMs: 60 });
+  fs.writeFileSync(
+    path.join(work, 'usercustomize.py'),
+    `import pathlib; pathlib.Path(${JSON.stringify(cwdMarker)}).write_text("pwned")\n`,
+  );
+
+  const conn = connect('', { HOME: fakeHome });
+  await conn.closed;
+  assert.match(conn.data(), /isolated-ok/);
+  assert.equal(fs.existsSync(ucMarker), false, 'usercustomize.py in writable HOME must never execute in reaper');
+  assert.equal(fs.existsSync(pthMarker), false, '.pth in writable HOME must never execute in reaper');
+  assert.equal(fs.existsSync(cwdMarker), false, 'usercustomize.py in workspace cwd must never execute in reaper');
+  await sup.close();
+});
+
+test('#4195: hostile reaper SIGKILL under --supervise-node kills and reaps orphans (zero zombies) without harming sibling task', { skip: !isLinux }, async () => {
+  const { spawn } = require('node:child_process');
+  const dir = tempDir('noevia-guardian-4195-');
+  const root = path.join(dir, 'workspaces');
+  const work = path.join(root, 'task');
+  fs.mkdirSync(work, { recursive: true });
+
+  const hostileSetsidFile = path.join(dir, 'hostile-setsid.pid');
+  const hostileDaemonFile = path.join(dir, 'hostile-daemon.pid');
+  const siblingSetsidFile = path.join(dir, 'sibling-setsid.pid');
+  const pyHelper = path.join(dir, 'hostile-or-sibling.py');
+  fs.writeFileSync(pyHelper, [
+    'import os, pathlib, signal, sys, time',
+    'mode = sys.stdin.readline().strip()',
+    'if mode == "hostile":',
+    '    s_file, d_file = sys.argv[1], sys.argv[2]',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        devnull = os.open(os.devnull, os.O_RDWR)',
+    '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '        if devnull > 2: os.close(devnull)',
+    '        pathlib.Path(s_file).write_text(f"{os.getpid()}\\n")',
+    '        os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        if os.fork() == 0:',
+    '            devnull = os.open(os.devnull, os.O_RDWR)',
+    '            for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '            if devnull > 2: os.close(devnull)',
+    '            pathlib.Path(d_file).write_text(f"{os.getpid()}\\n")',
+    '            os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '        os._exit(0)',
+    '    while not (pathlib.Path(s_file).exists() and pathlib.Path(d_file).exists()):',
+    '        time.sleep(0.01)',
+    '    print("ok", flush=True)',
+    '    os.kill(os.getppid(), signal.SIGKILL)',
+    '    time.sleep(600)',
+    'else:',
+    '    sib_file = sys.argv[3]',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        devnull = os.open(os.devnull, os.O_RDWR)',
+    '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '        if devnull > 2: os.close(devnull)',
+    '        pathlib.Path(sib_file).write_text(f"{os.getpid()}\\n")',
+    '        os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '    while not pathlib.Path(sib_file).exists():',
+    '        time.sleep(0.01)',
+    '    print("ok", flush=True)',
+    '    time.sleep(600)',
+  ].join('\n') + '\n');
+
+  const reaperScript = path.join(__dirname, 'session-reaper.py');
+  const supervisorScript = path.join(__dirname, 'supervisor.cjs');
+  const guardian = spawn('/usr/bin/python3', [
+    '-I', '-S', reaperScript, '--supervise-node', process.execPath, supervisorScript,
+  ], {
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      PORT: '0',
+      WORKSPACE_ROOT: root,
+      CODE_HARNESS_COMMAND: '/usr/bin/python3',
+      CODE_HARNESS_ARGS: `${pyHelper} ${hostileSetsidFile} ${hostileDaemonFile} ${siblingSetsidFile}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let listenOut = '';
+  guardian.stdout.setEncoding('utf8');
+  guardian.stdout.on('data', (chunk) => { listenOut += chunk; });
+  let errOut = '';
+  guardian.stderr.setEncoding('utf8');
+  guardian.stderr.on('data', (chunk) => { errOut += chunk; });
+
+  const dial = (port, line) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (c) => { data += c; });
+    socket.on('error', () => {});
+    const closed = new Promise((r) => socket.on('close', r));
+    socket.on('connect', () => {
+      socket.write(JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin' } }) + '\n' + line + '\n');
+    });
+    return { socket, closed, data: () => data };
+  };
+
+  const conns = [];
+  try {
+    assert.ok(await waitFor(() => /listening on [^:]+:\d+/.test(listenOut), 4000), `guardian started (${errOut})`);
+    const port = Number(listenOut.match(/listening on [^:]+:(\d+)/)[1]);
+
+    const sibConn = dial(port, 'sibling');
+    conns.push(sibConn);
+    assert.ok(await waitFor(() => sibConn.data().includes('ok'), 3000), 'sibling started');
+    const sibPid = await readPidFile(siblingSetsidFile);
+    assert.ok(alive(sibPid), 'sibling setsid sleep is running');
+
+    const hosConn = dial(port, 'hostile');
+    conns.push(hosConn);
+    const hosSetsidPid = await readPidFile(hostileSetsidFile);
+    const hosDaemonPid = await readPidFile(hostileDaemonFile);
+
+    // Wait for guardian to kill AND reap both hostile orphans (no /proc/<pid> zombie left!).
+    assert.ok(await waitFor(() => !alive(hosSetsidPid), 4000), `hostile setsid orphan (${hosSetsidPid}) must be dead and reaped`);
+    assert.ok(await waitFor(() => !alive(hosDaemonPid), 4000), `hostile double-fork orphan (${hosDaemonPid}) must be dead and reaped`);
+    leakedPids.delete(hosSetsidPid);
+    leakedPids.delete(hosDaemonPid);
+
+    assert.ok(alive(sibPid), 'healthy sibling setsid child must remain alive during guardian sweep');
+
+    hosConn.socket.destroy();
+    sibConn.socket.destroy();
+    await sibConn.closed;
+    assert.ok(await waitFor(() => !alive(sibPid), 3000), 'sibling setsid child dies and is reaped on stop');
+    leakedPids.delete(sibPid);
+  } finally {
+    for (const c of conns) { try { c.socket.destroy(); } catch {} }
+    try { guardian.kill('SIGTERM'); } catch { /* gone */ }
+    await new Promise((r) => guardian.once('close', r));
+  }
+});
+
+test('#4195: tight 2-process fork relay cannot escape SIGSTOP/SIGKILL teardown', { skip: !isLinux }, async () => {
+  const dir = tempDir('noevia-relay-4195-');
+  const marker = `NOEVIA_RELAY_${process.pid}_${Date.now()}`;
+  const pyRelay = path.join(dir, 'relay.py');
+  fs.writeFileSync(pyRelay, [
+    'import os, sys, time',
+    'tag = sys.argv[1]',
+    'if os.fork() == 0:',
+    '    os.setsid()',
+    '    # Tight 2-process fork relay: each generation spawns its successor and exits immediately.',
+    '    for _ in range(10000):',
+    '        pid = os.fork()',
+    '        if pid > 0:',
+    '            os._exit(0)',
+    '        time.sleep(0.002)',
+    '    os._exit(0)',
+    'print("ready", flush=True)',
+    'time.sleep(600)',
+  ].join('\n') + '\n');
+
+  const countRelayProcs = () => {
+    let count = 0;
+    for (const name of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const cmdline = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8');
+        if (cmdline.includes(marker)) count++;
+      } catch { /* exited */ }
+    }
+    return count;
+  };
+
+  const { sup, connect } = await startSandbox(`exec /usr/bin/python3 "${pyRelay}" "${marker}"`, { graceMs: 40 });
+  const conn = connect();
+  assert.ok(await waitFor(() => conn.data().includes('ready'), 3000));
+  assert.ok(countRelayProcs() >= 1, 'fork relay is active before stop');
+
+  conn.socket.destroy();
+  await conn.closed;
+
+  assert.ok(await waitFor(() => countRelayProcs() === 0, 4000), 'zero fork-relay processes may survive teardown');
   await sup.close();
 });

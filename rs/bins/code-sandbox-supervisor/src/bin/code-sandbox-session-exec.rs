@@ -100,22 +100,6 @@ fn main() -> ExitCode {
         eprintln!("code-sandbox-session-exec: setsid failed: {error}");
         return ExitCode::FAILURE;
     }
-    if std::io::stdout().write_all(SESSION_READY).is_err() || std::io::stdout().flush().is_err() {
-        eprintln!("code-sandbox-session-exec: readiness write failed");
-        return ExitCode::FAILURE;
-    }
-    // nix::read operates on fd 0 directly, so it cannot prefetch ACP bytes.
-    let mut ack = [0_u8; 1];
-    loop {
-        match nix::unistd::read(std::io::stdin().as_fd(), &mut ack) {
-            Ok(1) if ack[0] == SESSION_ACK => break,
-            Err(nix::errno::Errno::EINTR) => continue,
-            result => {
-                eprintln!("code-sandbox-session-exec: invalid readiness ack: {result:?}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
 
     let Ok(self_exe) = std::env::current_exe() else {
         eprintln!("code-sandbox-session-exec: cannot locate self executable");
@@ -132,6 +116,8 @@ fn main() -> ExitCode {
 
     rt.block_on(async move {
         use tokio::signal::unix::{signal, SignalKind};
+        // Install signal handlers BEFORE sending SESSION_READY so a fast disconnect
+        // immediately after readiness never terminates this subreaper via SIG_DFL.
         let Ok(mut sigterm) = signal(SignalKind::terminate()) else {
             return ExitCode::FAILURE;
         };
@@ -144,6 +130,37 @@ fn main() -> ExitCode {
         let Ok(mut sigchld) = signal(SignalKind::child()) else {
             return ExitCode::FAILURE;
         };
+
+        if std::io::stdout().write_all(SESSION_READY).is_err() || std::io::stdout().flush().is_err()
+        {
+            eprintln!("code-sandbox-session-exec: readiness write failed");
+            return ExitCode::FAILURE;
+        }
+        // nix::read operates on fd 0 directly, so it cannot prefetch ACP bytes.
+        let mut ack = [0_u8; 1];
+        loop {
+            match nix::unistd::read(std::io::stdin().as_fd(), &mut ack) {
+                Ok(1) if ack[0] == SESSION_ACK => break,
+                Err(nix::errno::Errno::EINTR) => continue,
+                result => {
+                    eprintln!("code-sandbox-session-exec: invalid readiness ack: {result:?}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+
+        // If a stop signal arrived during the readiness handshake, exit cleanly without
+        // spawning the harness.
+        let stopped_early = tokio::select! {
+            biased;
+            _ = sigterm.recv() => true,
+            _ = sigint.recv() => true,
+            _ = sighup.recv() => true,
+            _ = std::future::ready(()) => false,
+        };
+        if stopped_early {
+            return ExitCode::from(143);
+        }
 
         let mut child_cmd = Command::new(&self_exe);
         child_cmd
@@ -173,6 +190,9 @@ fn main() -> ExitCode {
         redirect_stdio_to_devnull();
 
         let my_pid = i32::try_from(std::process::id()).unwrap_or(0);
+        let my_starttime = tree::read_proc_info(my_pid)
+            .map(|info| info.starttime)
+            .unwrap_or(0);
         let mut harness_exited = false;
         let mut harness_status: Option<WaitStatus> = None;
 
@@ -195,13 +215,21 @@ fn main() -> ExitCode {
         }
 
         let grace = Duration::from_millis(grace_ms);
-        let _ = tree::kill_subtree_until_echild(
+        let clean = tree::kill_subtree_until_echild(
             my_pid,
+            my_starttime,
             harness_pid,
             &mut harness_exited,
             &mut harness_status,
             grace,
         );
+        if !clean {
+            eprintln!(
+                "code-sandbox-session-exec: subtree teardown did not reach clean ECHILD; aborting for supervisor sweep"
+            );
+            let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGABRT);
+            return ExitCode::from(134);
+        }
         exit_code_from_status(harness_status)
     })
 }
