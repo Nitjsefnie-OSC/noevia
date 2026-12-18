@@ -49,6 +49,9 @@ const wasmFile = process.env.DAV_PARSE_WASM || davParseWasm.DEFAULT_WASM;
 const skipWasm = !fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 const RANK = { none: 0, require: 1, prefetch: 2 };
 const RESHAPED_STAGE2 = 242; // of the 400 frozen service-limit cases, those the 40-character label target caps (noevia#3547)
+// noevia-rs#933 (8db094d97): creative writing prompts ("tell me a story") suppress the Stage 1 diary rule.
+// These exact 12 frozen cases (of 4,000) contain "tell me a story" and matched `diary` in the pre-#933 freeze.
+const CREATIVE_DIARY_933 = new Set([403, 604, 1629, 2531, 2625, 2806, 2915, 3048, 3367, 3452, 3528, 3701]);
 const modeOf = (d) => (d === 'none' ? 'none' : d.mode);
 // Guards a wrong test signature (options passed twice makes node:test take the second object as the body, so the
 // body never runs and the test reports ok): when the module is there, every guarded body must have run.
@@ -151,10 +154,19 @@ async function runFrozen(c) {
 
 test('frozen cases: the gate gives exactly what the live composition gave, and never forces more than the JS alone', { skip: skipWasm }, async () => {
   ran++;
-  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0, reshaped: 0, reshapedWeaker: 0 };
+  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0, reshaped: 0, reshapedWeaker: 0, creative933: 0 };
   for (const { i, in: c, js, live } of FROZEN.cases) {
     const now = await runFrozen(c);
     const label = `case ${i}: ${JSON.stringify(c.message).slice(0, 120)}`;
+    // #933: creative writing prompts ("tell me a story") no longer trigger the Stage 1 diary rule.
+    if (CREATIVE_DIARY_933.has(i)) {
+      count.creative933++;
+      assert.equal(live.ru, 'diary', label);
+      assert.match(c.message, /tell me a story/i, label);
+      assert.notEqual(now.ru, 'diary', label);
+      count.total++;
+      continue;
+    }
     // #3547: the request differs only where limits were given and the label target capped the options.
     const reshaped = Boolean(c.limits) && now.q !== live.q;
     if (reshaped) {
@@ -195,7 +207,7 @@ test('frozen cases: the gate gives exactly what the live composition gave, and n
     if (now.s === 'rule') count.rule++;
     if (now.s === 'decision') count.decision++;
   }
-  assert.deepEqual(count, { total: 4000, sameAsJs: 3978, stricterThanJs: 22, forced: 1700, fault: 101, asked: 1140, rule: 1590, decision: 110, restated: 10, errored: 55, errorSame: 36, reshaped: 55, reshapedWeaker: 0 });
+  assert.deepEqual(count, { total: 4000, sameAsJs: 3966, stricterThanJs: 22, forced: 1688, fault: 101, asked: 1140, rule: 1578, decision: 110, restated: 10, errored: 55, errorSame: 36, reshaped: 55, reshapedWeaker: 0, creative933: 12 });
 });
 
 // The frozen JS alone, case by case: where the live composition (and so the gate) is stricter than it, it is only
