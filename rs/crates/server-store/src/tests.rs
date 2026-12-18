@@ -287,7 +287,13 @@ fn settings_are_written_per_owned_key_only() {
         1
     );
     assert_eq!(get("previous_origins"), None);
-    for key in ["feature:x", "instance_id", "reasoning_effort_default", ""] {
+    for key in [
+        "feature:x",
+        "instance_id",
+        "reasoning_effort_default",
+        "reasoning_effort_max",
+        "",
+    ] {
         let res = writer.write(|w| w.set_setting(key, "evil"));
         assert!(matches!(res, Err(StoreError::NotOwned(_))), "{key}");
         let res = writer.write(|w| w.delete_setting_if(key, "true"));

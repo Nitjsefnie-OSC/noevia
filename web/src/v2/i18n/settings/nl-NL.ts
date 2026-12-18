@@ -204,6 +204,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Laag",
   "settings.engine.effortHigh": "Hoog",
+  "settings.engine.maxEffort": "Maximum voor leden",
+  "settings.engine.maxEffortHint": "Hoogste denkniveau dat leden voor een chat kunnen kiezen.",
   "settings.engine.sampling": "Sampling",
   "settings.engine.samplingLabel": "Aanbevolen sampling van elk model gebruiken",
   "settings.engine.samplingHint": "Temperatuur en top-p van de modelkaart.",

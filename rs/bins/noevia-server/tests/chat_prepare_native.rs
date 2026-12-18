@@ -4896,6 +4896,94 @@ async fn auto_fast_explicit_think_overrides_thinking_off_3635() {
     }
 }
 
+/// #3635 follow-up: Fast-only workspace (no Smart role configured) keeps thinking ON for explicit
+/// think requests even on a nativeThinking Qwen3.5 model, while negations (straight and curly
+/// apostrophes) and brainstorming "let's think of a name" stay Fast with enable_thinking:false.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_fast_only_workspace_explicit_think_and_negations_3635() {
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen3.5-9b-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = Vec::new();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen3.5-9b-fast"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-3635-fast-only","name":"QA 3635 Fast Only","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]}]}"#,
+    )
+    .unwrap();
+
+    // 1. Explicit think (and curly apostrophe "Let’s think about this") keeps thinking ON on Fast.
+    for (chat_id, msg) in [
+        ("qa-3635-fo-1", "12+7, think it through"),
+        ("qa-3635-fo-2", "Let\u{2019}s think about this: 12+7"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-fast-only",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(req["model"].as_str(), Some("qwen3.5-9b-fast"), "{msg}: {req}");
+        assert_ne!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: Fast-only explicit think must keep thinking enabled: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            sse.contains(r#""thinkingCap":"#),
+            "{msg}: thinkingCap must apply when thinking stays enabled: {sse}"
+        );
+    }
+
+    // 2. Negations (straight & curly apostrophes), "without thinking", and "let's think of a name"
+    // stay Fast with enable_thinking:false.
+    for (chat_id, msg) in [
+        ("qa-3635-fo-3", "don't think it through, just say 19"),
+        ("qa-3635-fo-4", "don\u{2019}t think it through, just say 19"),
+        ("qa-3635-fo-5", "no need to think hard: 12+7"),
+        ("qa-3635-fo-6", "12+7 without thinking"),
+        ("qa-3635-fo-7", "let\u{2019}s think of a name for a cat"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-fast-only",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(req["model"].as_str(), Some("qwen3.5-9b-fast"), "{msg}: {req}");
+        assert_eq!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: negated/brainstorming prompt must stay Fast thinking-off: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            !sse.contains(r#""thinkingCap":"#),
+            "{msg}: no thinkingCap when thinking off: {sse}"
+        );
+    }
+}
+
 /// #4031: regular chat system prompt derives its tool manifest from the actual bound tools and
 /// states plainly when no code-execution tool is bound; a short coding reply keeps full thinkingCap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
