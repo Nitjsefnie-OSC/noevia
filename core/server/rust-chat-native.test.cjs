@@ -2373,3 +2373,23 @@ test('manual pick of the routing-cloud row is not handed off (#922 F2)', async (
     assert.equal(prepared(handed)?.provider.id, 'qa-external');
   }
 });
+
+test('#3546: /internal/chat/native/title-save awaits async chatTitles.saveAsync before answering 204', async () => {
+  let persisted = false;
+  const { call } = bridge({
+    chatTitles: {
+      save: () => true,
+      saveAsync: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        persisted = true;
+        return true;
+      },
+      autoNamed: () => true,
+    },
+  });
+  const res = await call(`${native.NATIVE_PREFIX}title-save`, {
+    user: 'qa-user', listId: 'p1', chatId: 'c1', title: 'QA Title', firstMessage: 'QA hi',
+  });
+  assert.equal(res.status, 204);
+  assert.equal(persisted, true, '204 must wait for async title persistence');
+});
