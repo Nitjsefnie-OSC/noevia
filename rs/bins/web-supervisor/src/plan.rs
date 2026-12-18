@@ -83,7 +83,11 @@ pub fn node_options_quoted(text: &str) -> bool {
 pub fn forbidden_node_flag(text: &str) -> Option<String> {
     for raw in text.split_whitespace() {
         let token = raw.trim_matches(|c| c == '"' || c == '\'');
-        let name = token.split('=').next().unwrap_or_default().replace('_', "-");
+        let name = token
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .replace('_', "-");
         if FORBIDDEN_NODE_FLAGS.iter().any(|p| name.starts_with(p))
             || FORBIDDEN_NODE_PRELOADS.contains(&name.as_str())
         {
@@ -273,7 +277,7 @@ pub fn plan_with_loop_secret(
         // (no default; must be mounted on a dedicated named volume outside UI_DATA_DIR/backups).
         let state_raw = env.get("NOEVIA_OWNER_LOOP_STATE_DIR").trim();
         if state_raw.is_empty()
-            || state_raw.contains(' ')
+            || state_raw.contains('\0')
             || !std::path::Path::new(state_raw).is_absolute()
         {
             return Err(Refusal(
@@ -431,7 +435,16 @@ mod tests {
 
     #[test]
     fn ports_outside_the_room_for_both_offsets_are_refused() {
-        for bad in ["0", "64536", "abc", "-1", "80 21", "99999999999999999999", "18446744073709559637", "000000000000000008021"] {
+        for bad in [
+            "0",
+            "64536",
+            "abc",
+            "-1",
+            "80 21",
+            "99999999999999999999",
+            "18446744073709559637",
+            "000000000000000008021",
+        ] {
             let env = Env::from_pairs([("UI_PORT", bad)]);
             let err = plan(&env, "/f", &paired(), &[0; 32], &[0; 16])
                 .err()
@@ -623,7 +636,9 @@ mod tests {
             "--openssl-shared-config=x",
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
-            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16])
+                .unwrap_err()
+                .0;
             assert!(err.contains("NODE_OPTIONS carries -"), "{bad}: {err}");
             assert!(err.contains("refusing to start"), "{err}");
         }
@@ -638,9 +653,12 @@ mod tests {
             "--insp\\ect",
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", quoted)]);
-            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16])
+                .unwrap_err()
+                .0;
             assert!(
-                err.contains("NODE_OPTIONS carries a double quote or a backslash") && err.contains("refusing to start"),
+                err.contains("NODE_OPTIONS carries a double quote or a backslash")
+                    && err.contains("refusing to start"),
                 "{quoted}: {err}"
             );
         }
@@ -657,18 +675,40 @@ mod tests {
                 "{fine}"
             );
         }
-        assert_eq!(forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"), None);
-        assert_eq!(forbidden_node_flag("--required-thing"), None, "preloads are matched by exact name");
-        assert_eq!(forbidden_node_flag("--snapshot-blobby"), None, "and so are snapshot and OpenSSL flags");
-        assert_eq!(forbidden_node_flag("--max-old-space-size=1 -r x").as_deref(), Some("-r"));
-        assert_eq!(forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(), Some("--report-dir"));
+        assert_eq!(
+            forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"),
+            None
+        );
+        assert_eq!(
+            forbidden_node_flag("--required-thing"),
+            None,
+            "preloads are matched by exact name"
+        );
+        assert_eq!(
+            forbidden_node_flag("--snapshot-blobby"),
+            None,
+            "and so are snapshot and OpenSSL flags"
+        );
+        assert_eq!(
+            forbidden_node_flag("--max-old-space-size=1 -r x").as_deref(),
+            Some("-r")
+        );
+        assert_eq!(
+            forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(),
+            Some("--report-dir")
+        );
     }
 
     #[test]
     fn a_set_openssl_conf_is_refused_and_an_empty_one_is_not() {
         let set = Env::from_pairs([("OPENSSL_CONF", "/etc/ssl/evil.cnf")]);
-        let err = plan(&set, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
-        assert!(err.contains("OPENSSL_CONF is set") && err.contains("refusing to start"), "{err}");
+        let err = plan(&set, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16])
+            .unwrap_err()
+            .0;
+        assert!(
+            err.contains("OPENSSL_CONF is set") && err.contains("refusing to start"),
+            "{err}"
+        );
         assert!(!err.contains("evil.cnf"), "the value is not printed: {err}");
         let empty = Env::from_pairs([("OPENSSL_CONF", "")]);
         assert!(plan(&empty, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok());
@@ -680,5 +720,16 @@ mod tests {
         assert_eq!(token.as_str().len(), 64);
         zeroize::Zeroize::zeroize(&mut token.0);
         assert!(token.as_str().is_empty(), "the same wipe Drop runs");
+    }
+}
+
+#[cfg(test)]
+mod nul_hygiene_tests {
+    #[test]
+    fn plan_rs_contains_no_raw_nul_bytes_4250() {
+        assert!(
+            !include_str!("plan.rs").as_bytes().contains(&0),
+            "plan.rs must use '\\0' rather than a raw NUL byte"
+        );
     }
 }

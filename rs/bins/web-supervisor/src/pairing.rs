@@ -94,30 +94,63 @@ enum JsTok {
     Other,
 }
 
-fn decode_hex_char(chars: &[char], pos: usize, count: usize) -> Option<char> {
+fn decode_hex_u32(chars: &[char], pos: usize, count: usize) -> Option<u32> {
     let slice = chars.get(pos..pos.checked_add(count)?)?;
     let mut val: u32 = 0;
     for &c in slice {
         let d = c.to_digit(16)?;
         val = val.checked_mul(16)?.checked_add(d)?;
     }
-    char::from_u32(val)
+    Some(val)
 }
 
-fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String) -> bool {
+fn decode_hex_char(chars: &[char], pos: usize, count: usize) -> Option<char> {
+    char::from_u32(decode_hex_u32(chars, pos, count)?)
+}
+
+fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String, allow_octal: bool) -> bool {
     let Some(&esc) = chars.get(*i) else {
         return false;
     };
     *i += 1;
     match esc {
+        'b' => out.push('\x08'),
+        'f' => out.push('\x0C'),
         'n' => out.push('\n'),
         'r' => out.push('\r'),
         't' => out.push('\t'),
+        'v' => out.push('\x0B'),
         '\\' => out.push('\\'),
         '"' => out.push('"'),
         '\'' => out.push('\''),
         '`' => out.push('`'),
-        '0' => out.push('\0'),
+        // #4250 L4: ES Annex B legacy octal escapes (\0..\377) in quoted strings; template literals
+        // forbid legacy octal escapes and \8/\9, allowing only \0 not followed by an ASCII digit.
+        '0'..='9' if !allow_octal => {
+            if esc == '0' && !chars.get(*i).is_some_and(char::is_ascii_digit) {
+                out.push('\0');
+            } else {
+                return false;
+            }
+        }
+        '0'..='7' => {
+            let d0 = u32::from(esc as u8 - b'0');
+            let mut val = d0;
+            if let Some(&c1) = chars.get(*i).filter(|c| matches!(c, '0'..='7')) {
+                val = val * 8 + u32::from(c1 as u8 - b'0');
+                *i += 1;
+                if d0 <= 3 {
+                    if let Some(&c2) = chars.get(*i).filter(|c| matches!(c, '0'..='7')) {
+                        val = val * 8 + u32::from(c2 as u8 - b'0');
+                        *i += 1;
+                    }
+                }
+            }
+            let Some(ch) = char::from_u32(val) else {
+                return false;
+            };
+            out.push(ch);
+        }
         '\n' => {}
         '\r' => {
             if chars.get(*i) == Some(&'\n') {
@@ -150,11 +183,33 @@ fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String) -> bool {
                 *i += 1;
                 out.push(ch);
             } else {
-                let Some(ch) = decode_hex_char(chars, *i, 4) else {
+                let Some(code) = decode_hex_u32(chars, *i, 4) else {
                     return false;
                 };
                 *i += 4;
-                out.push(ch);
+                // #4250 L4: decode UTF-16 surrogate pairs (`\uD800..=\uDBFF` followed by `\uDC00..=\uDFFF`).
+                if (0xD800..=0xDBFF).contains(&code) {
+                    if chars.get(*i) != Some(&'\\') || chars.get(*i + 1) != Some(&'u') {
+                        return false;
+                    }
+                    let Some(low) = decode_hex_u32(chars, *i + 2, 4) else {
+                        return false;
+                    };
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return false;
+                    }
+                    *i += 6;
+                    let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    let Some(ch) = char::from_u32(scalar) else {
+                        return false;
+                    };
+                    out.push(ch);
+                } else {
+                    let Some(ch) = char::from_u32(code) else {
+                        return false;
+                    };
+                    out.push(ch);
+                }
             }
         }
         other => out.push(other),
@@ -176,14 +231,18 @@ fn scan_js_template(
         };
         if c == '\\' {
             *i += 1;
-            if !scan_js_escape(chars, i, &mut cooked) {
+            if !scan_js_escape(chars, i, &mut cooked, false) {
                 return false;
             }
             continue;
         }
         if c == '`' {
             *i += 1;
-            toks.push(if first { JsTok::Str(cooked) } else { JsTok::Other });
+            toks.push(if first {
+                JsTok::Str(cooked)
+            } else {
+                JsTok::Other
+            });
             return true;
         }
         if c == '$' && chars.get(*i + 1) == Some(&'{') {
@@ -277,7 +336,7 @@ fn scan_js_requires(source: &str, want: &str) -> RequireScan {
                 }
                 if d == '\\' {
                     i += 1;
-                    if !scan_js_escape(&chars, &mut i, &mut cooked) {
+                    if !scan_js_escape(&chars, &mut i, &mut cooked, true) {
                         return RequireScan::Invalid;
                     }
                     continue;
@@ -377,9 +436,7 @@ fn scan_js_requires(source: &str, want: &str) -> RequireScan {
             toks.push(JsTok::Id(id));
             continue;
         }
-        if c.is_ascii_digit()
-            || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
-        {
+        if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
             while let Some(&d) = chars.get(i) {
                 if d.is_ascii_alphanumeric() || d == '_' || d == '.' {
                     i += 1;
@@ -1317,7 +1374,12 @@ mod tests {
             INDEX,
             "const real = /* before */ require('./rust-project-storage.cjs'); // after",
         );
-        assert!(run(&real_with_comments, &features("rust-project-storage"), &Env::default()).is_ok());
+        assert!(run(
+            &real_with_comments,
+            &features("rust-project-storage"),
+            &Env::default()
+        )
+        .is_ok());
         let unscannable = Fake::default().file(
             INDEX,
             "const broken = require('./rust-project-storage.cjs'\nconst s = `unterminated",
@@ -1558,5 +1620,81 @@ mod tests {
         let err = refusal(&Fake::default(), &without);
         assert!(err.contains("store-token-fd"), "{err}");
         assert!(err.contains("update the paired image"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod js_escape_tests_4250 {
+    use super::*;
+
+    #[test]
+    fn decodes_octal_control_and_surrogate_pair_escapes_4250() {
+        // #4250 L4 repro: octal \163 == 's'
+        assert_eq!(
+            scan_js_requires(
+                "require('./rust-project-\\163torage.cjs');",
+                "./rust-project-storage.cjs"
+            ),
+            RequireScan::Yes
+        );
+        // Control escapes \b, \f, \v and octal boundaries \0, \07, \377, \400 (' ' + '0')
+        let decode = |raw: &str| {
+            let chars: Vec<char> = raw.chars().collect();
+            let mut i = 0;
+            let mut out = String::new();
+            while let Some(&ch) = chars.get(i) {
+                if ch == '\\' {
+                    i += 1;
+                    assert!(
+                        scan_js_escape(&chars, &mut i, &mut out, true),
+                        "failed on {raw}"
+                    );
+                } else {
+                    out.push(ch);
+                    i += 1;
+                }
+            }
+            out
+        };
+        assert_eq!(decode("\\b\\f\\v"), "\x08\x0C\x0B");
+        assert_eq!(decode("\\0\\07\\163\\377\\400"), "\0\x07s\u{FF} 0");
+        assert_eq!(decode("\\uD83D\\uDE00"), "😀");
+
+        // Unpaired surrogate still fails cleanly.
+        let bad: Vec<char> = "uD83D".chars().collect();
+        let mut idx = 0;
+        let mut out = String::new();
+        assert!(!scan_js_escape(&bad, &mut idx, &mut out, true));
+
+        // #4250 r2: template literals reject legacy octal escapes, \0<digit>, and \8/\9,
+        // allowing only \0 not followed by an ASCII decimal digit (matches Node).
+        for bad_tpl in [
+            "require(`./rust-project-\\163torage.cjs`);",
+            "require(`a\\00b`);",
+            "require(`a\\08b`);",
+            "require(`a\\8b`);",
+            "require(`a\\9b`);",
+        ] {
+            assert_eq!(
+                scan_js_requires(bad_tpl, "./rust-project-storage.cjs"),
+                RequireScan::Invalid,
+                "template literal must reject {bad_tpl}"
+            );
+        }
+        assert_eq!(
+            scan_js_requires(
+                "require(`./rust-project-storage.cjs`);",
+                "./rust-project-storage.cjs"
+            ),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0b`);", "a\0b"),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0`);", "a\0"),
+            RequireScan::Yes
+        );
     }
 }

@@ -1204,16 +1204,25 @@ reset
 run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=bogus NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + invalid NOEVIA_RUST_SUPERVISOR refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1" "$work/err" && [ ! -s "$work/log" ]'
 
-# Missing binary refuses (2) clearly.
+# #4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without the test-only override marker refuses (2), never echoing the value.
 reset
-run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" >/dev/null 2>"$work/err"; rc=$?
+check "#4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without test marker refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err" && [ ! -s "$work/log" ]'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L2: --health also refuses NOEVIA_WEB_SUPERVISOR_BIN without test marker (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=SECRETVAL4250 bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L1: --health refuses malformed NOEVIA_WEB_SUPERVISOR_RUST (2) without echoing value" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1" "$work/err" && ! grep -q "SECRETVAL4250" "$work/err"'
+
+# Missing binary refuses (2) clearly (with explicit test-only marker).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err" && [ ! -s "$work/log" ]'
 
 # NOEVIA_WEB_SUPERVISOR_RUST=1 execs the binary (replacing bash, forwarding --check and --health).
 reset
-out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --check 2>"$work/err")"; rc=$?
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --check 2>"$work/err")"; rc=$?
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 execs noevia-web-supervisor and forwards --check" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--check rust_sw=1$" <<<"$out"'
-out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --health 2>"$work/err")"; rc=$?
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --health 2>"$work/err")"; rc=$?
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 --health execs noevia-web-supervisor --health" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--health rust_sw=1$" <<<"$out"'
 
 echo "passed $passes, failed $fails"
