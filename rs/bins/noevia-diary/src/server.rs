@@ -1668,6 +1668,64 @@ struct Today {
     standing: &'static str,
 }
 
+/// Parse a fixed UTC offset (`±HH`, `±HHMM`, `±HH:MM`) into minutes east of UTC,
+/// matching `chat-prepare/src/time.rs` and Python `app.py::_resolve_today_zone`.
+fn parse_utc_offset_minutes(name: &str) -> Option<i32> {
+    let b = name.as_bytes();
+    let sign = match b.first()? {
+        b'+' => 1i32,
+        b'-' => -1i32,
+        _ => return None,
+    };
+    let (h_bytes, m_bytes) = match b.len() {
+        3 => (b.get(1..3)?, &b"00"[..]),
+        5 => (b.get(1..3)?, b.get(3..5)?),
+        6 if b.get(3) == Some(&b':') => (b.get(1..3)?, b.get(4..6)?),
+        _ => return None,
+    };
+    let two = |s: &[u8]| -> Option<i32> {
+        let [a, b] = *s else {
+            return None;
+        };
+        if !a.is_ascii_digit() || !b.is_ascii_digit() {
+            return None;
+        }
+        Some(i32::from(a - b'0') * 10 + i32::from(b - b'0'))
+    };
+    let (h, m) = (two(h_bytes)?, two(m_bytes)?);
+    (h <= 23 && m <= 59).then_some(sign * (h * 60 + m))
+}
+
+/// Resolve the calendar date for `now_utc` in `tz` (case-insensitive IANA name or `±HH[:MM]`
+/// offset), returning `None` when absent, empty or unknown so the caller falls back to the
+/// server's local clock (#3601).
+pub(crate) fn date_in_tz(
+    now_utc: chrono::DateTime<chrono::Utc>,
+    tz: Option<&str>,
+) -> Option<chrono::NaiveDate> {
+    let name = tz?.trim();
+    if name.is_empty() || name.len() > 64 {
+        return None;
+    }
+    if let Some(mins) = parse_utc_offset_minutes(name) {
+        let off = chrono::FixedOffset::east_opt(mins * 60)?;
+        return Some(now_utc.with_timezone(&off).date_naive());
+    }
+    if let Ok(parsed) = name.parse::<chrono_tz::Tz>() {
+        return Some(now_utc.with_timezone(&parsed).date_naive());
+    }
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .find(|z| z.name().eq_ignore_ascii_case(name))
+        .map(|z| now_utc.with_timezone(z).date_naive())
+}
+
+/// Today's calendar date for `GET /api/day` (#3601): uses `tz` when valid, else the server's
+/// local clock.
+pub(crate) fn today_for_tz(tz: Option<&str>) -> chrono::NaiveDate {
+    date_in_tz(chrono::Utc::now(), tz).unwrap_or_else(|| chrono::Local::now().date_naive())
+}
+
 fn serve_corpus(app: &App, r: Route, query: &[u8], t: &Tenant) -> Response<Body> {
     match r {
         Route::ExternalSources => external_sources(app.external_sources.as_deref().unwrap_or(&[])),
@@ -1712,7 +1770,8 @@ fn serve_corpus(app: &App, r: Route, query: &[u8], t: &Tenant) -> Response<Body>
                     },
                 );
             }
-            let day = chrono::Local::now().date_naive();
+            let tz = py::query_get(query, "tz");
+            let day = today_for_tz(tz.as_deref());
             let today_log = corpus::day_text(&t.store, &t.layout, day, 12000);
             json_response(
                 200,
@@ -1784,5 +1843,31 @@ mod tests {
         assert!(is_uuid("11111111-2222-4333-8444-555555555555"));
         assert!(is_uuid("ABCDEF11-2222-4333-8444-555555555555"));
         assert!(!is_uuid("11111111-2222-4333-8444-55555555555"));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn date_in_tz_matches_requested_zone_and_falls_back_on_invalid() {
+        // #3601: 2026-12-08 04:39Z is Dec 8 in UTC/Tokyo/+05:30, Dec 7 in America/New_York.
+        let instant = chrono::DateTime::parse_from_rfc3339("2026-12-08T04:39:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let d = |y, m, day| Some(chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap());
+        assert_eq!(date_in_tz(instant, Some("UTC")), d(2026, 12, 8));
+        assert_eq!(date_in_tz(instant, Some("utc")), d(2026, 12, 8));
+        assert_eq!(date_in_tz(instant, Some("Asia/Tokyo")), d(2026, 12, 8));
+        assert_eq!(date_in_tz(instant, Some("+05:30")), d(2026, 12, 8));
+        assert_eq!(
+            date_in_tz(instant, Some("America/New_York")),
+            d(2026, 12, 7)
+        );
+        assert_eq!(
+            date_in_tz(instant, Some("america/new_york")),
+            d(2026, 12, 7)
+        );
+        assert_eq!(date_in_tz(instant, Some("-0500")), d(2026, 12, 7));
+        assert_eq!(date_in_tz(instant, None), None);
+        assert_eq!(date_in_tz(instant, Some("")), None);
+        assert_eq!(date_in_tz(instant, Some("Not/A_Zone")), None);
     }
 }

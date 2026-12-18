@@ -718,7 +718,16 @@ function createChatHandler({
     if (accountPart) sysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
-    const timePart = require('./current-time-part.cjs').systemPart();
+    const currentTimeLib = require('./current-time-part.cjs');
+    // #3601: use the person's turn zone (clientTimeZone) when valid, else server zone, so the date line and Diary tools agree.
+    const turnTimeZone = (() => {
+      const raw = typeof body?.clientTimeZone === 'string' ? body.clientTimeZone.trim() : '';
+      if (raw && raw.length <= 64) {
+        try { new Intl.DateTimeFormat('en-GB', { timeZone: raw }).format(new Date(0)); return raw; } catch {}
+      }
+      return currentTimeLib.serverTimeZone();
+    })();
+    const timePart = currentTimeLib.systemPart(undefined, turnTimeZone);
     sysParts.push(timePart);
     const accountMemory = require('./account-memory.cjs');
     const memoryPart = accountMemory.systemPart(accountMemory.read(currentWorkspace().dir), project?.memories);
@@ -1154,7 +1163,7 @@ function createChatHandler({
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
-      const zoneless = require('./current-time-part.cjs').systemPart(undefined, undefined, { zoneName: false });
+      const zoneless = currentTimeLib.systemPart(undefined, turnTimeZone, { zoneName: false });
       if (wire[0]?.role === 'system' && typeof wire[0].content === 'string' && wire[0].content.includes(timePart)) {
         sys = sys.replace(timePart, () => zoneless);
         wire = [{ ...wire[0], content: wire[0].content.replace(timePart, () => zoneless) }, ...wire.slice(1)];
@@ -2063,7 +2072,7 @@ function createChatHandler({
           egress: catalogue && { routeCloud: refusalInput.routeCloud, hybridUngranted: refusalInput.hybridUngranted, privateStripped: refusalInput.privateStripped,
             privateTools: catalogue.filter((n) => isPrivateTool(n)), publicTools: catalogue.filter((n) => isPublicTool(n)) },
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
-          startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto,
+          startedAt: exchangeStartedAt, timeZone: turnTimeZone, model, role: routedRole, auto: wantsAuto,
           routeSource: require('./system-one-router.cjs').routeSource({ wantsAuto, routeTarget, classification: classified, effectiveRole: routedRole }), effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
           providerId: provider.id, providerLabel: provider.label, upstreamUrl,
           // reasoning-effort.cjs reads these of the row (modeFor, budgetFieldFor, nativeThinking); never the key.
@@ -2195,7 +2204,7 @@ function createChatHandler({
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
       const result = String(await runToolRaw(call, async () => {
-        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId });
+        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, timeZone: turnTimeZone });
         recordToolUse(chatWorkspace, call.name);
         return out;
       }));
@@ -3090,7 +3099,7 @@ function createChatHandler({
               if (!guarded) return notChecked();
               ownFence = guarded;
             }
-            const options = { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
+            const options = { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, timeZone: turnTimeZone, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
             // Early refusal only. The executor rechecks at its actual outbound write after all awaits.
             if (ownFence && !ownFence.open()) return notChecked();
             markWriteAttempt();

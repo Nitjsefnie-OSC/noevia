@@ -313,6 +313,7 @@ mod rate_limit {
             nextcloud: None,
             write_fence: None,
             local_turn: None,
+            time_zone: None,
         }
     }
 

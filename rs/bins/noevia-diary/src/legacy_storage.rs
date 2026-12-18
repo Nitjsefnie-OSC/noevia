@@ -3980,7 +3980,8 @@ fn dispatch_blocking(
                     }),
                 );
             }
-            let day = chrono::Local::now().date_naive();
+            let tz = query_param(query, "tz");
+            let day = server::today_for_tz(tz.as_deref());
             let today_log = day_text_legacy(&state.backend, &state.layout, day, 12_000, true);
             let standing = standing_sections_legacy(&state.backend, &state.layout, 4_000);
             server::json_response(

@@ -248,11 +248,13 @@ function createMcpWiring({
     if (!workspace) return null;
     // The approved edit target (#648), set by the chat loop for this call chain only.
     const target = scope.getStore()?.internalEditTarget;
+    const tz = scope.getStore()?.internalCallTimeZone;
     const token = internal.mintToken(internalKey, {
       uid: workspace.userId,
       pid: internalCallProjectId(),
       w: isWriteTool(name) ? 1 : 0,
       ...(isWriteTool(name) && typeof target === 'string' && target ? { t: target } : {}),
+      ...(typeof tz === 'string' && tz ? { tz } : {}),
     });
     return { Authorization: `Bearer ${token}` };
   }
@@ -632,6 +634,7 @@ function createMcpWiring({
       editTarget,
       write: !!isWriteTool(name),
       nextcloud: passThrough ? Object.fromEntries(Object.entries(passThrough).map(([k, v]) => [k, String(v)])) : null,
+      ...(typeof store?.internalCallTimeZone === 'string' && store.internalCallTimeZone ? { timeZone: store.internalCallTimeZone } : {}),
     };
     // Council p21: the in-app search answered by the front filters by the versions this process wants now.
     if (searchVersions && server.auth === 'internal' && name === 'project_search' && payload.project && payload.workspaceUser) {
