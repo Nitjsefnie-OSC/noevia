@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 
 /// Embedded shared parity fixture (`tools/memory-identity/memory_identity_parity.json`).
 const PARITY_FIXTURE_JSON: &str =
-    include_str!("../../../../tools/memory-identity/memory_identity_parity.json");
+    include_str!("../../../contracts/wave4/memory_identity_parity.json");
 
 // Canonical shared constants (mirrored verbatim in tools/memory-identity/memory_identity_contract.py).
 pub const SCHEMA_VERSION: u32 = 1;
