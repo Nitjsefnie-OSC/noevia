@@ -579,8 +579,6 @@ mod tests {
 
     #[test]
     fn gpu_vram_reads_real_sysfs_counters_only_and_never_reads_suspended_cards() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let drm = dir.path().join("drm");
         let xe = dir.path().join("drivers/xe");
@@ -603,7 +601,8 @@ mod tests {
         fs::write(c1.join("mem_info_vram_used"), "8589934592\n").unwrap();
         fs::write(c1.join("mem_info_vram_total"), "17179869184\n").unwrap();
 
-        // Card 2: suspended card with resource + mem_info files present — must never be read
+        // Card 2: suspended card with readable (0o644) resource + mem_info files present —
+        // must stay None while suspended, then read 8 GiB / 16 GiB once active.
         let c2 = drm.join("card2/device");
         fs::create_dir_all(c2.join("power")).unwrap();
         fs::create_dir_all(c2.join("tile0/gt0/gtidle")).unwrap();
@@ -612,28 +611,8 @@ mod tests {
         fs::write(c2.join("resource"), "0x0 0x0 0x0\n").unwrap();
         fs::write(c2.join("mem_info_vram_used"), "8589934592\n").unwrap();
         fs::write(c2.join("mem_info_vram_total"), "17179869184\n").unwrap();
-        let _ = fs::set_permissions(
-            c2.join("mem_info_vram_used"),
-            fs::Permissions::from_mode(0o000),
-        );
-        let _ = fs::set_permissions(
-            c2.join("mem_info_vram_total"),
-            fs::Permissions::from_mode(0o000),
-        );
-        let _ = fs::set_permissions(c2.join("resource"), fs::Permissions::from_mode(0o000));
 
         let (found, unread) = gpus(&drm);
-        // Restore permissions so tempdir cleanup always succeeds
-        let _ = fs::set_permissions(
-            c2.join("mem_info_vram_used"),
-            fs::Permissions::from_mode(0o644),
-        );
-        let _ = fs::set_permissions(
-            c2.join("mem_info_vram_total"),
-            fs::Permissions::from_mode(0o644),
-        );
-        let _ = fs::set_permissions(c2.join("resource"), fs::Permissions::from_mode(0o644));
-
         assert!(!unread);
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].mem_used_bytes, None);
@@ -642,5 +621,16 @@ mod tests {
         assert_eq!(found[1].mem_total_bytes, Some(16 * 1024 * 1024 * 1024));
         assert_eq!(found[2].mem_used_bytes, None);
         assert_eq!(found[2].mem_total_bytes, None);
+
+        // Flip card 2 to active: the same readable files now yield 8 GiB / 16 GiB.
+        fs::write(c2.join("power/runtime_status"), "active\n").unwrap();
+        let (found_active, unread_active) = gpus(&drm);
+        assert!(!unread_active);
+        assert_eq!(found_active.len(), 3);
+        assert_eq!(found_active[2].mem_used_bytes, Some(8 * 1024 * 1024 * 1024));
+        assert_eq!(
+            found_active[2].mem_total_bytes,
+            Some(16 * 1024 * 1024 * 1024)
+        );
     }
 }

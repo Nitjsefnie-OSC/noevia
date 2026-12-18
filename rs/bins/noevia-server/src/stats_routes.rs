@@ -89,11 +89,9 @@ impl HostSource {
                 // Backends only sample AMD sysfs cards; fall back to /api/v1/devices (which reads
                 // Intel xe GPUs, CPU and RAM) within the same shared HOST_TIMEOUT deadline
                 // whenever GPU, VRAM or CPU figures are still missing.
-                if (host.gpu_percent.is_none()
-                    || host.vram_gb.is_none()
-                    || host.vram_total_gb.is_none()
-                    || host.gpus.is_empty()
-                    || host.cpu_percent.is_none())
+                let has_vram =
+                    host.vram_gb.is_some() || host.vram_total_gb.is_some() || !host.gpus.is_empty();
+                if (host.gpu_percent.is_none() || !has_vram || host.cpu_percent.is_none())
                     && tokio::time::Instant::now() < deadline
                 {
                     if let Ok(Some(devices)) =
@@ -153,16 +151,18 @@ pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
             let shared = finite(gpu.get("shared_used_gb"));
             let vram_total = finite(gpu.get("vram_total_gb")).filter(|n| *n > 0.0);
             let shared_total = finite(gpu.get("shared_total_gb")).filter(|n| *n > 0.0);
-            let (used, total) = match (vram, shared) {
-                (None, None) => (None, vram_total),
-                (v, Some(s)) => {
-                    // APU: shared/GTT is included in used, so total must also include shared_total_gb
-                    // or be omitted (never pair shared used against a tiny carveout total).
-                    let u = Some(v.unwrap_or(0.0) + s);
-                    let t = shared_total.map(|st| vram_total.unwrap_or(0.0) + st);
-                    (u, t)
-                }
-                (Some(v), None) => (Some(v), vram_total),
+            let (used, total) = if let Some(s) = shared.filter(|s| *s > 0.0) {
+                // APU: shared/GTT is included in used, so total must also include shared_total_gb
+                // or be omitted (never pair shared used against a tiny carveout total).
+                let u = Some(vram.unwrap_or(0.0) + s);
+                let t = shared_total.map(|st| vram_total.unwrap_or(0.0) + st);
+                (u, t)
+            } else {
+                let u = match (vram, shared) {
+                    (None, None) => None,
+                    (v, s) => Some(v.unwrap_or(0.0) + s.unwrap_or(0.0)),
+                };
+                (u, vram_total)
             };
             // Keep numerator and denominator paired from the same container sample.
             if let Some(u) = used {
@@ -740,6 +740,22 @@ mod tests {
         let h_apu_full = host_from_backends(&apu_with_shared_total, &[]);
         assert_eq!(h_apu_full.vram_gb, Some(14.0));
         assert_eq!(h_apu_full.vram_total_gb, Some(64.0));
+
+        // Discrete GPU where model manager sends shared_used_gb: 0.0 and shared_total_gb: 0.0 -> 12 / 24
+        let discrete_zero_shared = backends(
+            r#"[{"name":"llama","stats":{"ok":true,"gpu":{"measured":true,"vram_used_gb":12.0,"vram_total_gb":24.0,"shared_used_gb":0.0,"shared_total_gb":0.0}}}]"#,
+        );
+        let h_dz = host_from_backends(&discrete_zero_shared, &[]);
+        assert_eq!(h_dz.vram_gb, Some(12.0));
+        assert_eq!(h_dz.vram_total_gb, Some(24.0));
+
+        // Discrete GPU with idle GTT (shared_used_gb: 0.0, shared_total_gb: 32.0) -> 12 / 24 (not 56)
+        let discrete_idle_gtt = backends(
+            r#"[{"name":"llama","stats":{"ok":true,"gpu":{"measured":true,"vram_used_gb":12.0,"vram_total_gb":24.0,"shared_used_gb":0.0,"shared_total_gb":32.0}}}]"#,
+        );
+        let h_dg = host_from_backends(&discrete_idle_gtt, &[]);
+        assert_eq!(h_dg.vram_gb, Some(12.0));
+        assert_eq!(h_dg.vram_total_gb, Some(24.0));
     }
 
     #[test]
