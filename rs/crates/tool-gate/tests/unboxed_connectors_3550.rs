@@ -145,10 +145,12 @@ fn prod_offer_with(extra: Vec<Tool>) -> Vec<Tool> {
 }
 
 fn run_options(tools: &[Tool], prefer: &[&str], hint: Option<&str>, limits: Limits) -> Vec<Opt> {
-    let offered = Offered::new(tools, &mut work()).unwrap();
+    let Ok(offered) = Offered::new(tools, &mut work()) else {
+        panic!("Offered::new failed for test fixture");
+    };
     let pref: Vec<Option<Vec<u16>>> = prefer.iter().map(|k| Some(u(k))).collect();
     let hint_u = hint.map(u);
-    let (_, opts) = options(
+    let Ok((_, opts)) = options(
         &offered,
         if prefer.is_empty() {
             None
@@ -159,8 +161,9 @@ fn run_options(tools: &[Tool], prefer: &[&str], hint: Option<&str>, limits: Limi
         Some(limits),
         &boxes(),
         &mut work(),
-    )
-    .unwrap();
+    ) else {
+        panic!("options() failed for test fixture");
+    };
     opts
 }
 
@@ -200,10 +203,9 @@ fn core_builtins_never_steal_reserved_connector_slot_3550() {
                 && !ids.contains(&"read_project_file".to_string()),
             "core built-ins must not steal the reserved connector slot: {ids:?}"
         );
-        let cal_opt = opts
-            .iter()
-            .find(|o| text(&o.id) == "calendar_list_events")
-            .unwrap();
+        let Some(cal_opt) = opts.iter().find(|o| text(&o.id) == "calendar_list_events") else {
+            panic!("calendar_list_events missing from {ids:?}");
+        };
         assert!(
             cal_opt.label.len() >= TARGET_LABEL_CHARS as usize,
             "calendar label must stay readable (>= 40 chars): {:?}",
@@ -235,12 +237,16 @@ fn lookup_frame_prod_never_evicts_frame_preferred_tools_3550() {
     for limits in [PROD, STANDARD_360] {
         let opts = run_options(&tools, &["search", "drive"], Some(LOOKUP_HINT), limits);
         let ids: Vec<String> = opts.iter().map(|o| text(&o.id)).collect();
-        assert_eq!(ids[0], "tavily_search", "{ids:?}");
+        assert_eq!(
+            ids.first().map(String::as_str),
+            Some("tavily_search"),
+            "{ids:?}"
+        );
         assert!(
             ids.contains(&"drive_search_files".to_string()),
             "lookup frame ({limits:?}) must never evict preferred drive_search_files: {ids:?}"
         );
-        assert_eq!(ids.last().unwrap(), "none");
+        assert_eq!(ids.last().map(String::as_str), Some("none"), "{ids:?}");
         assert_eq!(
             stub_pick(&opts, &["google drive", "documents"]),
             "drive_search_files",
