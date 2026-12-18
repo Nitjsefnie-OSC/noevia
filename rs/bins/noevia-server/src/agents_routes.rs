@@ -382,6 +382,16 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::POST, ["approvals", id]) => {
             decide_approval(app, svc, user, (*id).to_owned(), body).await
         }
+        (Method::GET, ["waiting-room"]) => waiting_room_get(svc, user).await,
+        (Method::POST, ["waiting-room", id, "promote"]) => {
+            waiting_room_promote(svc, user, (*id).to_owned()).await
+        }
+        (Method::POST, ["waiting-room", id, "dismiss"]) => {
+            waiting_room_dismiss(svc, user, (*id).to_owned()).await
+        }
+        (Method::POST, ["waiting-room", id, "defer"]) => {
+            waiting_room_defer(svc, user, (*id).to_owned(), body).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -2360,8 +2370,8 @@ async fn archive(svc: Arc<Service>, user: String, id: String, body: Body) -> Ans
     }
 }
 
-fn settings_json(s: &Settings, used: i64) -> Value {
-    json!({
+fn settings_json(s: &Settings, used: i64, include_attention: bool) -> Value {
+    let mut obj = json!({
         "paused": s.paused,
         "fullAuto": s.full_auto,
         "dailyTokenCap": s.daily_token_cap,
@@ -2370,11 +2380,23 @@ fn settings_json(s: &Settings, used: i64) -> Value {
         "maxRunSecs": s.max_run_secs,
         "quietStartHour": s.quiet_start_hour,
         "quietEndHour": s.quiet_end_hour,
-    })
+    });
+    if include_attention {
+        if let Some(m) = obj.as_object_mut() {
+            m.insert("maxProactivePerDay".into(), json!(s.max_proactive_per_day));
+            m.insert("minProactiveGapSecs".into(), json!(s.min_proactive_gap_secs));
+            m.insert("quietStartMin".into(), json!(s.quiet_start_min));
+            m.insert("quietEndMin".into(), json!(s.quiet_end_min));
+            m.insert("waitingFadeHours".into(), json!(s.waiting_fade_hours));
+            m.insert("maxPromises".into(), json!(s.max_promises));
+        }
+    }
+    obj
 }
 
 async fn settings_get(svc: Arc<Service>, user: String) -> Answer {
     let now = identity::now_ms();
+    let include_attention = svc.attention_waiting_room_v1();
     let (s, used) = blocking(move || {
         Ok((
             svc.store.settings(&user)?,
@@ -2383,7 +2405,7 @@ async fn settings_get(svc: Arc<Service>, user: String) -> Answer {
         ))
     })
     .await?;
-    Ok(ok(settings_json(&s, used)))
+    Ok(ok(settings_json(&s, used, include_attention)))
 }
 
 async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -2391,7 +2413,18 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "paused" | "fullAuto" | "dailyTokenCap" | "confirm" | "quietStartHour" | "quietEndHour"
+            "paused"
+                | "fullAuto"
+                | "dailyTokenCap"
+                | "confirm"
+                | "quietStartHour"
+                | "quietEndHour"
+                | "maxProactivePerDay"
+                | "minProactiveGapSecs"
+                | "quietStartMin"
+                | "quietEndMin"
+                | "waitingFadeHours"
+                | "maxPromises"
         )
     }) {
         return Err(Box::new(bad("unknown setting", "bad_body")));
@@ -2450,7 +2483,100 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
         },
     };
+    let max_proactive = match o.get("maxProactivePerDay") {
+        None => None,
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&n| (1..=24).contains(&n))
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "maxProactivePerDay must be an integer 1..=24",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let min_gap_secs = match o.get("minProactiveGapSecs") {
+        None => None,
+        Some(v) => match v.as_i64().filter(|n| (60..=86_400).contains(n)) {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "minProactiveGapSecs must be an integer 60..=86400",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let quiet_start_min = match o.get("quietStartMin") {
+        None => None,
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|&n| n < 1_440)
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "quietStartMin must be an integer 0..=1439",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let quiet_end_min = match o.get("quietEndMin") {
+        None => None,
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|&n| n < 1_440)
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "quietEndMin must be an integer 0..=1439",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let waiting_fade_hours = match o.get("waitingFadeHours") {
+        None => None,
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|&n| (1..=720).contains(&n))
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "waitingFadeHours must be an integer 1..=720",
+                    "bad_body",
+                )));
+            }
+        },
+    };
+    let max_promises = match o.get("maxPromises") {
+        None => None,
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&n| (1..=10).contains(&n))
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "maxPromises must be an integer 1..=10",
+                    "bad_body",
+                )));
+            }
+        },
+    };
     let now = identity::now_ms();
+    let include_attention = svc.attention_waiting_room_v1();
     let (s, used) = blocking(move || {
         let mut s = svc.store.settings(&user)?;
         if let Some(p) = paused {
@@ -2468,7 +2594,29 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 s.quiet_end_hour = qe;
             }
         }
-        svc.store.put_settings_with_quiet(&user, &s, allow_quiet)?;
+        let allow_attention = svc.attention_waiting_room_v1();
+        if allow_attention {
+            if let Some(n) = max_proactive {
+                s.max_proactive_per_day = n;
+            }
+            if let Some(n) = min_gap_secs {
+                s.min_proactive_gap_secs = n;
+            }
+            if let Some(n) = quiet_start_min {
+                s.quiet_start_min = n;
+            }
+            if let Some(n) = quiet_end_min {
+                s.quiet_end_min = n;
+            }
+            if let Some(n) = waiting_fade_hours {
+                s.waiting_fade_hours = n;
+            }
+            if let Some(n) = max_promises {
+                s.max_promises = n;
+            }
+        }
+        svc.store
+            .put_settings_with_flags(&user, &s, allow_quiet, allow_attention)?;
         svc.bump_decide_gen();
         let code = format!(
             "paused:{}{}",
@@ -2493,7 +2641,145 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
         Ok((s, used))
     })
     .await?;
-    Ok(ok(settings_json(&s, used)))
+    Ok(ok(settings_json(&s, used, include_attention)))
+}
+
+async fn waiting_room_get(svc: Arc<Service>, user: String) -> Answer {
+    if !svc.attention_waiting_room_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    let view = tokio::task::spawn_blocking(move || {
+        crate::agents_attention::build_waiting_room_api_view(&svc, &user, now)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?
+    .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(view))
+}
+
+async fn waiting_room_promote(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !svc.attention_waiting_room_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    match crate::agents_attention::promote_waiting_room_item(&svc, &user, &id, now).await {
+        Ok(out) => Ok(ok(json!({
+            "ok": true,
+            "id": out.item_id,
+            "status": "promoted",
+            "runId": out.run_id,
+            "approvalId": out.approval_id,
+            "feedItemId": out.feed_item_id,
+        }))),
+        Err(crate::agents_attention::WaitingActionError::FlagDisabled)
+        | Err(crate::agents_attention::WaitingActionError::NotFound) => {
+            Err(Box::new(not_found()))
+        }
+        Err(crate::agents_attention::WaitingActionError::AlreadyDecided(status)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Waiting room item was already decided.", "status": status}),
+                true,
+            ),
+        )),
+        Err(crate::agents_attention::WaitingActionError::DiaryForbidden) => Err(Box::new(bad(
+            "Waiting room item rejected by Diary policy.",
+            "diary_forbidden",
+        ))),
+        Err(crate::agents_attention::WaitingActionError::GovernanceDenied(code)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Cannot promote item under current agent policy.", "code": code}),
+                true,
+            ),
+        )),
+        Err(crate::agents_attention::WaitingActionError::Unavailable(_)) => {
+            Err(Box::new(unavailable()))
+        }
+    }
+}
+
+async fn waiting_room_dismiss(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !svc.attention_waiting_room_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::agents_attention::dismiss_waiting_room_item(&svc, &user, &id, now)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+    match res {
+        Ok(row) => Ok(ok(json!({
+            "ok": true,
+            "id": row.id,
+            "status": "dismissed",
+        }))),
+        Err(crate::agents_attention::WaitingActionError::FlagDisabled)
+        | Err(crate::agents_attention::WaitingActionError::NotFound) => {
+            Err(Box::new(not_found()))
+        }
+        Err(crate::agents_attention::WaitingActionError::AlreadyDecided(status)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Waiting room item was already decided.", "status": status}),
+                true,
+            ),
+        )),
+        Err(_) => Err(Box::new(unavailable())),
+    }
+}
+
+async fn waiting_room_defer(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    if !svc.attention_waiting_room_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let extend_hours = match object(body).await {
+        Ok(o) => match o.get("extendHours") {
+            None => None,
+            Some(v) => match v
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&n| (1..=720).contains(&n))
+            {
+                Some(h) => Some(h),
+                None => {
+                    return Err(Box::new(bad(
+                        "extendHours must be an integer 1..=720",
+                        "bad_body",
+                    )));
+                }
+            },
+        },
+        Err(_) => None,
+    };
+    let now = identity::now_ms();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::agents_attention::defer_waiting_room_item(&svc, &user, &id, extend_hours, now)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+    match res {
+        Ok(row) => Ok(ok(json!({
+            "ok": true,
+            "id": row.id,
+            "status": "waiting",
+            "expiresAt": row.expires_at,
+        }))),
+        Err(crate::agents_attention::WaitingActionError::FlagDisabled)
+        | Err(crate::agents_attention::WaitingActionError::NotFound) => {
+            Err(Box::new(not_found()))
+        }
+        Err(crate::agents_attention::WaitingActionError::AlreadyDecided(status)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Waiting room item was already decided.", "status": status}),
+                true,
+            ),
+        )),
+        Err(_) => Err(Box::new(unavailable())),
+    }
 }
 
 async fn stop(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -7422,5 +7708,149 @@ mod browser_sidecar_tests {
                 assert_eq!(g.act, egress::Act::Revoke);
             }
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+    async fn waiting_room_routes_flag_off_404_cross_user_404_promote_dismiss_defer_and_zero_ddl_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        // 1. Flag OFF: waiting-room routes return 404 and settings PUT performs ZERO DDL!
+        assert_eq!(
+            waiting_room_get(Arc::clone(&svc), "qa-a".to_owned())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            waiting_room_promote(Arc::clone(&svc), "qa-a".to_owned(), "x".to_owned())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let put_off = settings_put(
+            Arc::clone(&svc),
+            "qa-a".to_owned(),
+            Body::from(json!({"paused": true, "maxProactivePerDay": 5, "quietStartMin": 1320}).to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(put_off.status(), StatusCode::OK);
+        assert!(
+            !store.has_attention_budget_columns().unwrap(),
+            "flag OFF PUT /api/agents/settings must run ZERO attention-budget DDL"
+        );
+        assert!(!store.has_waiting_room_tables().unwrap());
+
+        // 2. Flag ON: settings PUT persists attention budget; waiting-room CRUD & cross-user 404 work!
+        svc.set_attention_waiting_room_v1(true);
+        let put_on = settings_put(
+            Arc::clone(&svc),
+            "qa-a".to_owned(),
+            Body::from(json!({"paused": false, "maxProactivePerDay": 2, "quietStartMin": 1350, "quietEndMin": 480}).to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(put_on.status(), StatusCode::OK);
+        assert!(store.has_attention_budget_columns().unwrap());
+        assert_eq!(store.settings("qa-a").unwrap().max_proactive_per_day, 2);
+
+        let now = identity::now_ms();
+        let item_id = store
+            .insert_waiting_room_item(&server_agents::waiting_room::NewWaitingRoomItem {
+                user_id: "qa-a",
+                channel: "tasks",
+                kind: "want",
+                family: "wiki_garden",
+                target_id: "w1",
+                signature: "w1",
+                title: "Synthetic waiting item",
+                summary: "Parked for route test.",
+                load_weight_milli: 400,
+                priority: 50,
+                status: "waiting",
+                deferred_reason: Some("interruption_budget"),
+                source_run_id: None,
+                approval_id: None,
+                action_payload_json: None,
+                created_at: now,
+                expires_at: now + 72 * 3_600_000,
+            })
+            .unwrap();
+
+        let get_ok = waiting_room_get(Arc::clone(&svc), "qa-a".to_owned()).await.unwrap();
+        assert_eq!(get_ok.status(), StatusCode::OK);
+
+        // Cross-user promote/dismiss/defer -> 404 Not Found!
+        assert_eq!(
+            waiting_room_promote(Arc::clone(&svc), "qa-b".to_owned(), item_id.clone())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            waiting_room_dismiss(Arc::clone(&svc), "qa-b".to_owned(), item_id.clone())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            waiting_room_defer(
+                Arc::clone(&svc),
+                "qa-b".to_owned(),
+                item_id.clone(),
+                Body::from("{}")
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Owner defer -> 200 OK; owner promote -> 200 OK & posts feed; second promote -> 409 Conflict!
+        let defer_ok = waiting_room_defer(
+            Arc::clone(&svc),
+            "qa-a".to_owned(),
+            item_id.clone(),
+            Body::from(json!({"extendHours": 48}).to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(defer_ok.status(), StatusCode::OK);
+
+        let promote_ok = waiting_room_promote(Arc::clone(&svc), "qa-a".to_owned(), item_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(promote_ok.status(), StatusCode::OK);
+        assert_eq!(store.feed_since("qa-a", 0).unwrap().len(), 1);
+
+        assert_eq!(
+            waiting_room_promote(Arc::clone(&svc), "qa-a".to_owned(), item_id)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::CONFLICT
+        );
     }
 }

@@ -67,6 +67,10 @@ pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
 pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
 /// Wave 4 Mechanic 2 Decide-Then-Speak gate switch (strict, off by default).
 pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
+/// Wave 4 Mechanic 3 Attention Budget & Waiting Room switch (strict, off by default).
+pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
+/// Wave 4 Mechanic 3 optional resident NPU decision brain hook (strict, off by default).
+pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
 
 /// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,8 +408,14 @@ pub struct Config {
     /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, strict, off by default): gates proactive
     /// autonomous messages through the Decide -> Execute -> Speak pipeline and anti-repetition ring.
     pub decide_speak_v1: bool,
+    /// Wave 4 Mechanic 3 (`NOEVIA_ATTENTION_WAITING_ROOM_V1=1`, strict, off by default): enforces
+    /// coupled cognitive attention cap + owner interruption budget and enables the Waiting Room API.
+    pub attention_waiting_room_v1: bool,
+    /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`,
+    /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
+    pub npu_attention_hook_v1: bool,
     /// Configured owner local timezone (`NOEVIA_RHYTHM_TICK_TZ`, defaults to UTC) used by quiet
-    /// hours in both the rhythm tick runner and `decide_gate_feed_post` (`r3-LOW-2`).
+    /// hours in the rhythm tick runner, `decide_gate_feed_post`, and Attention & Waiting Room.
     pub owner_tz: chrono_tz::Tz,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
@@ -964,18 +974,43 @@ impl Config {
                 format!("{DECIDE_SPEAK_V1}: decide-speak constants mismatch at startup")
             })?;
         }
+        let attention_waiting_room_v1 = crate::node_presence::parse_strict(
+            ATTENTION_WAITING_ROOM_V1,
+            get(ATTENTION_WAITING_ROOM_V1).as_deref(),
+        )?;
+        if attention_waiting_room_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{ATTENTION_WAITING_ROOM_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::attention::verify_compiled_constants().map_err(|_| {
+                format!("{ATTENTION_WAITING_ROOM_V1}: attention constants mismatch at startup")
+            })?;
+        }
+        let npu_attention_hook_v1 = crate::node_presence::parse_strict(
+            NPU_ATTENTION_HOOK_V1,
+            get(NPU_ATTENTION_HOOK_V1).as_deref(),
+        )?;
+        if npu_attention_hook_v1 && !attention_waiting_room_v1 {
+            return Err(format!(
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1"
+            ));
+        }
         let rhythm_tick_on =
             crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
-        let owner_tz: chrono_tz::Tz = if rhythm_tick_on || decide_speak_v1 {
-            match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
-                None => chrono_tz::UTC,
-                Some(raw) => raw
-                    .parse::<chrono_tz::Tz>()
-                    .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
-            }
-        } else {
-            chrono_tz::UTC
-        };
+        let owner_tz: chrono_tz::Tz =
+            if rhythm_tick_on || decide_speak_v1 || attention_waiting_room_v1 {
+                match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
+                    None => chrono_tz::UTC,
+                    Some(raw) => raw
+                        .parse::<chrono_tz::Tz>()
+                        .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
+                }
+            } else {
+                chrono_tz::UTC
+            };
         let rhythm_tick = if rhythm_tick_on {
             if !brain_handover_v1 || !agents_feed {
                 return Err(format!(
@@ -1476,6 +1511,8 @@ impl Config {
             agents_feed,
             rhythm_tick,
             decide_speak_v1,
+            attention_waiting_room_v1,
+            npu_attention_hook_v1,
             owner_tz,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
@@ -2780,6 +2817,47 @@ mod export_tests {
         let parsed_tz = lookup(&ds_only_tz).unwrap();
         assert_eq!(parsed_tz.owner_tz, chrono_tz::America::New_York);
         assert_eq!(lookup(&base).unwrap().owner_tz, chrono_tz::UTC);
+
+        // Wave 4 Mechanic 3: NOEVIA_ATTENTION_WAITING_ROOM_V1 & NOEVIA_NPU_ATTENTION_HOOK_V1
+        // are strict, default OFF, validate prereqs, and never echo invalid values.
+        let base_cfg = lookup(&base).unwrap();
+        assert!(!base_cfg.attention_waiting_room_v1);
+        assert!(!base_cfg.npu_attention_hook_v1);
+
+        let mut bad_attn = base.to_vec();
+        bad_attn.push((ATTENTION_WAITING_ROOM_V1, "secret-attn-val"));
+        let err_attn = lookup(&bad_attn).unwrap_err();
+        assert!(err_attn.contains(ATTENTION_WAITING_ROOM_V1));
+        assert!(!err_attn.contains("secret-attn-val"));
+
+        let mut attn_no_prereq = base.to_vec();
+        attn_no_prereq.push((ATTENTION_WAITING_ROOM_V1, "1"));
+        assert!(lookup(&attn_no_prereq).is_err());
+
+        let mut npu_no_attn = base.to_vec();
+        npu_no_attn.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (NPU_ATTENTION_HOOK_V1, "1"),
+        ]);
+        assert!(lookup(&npu_no_attn).is_err());
+
+        let mut attn_ok = base.to_vec();
+        attn_ok.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (ATTENTION_WAITING_ROOM_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_attn = lookup(&attn_ok).unwrap();
+        assert!(parsed_attn.attention_waiting_room_v1);
+        assert!(!parsed_attn.npu_attention_hook_v1);
+        assert_eq!(parsed_attn.owner_tz, chrono_tz::America::New_York);
+
+        attn_ok.push((NPU_ATTENTION_HOOK_V1, "1"));
+        let parsed_npu = lookup(&attn_ok).unwrap();
+        assert!(parsed_npu.attention_waiting_room_v1);
+        assert!(parsed_npu.npu_attention_hook_v1);
     }
 
     #[test]

@@ -90,6 +90,35 @@ impl From<DecideSpeakError> for DecidePipelineError {
     }
 }
 
+fn map_attention_error(err: autorouter::attention::AttentionError) -> DecidePipelineError {
+    match err {
+        autorouter::attention::AttentionError::DiaryForbidden => {
+            DecidePipelineError::DiaryForbidden
+        }
+        autorouter::attention::AttentionError::TemporaryNotPersisted => {
+            DecidePipelineError::TemporaryNotPersisted
+        }
+        autorouter::attention::AttentionError::ControlCharsForbidden => {
+            DecidePipelineError::ControlCharsForbidden
+        }
+        autorouter::attention::AttentionError::ConstantsMismatch => {
+            DecidePipelineError::ConstantsMismatch
+        }
+        autorouter::attention::AttentionError::InvalidInput("user_paused") => {
+            DecidePipelineError::UserPaused
+        }
+        autorouter::attention::AttentionError::InvalidInput("agents_disabled") => {
+            DecidePipelineError::Disabled
+        }
+        autorouter::attention::AttentionError::InvalidInput("user_not_allowed") => {
+            DecidePipelineError::NotAllowed
+        }
+        autorouter::attention::AttentionError::InvalidInput(code) => {
+            DecidePipelineError::StoreError(format!("attention_gate_failed: {code}"))
+        }
+    }
+}
+
 /// Complete outcome of one Decide -> Execute -> Speak flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecideSpeakFlightOutcome {
@@ -100,6 +129,7 @@ pub struct DecideSpeakFlightOutcome {
     pub feed_item_id: Option<String>,
     pub suppressed_by: Option<String>,
     pub dropped_stale: bool,
+    pub parked_in_waiting_room: bool,
     pub phase_b_had_setback: bool,
     pub latency_ms: u64,
     pub tokens_out: u64,
@@ -116,6 +146,7 @@ enum PhaseBOutcome {
     Completed {
         receipt: ExecutionReceipt,
         had_setback: bool,
+        parked_in_waiting_room: bool,
     },
     DroppedStale {
         ask_run_id: Option<String>,
@@ -359,6 +390,7 @@ async fn execute_phase_b_moves(
                 pending_approval_id: None,
             },
             had_setback: false,
+            parked_in_waiting_room: false,
         });
     }
 
@@ -396,6 +428,7 @@ async fn execute_phase_b_moves(
                 pending_approval_id: None,
             },
             had_setback: true,
+            parked_in_waiting_room: false,
         });
     };
     let resolved = host.resolve(user, loaded_model, None).await;
@@ -406,6 +439,7 @@ async fn execute_phase_b_moves(
     let mut receipt_run_id: Option<String> = None;
     let mut pending_approval_id: Option<String> = None;
     let mut any_failed = false;
+    let mut any_parked = false;
 
     for mv in &envelope.moves {
         // Re-check governance & CAS before every individual tool invocation (`H4`, `M1`).
@@ -513,8 +547,111 @@ async fn execute_phase_b_moves(
                     audit_decide_denied(svc, user, now_ms, "diary_ask_reason");
                     return Err(err);
                 }
-                any_failed = true;
                 let safe_reason = autorouter::decide_speak::clamp_chars(&reason, 160);
+                let mut ask_payload_json: Option<String> = None;
+                // Wave 4 Mechanic 3 (Decision A5 + r2 HIGH-2): self-initiated background Ask
+                // proposals MUST fail closed on EVERY AttentionError (Diary, control chars,
+                // constants, paused, governance), park in the Waiting Room when blocked, and
+                // NEVER burn interruption budget until `create_decide_approval_request` returns `Some`.
+                if pending_approval_id.is_none() && svc.attention_waiting_room_v1() {
+                    let proposal = crate::agents_attention::DeferredToolProposal {
+                        tool: mv.tool.clone(),
+                        args_json: args_str.clone(),
+                        loaded_model: loaded_model.to_owned(),
+                        reason: safe_reason.clone(),
+                    };
+                    let payload_json = serde_json::to_string(&proposal)
+                        .map_err(|_| DecidePipelineError::InvalidInput("proposal_json_failed"))?;
+                    let svc_pre = Arc::clone(svc);
+                    let user_pre = user.to_owned();
+                    let chan_pre = channel.to_owned();
+                    let fam_pre = family_wire.to_owned();
+                    let tool_pre = mv.tool.clone();
+                    let title_pre = format!("Background approval proposal: {}", mv.tool);
+                    let reason_pre = safe_reason.clone();
+                    let payload_pre = payload_json.clone();
+                    let precheck = tokio::task::spawn_blocking(move || {
+                        let gate_req = crate::agents_attention::ProactiveGateRequest {
+                            user: &user_pre,
+                            channel: &chan_pre,
+                            kind: autorouter::mind::MindItemKind::WorkInProgress,
+                            family: &fam_pre,
+                            target_id: &tool_pre,
+                            signature: &tool_pre,
+                            title: &title_pre,
+                            summary: &reason_pre,
+                            priority: 60,
+                            is_owner_started: false,
+                            is_urgent_integrity: false,
+                            is_brief: false,
+                            is_night_pass: false,
+                            source_run_id: None,
+                            action_payload_json: Some(&payload_pre),
+                            now_ms,
+                        };
+                        crate::agents_attention::check_or_park_background_ask(
+                            &svc_pre,
+                            SessionPrivacy::StandardLocal,
+                            &gate_req,
+                        )
+                    })
+                    .await
+                    .map_err(|_| {
+                        DecidePipelineError::StoreError("ask_precheck_join_failed".to_owned())
+                    })?;
+                    match precheck {
+                        Ok(crate::agents_attention::BackgroundAskPrecheck::Allow { .. }) => {
+                            ask_payload_json = Some(payload_json);
+                        }
+                        Ok(
+                            crate::agents_attention::BackgroundAskPrecheck::ParkedInWaitingRoom {
+                                ..
+                            },
+                        ) => {
+                            any_parked = true;
+                            move_results.push(MoveResult {
+                                tool: mv.tool.clone(),
+                                ok: false,
+                                error_code: Some("parked_waiting_room".to_owned()),
+                                summary: "Background approval proposal queued in Waiting Room."
+                                    .to_owned(),
+                            });
+                            continue;
+                        }
+                        Ok(
+                            crate::agents_attention::BackgroundAskPrecheck::SuppressedDuplicateUrgent,
+                        ) => {
+                            move_results.push(MoveResult {
+                                tool: mv.tool.clone(),
+                                ok: false,
+                                error_code: Some("urgent_signature_dedup".to_owned()),
+                                summary: "Duplicate urgent approval proposal suppressed."
+                                    .to_owned(),
+                            });
+                            continue;
+                        }
+                        Err(err) => {
+                            if let Some(ref rid) = receipt_run_id {
+                                cancel_ask_run_async(
+                                    svc,
+                                    user,
+                                    rid,
+                                    "attention_gate_error",
+                                    now_ms,
+                                )
+                                .await;
+                            }
+                            if matches!(
+                                err,
+                                autorouter::attention::AttentionError::DiaryForbidden
+                            ) {
+                                audit_decide_denied(svc, user, now_ms, "diary_ask_attention");
+                            }
+                            return Err(map_attention_error(err));
+                        }
+                    }
+                }
+                any_failed = true;
                 // r2-HIGH-1 + r2-LOW-4: Open a REAL persisted run + approval_registry question
                 // using the tool's real Kind + spawned approval-execute waiter; never fabricate ID!
                 if pending_approval_id.is_none() {
@@ -540,14 +677,128 @@ async fn execute_phase_b_moves(
                             ))
                         })?;
                     if let Some((rid, aid)) = created {
-                        receipt_run_id = Some(rid);
-                        pending_approval_id = Some(aid);
-                        move_results.push(MoveResult {
-                            tool: mv.tool.clone(),
-                            ok: false,
-                            error_code: Some("approval_required".to_owned()),
-                            summary: safe_reason,
-                        });
+                        // r2 HIGH-2: Record proactive delivery ONLY AFTER approval creation succeeds!
+                        // If a concurrent flight raced in, cancel the approval run immediately.
+                        if svc.attention_waiting_room_v1() {
+                            let svc_rec = Arc::clone(svc);
+                            let user_rec = user.to_owned();
+                            let chan_rec = channel.to_owned();
+                            let fam_rec = family_wire.to_owned();
+                            let tool_rec = mv.tool.clone();
+                            let title_rec = format!("Background approval proposal: {}", mv.tool);
+                            let reason_rec = safe_reason.clone();
+                            let rid_rec = rid.clone();
+                            let payload_rec = ask_payload_json.clone();
+                            let rec_res = tokio::task::spawn_blocking(move || {
+                                let gate_req = crate::agents_attention::ProactiveGateRequest {
+                                    user: &user_rec,
+                                    channel: &chan_rec,
+                                    kind: autorouter::mind::MindItemKind::WorkInProgress,
+                                    family: &fam_rec,
+                                    target_id: &tool_rec,
+                                    signature: &tool_rec,
+                                    title: &title_rec,
+                                    summary: &reason_rec,
+                                    priority: 60,
+                                    is_owner_started: false,
+                                    is_urgent_integrity: false,
+                                    is_brief: false,
+                                    is_night_pass: false,
+                                    source_run_id: Some(&rid_rec),
+                                    action_payload_json: payload_rec.as_deref(),
+                                    now_ms,
+                                };
+                                crate::agents_attention::evaluate_and_apply_proactive_gate(
+                                    &svc_rec,
+                                    SessionPrivacy::StandardLocal,
+                                    &gate_req,
+                                )
+                            })
+                            .await
+                            .map_err(|_| {
+                                DecidePipelineError::StoreError(
+                                    "ask_delivery_join_failed".to_owned(),
+                                )
+                            })?;
+                            match rec_res {
+                                Ok(
+                                    crate::agents_attention::ProactiveGateOutcome::Deliver { .. }
+                                    | crate::agents_attention::ProactiveGateOutcome::DeliverImmediate {
+                                        ..
+                                    },
+                                ) => {
+                                    receipt_run_id = Some(rid);
+                                    pending_approval_id = Some(aid);
+                                    move_results.push(MoveResult {
+                                        tool: mv.tool.clone(),
+                                        ok: false,
+                                        error_code: Some("approval_required".to_owned()),
+                                        summary: safe_reason,
+                                    });
+                                }
+                                Ok(
+                                    crate::agents_attention::ProactiveGateOutcome::ParkedInWaitingRoom {
+                                        ..
+                                    },
+                                ) => {
+                                    cancel_ask_run_async(
+                                        svc,
+                                        user,
+                                        &rid,
+                                        "attention_gate_raced",
+                                        now_ms,
+                                    )
+                                    .await;
+                                    any_parked = true;
+                                    move_results.push(MoveResult {
+                                        tool: mv.tool.clone(),
+                                        ok: false,
+                                        error_code: Some("parked_waiting_room".to_owned()),
+                                        summary: "Background approval proposal queued in Waiting Room."
+                                            .to_owned(),
+                                    });
+                                }
+                                Ok(
+                                    crate::agents_attention::ProactiveGateOutcome::SuppressedDuplicateUrgent,
+                                ) => {
+                                    cancel_ask_run_async(
+                                        svc,
+                                        user,
+                                        &rid,
+                                        "attention_gate_raced",
+                                        now_ms,
+                                    )
+                                    .await;
+                                    move_results.push(MoveResult {
+                                        tool: mv.tool.clone(),
+                                        ok: false,
+                                        error_code: Some("urgent_signature_dedup".to_owned()),
+                                        summary: "Duplicate urgent approval proposal suppressed."
+                                            .to_owned(),
+                                    });
+                                }
+                                Err(err) => {
+                                    cancel_ask_run_async(
+                                        svc,
+                                        user,
+                                        &rid,
+                                        "attention_gate_error",
+                                        now_ms,
+                                    )
+                                    .await;
+                                    return Err(map_attention_error(err));
+                                }
+                            }
+                        } else {
+                            receipt_run_id = Some(rid);
+                            pending_approval_id = Some(aid);
+                            move_results.push(MoveResult {
+                                tool: mv.tool.clone(),
+                                ok: false,
+                                error_code: Some("approval_required".to_owned()),
+                                summary: safe_reason,
+                            });
+                        }
                     } else {
                         move_results.push(MoveResult {
                             tool: mv.tool.clone(),
@@ -595,6 +846,7 @@ async fn execute_phase_b_moves(
         record_phase_b_setback(harness, family_wire, now_ms);
     }
 
+    let parked_in_waiting_room = any_parked && pending_approval_id.is_none();
     Ok(PhaseBOutcome::Completed {
         receipt: ExecutionReceipt {
             run_id: receipt_run_id,
@@ -602,6 +854,7 @@ async fn execute_phase_b_moves(
             pending_approval_id,
         },
         had_setback: any_failed,
+        parked_in_waiting_room,
     })
 }
 
@@ -655,6 +908,7 @@ async fn drop_stale_flight(
         feed_item_id: None,
         suppressed_by: Some("stale_decide_gen".to_owned()),
         dropped_stale: true,
+        parked_in_waiting_room: false,
         phase_b_had_setback: false,
         latency_ms,
         tokens_out: tokens_total,
@@ -884,6 +1138,61 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
             )
             .await);
         }
+        let mut parked_tier0 = false;
+        if matches!(envelope.decision, DecisionKind::DeferToWaitingRoom)
+            && svc.attention_waiting_room_v1()
+        {
+            let deferred_reason = match envelope.reason_code {
+                DecisionReasonCode::QuietHoursDeferred => {
+                    autorouter::attention::DeferredReason::QuietHours
+                }
+                DecisionReasonCode::BudgetCapDeferred => {
+                    autorouter::attention::DeferredReason::InterruptionBudget
+                }
+                _ => autorouter::attention::DeferredReason::AttentionCap,
+            };
+            let svc_park = Arc::clone(svc);
+            let user_park = user.to_owned();
+            let chan_park = channel.to_owned();
+            let fam_park = candidate.family.clone();
+            let target_park = candidate.target_id.clone();
+            let sig_park = candidate.signature.clone();
+            let title_park = autorouter::decide_speak::clamp_chars(
+                if candidate.proposed_rationale.trim().is_empty() {
+                    &candidate.family
+                } else {
+                    &candidate.proposed_rationale
+                },
+                120,
+            );
+            let summary_park = autorouter::decide_speak::clamp_chars(
+                if candidate.summary_facts.trim().is_empty() {
+                    &envelope.rationale
+                } else {
+                    &candidate.summary_facts
+                },
+                400,
+            );
+            let parked_res = tokio::task::spawn_blocking(move || {
+                crate::agents_attention::park_tier0_deferred_item(
+                    &svc_park,
+                    privacy,
+                    &user_park,
+                    &chan_park,
+                    &fam_park,
+                    &target_park,
+                    &sig_park,
+                    &title_park,
+                    &summary_park,
+                    deferred_reason,
+                    now_ms,
+                )
+            })
+            .await
+            .map_err(|_| DecidePipelineError::StoreError("tier0_park_join_failed".to_owned()))?
+            .map_err(map_attention_error)?;
+            parked_tier0 = parked_res.is_some();
+        }
         record_ledger_async(
             svc,
             user,
@@ -907,6 +1216,7 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
             feed_item_id: None,
             suppressed_by: suppressed_tier.map(str::to_owned),
             dropped_stale: false,
+            parked_in_waiting_room: parked_tier0,
             phase_b_had_setback: false,
             latency_ms,
             tokens_out: tokens_total,
@@ -936,7 +1246,7 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
 
     // 6. Phase B — Verify & Execute moves BEFORE Phase C (Speak) can ever run!
     let model_for_b = resolved_model.as_deref().unwrap_or("");
-    let (receipt, phase_b_had_setback) = match execute_phase_b_moves(
+    let (receipt, phase_b_had_setback, phase_b_parked) = match execute_phase_b_moves(
         svc,
         harness,
         user,
@@ -953,7 +1263,8 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
         PhaseBOutcome::Completed {
             receipt,
             had_setback,
-        } => (receipt, had_setback),
+            parked_in_waiting_room,
+        } => (receipt, had_setback, parked_in_waiting_room),
         PhaseBOutcome::DroppedStale { ask_run_id } => {
             if let Some(ref rid) = ask_run_id {
                 cancel_ask_run_async(svc, user, rid, "stale_decide_gen", now_ms).await;
@@ -1150,7 +1461,8 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
             .await);
         }
 
-        // H5 + M5 + L2: Single atomic SQLite IMMEDIATE transaction for ring + optional feed + ledger.
+        // H5 + M5 + L2 + r2 HIGH-1/HIGH-3: Single atomic SQLite IMMEDIATE transaction for
+        // Attention Budget + delivery/park + ring + optional feed + ledger.
         let svc_commit = Arc::clone(svc);
         let user_c = user.to_owned();
         let chan_c = channel.to_owned();
@@ -1161,97 +1473,186 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
         let rhash_c = spoken.rationale_hash.clone();
         let fps_c = spoken.ngram_fp.clone();
         let text_c = spoken.text.clone();
-        let should_emit = emit_to_feed && spoken.should_emit;
-        let reason_str = envelope.reason_code.as_str();
-        let decision_str = envelope.decision.as_str();
-        let suppressed_final = spoken.suppressed_by.or(suppressed_tier);
+        let mut envelope_final = envelope;
+        let mut should_emit = emit_to_feed && spoken.should_emit;
+        let mut suppressed_final = spoken.suppressed_by.or(suppressed_tier);
+        let mut parked_in_waiting_room = false;
+        if phase_b_parked && receipt.pending_approval_id.is_none() {
+            should_emit = false;
+            envelope_final.decision = DecisionKind::DeferToWaitingRoom;
+            suppressed_final = suppressed_final.or(Some("parked_waiting_room"));
+            parked_in_waiting_room = true;
+        }
+        let reason_str = envelope_final.reason_code.as_str();
+        let decision_str = envelope_final.decision.as_str();
         let run_id_c = receipt.run_id.clone();
         let title_c = autorouter::decide_speak::clamp_chars(&candidate.family, 80);
+        let couple_attention =
+            should_emit && receipt.pending_approval_id.is_none() && svc.attention_waiting_room_v1();
+        let priority_c = match envelope_final.urgency {
+            autorouter::decide_speak::DecisionUrgency::High => 90,
+            autorouter::decide_speak::DecisionUrgency::Normal => 50,
+            autorouter::decide_speak::DecisionUrgency::Low => 20,
+        };
+        let is_urgent_integrity_c = envelope_final.urgency
+            == autorouter::decide_speak::DecisionUrgency::High
+            && candidate.is_routine_alert;
+        let is_brief_c = candidate.is_brief;
         let kind_c = if candidate.is_brief {
             "brief.nudge"
         } else {
             "decide.speak"
         };
 
-        let commit_res =
-            tokio::task::spawn_blocking(move || -> Result<Option<String>, DecidePipelineError> {
-                // Final synchronous governance re-check right before writing ring/feed/ledger.
-                check_decide_governance(&svc_commit, &user_c, false)?;
-                #[cfg(test)]
-                if svc_commit.should_fail_decide_commit() {
-                    return Err(DecidePipelineError::StoreError(
-                        "injected_commit_error".to_owned(),
-                    ));
-                }
-                let body = json!({
-                    "markdown": text_c,
-                    "reason_code": reason_str,
-                    "actor": RHYTHM_TICK_TRIGGER,
-                });
-                let feed_opt = if should_emit {
-                    Some((
-                        user_c.as_str(),
-                        NewFeed {
-                            run_id: run_id_c.as_deref(),
-                            kind: kind_c,
+        let (commit_feed_id, coupled_parked_reason, coupled_dup_urgent) =
+            tokio::task::spawn_blocking(
+                move || -> Result<
+                    (
+                        Option<String>,
+                        Option<autorouter::attention::DeferredReason>,
+                        bool,
+                    ),
+                    DecidePipelineError,
+                > {
+                    let body = json!({
+                        "markdown": text_c,
+                        "reason_code": reason_str,
+                        "actor": RHYTHM_TICK_TRIGGER,
+                    });
+                    let ring_entry = NewRepetitionRingEntry {
+                        user_id: &user_c,
+                        channel: &chan_c,
+                        family: &fam_c,
+                        target_id: &target_c,
+                        signature: &sig_c,
+                        world_state_hash: &hash_c,
+                        rationale_hash: &rhash_c,
+                        ngram_fp: &fps_c,
+                        count: 1,
+                        last_at: now_ms,
+                    };
+                    let feed_opt = if should_emit {
+                        Some((
+                            user_c.as_str(),
+                            NewFeed {
+                                run_id: run_id_c.as_deref(),
+                                kind: kind_c,
+                                channel: &chan_c,
+                                title: &title_c,
+                                body: &body,
+                            },
+                            now_ms,
+                        ))
+                    } else {
+                        None
+                    };
+                    let decision_event = NewDecisionEvent {
+                        user_id: &user_c,
+                        channel: &chan_c,
+                        run_id: run_id_c.as_deref(),
+                        at: now_ms,
+                        tier: i64::from(tier as u8),
+                        decision: decision_str,
+                        reason_code: reason_str,
+                        world_state_hash: &hash_c,
+                        latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
+                        tokens_out: i64::try_from(tokens_total).unwrap_or(i64::MAX),
+                        suppressed_by: suppressed_final,
+                    };
+
+                    if couple_attention {
+                        let gate_req = crate::agents_attention::ProactiveGateRequest {
+                            user: &user_c,
                             channel: &chan_c,
-                            title: &title_c,
-                            body: &body,
-                        },
-                        now_ms,
-                    ))
-                } else {
-                    None
-                };
-                let committed = svc_commit
-                    .store
-                    .commit_decide_speak_emission(
-                        &NewRepetitionRingEntry {
-                            user_id: &user_c,
-                            channel: &chan_c,
+                            kind: autorouter::mind::MindItemKind::Want,
                             family: &fam_c,
                             target_id: &target_c,
                             signature: &sig_c,
-                            world_state_hash: &hash_c,
-                            rationale_hash: &rhash_c,
-                            ngram_fp: &fps_c,
-                            count: 1,
-                            last_at: now_ms,
-                        },
-                        feed_opt,
-                        &NewDecisionEvent {
-                            user_id: &user_c,
-                            channel: &chan_c,
-                            run_id: run_id_c.as_deref(),
-                            at: now_ms,
-                            tier: i64::from(tier as u8),
-                            decision: decision_str,
-                            reason_code: reason_str,
-                            world_state_hash: &hash_c,
-                            latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
-                            tokens_out: i64::try_from(tokens_total).unwrap_or(i64::MAX),
-                            suppressed_by: suppressed_final,
-                        },
-                        limits,
-                    )
-                    .map_err(|e| {
-                        DecidePipelineError::StoreError(format!(
-                            "atomic decide commit failed: {e:?}"
-                        ))
-                    })?;
-                Ok(committed.feed_id)
-            })
+                            title: &title_c,
+                            summary: &text_c,
+                            priority: priority_c,
+                            is_owner_started: false,
+                            is_urgent_integrity: is_urgent_integrity_c,
+                            is_brief: is_brief_c,
+                            is_night_pass: false,
+                            source_run_id: run_id_c.as_deref(),
+                            action_payload_json: None,
+                            now_ms,
+                        };
+                        let coupled =
+                            crate::agents_attention::commit_decide_speak_with_attention_gate(
+                                &svc_commit,
+                                privacy,
+                                &gate_req,
+                                &ring_entry,
+                                feed_opt,
+                                &decision_event,
+                                limits,
+                                || {
+                                    #[cfg(test)]
+                                    if svc_commit.should_fail_decide_commit() {
+                                        return Err(
+                                            autorouter::attention::AttentionError::InvalidInput(
+                                                "injected_commit_error",
+                                            ),
+                                        );
+                                    }
+                                    Ok(())
+                                },
+                            )
+                            .map_err(map_attention_error)?;
+                        return Ok((
+                            coupled.feed_item_id,
+                            coupled.parked_reason,
+                            coupled.suppressed_duplicate_urgent,
+                        ));
+                    }
+
+                    // Final synchronous governance re-check right before writing ring/feed/ledger.
+                    check_decide_governance(&svc_commit, &user_c, false)?;
+                    #[cfg(test)]
+                    if svc_commit.should_fail_decide_commit() {
+                        return Err(DecidePipelineError::StoreError(
+                            "injected_commit_error".to_owned(),
+                        ));
+                    }
+                    let committed = svc_commit
+                        .store
+                        .commit_decide_speak_emission(
+                            &ring_entry,
+                            feed_opt,
+                            &decision_event,
+                            limits,
+                        )
+                        .map_err(|e| {
+                            DecidePipelineError::StoreError(format!(
+                                "atomic decide commit failed: {e:?}"
+                            ))
+                        })?;
+                    Ok((committed.feed_id, None, false))
+                },
+            )
             .await
             .map_err(|_| DecidePipelineError::StoreError("commit_join_failed".to_owned()))??;
 
+        if let Some(reason) = coupled_parked_reason {
+            envelope_final.decision = DecisionKind::DeferToWaitingRoom;
+            suppressed_final = Some(reason.as_str());
+            parked_in_waiting_room = true;
+        } else if coupled_dup_urgent {
+            envelope_final.decision = DecisionKind::Silent;
+            suppressed_final = Some("urgent_signature_dedup");
+        }
+
         Ok(DecideSpeakFlightOutcome {
             tier,
-            envelope,
+            envelope: envelope_final,
             receipt: Some(receipt),
             spoken: Some(spoken),
-            feed_item_id: commit_res,
+            feed_item_id: commit_feed_id,
             suppressed_by: suppressed_final.map(str::to_owned),
             dropped_stale: false,
+            parked_in_waiting_room,
             phase_b_had_setback,
             latency_ms,
             tokens_out: tokens_total,
