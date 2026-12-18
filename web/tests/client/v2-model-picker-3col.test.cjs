@@ -74,7 +74,7 @@ async function openPicker(d, { project = null, choice = null, onChoose = () => {
   const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
   const props = project
     ? { project, chatModel: onChoose ? { choice, onChoose, onClear } : undefined }
-    : { chatModel: { choice, onChoose } };
+    : (onChoose ? { chatModel: { choice, onChoose } } : {});
   const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const rawInner = d.React.createElement(ModelPicker, props);
   const inner = userId
