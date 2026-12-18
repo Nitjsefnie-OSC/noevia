@@ -19,6 +19,7 @@ case "${CODE_SANDBOX_SUPERVISOR_IMPL-node}" in
             fail "nondumpable addon is unavailable"
         [ -f "$python" ] && [ -x "$python" ] ||
             fail "python3 is unavailable"
+        unset NODE_OPTIONS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
         exec "$python" -I -S "$reaper" --supervise-node /usr/local/bin/node /srv/supervisor.cjs
         ;;
     rust)

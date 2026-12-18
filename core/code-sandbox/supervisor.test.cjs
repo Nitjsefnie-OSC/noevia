@@ -362,7 +362,7 @@ test('#4195: Python reaper runs isolated (-I -S) and ignores usercustomize.py an
 function compileNonDumpableAddon(dir) {
   const src = path.join(__dirname, 'nondumpable.c');
   const out = path.join(dir, 'nondumpable.node');
-  const cc = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', src, '-o', out], {
+  const cc = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--build-id=none', '-Wl,-z,relro,-z,now', '-Wl,-z,noexecstack', src, '-o', out], {
     encoding: 'utf8',
     timeout: 15000,
   });
@@ -679,13 +679,26 @@ test('#4195: supervisor.cjs sets PR_SET_DUMPABLE=0 after execve (EACCES on /proc
 });
 
 test('#4195: guardian as ACTUAL PID 1 in Linux PID namespace sweeps & reaps hostile orphans while sibling survives', { skip: !isLinux }, async (t) => {
-  const bwrapProbe = spawnSync('bwrap', [
-    '--as-pid-1', '--unshare-pid', '--proc', '/proc', '--dev', '/dev',
+  const bwrapBaseBinds = [
+    '--proc', '/proc', '--dev', '/dev',
     '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
-    '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
-    '--ro-bind', '/etc', '/etc', '--tmpfs', '/tmp',
+    '--ro-bind', '/lib', '/lib', '--ro-bind', '/etc', '/etc',
+  ];
+  for (const optDir of ['/lib64', '/opt', '/home']) {
+    if (fs.existsSync(optDir)) bwrapBaseBinds.push('--ro-bind', optDir, optDir);
+  }
+  let bwrapFlags = ['--as-pid-1', '--unshare-pid'];
+  let bwrapProbe = spawnSync('bwrap', [
+    ...bwrapFlags, ...bwrapBaseBinds, '--tmpfs', '/tmp',
     '/usr/bin/python3', '-IS', '-c', 'import os; print(os.getpid())',
   ], { encoding: 'utf8', timeout: 5000 });
+  if (bwrapProbe.status !== 0) {
+    bwrapFlags = ['--as-pid-1', '--unshare-user', '--unshare-pid'];
+    bwrapProbe = spawnSync('bwrap', [
+      ...bwrapFlags, ...bwrapBaseBinds, '--tmpfs', '/tmp',
+      '/usr/bin/python3', '-IS', '-c', 'import os; print(os.getpid())',
+    ], { encoding: 'utf8', timeout: 5000 });
+  }
   const unshareProbe = bwrapProbe.status === 0 ? null : spawnSync('unshare', [
     '--user', '--map-root-user', '--pid', '--fork', '--mount-proc',
     '/usr/bin/python3', '-IS', '-c', 'import os; print(os.getpid())',
@@ -779,10 +792,7 @@ test('#4195: guardian as ACTUAL PID 1 in Linux PID namespace sweeps & reaps host
   ];
   const launchCmd = mode === 'bwrap'
     ? [
-        'bwrap', '--as-pid-1', '--unshare-pid', '--die-with-parent', '--proc', '/proc', '--dev', '/dev',
-        '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
-        '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
-        '--ro-bind', '/etc', '/etc', '--ro-bind', '/home', '/home',
+        'bwrap', ...bwrapFlags, '--die-with-parent', ...bwrapBaseBinds,
         '--bind', dir, dir,
         ...innerCmd,
       ]
@@ -866,7 +876,93 @@ test('#4195: guardian as ACTUAL PID 1 in Linux PID namespace sweeps & reaps host
   }
 });
 
-test('#4195: batched pidfd_open kills all 45 setsid children under RLIMIT_NOFILE=32 (EMFILE) and shebang -IS works', { skip: !isLinux }, async () => {
+test('#4195: enableNonDumpable fails closed on NULL return, napi_throw_error, dumpable != 0, and writable addon', { skip: !isLinux || (typeof process.geteuid === 'function' && process.geteuid() === 0) }, () => {
+  const dir = tempDir('noevia-nd-fail-4195-');
+  const root = path.join(dir, 'workspaces');
+  fs.mkdirSync(root, { recursive: true });
+  const supervisorScript = path.join(__dirname, 'supervisor.cjs');
+
+  const compileStub = (name, code) => {
+    const cPath = path.join(dir, `${name}.c`);
+    const outPath = path.join(dir, `${name}.node`);
+    fs.writeFileSync(cPath, code);
+    const cc = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', cPath, '-o', outPath], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(cc.status, 0, `cc failed on ${name}: ${cc.stderr}`);
+    fs.chmodSync(outPath, 0o555);
+    return outPath;
+  };
+
+  // Stub 1: returns NULL without napi_throw_error (Node returns {} from require()) -> MUST fail closed!
+  const nullReturnStub = compileStub('null-ret', `
+    typedef struct napi_env__* napi_env;
+    typedef struct napi_value__* napi_value;
+    __attribute__((visibility("default")))
+    napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+      (void)env; (void)exports;
+      return (napi_value)0;
+    }
+  `);
+
+  // Stub 2: calls napi_throw_error simulating prctl(PR_SET_DUMPABLE, 0) failure -> MUST fail closed!
+  const throwStub = compileStub('throw-err', `
+    typedef struct napi_env__* napi_env;
+    typedef struct napi_value__* napi_value;
+    typedef int napi_status;
+    extern napi_status napi_throw_error(napi_env env, const char* code, const char* msg);
+    __attribute__((visibility("default")))
+    napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+      (void)exports;
+      (void)napi_throw_error(env, "ENONDUMPABLE", "simulated prctl failure");
+      return (napi_value)0;
+    }
+  `);
+
+  // Stub 3: exports { dumpable: 1 } -> MUST fail closed!
+  const wrongValStub = compileStub('wrong-val', `
+    #include <stdint.h>
+    typedef struct napi_env__* napi_env;
+    typedef struct napi_value__* napi_value;
+    typedef int napi_status;
+    extern napi_status napi_create_int32(napi_env env, int32_t value, napi_value* result);
+    extern napi_status napi_set_named_property(napi_env env, napi_value object, const char* utf8name, napi_value value);
+    __attribute__((visibility("default")))
+    napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+      napi_value v = (napi_value)0;
+      (void)napi_create_int32(env, 1, &v);
+      (void)napi_set_named_property(env, exports, "dumpable", v);
+      return exports;
+    }
+  `);
+
+  // Stub 4: real addon with writable permissions (0o755) -> MUST be rejected!
+  const writableAddon = compileNonDumpableAddon(dir);
+  fs.chmodSync(writableAddon, 0o755);
+
+  for (const [label, addonPath] of [
+    ['null-return', nullReturnStub],
+    ['napi-throw', throwStub],
+    ['dumpable-1', wrongValStub],
+    ['writable-addon', writableAddon],
+  ]) {
+    const run = spawnSync(process.execPath, [supervisorScript, '--nondumpable-addon', addonPath], {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: {
+        PATH: '/usr/bin:/bin',
+        PORT: '0',
+        WORKSPACE_ROOT: root,
+        CODE_HARNESS_COMMAND: '/bin/true',
+      },
+    });
+    assert.equal(run.status, 2, `${label}: expected exit 2, got ${run.status} (stderr=${run.stderr})`);
+    assert.match(run.stderr, /PR_SET_DUMPABLE=0/, `${label}: stderr=${run.stderr}`);
+  }
+});
+
+test('#4195: batched pidfd_open with FD reserve kills all 35 SIGTERM-ignoring setsid orphans under RLIMIT_NOFILE=32 (no killpg rescue) and shebang -IS works', { skip: !isLinux }, async () => {
   const dir = tempDir('noevia-emfile-4195-');
   const pidsFile = path.join(dir, 'children.pids');
   const reaperScript = path.join(__dirname, 'session-reaper.py');
@@ -879,14 +975,16 @@ test('#4195: batched pidfd_open kills all 45 setsid children under RLIMIT_NOFILE
   assert.equal(shebangCheck.status, 0, `direct shebang failed: ${shebangCheck.stderr}`);
   assert.equal(shebangCheck.stdout.trim(), '[]');
 
-  // 2. Spawn 45 setsid children under a reaper constrained to RLIMIT_NOFILE=32
-  const spawnerPy = path.join(dir, 'spawn45.py');
+  // 2. Spawn 35 SIGTERM-ignoring setsid orphans under RLIMIT_NOFILE=32, then exit the leader
+  // immediately so killpg(harness_pid) CANNOT rescue any child (exposes any 0-free-FD fixed point!).
+  const spawnerPy = path.join(dir, 'spawn35-escaped.py');
   fs.writeFileSync(spawnerPy, [
-    'import os, pathlib, sys, time',
+    'import os, pathlib, signal, sys',
     'pids = []',
-    'for _ in range(45):',
+    'for _ in range(35):',
     '    pid = os.fork()',
     '    if pid == 0:',
+    '        signal.signal(signal.SIGTERM, signal.SIG_IGN)',
     '        os.setsid()',
     '        devnull = os.open(os.devnull, os.O_RDWR)',
     '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
@@ -895,7 +993,7 @@ test('#4195: batched pidfd_open kills all 45 setsid children under RLIMIT_NOFILE
     '    pids.append(str(pid))',
     'pathlib.Path(sys.argv[1]).write_text("\\n".join(pids) + "\\n")',
     'print("ready", flush=True)',
-    'time.sleep(600)',
+    'os._exit(0)',
   ].join('\n') + '\n');
 
   const wrapperPy = path.join(dir, 'rlimit-wrapper.py');
@@ -926,11 +1024,11 @@ test('#4195: batched pidfd_open kills all 45 setsid children under RLIMIT_NOFILE
         leakedPids.add(n);
       }
     }
-    assert.equal(childPids.length, 45);
-    reaper.kill('SIGTERM');
+    assert.equal(childPids.length, 35);
     const exitInfo = await new Promise((r) => reaper.once('close', (code, signal) => r({ code, signal })));
-    assert.equal(exitInfo.signal, null, `reaper must exit cleanly without SIGABRT under EMFILE batching: ${JSON.stringify(exitInfo)} stderr=${err}`);
-    assert.ok(await waitFor(() => childPids.every((pid) => !alive(pid)), 4000), `all 45 setsid children must be dead and reaped; stderr=${err}`);
+    assert.equal(exitInfo.signal, null, `reaper must exit cleanly without SIGABRT under EMFILE reserve: ${JSON.stringify(exitInfo)} stderr=${err}`);
+    assert.equal(exitInfo.code, 0, `expected exit 0, got ${JSON.stringify(exitInfo)} stderr=${err}`);
+    assert.ok(await waitFor(() => childPids.every((pid) => !alive(pid)), 4000), `all 35 SIGTERM-ignoring setsid orphans must be dead and reaped; stderr=${err}`);
     for (const pid of childPids) leakedPids.delete(pid);
   } finally {
     try { reaper.kill('SIGKILL'); } catch {}

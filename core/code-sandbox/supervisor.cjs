@@ -110,10 +110,22 @@ function enableNonDumpable(addonPath = DEFAULT_NONDUMPABLE_ADDON) {
   if (!st.isFile() || st.isSymbolicLink()) {
     throw new Error('nondumpable addon must be a regular non-symlink file');
   }
-  if ((st.mode & 0o002) !== 0) {
-    throw new Error('nondumpable addon must not be world-writable');
+  if ((st.mode & 0o022) !== 0) {
+    throw new Error('nondumpable addon must not be group- or world-writable');
   }
-  require(addonPath);
+  if (typeof process.geteuid === 'function' && process.geteuid() !== 0) {
+    let writable = false;
+    try { fs.accessSync(addonPath, fs.constants.W_OK); writable = true; } catch { /* expected EACCES */ }
+    if (writable) {
+      throw new Error('nondumpable addon must not be writable by the supervisor user');
+    }
+  }
+  // Clear cache so repeated verification checks always invoke the native initializer.
+  try { delete require.cache[require.resolve(addonPath)]; } catch { /* ignore */ }
+  const mod = require(addonPath);
+  if (!mod || typeof mod !== 'object' || mod.dumpable !== 0) {
+    throw new Error('nondumpable addon did not confirm PR_GET_DUMPABLE === 0');
+  }
   return true;
 }
 
@@ -213,7 +225,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
     // left running in the background must still be stopped when the connection goes.
     // `done` is set once this connection has been refused or its agent has gone; after that no
     // byte on the socket is read, buffered or allowed to start a second agent.
-    let buffer = '', agent = null, pid = null, done = false, stopped = false, exited = false, killTimer = null;
+    let buffer = '', agent = null, pid = null, done = false, stopped = false, exited = false, swept = false, killTimer = null;
 
     const refuse = (reason) => {
       done = true;
@@ -243,7 +255,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           try { kill(targetPid, 'SIGKILL'); } catch { /* gone */ }
           try { kill(-targetPid, 'SIGKILL'); } catch { /* gone */ }
           MODULE_ACTIVE_REAPERS.delete(targetPid);
-          triggerGuardianOrSweep(reaperPath, pythonBin);
+          if (!swept) { swept = true; triggerGuardianOrSweep(reaperPath, pythonBin, log); }
         }, Math.max(0, Number(graceMs) || 0) + 2000);
         killTimer.unref?.();
         return;
@@ -313,7 +325,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           MODULE_ACTIVE_REAPERS.delete(pid);
           // If the reaper died from a signal (e.g. SIGKILL by a hostile child or SIGABRT
           // on teardown cap), trigger the supervisor/guardian orphan sweep immediately.
-          if (sig) triggerGuardianOrSweep(reaperPath, pythonBin, log);
+          if (sig && !swept) { swept = true; triggerGuardianOrSweep(reaperPath, pythonBin, log); }
           release();
         }
         log(`agent exited (${sig || code})`);

@@ -1513,3 +1513,112 @@ time.sleep(600)
     drop(s2);
     h.close().await;
 }
+
+#[tokio::test]
+async fn rlimit_nofile_32_kills_all_escaped_setsid_sigterm_ignoring_orphans_without_killpg_rescue()
+{
+    let _orphan_guard = orphan_test_lock().await;
+    // Runs code-sandbox-session-exec DIRECTLY (no supervisor fallback rescue) under RLIMIT_NOFILE=32
+    // while the harness spawns 35 SIGTERM-ignoring setsid children (> 32 FDs) and exits cleanly
+    // immediately (no killpg rescue). Asserts exit code 0 (no SIGABRT) and all 35 orphans dead & reaped.
+    let files = tempfile::tempdir().unwrap();
+    let pids_file = files.path().join("escaped35.pids");
+    let spawner_py = files.path().join("spawn35-escaped.py");
+    std::fs::write(
+        &spawner_py,
+        r#"import os, pathlib, signal, sys
+pids = []
+for _ in range(35):
+    pid = os.fork()
+    if pid == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.setsid()
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        if devnull > 2:
+            os.close(devnull)
+        os.execv("/bin/sleep", ["/bin/sleep", "600"])
+    pids.append(str(pid))
+pathlib.Path(sys.argv[1]).write_text("\n".join(pids) + "\n")
+print("ready", flush=True)
+os._exit(0)
+"#,
+    )
+    .unwrap();
+
+    let wrapper = files.path().join("rlimit32-session-exec");
+    let real_helper = env!("CARGO_BIN_EXE_code-sandbox-session-exec");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/usr/bin/python3 -IS\nimport os, resource, sys\nresource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))\nos.execv({real_helper:?}, [{real_helper:?}] + sys.argv[1:])\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut child = tokio::process::Command::new(&wrapper)
+        .args([
+            "--grace-ms",
+            "40",
+            "--",
+            "/usr/bin/python3",
+            spawner_py.to_str().unwrap(),
+            pids_file.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+
+    let mut marker = [0_u8; 21];
+    tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut marker))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&marker, b"NOEVIA-SESSION-READY\n");
+    stdin.write_all(b"R").await.unwrap();
+
+    let mut ready = [0_u8; 6];
+    tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&ready, b"ready\n");
+
+    let pids: Vec<i32> = std::fs::read_to_string(&pids_file)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.trim().parse::<i32>().ok())
+        .collect();
+    assert_eq!(pids.len(), 35, "expected 35 escaped setsid PIDs");
+
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("code-sandbox-session-exec hung under RLIMIT_NOFILE=32")
+        .unwrap();
+    let survivors: Vec<i32> = pids.into_iter().filter(|&p| pid_is_alive(p)).collect();
+    for &p in &survivors {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(p),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    assert!(
+        status.success(),
+        "code-sandbox-session-exec must exit cleanly (0) without SIGABRT under RLIMIT_NOFILE=32, got {status:?}"
+    );
+    assert!(
+        survivors.is_empty(),
+        "RLIMIT_NOFILE=32 escaped setsid teardown leaked children: {survivors:?}"
+    );
+}

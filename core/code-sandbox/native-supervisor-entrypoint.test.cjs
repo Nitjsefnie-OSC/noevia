@@ -44,6 +44,10 @@ function fixture(t) {
   ].join('\n') + '\n', { mode: 0o555 });
   fs.writeFileSync(files.python, [
     '#!/bin/sh',
+    'if [ -n "${NODE_OPTIONS-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
     'printf "python:%s\n" "$*" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
@@ -98,7 +102,9 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /COPY --chmod=0555 native-supervisor-entrypoint\.sh \/srv\/native-supervisor-entrypoint\.sh/);
   assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
   assert.match(dockerfile, /^COPY --chmod=0555 session-reaper\.py \/srv\/session-reaper\.py$/m);
+  assert.match(dockerfile, /-Wl,--build-id=none -Wl,-z,relro,-z,now -Wl,-z,noexecstack/);
   assert.match(dockerfile, /^COPY --from=nondumpable-addon --chmod=0555 \/nondumpable\.node \/srv\/nondumpable\.node$/m);
+  assert.match(dockerfile, /enableNonDumpable\("\/srv\/nondumpable\.node"\)/);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);
@@ -121,7 +127,11 @@ test('default and explicit Node rollback exec the existing supervisor, even with
   f.remove('nativeSupervisor');
   f.remove('sessionHelper');
   for (const mode of [undefined, 'node']) {
-    const env = mode === undefined ? {} : { CODE_SANDBOX_SUPERVISOR_IMPL: mode };
+    const env = {
+      NODE_OPTIONS: '--require=/tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      ...(mode === undefined ? {} : { CODE_SANDBOX_SUPERVISOR_IMPL: mode }),
+    };
     const run = f.run(env);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.events, [`python:-I -S ${f.files.sessionReaper} --supervise-node ${f.files.node} ${f.files.oldSupervisor}`]);

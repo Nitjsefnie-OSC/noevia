@@ -47,9 +47,9 @@ def _sanitize_sys_path() -> None:
         if st.st_mode & 0o022:
             continue
         if euid == 0:
-            # Under uid 0 (e.g. userns/root test harness), os.access(W_OK) is True
-            # even on 0755 root:root stdlib dirs; reject any non-root-owned path.
-            if st.st_uid != 0:
+            # Under uid 0 (e.g. unshare --user --map-root-user), host root-owned stdlib
+            # dirs appear as uid 0 or overflowuid 65534 (still non-writable per 0o022 check).
+            if st.st_uid not in (0, 65534):
                 continue
         elif os.access(entry, os.W_OK):
             continue
@@ -61,6 +61,7 @@ _sanitize_sys_path()
 
 import ctypes
 import errno
+import resource
 import select
 import signal
 import subprocess
@@ -69,6 +70,13 @@ import time
 PR_SET_DUMPABLE = 4
 PR_SET_CHILD_SUBREAPER = 36
 __WALL = 0x40000000
+PIDFD_BATCH_SIZE = 64
+FD_RESERVE = 8
+
+try:
+    _PROC_DIR_FD = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+except OSError:
+    _PROC_DIR_FD = -1
 
 
 def _fail(msg: str) -> None:
@@ -112,26 +120,50 @@ def _enable_subreaper_and_shield() -> None:
     _probe_pidfd()
 
 
-def _read_proc_info(pid: int):
-    """Return (ppid, starttime, state) from /proc/<pid>/stat, or None."""
+def _read_proc_info_checked(pid: int):
+    """Return ((ppid, starttime, state) | None, emfile_hit) from /proc/<pid>/stat."""
+    fd = -1
     try:
-        with open(f"/proc/{pid}/stat", "rb") as f:
-            data = f.read()
-    except OSError:
-        return None
+        if _PROC_DIR_FD >= 0:
+            fd = os.open(f"{pid}/stat", os.O_RDONLY | os.O_CLOEXEC, dir_fd=_PROC_DIR_FD)
+        else:
+            fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY | os.O_CLOEXEC)
+        chunks = []
+        while True:
+            buf = os.read(fd, 4096)
+            if not buf:
+                break
+            chunks.append(buf)
+        data = b"".join(chunks)
+    except OSError as exc:
+        if exc.errno in (errno.EMFILE, errno.ENFILE):
+            return (None, True)
+        return (None, False)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     rparen = data.rfind(b")")
     if rparen < 0:
-        return None
+        return (None, False)
     fields = data[rparen + 1 :].split()
     if len(fields) < 20:
-        return None
+        return (None, False)
     try:
         state = fields[0].decode("ascii", "replace")
         ppid = int(fields[1])
         starttime = int(fields[19])
-        return (ppid, starttime, state)
+        return ((ppid, starttime, state), False)
     except ValueError:
-        return None
+        return (None, False)
+
+
+def _read_proc_info(pid: int):
+    """Return (ppid, starttime, state) from /proc/<pid>/stat, or None."""
+    info, _emfile = _read_proc_info_checked(pid)
+    return info
 
 
 def _direct_children_fast(pid: int):
@@ -255,33 +287,70 @@ def _compute_descendants(snap: dict, root_pid: int, root_starttime: int, exclude
     return out
 
 
-def _read_lineage_subset(pids, snap_out: dict, root_pid: int, exclude_roots: set) -> None:
-    """Read /proc/<pid>/stat for pids and their ancestor chains into snap_out in O(N)."""
+def _read_lineage_subset(pids, snap_out: dict, root_pid: int, exclude_roots: set) -> bool:
+    """Read /proc/<pid>/stat for pids and their ancestor chains into snap_out in O(N).
+
+    Returns True if EMFILE/ENFILE prevented verifying lineage so callers retry at a smaller batch
+    or fail closed instead of silently skipping targets.
+    """
     stack = list(pids)
     while stack:
         pid = stack.pop()
         if pid <= 1 or pid == root_pid or pid in exclude_roots or pid in snap_out:
             continue
-        info = _read_proc_info(pid)
+        info, emfile = _read_proc_info_checked(pid)
+        if emfile:
+            return True
         if info is None:
             continue
         snap_out[pid] = info
         ppid = info[0]
         if ppid > 1 and ppid != root_pid and ppid not in exclude_roots and ppid not in snap_out:
             stack.append(ppid)
+    return False
 
 
-PIDFD_BATCH_SIZE = 64
+def _compute_batch_limit() -> int:
+    """Cap pidfd batch size to (free_fds - FD_RESERVE), clamped to [1, PIDFD_BATCH_SIZE]."""
+    try:
+        soft_limit, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        return PIDFD_BATCH_SIZE
+    if soft_limit <= 0:
+        return PIDFD_BATCH_SIZE
+    try:
+        open_fds = len(os.listdir("/proc/self/fd"))
+    except OSError as exc:
+        if exc.errno in (errno.EMFILE, errno.ENFILE):
+            return 1
+        return min(PIDFD_BATCH_SIZE, max(1, soft_limit - FD_RESERVE))
+    free_fds = max(0, soft_limit - open_fds)
+    return max(1, min(PIDFD_BATCH_SIZE, free_fds - FD_RESERVE))
+
+
+def _close_opened(opened) -> None:
+    for _pid, fd in opened:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    opened.clear()
 
 
 def _flush_opened_wave(opened, root_pid: int, root_starttime: int, exclude_roots: set, sig: int):
+    """Verify lineage and signal opened pidfds; always closes all opened FDs.
+
+    Returns (signaled_pids, pidfd_error, verify_emfile).
+    """
     signaled = []
     pidfd_error = False
     try:
         if not opened:
-            return (signaled, pidfd_error)
+            return (signaled, pidfd_error, False)
         verify_snap = {}
-        _read_lineage_subset([p for p, _ in opened], verify_snap, root_pid, exclude_roots)
+        emfile = _read_lineage_subset([p for p, _ in opened], verify_snap, root_pid, exclude_roots)
+        if emfile:
+            return ([], False, True)
         verified = set(_compute_descendants(verify_snap, root_pid, root_starttime, exclude_roots))
         for pid, fd in opened:
             if pid not in verified:
@@ -297,14 +366,9 @@ def _flush_opened_wave(opened, root_pid: int, root_starttime: int, exclude_roots
                 sys.stderr.write(f"code-sandbox-reaper: pidfd_send_signal({pid}, {sig}) failed: {exc}\n")
                 sys.stderr.flush()
                 pidfd_error = True
-        return (signaled, pidfd_error)
+        return (signaled, pidfd_error, False)
     finally:
-        for _pid, fd in opened:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        opened.clear()
+        _close_opened(opened)
 
 
 def _signal_wave_safe(
@@ -314,26 +378,27 @@ def _signal_wave_safe(
     exclude_roots: set,
     sig: int,
 ):
-    """Open pidfds in bounded batches (<=64 FDs), verify lineage with starttime monotonicity, signal, close.
+    """Open pidfds with FD headroom (free_fds - FD_RESERVE), verify lineage, signal, close.
 
-    Handles EMFILE/ENFILE by flushing the active batch and degrading to 1-by-1 signalling
-    so large process trees under tight RLIMIT_NOFILE still fail closed and complete cleanly.
-    Returns (signaled_pids, pidfd_error).
+    On EMFILE/ENFILE during either pidfd_open or /proc lineage verification: immediately closes
+    all opened pidfds, halves batch_limit (down to 1), and retries the unsignaled chunk from `i`
+    without ever skipping a PID. If EMFILE still occurs at batch_limit == 1, fails closed with
+    pidfd_error=True.
     """
     if not target_pids:
         return ([], False)
     ordered = sorted(set(target_pids))
     all_signaled = []
     pidfd_error = False
-    batch_limit = PIDFD_BATCH_SIZE
+    batch_limit = _compute_batch_limit()
 
     i = 0
     while i < len(ordered):
         chunk = ordered[i : i + batch_limit]
         opened = []
-        hit_emfile_idx = None
+        open_emfile = False
         try:
-            for idx, pid in enumerate(chunk):
+            for pid in chunk:
                 try:
                     fd = os.pidfd_open(pid, 0)
                     opened.append((pid, fd))
@@ -342,31 +407,47 @@ def _signal_wave_safe(
                 except OSError as exc:
                     if exc.errno == errno.ESRCH:
                         continue
-                    if exc.errno in (errno.EMFILE, errno.ENFILE) and opened:
-                        # Release current batch FDs immediately, then retry from this PID 1-by-1.
-                        hit_emfile_idx = idx
-                        batch_limit = 1
+                    if exc.errno in (errno.EMFILE, errno.ENFILE):
+                        open_emfile = True
                         break
                     sys.stderr.write(f"code-sandbox-reaper: pidfd_open({pid}) failed: {exc}\n")
                     sys.stderr.flush()
                     pidfd_error = True
 
-            sig_pids, flush_err = _flush_opened_wave(
+            if open_emfile:
+                _close_opened(opened)
+                if batch_limit > 1:
+                    batch_limit = max(1, batch_limit // 2)
+                    continue
+                sys.stderr.write(
+                    f"code-sandbox-reaper: pidfd_open({chunk[0]}) failed: EMFILE/ENFILE at batch_limit=1\n"
+                )
+                sys.stderr.flush()
+                pidfd_error = True
+                i += 1
+                continue
+
+            sig_pids, flush_err, verify_emfile = _flush_opened_wave(
                 opened, root_pid, root_starttime, exclude_roots, sig
             )
+            if verify_emfile:
+                if batch_limit > 1:
+                    batch_limit = max(1, batch_limit // 2)
+                    continue
+                sys.stderr.write(
+                    f"code-sandbox-reaper: lineage verification hit EMFILE/ENFILE at batch_limit=1\n"
+                )
+                sys.stderr.flush()
+                pidfd_error = True
+                i += 1
+                continue
+
             all_signaled.extend(sig_pids)
             if flush_err:
                 pidfd_error = True
-        finally:
-            for _pid, fd in opened:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-        if hit_emfile_idx is not None:
-            i += hit_emfile_idx
-        else:
             i += len(chunk)
+        finally:
+            _close_opened(opened)
 
     return (all_signaled, pidfd_error)
 
@@ -632,7 +713,11 @@ def _run_supervise_node(args) -> None:
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
 
-    env = dict(os.environ)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "NODE_OPTIONS" and not k.startswith("LD_")
+    }
     env["NOEVIA_SUPERVISOR_GUARDIAN"] = "1"
     env["NOEVIA_SUPERVISOR_GUARDIAN_PID"] = str(my_pid)
     try:
@@ -683,11 +768,19 @@ def _run_supervise_node(args) -> None:
         has_adopted = saw_orphan or _has_non_excluded_direct_children(my_pid, exclude)
         now = time.monotonic()
         should_sweep = has_adopted
-        if not should_sweep and flags["sweep"]:
-            if now - last_usr1_sweep >= usr1_cooldown:
+        select_timeout = 0.25
+        if has_adopted:
+            flags["sweep"] = False
+            last_usr1_sweep = now
+        elif flags["sweep"]:
+            elapsed = now - last_usr1_sweep
+            if elapsed >= usr1_cooldown:
                 should_sweep = True
+                flags["sweep"] = False
                 last_usr1_sweep = now
-        flags["sweep"] = False
+            else:
+                # Defer instead of discarding pending SIGUSR1 (critical when CONFIG_PROC_CHILDREN is absent).
+                select_timeout = min(0.25, max(0.005, usr1_cooldown - elapsed))
 
         if should_sweep:
             _targeted, sweep_err = _sweep_orphans(
@@ -702,7 +795,7 @@ def _run_supervise_node(args) -> None:
                 flags["sweep"] = True
 
         try:
-            select.select([wake_r], [], [], 0.25)
+            select.select([wake_r], [], [], select_timeout)
             _drain_pipe(wake_r)
         except OSError:
             pass

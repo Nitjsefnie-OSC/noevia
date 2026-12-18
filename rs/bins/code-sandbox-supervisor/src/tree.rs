@@ -43,21 +43,88 @@ pub fn enable_subreaper_and_shield() -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn read_proc_info(pid: i32) -> Option<ProcInfo> {
-    let raw = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+static PROC_DIR_FD: std::sync::OnceLock<Option<rustix::fd::OwnedFd>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn proc_dir_fd() -> Option<&'static rustix::fd::OwnedFd> {
+    PROC_DIR_FD
+        .get_or_init(|| {
+            use rustix::fs::{open, Mode, OFlags};
+            open(
+                "/proc",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()
+        })
+        .as_ref()
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_info_checked(pid: i32) -> (Option<ProcInfo>, bool) {
+    use rustix::fs::{openat, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::io::Read;
+
+    let raw = if let Some(dir_fd) = proc_dir_fd() {
+        match openat(
+            dir_fd,
+            format!("{pid}/stat"),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let mut file = std::fs::File::from(fd);
+                let mut buf = Vec::with_capacity(256);
+                if file.read_to_end(&mut buf).is_err() {
+                    return (None, false);
+                }
+                buf
+            }
+            Err(Errno::MFILE | Errno::NFILE) => return (None, true),
+            Err(_) => return (None, false),
+        }
+    } else {
+        match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(buf) => buf,
+            Err(err) => {
+                let raw_err = err.raw_os_error();
+                let is_emfile = raw_err == Some(Errno::MFILE.raw_os_error())
+                    || raw_err == Some(Errno::NFILE.raw_os_error());
+                return (None, is_emfile);
+            }
+        }
+    };
+
     let text = String::from_utf8_lossy(&raw);
-    let (_, rest) = text.rsplit_once(')')?;
+    let Some((_, rest)) = text.rsplit_once(')') else {
+        return (None, false);
+    };
     let mut fields = rest.split_whitespace();
-    let state = fields.next()?.as_bytes().first().copied()?;
-    let ppid = fields.next()?.parse::<i32>().ok()?;
+    let Some(state) = fields.next().and_then(|s| s.as_bytes().first().copied()) else {
+        return (None, false);
+    };
+    let Some(ppid) = fields.next().and_then(|s| s.parse::<i32>().ok()) else {
+        return (None, false);
+    };
     // Field 22 of /proc/<pid>/stat is starttime; index 19 after ')'.
     // We already consumed index 0 (state) and index 1 (ppid), so skip 17 more.
-    let starttime = fields.nth(17)?.parse::<u64>().ok()?;
-    Some(ProcInfo {
-        ppid,
-        starttime,
-        state,
-    })
+    let Some(starttime) = fields.nth(17).and_then(|s| s.parse::<u64>().ok()) else {
+        return (None, false);
+    };
+    (
+        Some(ProcInfo {
+            ppid,
+            starttime,
+            state,
+        }),
+        false,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_proc_info(pid: i32) -> Option<ProcInfo> {
+    read_proc_info_checked(pid).0
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -212,13 +279,16 @@ fn snapshot_for_root(
     snapshot_subtree_fast(root_pid, root_starttime, exclude_roots).unwrap_or_else(snapshot_proc)
 }
 
+/// Read `/proc/<pid>/stat` for `pids` and their ancestor chains into `snap_out` in `O(N)`.
+/// Returns `true` if `EMFILE`/`ENFILE` prevented verifying lineage so callers shrink the batch
+/// and retry instead of silently skipping targets.
 #[cfg(target_os = "linux")]
 fn read_lineage_subset(
     pids: &[i32],
     snap_out: &mut HashMap<i32, ProcInfo>,
     root_pid: i32,
     exclude_roots: &HashSet<i32>,
-) {
+) -> bool {
     let mut stack: Vec<i32> = pids.to_vec();
     while let Some(pid) = stack.pop() {
         if pid <= 1
@@ -228,7 +298,11 @@ fn read_lineage_subset(
         {
             continue;
         }
-        let Some(info) = read_proc_info(pid) else {
+        let (maybe_info, emfile) = read_proc_info_checked(pid);
+        if emfile {
+            return true;
+        }
+        let Some(info) = maybe_info else {
             continue;
         };
         let ppid = info.ppid;
@@ -241,13 +315,46 @@ fn read_lineage_subset(
             stack.push(ppid);
         }
     }
+    false
 }
 
 /// Pin each target with `pidfd_open`, re-verify `O(N)` `starttime`-monotonic lineage, then signal.
-/// Returns `true` if any unexpected non-`ESRCH` pidfd error occurred (fail closed).
+/// Reserves `FD_RESERVE` FDs so `/proc/<pid>/stat` verification never hits a 0-free-FD fixed point.
+/// Returns `true` if any unexpected non-`ESRCH` pidfd error (or unrecoverable `EMFILE`) occurred.
 #[cfg(target_os = "linux")]
 const PIDFD_BATCH_SIZE: usize = 64;
+#[cfg(target_os = "linux")]
+const FD_RESERVE: usize = 8;
 
+#[cfg(target_os = "linux")]
+fn compute_batch_limit() -> usize {
+    use rustix::io::Errno;
+    use rustix::process::{getrlimit, Resource};
+
+    let Some(soft_u64) = getrlimit(Resource::Nofile).current else {
+        return PIDFD_BATCH_SIZE;
+    };
+    let soft = usize::try_from(soft_u64).unwrap_or(usize::MAX);
+    let open_fds = match std::fs::read_dir("/proc/self/fd") {
+        Ok(entries) => entries.count(),
+        Err(err) => {
+            let raw_err = err.raw_os_error();
+            if raw_err == Some(Errno::MFILE.raw_os_error())
+                || raw_err == Some(Errno::NFILE.raw_os_error())
+            {
+                return 1;
+            }
+            return soft.saturating_sub(FD_RESERVE).clamp(1, PIDFD_BATCH_SIZE);
+        }
+    };
+    let free_fds = soft.saturating_sub(open_fds);
+    free_fds
+        .saturating_sub(FD_RESERVE)
+        .clamp(1, PIDFD_BATCH_SIZE)
+}
+
+/// Verify lineage and signal opened pidfds; always closes all opened FDs before returning.
+/// Returns `(pidfd_error, verify_emfile)`.
 #[cfg(target_os = "linux")]
 fn flush_opened_wave(
     opened: &mut Vec<(i32, rustix::fd::OwnedFd)>,
@@ -255,16 +362,20 @@ fn flush_opened_wave(
     root_starttime: u64,
     exclude_roots: &HashSet<i32>,
     sig: rustix::process::Signal,
-) -> bool {
+) -> (bool, bool) {
     use rustix::io::Errno;
     use rustix::process::pidfd_send_signal;
 
     if opened.is_empty() {
-        return false;
+        return (false, false);
     }
     let opened_pids: Vec<i32> = opened.iter().map(|(pid, _)| *pid).collect();
     let mut verify_snap = HashMap::with_capacity(opened_pids.len());
-    read_lineage_subset(&opened_pids, &mut verify_snap, root_pid, exclude_roots);
+    if read_lineage_subset(&opened_pids, &mut verify_snap, root_pid, exclude_roots) {
+        // Close all batch pidfds immediately so caller can shrink batch_limit and retry from idx.
+        opened.clear();
+        return (false, true);
+    }
     let verified: HashSet<i32> =
         compute_descendants(&verify_snap, root_pid, root_starttime, exclude_roots)
             .into_iter()
@@ -284,7 +395,7 @@ fn flush_opened_wave(
     }
     // Close all batch pidfds immediately before opening the next batch.
     opened.clear();
-    pidfd_error
+    (pidfd_error, false)
 }
 
 #[cfg(target_os = "linux")]
@@ -306,7 +417,7 @@ fn signal_wave_safe(
     ordered.dedup();
 
     let mut pidfd_error = false;
-    let mut batch_limit = PIDFD_BATCH_SIZE;
+    let mut batch_limit = compute_batch_limit();
     let mut idx = 0_usize;
 
     while idx < ordered.len() {
@@ -315,19 +426,17 @@ fn signal_wave_safe(
             break;
         };
         let mut opened = Vec::with_capacity(chunk.len());
-        let mut hit_emfile_offset: Option<usize> = None;
+        let mut open_emfile = false;
 
-        for (offset, &pid_raw) in chunk.iter().enumerate() {
+        for &pid_raw in chunk {
             let Some(pid) = RustixPid::from_raw(pid_raw) else {
                 continue;
             };
             match pidfd_open(pid, PidfdFlags::empty()) {
                 Ok(fd) => opened.push((pid_raw, fd)),
                 Err(Errno::SRCH) => {}
-                Err(Errno::MFILE | Errno::NFILE) if !opened.is_empty() => {
-                    // Release all currently opened pidfds in this batch and degrade to 1-by-1.
-                    hit_emfile_offset = Some(offset);
-                    batch_limit = 1;
+                Err(Errno::MFILE | Errno::NFILE) => {
+                    open_emfile = true;
                     break;
                 }
                 Err(error) => {
@@ -337,15 +446,39 @@ fn signal_wave_safe(
             }
         }
 
-        if flush_opened_wave(&mut opened, root_pid, root_starttime, exclude_roots, sig) {
+        if open_emfile {
+            // Release all opened pidfds before retrying at half batch_limit from `idx` (zero skips).
+            opened.clear();
+            if batch_limit > 1 {
+                batch_limit = (batch_limit / 2).max(1);
+                continue;
+            }
+            if let Some(&pid_raw) = chunk.first() {
+                eprintln!(
+                    "code-sandbox: pidfd_open({pid_raw}) failed: EMFILE/ENFILE at batch_limit=1"
+                );
+            }
             pidfd_error = true;
+            idx = idx.saturating_add(1);
+            continue;
         }
 
-        if let Some(offset) = hit_emfile_offset {
-            idx = idx.saturating_add(offset);
-        } else {
-            idx = end;
+        let (flush_err, verify_emfile) =
+            flush_opened_wave(&mut opened, root_pid, root_starttime, exclude_roots, sig);
+        if verify_emfile {
+            if batch_limit > 1 {
+                batch_limit = (batch_limit / 2).max(1);
+                continue;
+            }
+            eprintln!("code-sandbox: lineage verification hit EMFILE/ENFILE at batch_limit=1");
+            pidfd_error = true;
+            idx = idx.saturating_add(1);
+            continue;
         }
+        if flush_err {
+            pidfd_error = true;
+        }
+        idx = end;
     }
     pidfd_error
 }

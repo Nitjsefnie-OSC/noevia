@@ -350,9 +350,29 @@ async fn sweep_orphans_serialized() {
     impl Drop for RunnerGuard {
         fn drop(&mut self) {
             if self.armed {
-                let mut state = lock_sweep_state();
-                state.active = false;
-                sweep_notify().notify_waiters();
+                let needs_handoff = {
+                    let mut state = lock_sweep_state();
+                    state.active = false;
+                    sweep_notify().notify_waiters();
+                    state.completed_gen < state.requested_gen
+                };
+                if needs_handoff {
+                    // If the sole active runner was cancelled with no waiters, spawn a detached
+                    // continuation so pending orphans are still swept and shutdown cannot deadlock.
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
+                        struct DetachedHandoffGuard;
+                        impl Drop for DetachedHandoffGuard {
+                            fn drop(&mut self) {
+                                DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        handle.spawn(async move {
+                            let _guard = DetachedHandoffGuard;
+                            sweep_orphans_serialized().await;
+                        });
+                    }
+                }
             }
         }
     }
@@ -426,12 +446,25 @@ async fn sweep_orphans_serialized() {
 #[doc(hidden)]
 pub async fn wait_for_cleanup_idle() {
     loop {
-        let idle = DETACHED_CLEANUPS.load(Ordering::SeqCst) == 0 && {
+        let (idle, needs_drive) = {
             let state = lock_sweep_state();
-            !state.active && state.completed_gen >= state.requested_gen
+            let detached = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+            if detached == 0 && !state.active {
+                if state.completed_gen >= state.requested_gen {
+                    (true, false)
+                } else {
+                    (false, true)
+                }
+            } else {
+                (false, false)
+            }
         };
         if idle {
             break;
+        }
+        if needs_drive {
+            sweep_orphans_serialized().await;
+            continue;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -699,11 +732,14 @@ async fn observe_leader(pid: Pid) -> Stop {
     }
 }
 
-async fn stop_unready_child(child: &mut Child) {
+async fn stop_unready_child(child: &mut Child) -> bool {
     // Before the readiness exchange, this PID may still be in our own
     // process group. Never address a numeric PGID here.
     let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    matches!(
+        tokio::time::timeout(Duration::from_secs(1), child.wait()).await,
+        Ok(Ok(_))
+    ) || matches!(child.try_wait(), Ok(Some(_)))
 }
 
 async fn connection(
@@ -772,8 +808,8 @@ async fn connection(
     let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        stop_unready_child(&mut child).await;
-        drop(reaper_slot);
+        let reaped = stop_unready_child(&mut child).await;
+        GroupGuard::finish_slot(Some(reaper_slot), reaped);
         refuse(&mut stream, "the sandbox agent could not start").await;
         return;
     };
@@ -796,8 +832,8 @@ async fn connection(
     })
     .await;
     if !matches!(ready, Ok(Ok(()))) {
-        stop_unready_child(&mut child).await;
-        drop(reaper_slot);
+        let reaped = stop_unready_child(&mut child).await;
+        GroupGuard::finish_slot(Some(reaper_slot), reaped);
         refuse(&mut stream, "the sandbox agent could not start").await;
         return;
     }
@@ -1187,5 +1223,26 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sole_runner_cancellation_with_no_waiters_hands_off_and_never_deadlocks() {
+        // Hold SPAWN_SWEEP_LOCK so the sole runner blocks inside `lock_owned()`, then
+        // cancel it with ZERO concurrent waiters. RunnerGuard::drop must hand off the
+        // pending generation so `wait_for_cleanup_idle()` finishes cleanly instead of hanging.
+        let held = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+        let sole = tokio::spawn(sweep_orphans_serialized());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        sole.abort();
+        let _ = sole.await;
+        drop(held);
+
+        tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
+            .await
+            .unwrap();
+        let state = lock_sweep_state();
+        assert!(!state.active);
+        assert!(state.completed_gen >= state.requested_gen);
     }
 }
