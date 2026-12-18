@@ -1478,7 +1478,10 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     let allow_conditional_rust = gateway::owns(&app, top_raw_path)
         || (top_raw_path == "/api/providers/test"
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
-                == Some(routes::Native::ProviderTest));
+                == Some(routes::Native::ProviderTest))
+        || (top_raw_path.starts_with("/api/diary/")
+            && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
+                == Some(routes::Native::Diary));
     if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
         && egress::check_external_egress_allowed_async().await.is_err()
     {

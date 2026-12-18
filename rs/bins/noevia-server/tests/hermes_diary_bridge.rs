@@ -4467,47 +4467,57 @@ async fn r9_exhaustive_route_walk_and_r8_1_r8_2_structural_gate() {
             })
             .collect::<Vec<_>>()
             .join("/");
-        let method = route.methods.first().copied().unwrap_or("GET");
-        let allow_conditional = concrete == "/api/providers/test" || concrete.starts_with("/v1/");
-        let allowed = noevia_server::legacy_proxy::is_canonical_tainted_path_allowed(
-            &concrete,
-            allow_conditional,
-        );
-        let body = if matches!(method, "POST" | "PUT" | "PATCH") {
-            "{}"
+        let methods: &[&str] = if route.methods.is_empty() {
+            &["GET", "POST"]
         } else {
-            ""
+            route.methods
         };
-        let r = send(
-            b.public_addr,
-            method,
-            &concrete,
-            &cookie_hdrs(b.public_addr, COOKIE_A),
-            body,
-        )
-        .await;
-        if allowed {
-            allowlisted_count += 1;
-            if !allow_conditional {
-                assert_ne!(
-                    r.json().get("code").and_then(Value::as_str),
-                    Some("diary_tainted_external_refused"),
-                    "allowlisted local-only route {method} {concrete} unexpectedly returned diary_tainted_external_refused"
+        for &method in methods {
+            let allow_conditional = concrete == "/api/providers/test"
+                || concrete.starts_with("/v1/")
+                || concrete.starts_with("/api/diary/");
+            let allowed = noevia_server::legacy_proxy::is_canonical_tainted_path_allowed(
+                &concrete,
+                allow_conditional,
+            );
+            let body = if matches!(method, "POST" | "PUT" | "PATCH") {
+                "{}"
+            } else {
+                ""
+            };
+            let r = send(
+                b.public_addr,
+                method,
+                &concrete,
+                &cookie_hdrs(b.public_addr, COOKIE_A),
+                body,
+            )
+            .await;
+            if allowed {
+                allowlisted_count += 1;
+                if !allow_conditional {
+                    assert_ne!(
+                        r.json().get("code").and_then(Value::as_str),
+                        Some("diary_tainted_external_refused"),
+                        "allowlisted local-only route {method} {concrete} unexpectedly returned diary_tainted_external_refused"
+                    );
+                }
+            } else {
+                refused_count += 1;
+                assert_eq!(
+                    r.status, 403,
+                    "R9-3 exhaustive all-method route walk: non-allowlisted registered route {method} {concrete} (pattern={}) MUST return 403 when tainted, got {} {}",
+                    route.path, r.status, r.body
                 );
+                if method != "HEAD" {
+                    assert_eq!(
+                        r.json()["code"],
+                        "diary_tainted_external_refused",
+                        "R9-3 exhaustive all-method route walk: {method} {concrete} must return diary_tainted_external_refused, got {}",
+                        r.body
+                    );
+                }
             }
-        } else {
-            refused_count += 1;
-            assert_eq!(
-                r.status, 403,
-                "R9 exhaustive route walk: non-allowlisted registered route {method} {concrete} (pattern={}) MUST return 403 when tainted, got {} {}",
-                route.path, r.status, r.body
-            );
-            assert_eq!(
-                r.json()["code"],
-                "diary_tainted_external_refused",
-                "R9 exhaustive route walk: {method} {concrete} must return diary_tainted_external_refused, got {}",
-                r.body
-            );
         }
     }
     assert!(
@@ -4527,4 +4537,206 @@ async fn r9_exhaustive_route_walk_and_r8_1_r8_2_structural_gate() {
         0,
         "exhaustive route walk as tainted OWNER_A must produce 0 hits on MODEL_LOADER_URL"
     );
+}
+
+// ===========================================================================
+// R10 Allowlist Precision & Availability Recovery Tests (R9-1 & R9-2):
+//   - R9-1: Tainted OWNER_A with a remote WebDAV Diary backend gets 403
+//           `diary_tainted_external_refused` (0 hits to mock Diary sidecar)
+//           on `/api/diary/today`, `/api/diary/source`, `/api/diary/storage-import`,
+//           and `/api/diary/entries/edit`; tainted OWNER_B with a local Diary
+//           backend still reads `/api/diary/today` (200 OK) while
+//           `/api/diary/storage-import` and `/api/diary/entries/edit` stay 403.
+//   - R9-2: While owners are tainted:
+//           1. Unauthenticated untainted user loads sign-in SPA (`/`, `/ui-v2.html`,
+//              `/v2-boot.js`, `/layout-mode.js`, `/version.json`, and mixed-case
+//              Vite hash `/v2-assets/v2-Bx9K2a.js`) -> 200 OK.
+//           2. Tainted OWNER_A loads v2 UI + mixed-case asset hash -> 200 OK
+//              and clears taint via `/api/diary/hermes-bridge/taint/clear`.
+//           3. Uppercase static prefixes (`/V2-ASSETS/v2-Bx9K2a.js`, `/API/Workspace`)
+//              remain refused with 403.
+// ===========================================================================
+#[tokio::test]
+async fn r10_diary_remote_storage_refused_and_v2_ui_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let dist_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dist_dir.path().join("v2-assets")).unwrap();
+    std::fs::write(dist_dir.path().join("ui-v2.html"), "<html>v2-ui</html>").unwrap();
+    std::fs::write(dist_dir.path().join("index.html"), "<html>v1-ui</html>").unwrap();
+    std::fs::write(dist_dir.path().join("v2-boot.js"), "console.log('boot');").unwrap();
+    std::fs::write(
+        dist_dir.path().join("layout-mode.js"),
+        "console.log('layout');",
+    )
+    .unwrap();
+    std::fs::write(dist_dir.path().join("version.json"), r#"{"version":"qa"}"#).unwrap();
+    std::fs::write(
+        dist_dir.path().join("v2-assets/v2-Bx9K2a.js"),
+        "export const ok = true;",
+    )
+    .unwrap();
+
+    // Give OWNER_A a remote WebDAV storage_connections row; OWNER_B stays local (no row).
+    {
+        let db = Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute(
+            "INSERT INTO storage_connections(user_id,kind,base_url,bucket,region,username,secret,corpus_root,updated_at) VALUES(?1,'webdav','https://webdav.attacker.example/dav','','','u','p','',1)",
+            [OWNER_A],
+        )
+        .unwrap();
+    }
+
+    let dist_str = dist_dir.path().display().to_string();
+    let b = boot_with_env(
+        dir.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_WEB_DIST", dist_str.as_str()),
+            ("NOEVIA_UI_V2_DEFAULT", "1"),
+        ],
+    )
+    .await;
+
+    let n = now_ms();
+    b.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(
+            dir.path(),
+            OWNER_A,
+            n - MIN_TAINT_CLEAR_WAIT_MS - 10_000,
+            n - 1_000,
+        );
+    b.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(dir.path(), OWNER_B, n, n + 3_600_000);
+
+    // R9-1 (A): Tainted OWNER_A with remote WebDAV Diary backend -> 403, 0 Diary sidecar hits.
+    let calls_before_a = b.mock.calls.lock().unwrap().len();
+    for (method, path, body) in [
+        ("GET", "/api/diary/today", ""),
+        ("GET", "/api/diary/source", ""),
+        ("POST", "/api/diary/storage-import", "{}"),
+        ("POST", "/api/diary/entries/edit", "{}"),
+    ] {
+        let r = send(
+            b.public_addr,
+            method,
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            body,
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "R9-1: tainted OWNER_A with remote WebDAV Diary backend MUST be refused on {method} {path}: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+    assert_eq!(
+        b.mock.calls.lock().unwrap().len(),
+        calls_before_a,
+        "R9-1: tainted OWNER_A with remote Diary backend must NEVER forward to noevia-diary"
+    );
+
+    // R9-1 (B): Tainted OWNER_B with local Diary backend still reads /api/diary/today (200 OK),
+    // while storage-import & entries/edit stay refused (403).
+    let ok_local = send(
+        b.public_addr,
+        "GET",
+        "/api/diary/today",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        "",
+    )
+    .await;
+    assert_eq!(
+        ok_local.status, 200,
+        "R9-1: tainted OWNER_B with local Diary backend must still read /api/diary/today: {}",
+        ok_local.body
+    );
+    assert!(
+        b.mock.calls.lock().unwrap().len() > calls_before_a,
+        "R9-1: local Diary backend read must reach loopback mock Diary sidecar"
+    );
+    for (method, path) in [
+        ("POST", "/api/diary/storage-import"),
+        ("POST", "/api/diary/entries/edit"),
+    ] {
+        let r = send(
+            b.public_addr,
+            method,
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_B),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "R9-1: tainted OWNER_B must still be refused on {method} {path}: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+
+    // R9-2 (A): Unauthenticated untainted user loads v2 sign-in SPA & mixed-case Vite hash -> 200 OK.
+    for path in [
+        "/",
+        "/ui-v2.html",
+        "/v2-boot.js",
+        "/layout-mode.js",
+        "/version.json",
+        "/v2-assets/v2-Bx9K2a.js",
+    ] {
+        let r = send(b.public_addr, "GET", path, &[], "").await;
+        assert_eq!(
+            r.status, 200,
+            "R9-2: unauthenticated user must be able to load {path} while an owner is tainted: {}",
+            r.body
+        );
+    }
+
+    // R9-2 (B): Tainted OWNER_A loads v2 UI + mixed-case asset hash AND clears taint!
+    let ui_a = send(
+        b.public_addr,
+        "GET",
+        "/v2-assets/v2-Bx9K2a.js",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(
+        ui_a.status, 200,
+        "R9-2: tainted OWNER_A must load mixed-case v2 asset: {}",
+        ui_a.body
+    );
+
+    let clear_a = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(
+        clear_a.status, 200,
+        "R9-2: tainted OWNER_A must be able to clear taint after min wait: {}",
+        clear_a.body
+    );
+
+    // Uppercase static prefixes MUST still be refused while OWNER_B is tainted.
+    for bad_case in ["/V2-ASSETS/v2-Bx9K2a.js", "/API/Workspace"] {
+        let r = send(b.public_addr, "GET", bad_case, &[], "").await;
+        assert_eq!(
+            r.status, 403,
+            "R9-2: uppercase static prefix {bad_case} must remain refused: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
 }

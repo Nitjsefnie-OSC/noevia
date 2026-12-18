@@ -52,11 +52,6 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
         "/api/diary/hermes-bridge",
         "Local Diary bridge policy/status/revoke/clear endpoints; loopback SQLite/Diary only",
     ),
-    // Isolated loopback Diary reader routes: strictly local loopback DIARY_BASE_URL only.
-    (
-        "/api/diary",
-        "Isolated loopback Diary reader routes; strictly local loopback only",
-    ),
     // Auth/session/passkey/CSRF status: reads/writes local SQLite auth tables only; zero outbound network calls.
     (
         "/api/auth",
@@ -121,31 +116,18 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
         "/api/stats",
         "Local SQLite/engine telemetry reads; zero outbound network calls",
     ),
-    // Static SPA shell & bundled frontend assets served from local dist/; zero outbound network I/O.
-    (
-        "/",
-        "Static SPA index from local dist/; zero outbound network I/O",
-    ),
-    (
-        "/index.html",
-        "Static SPA index HTML from local dist/; zero outbound network I/O",
-    ),
-    (
-        "/assets/",
-        "Static compiled JS/CSS/font assets from local dist/; zero outbound network I/O",
-    ),
-    (
-        "/favicon.ico",
-        "Static favicon from local dist/; zero outbound network I/O",
-    ),
-    (
-        "/manifest.webmanifest",
-        "Static web manifest from local dist/; zero outbound network I/O",
-    ),
-    (
-        "/sw.js",
-        "Static service worker script from local dist/; zero outbound network I/O",
-    ),
+    // Static SPA shell & bundled v2/classic frontend assets served from local dist/; zero outbound network I/O (R9-2).
+    ("/", "Static SPA index from local dist/; zero outbound network I/O"),
+    ("/index.html", "Static SPA index HTML from local dist/; zero outbound network I/O"),
+    ("/ui-v2.html", "Static v2 SPA shell HTML from local dist/; zero outbound network I/O"),
+    ("/v2-boot.js", "Static v2 SPA boot script from local dist/; zero outbound network I/O"),
+    ("/layout-mode.js", "Static layout-mode script from local dist/; zero outbound network I/O"),
+    ("/version.json", "Static build version JSON from local dist/; zero outbound network I/O"),
+    ("/v2-assets/", "Static compiled v2 JS/CSS/font bundles from local dist/v2-assets/; zero outbound network I/O"),
+    ("/assets/", "Static compiled classic JS/CSS/font assets from local dist/; zero outbound network I/O"),
+    ("/favicon.ico", "Static favicon from local dist/; zero outbound network I/O"),
+    ("/manifest.webmanifest", "Static web manifest from local dist/; zero outbound network I/O"),
+    ("/sw.js", "Static service worker script from local dist/; zero outbound network I/O"),
 ];
 
 /// Conditional routes that CAN egress depending on caller-selected model/provider, NOT on
@@ -159,6 +141,11 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/v1/embeddings", "OpenAI-compatible gateway; Rust gateway::serve checks active embedding target and refuses external URLs"),
     ("/v1/models", "OpenAI-compatible gateway; Rust gateway::serve filters out external/cloud models for tainted tenants"),
     ("/api/providers/test", "Rust provider_probe::serve validates baseUrl per-request via egress::Client, allowing local-only probes and refusing external URLs"),
+    ("/api/diary/today", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary view (R9-1)"),
+    ("/api/diary/source", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary month list (R9-1)"),
+    ("/api/diary/files", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary file list (R9-1)"),
+    ("/api/diary/on-this-day", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary lookup (R9-1)"),
+    ("/api/diary/storage-status", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status (R9-1)"),
 ];
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -218,7 +205,7 @@ pub fn normalize_legacy_path(raw: &str) -> Option<String> {
             segments.pop()?;
             continue;
         }
-        segments.push(seg.to_ascii_lowercase());
+        segments.push(seg.to_owned());
     }
     if segments.is_empty() {
         return Some("/".to_owned());
@@ -859,13 +846,17 @@ mod tests {
         // Explicitly allowlisted strictly canonical local-only routes pass.
         for ok_path in [
             "/api/diary/hermes-bridge/status",
-            "/api/diary/today",
             "/api/auth/status",
             "/api/workspace",
             "/api/health",
             "/api/ready",
             "/",
-            "/assets/app.js",
+            "/ui-v2.html",
+            "/v2-boot.js",
+            "/layout-mode.js",
+            "/version.json",
+            "/v2-assets/v2-Bx9K2a.js",
+            "/assets/AppHash-Z9.js",
         ] {
             assert!(
                 is_canonical_tainted_path_allowed(ok_path, false),
@@ -884,6 +875,39 @@ mod tests {
             true
         ));
         assert!(is_canonical_tainted_path_allowed("/v1/models", true));
+        // R9-2: Mixed-case dynamic segments (model IDs, asset hashes) MUST remain allowed!
+        assert!(is_canonical_tainted_path_allowed(
+            "/v1/models/local:Qwen3",
+            true
+        ));
+        // R9-1: Blanket /api/diary writes & storage-import are DENIED; read-only /api/diary/today
+        // is conditional on Rust diary_routes (never allowed on legacy_proxy).
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/today",
+            false
+        ));
+        assert!(is_canonical_tainted_path_allowed("/api/diary/today", true));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/storage-import",
+            true
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/entries/edit",
+            true
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/exchanges",
+            true
+        ));
+        // R9-2: Uppercase static prefixes remain DENIED.
+        assert!(!is_canonical_tainted_path_allowed(
+            "/V2-ASSETS/v2-Bx9K2a.js",
+            false
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/V1/models/local:Qwen3",
+            true
+        ));
 
         // Deny-by-default & R8-2 strict canonicality: /api/chat, model-manager, pull, mtp-artifact,
         // browser, AND EVERY non-canonical spelling (//, /./, %2f%2e%2e, uppercase, etc.) MUST be refused!

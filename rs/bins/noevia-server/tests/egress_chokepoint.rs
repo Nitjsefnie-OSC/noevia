@@ -705,12 +705,13 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
                 });
             }
         }
-        // R8-3: Raw `extern "C" { ... }` (and other ABI) FFI blocks can declare `connect` /
-        // `getaddrinfo` / `sendto` / `system` directly without importing `libc`.
+        // R8-3 + R9-3: Raw `extern "C" { ... }` AND bare `extern { ... }` (implicit "C" ABI) FFI
+        // blocks can declare `connect` / `getaddrinfo` / `sendto` / `system` directly without `libc`.
         if t.kind == TokKind::Ident
             && t.text == "extern"
-            && tokens.get(i + 1).is_some_and(|x| x.kind == TokKind::Str)
-            && tokens.get(i + 2).is_some_and(|x| x.text == "{")
+            && (tokens.get(i + 1).is_some_and(|x| x.text == "{")
+                || (tokens.get(i + 1).is_some_and(|x| x.kind == TokKind::Str)
+                    && tokens.get(i + 2).is_some_and(|x| x.text == "{")))
         {
             out.push(Finding {
                 line: t.line,
@@ -1581,7 +1582,7 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
             ("bins/code-sandbox-supervisor/", "Standalone code-sandbox supervisor process; gated upfront by code_routes"),
             ("bins/code-verify-native/", "Standalone code-verify native runner; gated upfront by code_routes"),
             ("bins/egress-proxy/", "Standalone sandbox egress-proxy binary (policy-enforcing proxy container)"),
-            ("bins/noevia-diary/", "Standalone isolated Diary reader service (loopback-only container)"),
+            ("bins/noevia-diary/", "Standalone isolated Diary reader service (loopback-only container; diary_routes::diary_ctx refuses storage-import and requires storage.kind == Local whenever tainted, R9-1)"),
             ("bins/noevia-model-manager/", "Standalone model-manager admin service (separate container; denied upfront by top-level lib.rs::handle_request deny-by-default gate + model_manager_routes/model_pull_post taint checks whenever tainted, R8-1/R9)"),
             ("bins/noevia-ocr/", "Standalone local OCR worker binary (loopback-only service)"),
             ("bins/sandbox-keeper/", "Standalone sandbox lifecycle keeper daemon"),
@@ -1865,6 +1866,10 @@ fn sneaked_after_test() {
         ),
         (
             r#"unsafe extern "C" { fn connect(fd: i32) -> i32; }"#,
+            "extern ABI FFI",
+        ),
+        (
+            r#"extern { fn connect(fd: i32) -> i32; }"#,
             "extern ABI FFI",
         ),
         (
