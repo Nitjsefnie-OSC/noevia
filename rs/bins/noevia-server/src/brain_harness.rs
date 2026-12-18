@@ -12,12 +12,13 @@
 //! - Zero hard-coded model names.
 
 use crate::{identity, reply, App};
+use autorouter::handover::SessionPrivacy;
 use autorouter::handover::{HandoverCoordinator, HandoverStore};
 use autorouter::mind::{
     FeedView, MemoriesView, MindHarness, MindReadout, MindView, NowView, WhoView,
 };
 use autorouter::mode_switch::{BrainHarnessConfig, ModeSwitchArbiter};
-use autorouter::tick::{TickEngine, TickNowTelemetry};
+use autorouter::tick::{TickActionFamily, TickEngine, TickError, TickNowTelemetry};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
@@ -35,8 +36,9 @@ pub const FEED: &str = "/api/brain/harness/feed";
 pub const MIND: &str = "/api/brain/harness/mind";
 pub const MEMORIES: &str = "/api/brain/harness/memories";
 pub const WHO: &str = "/api/brain/harness/who";
+pub const TICK: &str = "/api/brain/harness/tick";
 
-pub const PATHS: [&str; 5] = [NOW, FEED, MIND, MEMORIES, WHO];
+pub const PATHS: [&str; 6] = [NOW, FEED, MIND, MEMORIES, WHO, TICK];
 
 const GATE_PERMITS: usize = 32;
 /// Hard cap on a single persisted handover JSON file read from disk (256 KiB).
@@ -167,7 +169,9 @@ impl BrainHarnessState {
             let guard = self.arbiter.lock().ok()?;
             (guard.mode().clone(), guard.card1_free_for_specialist())
         };
-        let mind = self.mind.lock().ok()?;
+        let fatigue = self.tick.lock().ok()?.fatigue_factor();
+        let mut mind = self.mind.lock().ok()?;
+        mind.set_fatigue_factor(fatigue);
         Some(mind.readout(mode, card1_free, in_rest_window, now_ms))
     }
 
@@ -200,6 +204,29 @@ impl BrainHarnessState {
     pub fn readout_tick_now(&self, now_ms: u64) -> Option<TickNowTelemetry> {
         let tick = self.tick.lock().ok()?;
         Some(tick.telemetry_now(now_ms))
+    }
+
+    /// Record a background tick run outcome (or approval rejection) and sync fatigue to MindHarness.
+    pub fn record_tick_outcome(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+    ) -> Result<(), TickError> {
+        let fatigue = {
+            let mut tick = self
+                .tick
+                .lock()
+                .map_err(|_| TickError::InvalidNumericField("tick_lock"))?;
+            tick.record_outcome(privacy, family, ok, rejected_approval, now_ms)?;
+            tick.fatigue_factor()
+        };
+        if let Ok(mut mind) = self.mind.lock() {
+            mind.set_fatigue_factor(fatigue);
+        }
+        Ok(())
     }
 }
 
@@ -252,6 +279,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         MIND => serde_json::to_value(&readout.mind),
         MEMORIES => serde_json::to_value(&readout.memories),
         WHO => serde_json::to_value(&readout.who),
+        TICK => {
+            let Some(tick_now) = app.brain_harness.readout_tick_now(now_ms) else {
+                return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
+            };
+            serde_json::to_value(&tick_now)
+        }
         _ => return reply::error(StatusCode::NOT_FOUND, "Not found", true),
     };
     match val {
@@ -375,6 +408,39 @@ mod tests {
             );
             assert!(!readout.now.card1_free_for_specialist);
             assert!(readout.feed.entries.is_empty());
+        }
+    }
+    #[test]
+    fn tick_telemetry_route_is_registered_and_rejection_syncs_fatigue_to_mind() {
+        assert!(PATHS.contains(&TICK));
+        let state = BrainHarnessState::new(false);
+        let t0 = 1_766_000_000_000_u64;
+        let before_mind = state.readout_mind(t0);
+        assert!(before_mind.is_some());
+        let res = state.record_tick_outcome(
+            SessionPrivacy::StandardLocal,
+            TickActionFamily::PassionExplore,
+            false,
+            true,
+            t0,
+        );
+        assert!(res.is_ok());
+        let tick_now = state.readout_tick_now(t0 + 1_000);
+        assert!(tick_now.is_some());
+        let after_mind = state.readout_mind(t0 + 1_000);
+        assert!(after_mind.is_some());
+        if let (Some(bm), Some(tn), Some(am)) = (before_mind, tick_now, after_mind) {
+            assert_eq!(tn.v, 1);
+            assert!((tn.feeling.mood - (-0.1)).abs() < 1e-9);
+            assert!(tn
+                .backed_off_families
+                .contains(&"passion_explore".to_owned()));
+            assert!(
+                am.effective_max_load < bm.effective_max_load,
+                "setback energy drop must lower MindHarness effective_max_load ({} -> {})",
+                bm.effective_max_load,
+                am.effective_max_load
+            );
         }
     }
 }

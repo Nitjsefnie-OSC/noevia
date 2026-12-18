@@ -105,6 +105,8 @@ pub enum Refusal {
     Cap,
     /// The run names a channel that does not exist (deleted meanwhile).
     ChannelGone,
+    /// Task tools are turned off by the administrator (checked atomically inside admission).
+    TaskToolsDisabled,
 }
 
 impl Refusal {
@@ -115,6 +117,7 @@ impl Refusal {
             Refusal::Cap => "cap",
             Refusal::NotAllowed => "not_allowed",
             Refusal::ChannelGone => "channel_missing",
+            Refusal::TaskToolsDisabled => "task_tools_disabled",
         }
     }
 }
@@ -684,12 +687,46 @@ impl Store {
         supersede: bool,
         check_allowed: bool,
     ) -> Result<std::result::Result<Created, Refusal>> {
+        self.create_run_checked(
+            user,
+            kind,
+            trigger,
+            channel,
+            title,
+            now,
+            supersede,
+            check_allowed,
+            false,
+        )
+    }
+
+    /// Like [`Store::create_run_with`], and with `require_task_tools` checks
+    /// `admin.task_tools_enabled` inside the same IMMEDIATE transaction (`TaskToolsDisabled`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_run_checked(
+        &self,
+        user: &str,
+        kind: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+        supersede: bool,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<Created, Refusal>> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read in the same transaction as the insert and the supersede: a stop or a removal that
             // committed while the request was in flight admits nothing and ends nobody's run.
-            if check_allowed && !admin_in(&tx)?.allows(user) {
-                return Ok(Err(Refusal::NotAllowed));
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
             }
             let settings = settings_in(&tx, user)?;
             if settings.paused {

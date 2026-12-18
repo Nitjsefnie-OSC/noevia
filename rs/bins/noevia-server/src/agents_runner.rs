@@ -354,6 +354,12 @@ pub struct Service {
     loader: std::sync::OnceLock<Arc<dyn Loader>>,
     /// Set once the App exists; resolves and runs governed task tools when `taskToolsEnabled` is ON.
     tool_host: std::sync::OnceLock<Arc<dyn crate::agents_tools::ToolHost>>,
+    /// Set once the App exists; receives Wave 4 tick run/approval outcomes for 7.5x setback & backoff.
+    tick_harness: std::sync::OnceLock<Arc<crate::brain_harness::BrainHarnessState>>,
+    /// Maps active `rhythm_tick` run IDs to their action family for outcome feedback.
+    tick_families: Mutex<HashMap<String, autorouter::tick::TickActionFamily>>,
+    /// Tracks `rhythm_tick` runs whose approval rejection already recorded a 7.5x setback.
+    tick_rejected: Mutex<std::collections::HashSet<String>>,
     /// Single-use per-run tool approval registry (noevia#4238).
     approvals: Arc<crate::approval_registry::Registry>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
@@ -822,6 +828,9 @@ impl Service {
             inflight: std::sync::atomic::AtomicUsize::new(0),
             loader: std::sync::OnceLock::new(),
             tool_host: std::sync::OnceLock::new(),
+            tick_harness: std::sync::OnceLock::new(),
+            tick_families: Mutex::new(HashMap::new()),
+            tick_rejected: Mutex::new(std::collections::HashSet::new()),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
             effort_cap: std::sync::OnceLock::new(),
             held,
@@ -841,6 +850,67 @@ impl Service {
     /// Gives the service the governed tool host used by task runs when `taskToolsEnabled` is ON.
     pub fn set_tool_host(&self, host: Arc<dyn crate::agents_tools::ToolHost>) {
         let _ = self.tool_host.set(host);
+    }
+
+    /// Gives the service the BrainHarnessState so `rhythm_tick` approval rejections and run
+    /// completions automatically feed back into `TickEngine` and sync `MindHarness` fatigue.
+    pub fn set_tick_harness(&self, harness: Arc<crate::brain_harness::BrainHarnessState>) {
+        let _ = self.tick_harness.set(harness);
+    }
+
+    fn record_tick_approval_rejected(&self, run: &str, now_ms: i64) {
+        let family = self
+            .tick_families
+            .lock()
+            .ok()
+            .and_then(|m| m.get(run).cloned());
+        let Some(fam) = family else {
+            return;
+        };
+        let already = self
+            .tick_rejected
+            .lock()
+            .ok()
+            .is_some_and(|mut set| !set.insert(run.to_owned()));
+        if already {
+            return;
+        }
+        if let Some(harness) = self.tick_harness.get() {
+            let ts = u64::try_from(now_ms).unwrap_or(0);
+            let _ = harness.record_tick_outcome(
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                fam,
+                false,
+                true,
+                ts,
+            );
+        }
+    }
+
+    fn finalize_tick_outcome(&self, run: &str, ok: bool, now_ms: i64) {
+        let family = self
+            .tick_families
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(run));
+        let was_rejected = self
+            .tick_rejected
+            .lock()
+            .ok()
+            .is_some_and(|mut set| set.remove(run));
+        if was_rejected {
+            return;
+        }
+        if let (Some(fam), Some(harness)) = (family, self.tick_harness.get()) {
+            let ts = u64::try_from(now_ms).unwrap_or(0);
+            let _ = harness.record_tick_outcome(
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                fam,
+                ok,
+                false,
+                ts,
+            );
+        }
     }
 
     #[cfg(test)]
@@ -1251,6 +1321,7 @@ impl Service {
                     }
                 }
             }
+            svc.finalize_tick_outcome(&run, outcome.is_ok(), now);
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
@@ -1738,6 +1809,84 @@ impl Service {
                 &server_agents::Audit {
                     run_id: Some(&id),
                     actor: user,
+                    action: "task.create",
+                    target: Some(&spec.harness),
+                    outcome: "accepted",
+                    detail_code: Some(&spec.approval),
+                },
+            );
+            self.spawn_with(user.to_owned(), id.clone(), lock_opt);
+            id
+        }))
+    }
+
+    /// Atomically admits a `rhythm_tick` task checking `admin.allows(user)`,
+    /// `admin.task_tools_enabled`, and `!settings.paused` inside `create_run_checked`'s
+    /// SQLite IMMEDIATE transaction, and binds `family` for outcome/rejection feedback.
+    pub fn create_tick_task(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        spec: TaskSpec,
+        family: autorouter::tick::TickActionFamily,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let now = crate::identity::now_ms();
+        let _handoff = match self.lock.as_deref() {
+            None => None,
+            Some(p) => match open_lock(&handoff_path(p), Duration::from_secs(5)) {
+                Ok(f) => Some(f),
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        let run_channel = spec.channel.as_deref().unwrap_or("tasks");
+        let trigger = crate::agents_tick::RHYTHM_TICK_TRIGGER;
+        let (made, lock_opt) = match self.lock.clone() {
+            None => (
+                self.store.create_run_checked(
+                    user,
+                    "task",
+                    trigger,
+                    run_channel,
+                    title,
+                    now,
+                    true,
+                    true,
+                    true,
+                )?,
+                None,
+            ),
+            Some(path) => match open_lock(&path, Duration::ZERO) {
+                Ok(lock) => {
+                    self.store.recover(now)?;
+                    (
+                        self.store.create_run_checked(
+                            user,
+                            "task",
+                            trigger,
+                            run_channel,
+                            title,
+                            now,
+                            false,
+                            true,
+                            true,
+                        )?,
+                        Some(lock),
+                    )
+                }
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        Ok(made.map(|(id, _)| {
+            self.save_task_spec(&id, &spec);
+            if let Ok(mut fam_map) = self.tick_families.lock() {
+                fam_map.insert(id.clone(), family);
+            }
+            let _ = self.store.audit(
+                user,
+                now,
+                &server_agents::Audit {
+                    run_id: Some(&id),
+                    actor: trigger,
                     action: "task.create",
                     target: Some(&spec.harness),
                     outcome: "accepted",
@@ -2349,12 +2498,11 @@ impl Service {
             };
             // #3867: the run's times in front of its prompt: the client's send time (or "not stated"), when the server
             // took the request, and when this model request was built. A brief has no client: its zone is the server's.
-            let created = self
-                .store
-                .run(user, run)
-                .ok()
-                .flatten()
-                .map_or(now, |r| r.created_at);
+            let run_row = self.store.run(user, run).ok().flatten();
+            let created = run_row.as_ref().map_or(now, |r| r.created_at);
+            let is_rhythm_tick = run_row
+                .as_ref()
+                .is_some_and(|r| r.trigger == crate::agents_tick::RHYTHM_TICK_TRIGGER);
             stamp_run_body(
                 &mut body,
                 spec.as_ref().and_then(|s| s.client_sent_at),
@@ -2371,6 +2519,17 @@ impl Service {
                     .admin()
                     .is_ok_and(|a| a.allows(user) && a.task_tools_enabled)
                 && self.tool_host.get().is_some();
+            if is_rhythm_tick && !task_tools_active {
+                self.audit(
+                    user,
+                    Some(run),
+                    "system",
+                    "tick.halted",
+                    "refused",
+                    Some("task_tools_disabled"),
+                );
+                return Err(Stop::Failed("task_tools_disabled"));
+            }
 
             let text_owned: String;
             if let (Some(spec_ref), Some(host)) = (spec.as_ref().filter(|_| task_tools_active), self.tool_host.get()) {
@@ -3264,6 +3423,7 @@ impl Service {
                             }
                             Some(Ok(crate::approval_registry::Outcome::Deny)) => {
                                 let _ = self.store.set_feed_approval_state(user, &approval_id, "rejected");
+                                self.record_tick_approval_rejected(run, crate::identity::now_ms());
                                 self.audit_tool(
                                     user,
                                     run,
@@ -7797,7 +7957,7 @@ mod task_tests {
     }
 
     #[tokio::test]
-    async fn rhythm_tick_dispatch_reuses_find_tools_approval_card_and_7_5x_rejection_feedback() {
+    async fn rhythm_tick_dispatch_reuses_exact_round0_unloaded_refusal_full_card_args_and_auto_rejection_feedback() {
         let mut engine = autorouter::tick::TickEngine::new();
         let t0 = 1_766_000_000_000_u64;
         let signals = autorouter::tick::TickSignals {
@@ -7825,21 +7985,28 @@ mod task_tests {
         let (eng, req_log) = ScriptedEngine::new(vec![
             json!({
                 "model": "synth-model",
-                "usage": { "prompt_tokens": 25, "completion_tokens": 12 },
+                "usage": { "prompt_tokens": 25, "completion_tokens": 18 },
                 "choices": [{
                     "message": {
                         "content": null,
-                        "tool_calls": [{
-                            "id": "call_find_1",
-                            "type": "function",
-                            "function": { "name": "find_tools", "arguments": "{\"query\":\"search\"}" }
-                        }]
+                        "tool_calls": [
+                            {
+                                "id": "call_unloaded_web",
+                                "type": "function",
+                                "function": { "name": "tavily_search", "arguments": "{\"query\":\"premature\"}" }
+                            },
+                            {
+                                "id": "call_find_1",
+                                "type": "function",
+                                "function": { "name": "find_tools", "arguments": "{\"query\":\"tavily web search\"}" }
+                            }
+                        ]
                     }
                 }]
             }),
             json!({
                 "model": "synth-model",
-                "usage": { "prompt_tokens": 40, "completion_tokens": 15 },
+                "usage": { "prompt_tokens": 45, "completion_tokens": 15 },
                 "choices": [{
                     "message": {
                         "content": null,
@@ -7860,6 +8027,11 @@ mod task_tests {
         let host = Arc::new(FakeToolHost::new());
         let executed = Arc::clone(&host.executed);
         let (_dir, svc) = setup_task_service(eng, host, true);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let mood_before = harness.readout_tick_now(t0).unwrap().feeling.mood;
+        let cap_before = harness.readout_mind(t0).unwrap().effective_max_load;
 
         let run_id = crate::agents_tick::dispatch_tick_proposal(
             &svc,
@@ -7870,53 +8042,77 @@ mod task_tests {
         )
         .expect("tick dispatch accepted");
 
-        // Trigger must be non-manual `rhythm_tick` (#4085: never auto-loads a GPU model).
         let run = svc.store.run("qa-member", &run_id).unwrap().unwrap();
         assert_eq!(run.trigger, crate::agents_tick::RHYTHM_TICK_TRIGGER);
 
-        // Must pause on full-argument approval card before executing tavily_search.
         wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
         assert!(executed.lock().unwrap().is_empty());
 
-        // Round 0 must expose only CORE_READ_TOOLS + find_tools (not deferred tavily_search).
         {
             let reqs = req_log.lock().unwrap();
-            let r0_names: Vec<&str> = reqs[0]["tools"]
+            let mut r0_names: Vec<&str> = reqs[0]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
                 .collect();
-            assert!(r0_names.contains(&"find_tools"));
-            assert!(!r0_names.contains(&"tavily_search"));
+            r0_names.sort_unstable();
+            assert_eq!(
+                r0_names,
+                vec!["find_tools", "get_current_time", "read_project_file"],
+                "Round 0 must expose exact core + find_tools set"
+            );
+            let r1_msgs = reqs[1]["messages"].as_array().unwrap();
+            assert!(
+                r1_msgs.iter().any(|m| {
+                    m["role"] == "tool"
+                        && m["tool_call_id"] == "call_unloaded_web"
+                        && m["content"].as_str().is_some_and(|c| c.contains("not loaded"))
+                }),
+                "calling unloaded deferred tool on Round 0 must be refused"
+            );
         }
 
-        // Owner rejects approval -> tool never executes, 7.5x setback recorded in TickEngine.
         let open = svc.open_approvals_for_run("qa-member", &run_id);
         assert_eq!(open.len(), 1);
         let aid = open[0].id.clone();
+        let feed = svc.store.feed("qa-member", None, None, 20).unwrap();
+        let card = feed
+            .iter()
+            .find(|f| f.kind == "approval" && f.body["approval"]["id"] == aid)
+            .expect("approval feed card");
+        let card_str = card.body.to_string();
+        assert!(
+            card_str.contains("workspace check"),
+            "approval card must display full tool args, got: {card_str}"
+        );
+
         assert_eq!(svc.decide_approval("qa-member", &aid, false), Some("rejected"));
         wait_run_state(&svc, "qa-member", &run_id, "done").await;
         assert!(executed.lock().unwrap().is_empty());
 
-        let mood_before = engine.state().feeling.mood;
-        crate::agents_tick::record_tick_dispatch_outcome(
-            &mut engine,
-            autorouter::handover::SessionPrivacy::StandardLocal,
-            proposal.family,
-            false,
-            true,
-            t0 + 60_000,
-        )
-        .unwrap();
+        let tick_now = harness.readout_tick_now(t0 + 60_000).unwrap();
         assert!(
-            ((mood_before - engine.state().feeling.mood) - 0.30).abs() < 1e-6,
-            "rejected approval must apply exact 7.5x setback (-0.30)"
+            ((mood_before - tick_now.feeling.mood) - 0.30).abs() < 1e-9,
+            "server rejection hook must apply exact 7.5x setback (-0.30): before={mood_before}, after={}",
+            tick_now.feeling.mood
+        );
+        assert!(
+            tick_now
+                .backed_off_families
+                .contains(&"health_check".to_owned()),
+            "rejected family must enter failure backoff: {:?}",
+            tick_now.backed_off_families
+        );
+        let cap_after = harness.readout_mind(t0 + 60_000).unwrap().effective_max_load;
+        assert!(
+            cap_after < cap_before,
+            "rejection fatigue must propagate into MindHarness ({cap_before} -> {cap_after})"
         );
     }
 
     #[tokio::test]
-    async fn rhythm_tick_dispatch_fails_closed_on_diary_paused_and_tools_disabled() {
+    async fn rhythm_tick_dispatch_fails_closed_on_diary_temp_not_allowed_paused_and_tools_disabled() {
         let mut engine = autorouter::tick::TickEngine::new();
         let t0 = 1_766_000_000_000_u64;
         let signals = autorouter::tick::TickSignals {
@@ -7945,7 +8141,6 @@ mod task_tests {
         let host = Arc::new(FakeToolHost::new());
         let (_dir, svc) = setup_task_service(eng, host, true);
 
-        // 1. DiaryPrivate fails closed with zero runs.
         assert_eq!(
             crate::agents_tick::dispatch_tick_proposal(
                 &svc,
@@ -7956,22 +8151,61 @@ mod task_tests {
             ),
             Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
         );
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::TemporaryNoRecord,
+                &proposal,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::TemporaryNotPersisted)
+        );
 
-        // 2. Diary marker inside prompt fails closed with zero runs.
-        let mut bad_prop = proposal.clone();
-        bad_prop.prompt = "Inspect /diary/2026-12.md for notes".to_owned();
+        for bad_prompt in [
+            "Inspect /diary/2026-12.md for notes",
+            "Read %2fdiary entries",
+            "Check cowork-diary-extras",
+            "Open D\u{0130}ary folder",
+        ] {
+            let mut bad_prop = proposal.clone();
+            bad_prop.prompt = bad_prompt.to_owned();
+            assert_eq!(
+                crate::agents_tick::dispatch_tick_proposal(
+                    &svc,
+                    "qa-member",
+                    autorouter::handover::SessionPrivacy::StandardLocal,
+                    &bad_prop,
+                    t0 as i64,
+                ),
+                Err(crate::agents_tick::TickDispatchError::DiaryForbidden),
+                "must reject Diary prompt: {bad_prompt}"
+            );
+        }
+        let mut bad_fam_prop = proposal.clone();
+        bad_fam_prop.family = autorouter::tick::TickActionFamily::ToolTask("foo/diary".to_owned());
         assert_eq!(
             crate::agents_tick::dispatch_tick_proposal(
                 &svc,
                 "qa-member",
                 autorouter::handover::SessionPrivacy::StandardLocal,
-                &bad_prop,
+                &bad_fam_prop,
                 t0 as i64,
             ),
             Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
         );
 
-        // 3. taskToolsEnabled = false refuses dispatch.
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "unlisted-user",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &proposal,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::NotAllowed)
+        );
+
         let mut adm = svc.store.admin().unwrap();
         adm.task_tools_enabled = false;
         svc.store.put_admin(&adm).unwrap();
@@ -7986,7 +8220,6 @@ mod task_tests {
             Err(crate::agents_tick::TickDispatchError::TaskToolsDisabled)
         );
 
-        // 4. Re-enable tools, pause user -> UserPaused refuses dispatch.
         adm.task_tools_enabled = true;
         svc.store.put_admin(&adm).unwrap();
         let mut set = svc.store.settings("qa-member").unwrap();
@@ -8003,8 +8236,158 @@ mod task_tests {
             Err(crate::agents_tick::TickDispatchError::UserPaused)
         );
 
-        // Zero runs were ever created across all 4 refusals.
         assert!(svc.store.runs("qa-member", None, None, 20).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_halts_without_llm_call_when_task_tools_disabled_mid_flight() {
+        let (eng, req_log) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+            "choices": [{ "message": { "content": "MUST NEVER RUN" } }]
+        })]);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open_file(&tmp.path().join("agents.db")).unwrap());
+        let mut adm = store.admin().unwrap();
+        adm.enabled = true;
+        adm.task_tools_enabled = true;
+        adm.allowed_users = vec!["qa-member".to_owned()];
+        store.put_admin(&adm).unwrap();
+        let svc = Service::new(
+            store,
+            Some(eng),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(120),
+                max_wait: Duration::from_secs(5),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::HealthCheck,
+            reason_code: autorouter::tick::TickReasonCode::NewFailureSignature,
+            urgency: autorouter::tick::TickUrgency::High,
+            title: "Workspace check failed".to_owned(),
+            prompt: "Inspect report digest deadbeef1234.".to_owned(),
+            world_state_hash: "a".repeat(64),
+            top_need: autorouter::tick::NeedKind::Maintenance,
+            top_need_value: 0.7,
+            feeling_words: "Calm.".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Local,
+        };
+
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("admitted while task_tools_enabled=true");
+
+        wait_run_state(&svc, "qa-member", &run_id, "failed").await;
+        let run = svc.store.run("qa-member", &run_id).unwrap().unwrap();
+        assert_eq!(run.error_code.as_deref(), Some("task_tools_disabled"));
+        assert!(
+            req_log.lock().unwrap().is_empty(),
+            "rhythm_tick MUST halt without calling plain LLM completion when task tools unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_never_invokes_model_loader_when_no_model_loaded() {
+        struct NoModelEngine;
+        impl Engine for NoModelEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                Box::pin(async { Some(vec![]) })
+            }
+            fn complete<'a>(
+                &'a self,
+                _body: Value,
+                _limit: Duration,
+            ) -> BoxFut<'a, Result<Value, ()>> {
+                Box::pin(async { Err(()) })
+            }
+        }
+        struct CountingLoader(Arc<std::sync::atomic::AtomicUsize>);
+        impl Loader for CountingLoader {
+            fn defaults(&self, _user: &str) -> Vec<String> {
+                vec!["synth-local-35b".to_owned()]
+            }
+            fn may_load<'a>(&'a self, _user: &'a str) -> BoxFut<'a, bool> {
+                Box::pin(async { true })
+            }
+            fn load<'a>(&'a self, _model: &'a str) -> BoxFut<'a, LoadResult> {
+                let c = Arc::clone(&self.0);
+                Box::pin(async move {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    LoadResult::Loaded
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open_file(&tmp.path().join("agents.db")).unwrap());
+        let mut adm = store.admin().unwrap();
+        adm.enabled = true;
+        adm.task_tools_enabled = true;
+        adm.allowed_users = vec!["qa-member".to_owned()];
+        store.put_admin(&adm).unwrap();
+        let svc = Service::new(
+            store,
+            Some(Arc::new(NoModelEngine)),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_millis(30),
+                no_model_max: Duration::from_millis(60),
+                max_wait: Duration::from_millis(120),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        svc.set_loader(Arc::new(CountingLoader(Arc::clone(&loads))));
+        svc.set_tool_host(Arc::new(FakeToolHost::new()));
+
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::BriefNudge,
+            reason_code: autorouter::tick::TickReasonCode::ScheduledBrief,
+            urgency: autorouter::tick::TickUrgency::Normal,
+            title: "Morning brief check-in".to_owned(),
+            prompt: "Prepare concise brief.".to_owned(),
+            world_state_hash: "b".repeat(64),
+            top_need: autorouter::tick::NeedKind::FollowThrough,
+            top_need_value: 0.4,
+            feeling_words: "Calm.".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Local,
+        };
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("rhythm_tick accepted");
+
+        wait_run_state(&svc, "qa-member", &run_id, "failed").await;
+        assert_eq!(
+            loads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "#4085: non-manual rhythm_tick must NEVER call loader.load() when no model is loaded"
+        );
     }
 
 }

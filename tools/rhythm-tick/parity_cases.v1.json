@@ -10,6 +10,7 @@
   "loss_aversion_cases": [
     {
       "name": "single_verified_win",
+      "family": "passion_explore",
       "start_mood": 0.2,
       "ok": true,
       "rejected_approval": false,
@@ -17,6 +18,7 @@
     },
     {
       "name": "single_failure_7_5x_setback",
+      "family": "passion_explore",
       "start_mood": 0.2,
       "ok": false,
       "rejected_approval": false,
@@ -24,10 +26,218 @@
     },
     {
       "name": "rejected_approval_7_5x_setback",
+      "family": "tool_task:project-docs",
       "start_mood": 0.2,
       "ok": true,
       "rejected_approval": true,
       "expected_mood": -0.1
+    }
+  ],
+  "world_state_hash_cases": [
+    {
+      "name": "quiet_workspace",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0"
+    },
+    {
+      "name": "workspace_failure",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 11,
+        "run_all_exit_code": 2,
+        "failure_signature": "DEADBEEF1234",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_hash": "a43c63fc8456346649d1a95f238c85d03f8a261afe1b60afb5b4ba14d3c36426"
+    },
+    {
+      "name": "brief_pass",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 8,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": true,
+        "gpu_idle": true
+      },
+      "expected_hash": "61483bbec90bb0a8d0f47a983742aa7f879ea226579712a3a1536dc801d3f25c"
+    }
+  ],
+  "step_cases": [
+    {
+      "name": "creation_need_wakes_with_flat_tool_task_wire_format",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": { "mood": 0.2, "energy": 0.6, "words": "" },
+        "needs": { "maintenance": 0.2, "curiosity": 0.3, "creation": 0.85, "follow_through": 0.2, "quiet": 0.1 },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 0,
+        "oldest_thread_hours": 0,
+        "passion_count": 1,
+        "active_plan_count": 3,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_family": "tool_task:project-docs",
+      "expected_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d"
+    },
+    {
+      "name": "habituation_locks_out_tool_task_at_need_1_0_even_when_unchanged",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": { "mood": 0.2, "energy": 0.6, "words": "" },
+        "needs": { "maintenance": 0.2, "curiosity": 0.3, "creation": 1.0, "follow_through": 0.2, "quiet": 0.1 },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d",
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [
+          { "family": "tool_task:project-docs", "at_utc_ms": 1765995000000, "ok": true },
+          { "family": "tool_task:project-docs", "at_utc_ms": 1765998000000, "ok": true }
+        ],
+        "family_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 0,
+        "oldest_thread_hours": 0,
+        "passion_count": 1,
+        "active_plan_count": 3,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "habituation_cooled_down",
+      "expected_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d"
+    },
+    {
+      "name": "quiet_0_70_suppresses_before_daytime_drift",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": { "mood": -0.5, "energy": 0.2, "words": "" },
+        "needs": { "maintenance": 0.2, "curiosity": 1.0, "creation": 0.2, "follow_through": 0.2, "quiet": 0.7 },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_world_state_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0"
+    },
+    {
+      "name": "gpu_busy_defers_non_urgent_wake",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": { "mood": 0.2, "energy": 0.6, "words": "" },
+        "needs": { "maintenance": 0.2, "curiosity": 0.9, "creation": 0.2, "follow_through": 0.2, "quiet": 0.1 },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": false
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "gpu_busy_deferred",
+      "expected_world_state_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0"
     }
   ]
 }

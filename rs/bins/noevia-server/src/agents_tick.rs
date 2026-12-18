@@ -1,25 +1,31 @@
 //! Wave 4 Mechanic 1: Zero-LLM Tick Dispatch Bridge into the `#4245`/`#4268` Agents Action Layer.
 //!
 //! Translates a validated `autorouter::tick::TickProposal` into a governed `server-agents` task
-//! run via `agents_runner::Service::create_task_triggered(..., RHYTHM_TICK_TRIGGER)`:
-//! - **Zero Diary access:** rejects `DiaryPrivate`, `TemporaryNoRecord`, and any Diary marker in
-//!   title/prompt/family fail-closed (audited `tick.denied`).
-//! - **Live governance checks:** verifies `admin.allows(user)`, `admin.task_tools_enabled`, and
-//!   `!settings.paused` before creating any run.
+//! run via `agents_runner::Service::create_task_triggered_checked(..., RHYTHM_TICK_TRIGGER, true)`:
+//! - **Canonical Diary isolation:** rejects `DiaryPrivate`, `TemporaryNoRecord`, and any Diary
+//!   marker in raw `title`, raw `prompt`, or raw unsanitized `proposal.family` (BEFORE
+//!   `sanitize_slug`) using `noevia-server`'s canonical Diary guards (`web_search_routes::is_diary_blocked_text`,
+//!   `agents_routes::touches_diary`, `agents_tools::is_diary_tool`, `brain_path_deny::brain_path_refusal`,
+//!   and `autorouter::tick::contains_diary_marker`).
+//! - **Atomic governance admission (no TOCTOU):** checks `admin.allows(user)`,
+//!   `admin.task_tools_enabled`, and `!settings.paused` inside `server_agents::Store::create_run_checked`'s
+//!   SQLite `IMMEDIATE` transaction.
 //! - **Single-model 16 GB budget (`#4085`):** uses non-manual trigger `"rhythm_tick"` so
-//!   `agents_runner` NEVER loads or swaps a GPU model on its own.
+//!   `agents_runner` NEVER loads or swaps a GPU model automatically, and halts (never falls back
+//!   to plain toolless LLM completion) if `task_tools_enabled` turns off mid-flight.
 //! - **Reuses `#4245`/`#4268` walls unchanged:** `harness = "auto"`, `approval = "ask"`,
 //!   Round 0 starts with `CORE_READ_TOOLS + find_tools`, and any `Ask`-tier tool pauses on a
 //!   full-argument approval card (`POST /api/agents/approvals/{id}`).
-//! - **7.5x feedback:** `record_tick_dispatch_outcome` feeds rejections and failures back into
-//!   `TickEngine` as `7.5x` setbacks with habituation tracking.
 
 use crate::agents_runner::{Service, TaskSpec};
 use crate::agents_tools;
+use crate::brain_path_deny;
+use crate::web_search_routes;
 use autorouter::handover::SessionPrivacy;
 use autorouter::tick::{
     contains_diary_marker, TickActionFamily, TickEngine, TickError, TickProposal,
 };
+use js_json::JValue;
 use std::sync::Arc;
 
 /// Trigger recorded on runs spawned by the zero-LLM background tick.
@@ -39,10 +45,19 @@ pub enum TickDispatchError {
     StoreError(String),
 }
 
+fn text_touches_diary_canonical(raw: &str) -> bool {
+    contains_diary_marker(raw)
+        || web_search_routes::is_diary_blocked_text(raw)
+        || crate::agents_routes::touches_diary(Some(raw), Some(raw))
+        || agents_tools::is_diary_tool(raw)
+        || brain_path_deny::brain_path_refusal(Some(false), None, &JValue::Str(raw.to_owned()))
+            .is_some()
+}
+
 /// Validate and dispatch a `TickProposal` through the `#4245`/`#4268` Agents action layer.
 ///
-/// Never widens the tool allowlist, never skips required approvals (`approval: "ask"`), and
-/// never loads/swaps a local GPU model (`trigger: "rhythm_tick"`).
+/// Atomically checks `admin.allows(user)`, `admin.task_tools_enabled`, and `!settings.paused`
+/// inside `server_agents::Store::create_run_checked`'s SQLite `IMMEDIATE` transaction.
 pub fn dispatch_tick_proposal(
     svc: &Arc<Service>,
     user: &str,
@@ -71,37 +86,24 @@ pub fn dispatch_tick_proposal(
         return Err(TickDispatchError::InvalidProposal("bad_prompt"));
     }
 
-    let family_key = proposal.family.canonical_key();
-    if contains_diary_marker(title)
-        || contains_diary_marker(prompt)
-        || contains_diary_marker(&family_key)
-        || agents_tools::is_diary_tool(title)
-        || agents_tools::is_diary_tool(&family_key)
-    {
+    // Check raw unsanitized family BEFORE `sanitize_slug`, plus canonical server Diary guards.
+    if proposal.family.validate_no_diary().is_err() {
         audit_denied(svc, user, now_ms, "diary_marker");
         return Err(TickDispatchError::DiaryForbidden);
     }
-
-    let admin = svc
-        .store
-        .admin()
-        .map_err(|e| TickDispatchError::StoreError(format!("admin read failed: {e:?}")))?;
-    if !admin.allows(user) {
-        audit_denied(svc, user, now_ms, "not_allowed");
-        return Err(TickDispatchError::NotAllowed);
+    if let Some(raw_box) = proposal.family.raw_box_id() {
+        if text_touches_diary_canonical(raw_box) {
+            audit_denied(svc, user, now_ms, "diary_marker");
+            return Err(TickDispatchError::DiaryForbidden);
+        }
     }
-    if !admin.task_tools_enabled {
-        audit_denied(svc, user, now_ms, "task_tools_disabled");
-        return Err(TickDispatchError::TaskToolsDisabled);
-    }
-
-    let settings = svc
-        .store
-        .settings(user)
-        .map_err(|e| TickDispatchError::StoreError(format!("settings read failed: {e:?}")))?;
-    if settings.paused {
-        audit_denied(svc, user, now_ms, "user_paused");
-        return Err(TickDispatchError::UserPaused);
+    let family_key = proposal.family.canonical_key();
+    if text_touches_diary_canonical(title)
+        || text_touches_diary_canonical(prompt)
+        || text_touches_diary_canonical(&family_key)
+    {
+        audit_denied(svc, user, now_ms, "diary_marker");
+        return Err(TickDispatchError::DiaryForbidden);
     }
 
     let spec = TaskSpec {
@@ -116,7 +118,8 @@ pub fn dispatch_tick_proposal(
         reply_scope: None,
     };
 
-    match svc.create_task_triggered(user, title, spec, RHYTHM_TICK_TRIGGER) {
+    // Atomic IMMEDIATE SQLite admission checking allows + task_tools_enabled + !paused together.
+    match svc.create_tick_task(user, title, spec, proposal.family.clone()) {
         Ok(Ok(run_id)) => {
             let _ = svc.store.audit(
                 user,
@@ -132,15 +135,30 @@ pub fn dispatch_tick_proposal(
             );
             Ok(run_id)
         }
-        Ok(Err(refusal)) => Err(TickDispatchError::Refused(refusal)),
+        Ok(Err(server_agents::Refusal::NotAllowed)) => {
+            audit_denied(svc, user, now_ms, "not_allowed");
+            Err(TickDispatchError::NotAllowed)
+        }
+        Ok(Err(server_agents::Refusal::TaskToolsDisabled)) => {
+            audit_denied(svc, user, now_ms, "task_tools_disabled");
+            Err(TickDispatchError::TaskToolsDisabled)
+        }
+        Ok(Err(server_agents::Refusal::Paused)) => {
+            audit_denied(svc, user, now_ms, "user_paused");
+            Err(TickDispatchError::UserPaused)
+        }
+        Ok(Err(refusal)) => {
+            audit_denied(svc, user, now_ms, refusal.code());
+            Err(TickDispatchError::Refused(refusal))
+        }
         Err(err) => Err(TickDispatchError::StoreError(format!(
-            "create_task_triggered failed: {err:?}"
+            "create_task_triggered_checked failed: {err:?}"
         ))),
     }
 }
 
-/// Feed a completed run or approval decision back into `TickEngine` (`7.5x` setback on
-/// failure or approval rejection).
+/// Feed a completed run or approval decision back into `TickEngine` (`7.5x` setback +
+/// per-family failure backoff on failure or approval rejection).
 pub fn record_tick_dispatch_outcome(
     engine: &mut TickEngine,
     privacy: SessionPrivacy,
