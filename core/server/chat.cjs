@@ -383,7 +383,13 @@ function createChatHandler({
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
       // #1071 slice 6: through the store's delete (a chat in no list, already tombstoned), which removes
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
-      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))context.deleteCompactionCheckpoint(ws.dir,id);Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
+      try {
+        const ws = currentWorkspace();
+        if (id && require('./chat-lists.cjs').readTombstones(ws.dir).has(id)) {
+          require('./chat-context.cjs').deleteCompactionCheckpoint(ws.dir, id);
+          Promise.resolve(ws.transcripts.deleteChat(id, { kind: 'unlisted', origin: 'turn' })).catch(() => {});
+        }
+      } catch { /* best effort */ }
     }
   }
 
@@ -2497,13 +2503,15 @@ function createChatHandler({
       if(roundBudget.used>roundPolicy.threshold && roundBudget.used<=roundPolicy.hardCeiling) {
         overflowPendingCompaction=true;
       } else if(roundBudget.used>roundPolicy.hardCeiling) {
-        const continuation=await context.compactOverflow({
-          messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
-          beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
-          summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
-        });
-        roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
-        if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        try {
+          const continuation=await context.compactOverflow({
+            messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
+            beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
+            summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
+          });
+          roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
+          if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        } catch(error) { send({type:'error',text:error.message}); break; }
       }
       context.logRound({dir:chatWorkspace.dir,chatId:contextId,model,limit,round,compacted:!!continuationCompactedAt||!!prepared.meter.compactedAt&&prepared.meter.compactedAt>=requestStartedAt,messages:roundMessages,tools:activeTools,assertActive:assertWorkspaceActive});
       const snapshot=context.read(chatWorkspace.dir,contextId);snapshot.meter={...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt||prepared.meter.compactedAt,covered:continuationCompactedAt?continuationCovered:prepared.meter.covered};context.save(chatWorkspace.dir,contextId,snapshot,assertWorkspaceActive);
