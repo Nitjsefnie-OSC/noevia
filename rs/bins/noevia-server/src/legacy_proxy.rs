@@ -170,14 +170,10 @@ pub(crate) fn normalize_legacy_path(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if b == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_nibble(bytes[i + 1])?;
-            let lo = hex_nibble(bytes[i + 2])?;
+            let hi = hex_nibble(*bytes.get(i + 1)?)?;
+            let lo = hex_nibble(*bytes.get(i + 2)?)?;
             let ch = (hi << 4) | lo;
             if ch < 0x20 || ch == 0x7f || ch == b'\\' {
                 return None;
@@ -204,9 +200,7 @@ pub(crate) fn normalize_legacy_path(raw: &str) -> Option<String> {
             continue;
         }
         if seg == ".." {
-            if segments.pop().is_none() {
-                return None;
-            }
+            segments.pop()?;
             continue;
         }
         segments.push(seg.to_ascii_lowercase());
