@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "issue": 3567,
+  "description": "Shared Node/Rust parity cases for prompt-echo normalization and detection.",
+  "cases": [
+    {
+      "name": "exact_issue_3567_echo",
+      "user": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "reply": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "echo": true,
+      "expectedNormalizedUser": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height."
+    },
+    {
+      "name": "horizontal_spaces_and_crlf_echo",
+      "user": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "reply": "  QA   keyboard   test   line   one   about   the   weather   today.\r\nLine   two:   please   list   three   facts   about   the   moon.\r\nLine   three   keeps   going   so   the   composer   grows   taller   than   usual.\r\nLine   four   is   here.\r\nLine   five   checks   the   send   button   stays   reachable.\r\nLine   six   for   extra   height.  ",
+      "echo": true
+    },
+    {
+      "name": "single_fenced_block_echo",
+      "user": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "reply": "```text\nQA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.\n```",
+      "echo": true,
+      "expectedNormalizedReply": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height."
+    },
+    {
+      "name": "reformat_sql_one_line_to_fenced_multiline_not_echo",
+      "user": "SELECT id, name, email FROM users WHERE active = 1;",
+      "reply": "```sql\nSELECT id, name, email\nFROM users\nWHERE active = 1;\n```",
+      "echo": false
+    },
+    {
+      "name": "reformat_js_one_line_to_indented_multiline_not_echo",
+      "user": "function add(a, b) { return a + b; }",
+      "reply": "```js\nfunction add(a, b) {\n  return a + b;\n}\n```",
+      "echo": false
+    },
+    {
+      "name": "indent_multiline_code_not_echo",
+      "user": "function add(a, b) {\nreturn a + b;\n}",
+      "reply": "function add(a, b) {\n  return a + b;\n}",
+      "echo": false
+    },
+    {
+      "name": "uppercase_conversion_not_echo",
+      "user": "quarterly budget review for north america operations",
+      "reply": "QUARTERLY BUDGET REVIEW FOR NORTH AMERICA OPERATIONS",
+      "echo": false
+    },
+    {
+      "name": "title_case_conversion_not_echo",
+      "user": "quarterly budget review for north america operations",
+      "reply": "Quarterly Budget Review For North America Operations",
+      "echo": false
+    },
+    {
+      "name": "double_quote_wrap_not_echo",
+      "user": "git status --short --branch",
+      "reply": "\"git status --short --branch\"",
+      "echo": false
+    },
+    {
+      "name": "single_quote_wrap_not_echo",
+      "user": "git status --short --branch",
+      "reply": "'git status --short --branch'",
+      "echo": false
+    },
+    {
+      "name": "curly_quote_wrap_not_echo",
+      "user": "git status --short --branch",
+      "reply": "“git status --short --branch”",
+      "echo": false
+    },
+    {
+      "name": "backtick_wrap_not_echo",
+      "user": "git status --short --branch",
+      "reply": "`git status --short --branch`",
+      "echo": false
+    },
+    {
+      "name": "two_fenced_blocks_not_corrupted_vs_broken_interior",
+      "user": "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```",
+      "reply": "const alpha = 1;\n```\nand\n```js\nconst beta = 2;",
+      "echo": false,
+      "expectedNormalizedUser": "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```"
+    },
+    {
+      "name": "two_fenced_blocks_exact_echo",
+      "user": "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```",
+      "reply": "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```",
+      "echo": true,
+      "expectedNormalizedUser": "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```"
+    },
+    {
+      "name": "greek_final_sigma_case_mismatch_not_echo",
+      "user": "ΛΟΓΟΣ ΚΑΙ ΑΝΑΛΥΣΗ ΣΥΣΤΗΜΑΤΟΣ",
+      "reply": "λογος και αναλυση συστηματος",
+      "echo": false
+    },
+    {
+      "name": "greek_final_sigma_exact_echo",
+      "user": "ΛΟΓΟΣ ΚΑΙ ΑΝΑΛΥΣΗ ΣΥΣΤΗΜΑΤΟΣ",
+      "reply": "ΛΟΓΟΣ ΚΑΙ ΑΝΑΛΥΣΗ ΣΥΣΤΗΜΑΤΟΣ",
+      "echo": true
+    },
+    {
+      "name": "nel_u0085_treated_as_line_break_matches_lf",
+      "user": "First synthetic line one.Second synthetic line two.",
+      "reply": "First synthetic line one.\nSecond synthetic line two.",
+      "echo": true,
+      "expectedNormalizedUser": "First synthetic line one.\nSecond synthetic line two."
+    },
+    {
+      "name": "nel_u0085_does_not_match_single_space",
+      "user": "First synthetic line one.Second synthetic line two.",
+      "reply": "First synthetic line one. Second synthetic line two.",
+      "echo": false
+    },
+    {
+      "name": "bom_ufeff_edge_and_internal_horizontal_space_parity",
+      "user": "﻿Synthetic alpha﻿beta gamma delta epsilon.﻿",
+      "reply": "Synthetic alpha beta gamma delta epsilon.",
+      "echo": true,
+      "expectedNormalizedUser": "Synthetic alpha beta gamma delta epsilon."
+    },
+    {
+      "name": "short_prompt_under_threshold_not_echo",
+      "user": "Hello there!",
+      "reply": "Hello there!",
+      "echo": false
+    },
+    {
+      "name": "explicit_repeat_request_not_echo",
+      "user": "Please repeat this back to me verbatim: synthetic alpha beta gamma.",
+      "reply": "Please repeat this back to me verbatim: synthetic alpha beta gamma.",
+      "echo": false
+    },
+    {
+      "name": "real_answer_not_echo",
+      "user": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "reply": "Three moon facts: it orbits Earth, drives tides, and shows phases.",
+      "echo": false
+    },
+    {
+      "name": "empty_reply_not_echo",
+      "user": "QA keyboard test line one about the weather today.\nLine two: please list three facts about the moon.\nLine three keeps going so the composer grows taller than usual.\nLine four is here.\nLine five checks the send button stays reachable.\nLine six for extra height.",
+      "reply": "",
+      "echo": false
+    }
+  ]
+}

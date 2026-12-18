@@ -159,7 +159,8 @@ test('chat reports upstream errors in SSE without writing headers twice', async 
     const result = await request(...frontTurn({method:'POST', headers:adminHeaders, body:JSON.stringify({projectId, chatId:'test', message:'hello'})}, adminId));
     assert.equal(result.status, 200);
     assert.match(result.text, /"type":"error"/);
-    assert.match(result.text, /"type":"done"/);
+    // #3627: error exits stop the stream cleanly without emitting a trailing done event.
+    assert.doesNotMatch(result.text, /"type":"done"/);
     t.mock.restoreAll();
   }
 });

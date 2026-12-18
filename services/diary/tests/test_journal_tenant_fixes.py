@@ -439,3 +439,38 @@ def test_update_standing_sections_drops_malformed_ops(tmp_path):
     assert jid is not None and st.journal.is_applied(jid)
     row = st.journal._conn.execute("SELECT payload FROM journal WHERE id=?", (jid,)).fetchone()
     assert "replacement" not in row[0]
+
+
+# ---- noevia#2377, #3561: a quarantined entry is never reported as saved or queued ----
+
+def test_quarantined_edit_is_an_error_not_a_saved_edit(tmp_path, monkeypatch):
+    from agent.corpus_store import CorpusError
+    st = _store(tmp_path)
+    xid = st.log_exchange(DAY, "topic", "synthetic words", "reply", now=datetime(2026, 9, 1, 9))
+    real_apply = st.apply_pending
+
+    def vanish_then_apply(*a, **k):
+        st.backend.files.clear()
+        return real_apply(*a, **k)
+
+    monkeypatch.setattr(st, "apply_pending", vanish_then_apply)
+    with pytest.raises(CorpusError, match="cannot be edited safely"):
+        st.edit_exchange(xid, "changed me", "changed claude", "2026-09")
+    (jid,) = [r[0] for r in st.journal._conn.execute("SELECT id FROM journal WHERE kind='exchange_edit'")]
+    assert st.journal.is_applied(jid) and st.journal.is_quarantined(jid) and not st.journal.is_saved(jid)
+
+
+def test_quarantined_append_is_an_error_not_queued(tmp_path, monkeypatch):
+    from agent.corpus_store import CorpusError
+    st = _store(tmp_path)
+    real_apply_own = st._apply_own
+
+    def quarantine_what_was_enqueued(own):
+        for jid in own:
+            st.journal.quarantine(jid, "quarantined: synthetic permanent failure")
+
+    monkeypatch.setattr(st, "_apply_own", quarantine_what_was_enqueued)
+    with pytest.raises(CorpusError, match="set aside"):
+        st.log_exchange(DAY, "topic", "synthetic words", "reply", now=datetime(2026, 9, 1, 9))
+    monkeypatch.setattr(st, "_apply_own", real_apply_own)
+    st.log_exchange(DAY, "topic", "synthetic words 2", "reply", now=datetime(2026, 9, 1, 10))
