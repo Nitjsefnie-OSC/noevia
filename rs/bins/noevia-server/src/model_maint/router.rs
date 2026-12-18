@@ -409,6 +409,7 @@ pub fn rows(body: &Option<Value>) -> Option<&Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
     use super::*;
 
     #[test]

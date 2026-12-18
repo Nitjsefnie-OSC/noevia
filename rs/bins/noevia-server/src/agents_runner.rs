@@ -2791,7 +2791,7 @@ fn request_body(model: &str, f: &brief::Facts) -> Value {
 mod tests;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::expect_used)]
 mod task_tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
