@@ -6650,6 +6650,7 @@ mod browser_sidecar_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
     async fn waiting_room_routes_flag_off_404_cross_user_404_promote_dismiss_defer_and_zero_ddl_settings() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());

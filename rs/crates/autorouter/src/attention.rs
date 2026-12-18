@@ -675,8 +675,8 @@ pub struct WaitingOfferCandidate {
 /// when `active_load / effective_cap < 0.75` AND owner interruption budget has headroom.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
-pub fn select_waiting_room_offer<'a>(
-    candidates: &'a [WaitingOfferCandidate],
+pub fn select_waiting_room_offer(
+    candidates: &[WaitingOfferCandidate],
     active_load_milli: u32,
     effective_cap_milli: u32,
     open_promises: usize,
@@ -687,7 +687,7 @@ pub fn select_waiting_room_offer<'a>(
     last_proactive_at_ms: Option<i64>,
     is_night_pass: bool,
     cfg: AttentionBudgetConfig,
-) -> Option<&'a WaitingOfferCandidate> {
+) -> Option<&WaitingOfferCandidate> {
     if is_night_pass || is_quiet_minute(local_minute_of_day, cfg.quiet_start_min, cfg.quiet_end_min)
     {
         return None;

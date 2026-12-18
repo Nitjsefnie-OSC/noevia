@@ -867,6 +867,12 @@ pub fn morning_brief_waiting_room_line(svc: &Service, user: &str, now_ms: i64) -
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 mod tests {
     use super::*;
     use crate::agents_runner::{BoxFut, Engine, Timing};
