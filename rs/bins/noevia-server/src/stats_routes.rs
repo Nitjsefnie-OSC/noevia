@@ -35,7 +35,7 @@ use axum::{
     response::IntoResponse,
 };
 use js_json::JValue;
-use server_stats::compose::Host;
+use server_stats::compose::{GpuVram, Host};
 use server_stats::{Engine, Reply, SharedRead, STATS_TTL};
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,6 +91,8 @@ impl HostSource {
                 // whenever GPU, VRAM or CPU figures are still missing.
                 if (host.gpu_percent.is_none()
                     || host.vram_gb.is_none()
+                    || host.vram_total_gb.is_none()
+                    || host.gpus.is_empty()
                     || host.cpu_percent.is_none())
                     && tokio::time::Instant::now() < deadline
                 {
@@ -152,6 +154,23 @@ pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
                 (v, s) => Some(v.unwrap_or(0.0) + s.unwrap_or(0.0)),
             };
             max(&mut host.vram_gb, used);
+            let total = finite(gpu.get("vram_total_gb")).filter(|n| *n > 0.0);
+            max(&mut host.vram_total_gb, total);
+            if host.gpus.is_empty() {
+                if let JValue::Arr(cards) = gpu.get("cards") {
+                    for (idx, c) in cards.iter().enumerate() {
+                        let cu = finite(c.get("vram_used_gb")).filter(|n| *n >= 0.0);
+                        let ct = finite(c.get("vram_total_gb")).filter(|n| *n > 0.0);
+                        if cu.is_some() || ct.is_some() {
+                            host.gpus.push(GpuVram {
+                                id: format!("gpu{idx}"),
+                                vram_used_gb: cu,
+                                vram_total_gb: ct,
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
     let round2 = |v: Option<f64>| v.map(|n| (n * 100.0).round() / 100.0);
@@ -160,6 +179,16 @@ pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
         gpu_percent: round2(host.gpu_percent),
         vram_gb: round2(host.vram_gb),
         memory_gb: round2(host.memory_gb),
+        vram_total_gb: round2(host.vram_total_gb),
+        gpus: host
+            .gpus
+            .into_iter()
+            .map(|g| GpuVram {
+                id: g.id,
+                vram_used_gb: round2(g.vram_used_gb),
+                vram_total_gb: round2(g.vram_total_gb),
+            })
+            .collect(),
     }
 }
 
@@ -177,6 +206,11 @@ pub fn host_from_devices(raw: &JValue) -> Host {
     let mut gpu_percent: Option<f64> = None;
     let mut discrete_vram_bytes: Option<f64> = None;
     let mut igpu_vram_bytes: Option<f64> = None;
+    let mut discrete_total_bytes: Option<f64> = None;
+    let mut igpu_total_bytes: Option<f64> = None;
+    let mut discrete_gpus: Vec<GpuVram> = Vec::new();
+    let mut igpu_gpus: Vec<GpuVram> = Vec::new();
+    let round2 = |v: Option<f64>| v.map(|n| (n * 100.0).round() / 100.0);
     for d in devices {
         let kind = d.get("kind").as_str().unwrap_or_default();
         match kind {
@@ -187,13 +221,32 @@ pub fn host_from_devices(raw: &JValue) -> Host {
                 {
                     gpu_percent = Some(gpu_percent.map_or(u, |s| s.max(u)));
                 }
-                if let Some(bytes) = finite(d.get("memUsedBytes")).filter(|n| *n >= 0.0) {
+                let used = finite(d.get("memUsedBytes")).filter(|n| *n >= 0.0);
+                let total = finite(d.get("memTotalBytes")).filter(|n| *n > 0.0);
+                if let Some(bytes) = used {
                     let slot = if kind == "gpu" {
                         &mut discrete_vram_bytes
                     } else {
                         &mut igpu_vram_bytes
                     };
                     *slot = Some(slot.unwrap_or(0.0) + bytes);
+                }
+                if let Some(bytes) = total {
+                    let slot = if kind == "gpu" {
+                        &mut discrete_total_bytes
+                    } else {
+                        &mut igpu_total_bytes
+                    };
+                    *slot = Some(slot.unwrap_or(0.0) + bytes);
+                }
+                if used.is_some() || total.is_some() {
+                    let id = d.get("id").as_str().unwrap_or("gpu").to_owned();
+                    let list = if kind == "gpu" { &mut discrete_gpus } else { &mut igpu_gpus };
+                    list.push(GpuVram {
+                        id,
+                        vram_used_gb: round2(used.map(|b| b / GIB)),
+                        vram_total_gb: round2(total.map(|b| b / GIB)),
+                    });
                 }
             }
             "cpu" => {
@@ -207,12 +260,14 @@ pub fn host_from_devices(raw: &JValue) -> Host {
             _ => {}
         }
     }
-    let round2 = |v: Option<f64>| v.map(|n| (n * 100.0).round() / 100.0);
+    let gpus = if !discrete_gpus.is_empty() { discrete_gpus } else { igpu_gpus };
     Host {
         cpu_percent: round2(cpu_percent),
         gpu_percent: round2(gpu_percent),
         vram_gb: round2(discrete_vram_bytes.or(igpu_vram_bytes).map(|b| b / GIB)),
         memory_gb: None,
+        vram_total_gb: round2(discrete_total_bytes.or(igpu_total_bytes).map(|b| b / GIB)),
+        gpus,
     }
 }
 
@@ -223,6 +278,8 @@ pub fn merge_host(primary: Host, fallback: Host) -> Host {
         gpu_percent: primary.gpu_percent.or(fallback.gpu_percent),
         vram_gb: primary.vram_gb.or(fallback.vram_gb),
         memory_gb: primary.memory_gb.or(fallback.memory_gb),
+        vram_total_gb: primary.vram_total_gb.or(fallback.vram_total_gb),
+        gpus: if !primary.gpus.is_empty() { primary.gpus } else { fallback.gpus },
     }
 }
 
@@ -439,6 +496,8 @@ mod tests {
                 gpu_percent: Some(37.0),
                 vram_gb: Some(11.75),
                 memory_gb: Some(3.75),
+                vram_total_gb: None,
+                gpus: Vec::new(),
             }
         );
         // A configured name list replaces the naming rule.
@@ -460,6 +519,8 @@ mod tests {
                 gpu_percent: None,
                 vram_gb: None,
                 memory_gb: None,
+                vram_total_gb: None,
+                gpus: Vec::new(),
             }
         );
         assert_eq!(host_from_backends(&[], &[]), Host::default());
@@ -501,6 +562,11 @@ mod tests {
                 gpu_percent: Some(78.6),
                 vram_gb: Some(12.0),
                 memory_gb: Some(8.1),
+                vram_total_gb: None,
+                gpus: vec![
+                    GpuVram { id: "gpu0".into(), vram_used_gb: Some(8.0), vram_total_gb: None },
+                    GpuVram { id: "gpu1".into(), vram_used_gb: Some(4.0), vram_total_gb: None },
+                ],
             }
         );
 

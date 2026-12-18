@@ -190,11 +190,24 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       }
       if (any) placementGpuBytes = sum;
     }
+    const deviceTotalOnly = activeGpus.map((g) => g.memTotalBytes).filter((n): n is number => n != null && n > 0);
+    const anyDeviceVramTotal = deviceVramTotal ?? (deviceTotalOnly.length > 0 ? deviceTotalOnly.reduce((a, b) => a + b, 0) : null);
+    const statsVramTotalBytes = stats?.vramTotalGb != null && stats.vramTotalGb > 0 ? stats.vramTotalGb * 1024 ** 3 : null;
     const vramUsedBytes = deviceVramUsed ?? (stats?.vramGb != null ? stats.vramGb * 1024 ** 3 : placementGpuBytes);
-    const vramTotalBytes = deviceVramUsed != null ? deviceVramTotal : null;
+    const vramTotalBytes = deviceVramUsed != null ? deviceVramTotal : (statsVramTotalBytes ?? anyDeviceVramTotal);
     const vramPct = vramUsedBytes != null && vramTotalBytes != null && vramTotalBytes > 0
       ? Math.min(100, Math.max(0, (vramUsedBytes / vramTotalBytes) * 100))
       : null;
+
+    const perGpuVram: { id: string; usedBytes: number | null; totalBytes: number | null }[] = pairedGpus.length > 1
+      ? pairedGpus.map((g) => ({ id: g.id, usedBytes: g.memUsedBytes, totalBytes: g.memTotalBytes }))
+      : (stats?.gpus && stats.gpus.length > 1)
+        ? stats.gpus.map((g) => ({
+            id: g.id,
+            usedBytes: g.vramUsedGb != null ? g.vramUsedGb * 1024 ** 3 : null,
+            totalBytes: g.vramTotalGb != null ? g.vramTotalGb * 1024 ** 3 : null,
+          }))
+        : [];
 
     const deviceCpuPct = cpuDev?.readouts.util ?? null;
     const cpuPct = deviceCpuPct ?? stats?.cpuPercent ?? null;
@@ -228,6 +241,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       vramUsedBytes,
       vramTotalBytes,
       vramPct,
+      perGpuVram,
       cpuPct,
       cpuIsEngineFallback,
       ramUsedBytes,
@@ -364,7 +378,9 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     ? `${formatBinaryBytes(telemetry.vramUsedBytes, locale)} / ${formatBinaryBytes(telemetry.vramTotalBytes, locale)}`
     : telemetry.vramUsedBytes != null
       ? formatBinaryBytes(telemetry.vramUsedBytes, locale)
-      : t('engine.live.notMeasured');
+      : telemetry.vramTotalBytes != null
+        ? `${t('engine.live.notMeasured')} · ${formatBinaryBytes(telemetry.vramTotalBytes, locale)}`
+        : t('engine.live.notMeasured');
 
   const ramText = telemetry.ramUsedBytes != null && telemetry.ramTotalBytes != null
     ? `${formatBinaryBytes(telemetry.ramUsedBytes, locale)} / ${formatBinaryBytes(telemetry.ramTotalBytes, locale)}`
@@ -454,9 +470,30 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                 </span>
               </div>
               {telemetry.gpuPct != null && <Progress value={Math.min(100, Math.max(0, telemetry.gpuPct))} aria-label={t('engine.tel.gpu')} />}
-              <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="vram">
-                {t('engine.drawer.vram')}: {vramText}
-              </span>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 pt-0.5 text-xs" data-metric="vram">
+                <span className="text-fg-subtle">{t('engine.drawer.vram')}</span>
+                <span className="font-mono tabular-nums text-fg-muted">{vramText}</span>
+              </div>
+              {telemetry.vramPct != null && <Progress value={telemetry.vramPct} aria-label={t('engine.drawer.vram')} />}
+              {telemetry.perGpuVram.length > 1 && (
+                <div className="flex flex-col gap-0.5 pt-0.5" data-metric="vram-per-gpu">
+                  {telemetry.perGpuVram.map((g) => {
+                    const val = g.usedBytes != null && g.totalBytes != null
+                      ? `${formatBinaryBytes(g.usedBytes, locale)} / ${formatBinaryBytes(g.totalBytes, locale)}`
+                      : g.usedBytes != null
+                        ? formatBinaryBytes(g.usedBytes, locale)
+                        : g.totalBytes != null
+                          ? formatBinaryBytes(g.totalBytes, locale)
+                          : t('engine.live.notMeasured');
+                    return (
+                      <div key={g.id} className="flex flex-wrap items-baseline justify-between gap-x-1.5 font-mono text-xs tabular-nums text-fg-subtle">
+                        <span>{g.id.toUpperCase()}</span>
+                        <span>{val}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col gap-1 rounded-lg bg-bg p-2.5">

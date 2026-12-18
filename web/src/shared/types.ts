@@ -569,6 +569,8 @@ export interface LiveStats {
   cpuPercent: number | null;
   gpuPercent: number | null;
   vramGb: number | null;
+  vramTotalGb?: number | null;
+  gpus?: { id: string; vramUsedGb: number | null; vramTotalGb: number | null }[];
   memoryGb: number | null;
 }
 

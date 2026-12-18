@@ -48,6 +48,8 @@ struct Gpu {
     card: u32,
     integrated: bool,
     idle_ms: Option<u64>,
+    mem_used_bytes: Option<u64>,
+    mem_total_bytes: Option<u64>,
     /// Microjoules, and whether they count the chip package only rather than the whole card.
     energy: Option<(u64, bool)>,
     temp_c: Option<f64>,
@@ -168,6 +170,8 @@ fn gpu(card: u32, dir: &Path) -> Gpu {
             card,
             integrated,
             idle_ms: None,
+            mem_used_bytes: None,
+            mem_total_bytes: None,
             energy: None,
             temp_c: None,
             clock_mhz: None,
@@ -178,10 +182,23 @@ fn gpu(card: u32, dir: &Path) -> Gpu {
         .ok()
         .and_then(|entries| entries.flatten().map(|e| e.path()).min());
     let sensor = |kind: &str, label: &str| labelled(hwmon.as_deref()?, kind, label);
+    let mem_used_bytes = number(&device.join("mem_info_vram_used"));
+    let mem_total_bytes = number(&device.join("mem_info_vram_total")).or_else(|| {
+        (!integrated)
+            .then(|| {
+                text(&device.join("resource"))
+                    .and_then(|res| crate::engine_facts::bar2_mib(&res))
+                    .filter(|mib| *mib >= crate::engine_facts::MIN_BAR2_MIB)
+                    .and_then(|mib| mib.checked_mul(1024 * 1024))
+            })
+            .flatten()
+    });
     Gpu {
         card,
         integrated,
         idle_ms: number(&gt.join("gtidle/idle_residency_ms")),
+        mem_used_bytes,
+        mem_total_bytes,
         energy: sensor("energy", "card")
             .map(|uj| (uj, false))
             .or_else(|| sensor("energy", "pkg").map(|uj| (uj, true))),
@@ -297,8 +314,8 @@ fn view(before: &Sample, now: &Sample) -> Value {
                 "kind": if gpu.integrated { "igpu" } else { "gpu" },
                 "name": null,
                 "utilPct": busy,
-                "memUsedBytes": null,
-                "memTotalBytes": null,
+                "memUsedBytes": gpu.mem_used_bytes,
+                "memTotalBytes": gpu.mem_total_bytes,
                 "tempC": gpu.temp_c,
                 "powerW": power,
                 "clockMhz": gpu.clock_mhz,
@@ -567,5 +584,38 @@ mod tests {
             crate::routing::classify(&axum::http::Method::GET, "/api/v1/devices", false, false),
             crate::routing::Route::Match { .. }
         ));
+    }
+
+    #[test]
+    fn gpu_vram_reads_sysfs_counters_and_bar2_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let drm = dir.path().join("drm");
+        let xe = dir.path().join("drivers/xe");
+        fs::create_dir_all(&xe).unwrap();
+
+        // Card 0: discrete xe GPU with PCI BAR2 = 16 GiB (no mem_info_vram_used)
+        let c0 = drm.join("card0/device");
+        fs::create_dir_all(c0.join("tile0/gt0/gtidle")).unwrap();
+        symlink(&xe, c0.join("driver")).unwrap();
+        fs::write(
+            c0.join("resource"),
+            "0x000000a800000000 0x000000a800ffffff 0x000000000014220c\n0x0000000000000000 0x0000000000000000 0x0000000000000000\n0x000000a000000000 0x000000a3ffffffff 0x000000000014220c\n",
+        )
+        .unwrap();
+
+        // Card 1: discrete xe GPU with explicit mem_info_vram_used + mem_info_vram_total
+        let c1 = drm.join("card1/device");
+        fs::create_dir_all(c1.join("tile0/gt0/gtidle")).unwrap();
+        symlink(&xe, c1.join("driver")).unwrap();
+        fs::write(c1.join("mem_info_vram_used"), "8589934592\n").unwrap();
+        fs::write(c1.join("mem_info_vram_total"), "17179869184\n").unwrap();
+
+        let (found, unread) = gpus(&drm);
+        assert!(!unread);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].mem_used_bytes, None);
+        assert_eq!(found[0].mem_total_bytes, Some(16 * 1024 * 1024 * 1024));
+        assert_eq!(found[1].mem_used_bytes, Some(8 * 1024 * 1024 * 1024));
+        assert_eq!(found[1].mem_total_bytes, Some(16 * 1024 * 1024 * 1024));
     }
 }

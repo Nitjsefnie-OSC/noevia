@@ -112,6 +112,8 @@ struct Fields {
     gpu_percent: Option<f64>,
     vram_gb: Option<f64>,
     memory_gb: Option<f64>,
+    vram_total_gb: Option<f64>,
+    gpus: Vec<GpuVram>,
 }
 
 fn finish(out: &mut Vec<u8>, f: &Fields) {
@@ -131,6 +133,27 @@ fn finish(out: &mut Vec<u8>, f: &Fields) {
         key(out, name);
         opt_number(out, n);
     }
+    if let Some(total) = f.vram_total_gb {
+        key(out, "vramTotalGb");
+        opt_number(out, Some(total));
+    }
+    if !f.gpus.is_empty() {
+        key(out, "gpus");
+        out.push(b'[');
+        for (i, g) in f.gpus.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"{\"id\":");
+            pjson::push_ascii(out, &g.id);
+            key(out, "vramUsedGb");
+            opt_number(out, g.vram_used_gb);
+            key(out, "vramTotalGb");
+            opt_number(out, g.vram_total_gb);
+            out.push(b'}');
+        }
+        out.push(b']');
+    }
     out.push(b'}');
 }
 
@@ -149,12 +172,22 @@ fn model_member(out: &mut Vec<u8>, model: Option<&Value>) -> Result<bool, Fault>
 /// Host telemetry for the llama.cpp kind (sbstndalton/noevia#3417): the engine containers' CPU and
 /// memory and the GPU they run on, as the model manager samples them (`GET /api/v1/backends`). The
 /// router itself reports none of these; a field the source did not measure stays `None` (`null`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// Per-GPU VRAM figures (GiB) exposed additively on `/api/stats` when reported by the inference host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuVram {
+    pub id: String,
+    pub vram_used_gb: Option<f64>,
+    pub vram_total_gb: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Host {
     pub cpu_percent: Option<f64>,
     pub gpu_percent: Option<f64>,
     pub vram_gb: Option<f64>,
     pub memory_gb: Option<f64>,
+    pub vram_total_gb: Option<f64>,
+    pub gpus: Vec<GpuVram>,
 }
 
 /// The llama.cpp kind: `g` is `summarize`'s answer when the engine read succeeded, else `{}`
@@ -226,6 +259,8 @@ fn llamacpp_body(g: Option<&Summary>, host: Host) -> Result<Vec<u8>, Fault> {
             gpu_percent: host.gpu_percent.filter(|n| n.is_finite()),
             vram_gb: host.vram_gb.filter(|n| n.is_finite()),
             memory_gb: host.memory_gb.filter(|n| n.is_finite()),
+            vram_total_gb: host.vram_total_gb.filter(|n| n.is_finite()),
+            gpus: host.gpus,
         },
     );
     Ok(out)
@@ -302,7 +337,9 @@ fn general_body(r: &Reads) -> Result<Vec<u8>, Fault> {
         gpu_percent: sn("gpu_percent")?,
         vram_gb: sn("vram_gb")?,
         memory_gb: sn("memory_gb")?,
-    };
+        vram_total_gb: None,
+            gpus: Vec::new(),
+        };
     let mut out = b"{\"up\":".to_vec();
     out.extend_from_slice(if r.gen.ok_body().is_some() {
         b"true"
@@ -389,6 +426,8 @@ mod tests {
             gpu_percent: None,
             vram_gb: Some(9.25),
             memory_gb: Some(f64::NAN),
+            vram_total_gb: None,
+            gpus: Vec::new(),
         };
         let body = llamacpp_with_host(Ok(None), host).body;
         assert_eq!(
@@ -421,6 +460,27 @@ mod tests {
         assert_eq!(
             llamacpp(Ok(Some(summary))).body,
             r#"{"up":true,"telemetryScope":"loaded model processes; counters reset on unload","mtp":[],"tokensPerSecond":25,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":7,"outputTokensTotal":300,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#
+        );
+    }
+
+    #[test]
+    fn llamacpp_with_host_emits_vram_total_and_per_gpu_vram_when_present() {
+        let host = Host {
+            cpu_percent: Some(12.5),
+            gpu_percent: Some(64.0),
+            vram_gb: Some(12.0),
+            memory_gb: Some(8.0),
+            vram_total_gb: Some(32.0),
+            gpus: vec![
+                GpuVram { id: "gpu0".into(), vram_used_gb: Some(8.0), vram_total_gb: Some(16.0) },
+                GpuVram { id: "gpu1".into(), vram_used_gb: Some(4.0), vram_total_gb: Some(16.0) },
+            ],
+        };
+        let body = llamacpp_with_host(Ok(None), host).body;
+        assert!(body.contains(r#""vramTotalGb":32"#), "body: {body}");
+        assert!(
+            body.contains(r#""gpus":[{"id":"gpu0","vramUsedGb":8,"vramTotalGb":16},{"id":"gpu1","vramUsedGb":4,"vramTotalGb":16}]"#),
+            "body: {body}"
         );
     }
 }
