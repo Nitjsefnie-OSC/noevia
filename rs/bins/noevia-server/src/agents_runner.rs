@@ -347,6 +347,17 @@ impl Default for Timing {
 /// Resolves a user's active member effort cap at dispatch time (#4202).
 type EffortCapResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// An admitted, unspawned `rhythm_tick` run row holding its optional run lock between Phase (a)
+/// admission and Phase (b) `apply_verified_tick_state_cas` (R7-1).
+pub(crate) struct StagedTickTask {
+    pub(crate) run_id: String,
+    user: String,
+    spec: TaskSpec,
+    family: autorouter::tick::TickActionFamily,
+    created_at: i64,
+    lock: Option<std::fs::File>,
+}
+
 pub struct Service {
     pub store: Arc<Store>,
     engine: Option<Arc<dyn Engine>>,
@@ -1827,16 +1838,21 @@ impl Service {
         }))
     }
 
-    /// Atomically admits a `rhythm_tick` task checking `admin.allows(user)`,
-    /// `admin.task_tools_enabled`, and `!settings.paused` inside `create_run_checked`'s
-    /// SQLite IMMEDIATE transaction, and binds `family` for outcome/rejection feedback.
-    pub fn create_tick_task(
+    /// Phase (a) of two-phase `rhythm_tick` dispatch (R7-1): atomically admits and inserts a
+    /// `queued` run row plus acquires the run lock (with `supersede = false` in BOTH lockless and
+    /// locked modes, R7-2) **without** registering `tick_families`, saving `task.json`, auditing
+    /// `tick.dispatch`, or calling `spawn_with`.
+    ///
+    /// Callers MUST follow with either [`Service::activate_staged_tick_task`] (only after
+    /// `apply_verified_tick_state_cas` returns `Ok(true)`) or [`Service::abort_staged_tick_task`]
+    /// (on CAS `Ok(false)` / `Err(...)`, cancelling the unspawned row and releasing the lock).
+    pub(crate) fn create_tick_task_unspawned(
         self: &Arc<Self>,
         user: &str,
         title: &str,
         spec: TaskSpec,
         family: autorouter::tick::TickActionFamily,
-    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+    ) -> Result<Result<StagedTickTask, server_agents::Refusal>, server_agents::Error> {
         let now = crate::identity::now_ms();
         let _handoff = match self.lock.as_deref() {
             None => None,
@@ -1856,7 +1872,7 @@ impl Service {
                     run_channel,
                     title,
                     now,
-                    true,
+                    false,
                     true,
                     true,
                 )?,
@@ -1883,26 +1899,105 @@ impl Service {
                 Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
             },
         };
-        Ok(made.map(|(id, _)| {
-            self.save_task_spec(&id, &spec);
-            if let Ok(mut fam_map) = self.tick_families.lock() {
-                fam_map.insert(id.clone(), family);
-            }
-            let _ = self.store.audit(
-                user,
-                now,
-                &server_agents::Audit {
-                    run_id: Some(&id),
-                    actor: trigger,
-                    action: "task.create",
-                    target: Some(&spec.harness),
-                    outcome: "accepted",
-                    detail_code: Some(&spec.approval),
-                },
-            );
-            self.spawn_with(user.to_owned(), id.clone(), lock_opt);
-            id
+        Ok(made.map(|(run_id, _)| StagedTickTask {
+            run_id,
+            user: user.to_owned(),
+            spec,
+            family,
+            created_at: now,
+            lock: lock_opt,
         }))
+    }
+
+    /// Phase (c) of two-phase `rhythm_tick` dispatch (R7-1): called ONLY after
+    /// `apply_verified_tick_state_cas` returned `Ok(true)`. Saves `task.json`, registers
+    /// `tick_families`, writes `task.create` + `tick.dispatch` audits, and spawns the run task.
+    pub(crate) fn activate_staged_tick_task(
+        self: &Arc<Self>,
+        staged: StagedTickTask,
+        family_key: &str,
+        now_ms: i64,
+    ) -> String {
+        let trigger = crate::agents_tick::RHYTHM_TICK_TRIGGER;
+        self.save_task_spec(&staged.run_id, &staged.spec);
+        if let Ok(mut fam_map) = self.tick_families.lock() {
+            fam_map.insert(staged.run_id.clone(), staged.family);
+        }
+        let _ = self.store.audit(
+            &staged.user,
+            staged.created_at,
+            &server_agents::Audit {
+                run_id: Some(&staged.run_id),
+                actor: trigger,
+                action: "task.create",
+                target: Some(&staged.spec.harness),
+                outcome: "accepted",
+                detail_code: Some(&staged.spec.approval),
+            },
+        );
+        let _ = self.store.audit(
+            &staged.user,
+            now_ms,
+            &server_agents::Audit {
+                run_id: Some(&staged.run_id),
+                actor: trigger,
+                action: "tick.dispatch",
+                target: Some(family_key),
+                outcome: "accepted",
+                detail_code: Some("ask"),
+            },
+        );
+        let run_id = staged.run_id.clone();
+        self.spawn_with(staged.user, staged.run_id, staged.lock);
+        run_id
+    }
+
+    /// Phase (d) of two-phase `rhythm_tick` dispatch (R7-1): cancels an unspawned staged row
+    /// (`state = "cancelled"`, `error_code = Some(reason)`) and drops the run lock without ever
+    /// spawning a task or opening an approval card.
+    pub(crate) fn abort_staged_tick_task(
+        &self,
+        staged: StagedTickTask,
+        family_key: &str,
+        reason: &str,
+        now_ms: i64,
+    ) {
+        let _ = self
+            .store
+            .finish(&staged.user, &staged.run_id, "cancelled", Some(reason), now_ms);
+        let _ = self.store.audit(
+            &staged.user,
+            now_ms,
+            &server_agents::Audit {
+                run_id: Some(&staged.run_id),
+                actor: crate::agents_tick::RHYTHM_TICK_TRIGGER,
+                action: "tick.dispatch",
+                target: Some(family_key),
+                outcome: "cancelled",
+                detail_code: Some(reason),
+            },
+        );
+        drop(staged.lock);
+    }
+
+    /// Single-step convenience wrapper for direct `dispatch_tick_proposal` callers.
+    pub fn create_tick_task(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        spec: TaskSpec,
+        family: autorouter::tick::TickActionFamily,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let family_key = family.canonical_key();
+        let now_ms = crate::identity::now_ms();
+        match self.create_tick_task_unspawned(user, title, spec, family)? {
+            Ok(staged) => Ok(Ok(self.activate_staged_tick_task(
+                staged,
+                &family_key,
+                now_ms,
+            ))),
+            Err(r) => Ok(Err(r)),
+        }
     }
 
     /// Cancels one active run of `user` (the cancel route). `None`: no such run of this user.
@@ -9239,28 +9334,12 @@ mod task_tests {
                 a.allowed_users = vec!["qa-member".to_owned()];
             })
             .unwrap();
-        struct HoldEngine(Arc<tokio::sync::Notify>);
-        impl Engine for HoldEngine {
-            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
-                Box::pin(async {
-                    Some(vec![json!({
-                        "id": "synth-model",
-                        "status": { "value": "loaded" }
-                    })])
-                })
-            }
-            fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-                let n = Arc::clone(&self.0);
-                Box::pin(async move {
-                    n.notified().await;
-                    Err(())
-                })
-            }
-        }
-        let release = Arc::new(tokio::sync::Notify::new());
-        let eng: Arc<dyn Engine> = Arc::new(HoldEngine(Arc::clone(&release)));
+        // R7-1: NO HoldEngine workaround! Use a fast-failing run (no tool_host) and prove that
+        // two-phase insert->CAS->spawn commits bundle.state BEFORE the run can execute, so even
+        // an immediately failing run never causes a self-race or drops last_brief_utc_day /
+        // proposals_emitted_total.
+        let (eng, _) = ScriptedEngine::new(vec![]);
         let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
-        svc.set_tool_host(Arc::new(FakeToolHost::new()));
         let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
         svc.set_tick_harness(Arc::clone(&harness));
 
@@ -9282,10 +9361,7 @@ mod task_tests {
         )
         .await
         .expect("live zero-mount container brief run succeeds");
-        assert!(
-            run1.is_some(),
-            "live brief container run must dispatch Agents task"
-        );
+        let run1_id = run1.expect("live brief container run must dispatch Agents task");
         assert_eq!(
             b1.constants_digest,
             autorouter::tick::constants_digest().unwrap()
@@ -9305,10 +9381,28 @@ mod task_tests {
             autorouter::tick::TickDecision::Propose { .. }
         ));
 
+        // Let the fast-failing run finish (no tool_host -> task_tools_disabled) and verify that
+        // bundle.state was committed BEFORE spawn and survived intact with setback recorded on top.
+        wait_run_state(&svc, "qa-member", &run1_id, "failed").await;
+        let post_fail = harness.snapshot_tick_state().unwrap();
+        assert_eq!(
+            post_fail.proposals_emitted_total, 1,
+            "fast-failing run must never self-race CAS and drop proposals_emitted_total"
+        );
+        assert!(
+            post_fail.last_brief_utc_day.is_some(),
+            "fast-failing run must never self-race CAS and drop last_brief_utc_day"
+        );
+        assert!(
+            !post_fail.family_failure_backoff.is_empty(),
+            "fast-failing run must record setback on top of the committed bundle state"
+        );
+
+        // Second live container tick re-checks the same brief slot -> deduped/backed off, skips!
         let day_sig = crate::agents_tick::TickContainerSignals::for_workspace_sensing(
             t0 + 1_800_000,
-            11,
-            false,
+            8,
+            true,
             true,
         );
         let (b2, run2) = crate::agents_tick::run_sealed_tick_and_ingest(
@@ -9325,12 +9419,8 @@ mod task_tests {
         assert!(run2.is_none());
         assert!(matches!(
             b2.decision,
-            autorouter::tick::TickDecision::SkipKeepGoing {
-                reason_code: autorouter::tick::TickReasonCode::PendingProposalActive,
-                ..
-            }
+            autorouter::tick::TickDecision::SkipKeepGoing { .. }
         ));
-        release.notify_waiters();
     }
 
     #[cfg(unix)]
@@ -9620,5 +9710,295 @@ mod task_tests {
         let after_ok = harness.snapshot_tick_state().unwrap();
         assert!(after_ok.pending_proposal.is_some());
         assert_eq!(after_ok.proposals_emitted_total, 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_concurrent_outcome_between_stage_and_cas_cancels_unspawned_run_with_zero_approval_card(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        // Engine that would immediately demand a needs-approval tool call if spawned.
+        let (eng, captured) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_r7_approval",
+                        "type": "function",
+                        "function": {
+                            "name": "sandbox_write",
+                            "arguments": "{\"path\":\"notes.md\",\"content\":\"hi\"}"
+                        }
+                    }]
+                }
+            }]
+        })]);
+        let lock_path = dir.path().join("agents.lock");
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing::default(),
+            Arc::new(|| 0),
+            Some(lock_path),
+        );
+        svc.set_tool_host(Arc::new(FakeToolHost::new()));
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let t0 = 1_766_000_000_000_u64;
+        let now_i64 = i64::try_from(t0).unwrap();
+        let (base_state, snap_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        let sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 9,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 3,
+            oldest_thread_hours: 48,
+            passion_count: 1,
+            active_plan_count: 2,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+        let mut engine = autorouter::tick::TickEngine::try_from_state(base_state).unwrap();
+        let decision = engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &sig)
+            .unwrap();
+        let bundle = autorouter::tick::TickRunnerOutput {
+            v: autorouter::tick::TICK_SCHEMA_VERSION,
+            constants_digest: autorouter::tick::constants_digest().unwrap().to_owned(),
+            now: engine.telemetry_now(t0),
+            decision,
+            state: engine.state().clone(),
+        };
+
+        // Fire a concurrent record_tick_outcome RIGHT BETWEEN Phase (a) staging and Phase (b) CAS!
+        let harness_hook = Arc::clone(&harness);
+        let (_, run_id) = crate::agents_tick::commit_validated_bundle_with_stage_hook(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle,
+            now_i64,
+            move || {
+                harness_hook
+                    .record_tick_outcome(
+                        autorouter::handover::SessionPrivacy::StandardLocal,
+                        autorouter::tick::TickActionFamily::HealthCheck,
+                        false,
+                        true,
+                        t0 + 100,
+                    )
+                    .unwrap();
+            },
+        )
+        .unwrap();
+
+        assert!(
+            run_id.is_none(),
+            "CAS mismatch must not return a spawned run_id"
+        );
+        // Yield to prove no background task was spawned at all.
+        tokio::task::yield_now().await;
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "unspawned run must NEVER invoke the engine"
+        );
+
+        // The staged row must be finished as cancelled: state_moved, with zero active runs.
+        let runs = svc.store.runs("qa-member", None, None, 20).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "cancelled");
+        assert_eq!(runs[0].error_code.as_deref(), Some("state_moved"));
+
+        // Zero approval cards in feed!
+        let feed = svc.store.feed("qa-member", None, None, 20).unwrap();
+        assert!(
+            feed.is_empty(),
+            "cancelled unspawned run must leave zero approval cards in feed"
+        );
+
+        // BrainHarnessState must preserve the concurrent rejection and NOT have pending_proposal.
+        let st = harness.snapshot_tick_state().unwrap();
+        assert!(st.pending_proposal.is_none());
+        assert_eq!(st.proposals_emitted_total, 0);
+        assert!(st
+            .family_failure_backoff
+            .contains_key(autorouter::tick::TickActionFamily::HealthCheck.canonical_key().as_str()));
+
+        // The run lock must be released so a subsequent admission immediately succeeds!
+        assert_eq!(
+            svc.store
+                .check_run_admission("qa-member", now_i64 + 500, true, true)
+                .unwrap(),
+            Ok(())
+        );
+        let next_staged = svc
+            .create_tick_task_unspawned(
+                "qa-member",
+                "lock-release-check",
+                TaskSpec {
+                    prompt: "check lock released".to_owned(),
+                    harness: "auto".to_owned(),
+                    effort: "low".to_owned(),
+                    approval: "ask".to_owned(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+                autorouter::tick::TickActionFamily::BriefNudge,
+            )
+            .unwrap()
+            .expect("run lock must have been released after CAS abort");
+        svc.abort_staged_tick_task(next_staged, "brief", "test_cleanup", now_i64 + 501);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_lockless_stage_never_supersedes_waiting_run_and_gpu_idle_wires_busy_deferral(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+
+        // R7-2: Lockless Service (lock = None) MUST pass supersede=false so an existing waiting
+        // user run is NEVER superseded by a background rhythm_tick.
+        let (eng1, _) = ScriptedEngine::new(vec![]);
+        let idle_svc = Service::new(
+            Arc::clone(&store),
+            Some(eng1),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let now_i64 = 1_766_000_000_000_i64;
+        let (existing_id, _) = store
+            .create_run_with(
+                "qa-member",
+                "task",
+                "manual",
+                "tasks",
+                "user waiting run",
+                now_i64,
+                false,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        store
+            .set_state(
+                "qa-member",
+                &existing_id,
+                "queued",
+                Some("no-model"),
+                now_i64 + 1,
+            )
+            .unwrap();
+        let res = idle_svc
+            .create_tick_task_unspawned(
+                "qa-member",
+                "bg tick",
+                TaskSpec {
+                    prompt: "bg prompt".to_owned(),
+                    harness: "auto".to_owned(),
+                    effort: "low".to_owned(),
+                    approval: "ask".to_owned(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+                autorouter::tick::TickActionFamily::BriefNudge,
+            )
+            .unwrap();
+        assert_eq!(
+            res.err(),
+            Some(server_agents::Refusal::Busy),
+            "rhythm_tick must refuse Busy rather than superseding an active waiting run"
+        );
+        assert_eq!(
+            store.run("qa-member", &existing_id).unwrap().unwrap().state,
+            "queued",
+            "existing waiting user run must remain untouched"
+        );
+
+        // R7-3: build_scheduler_tick_signals wires live !svc.busy(now_i64) into gpu_idle,
+        // and busy (held > 0) produces gpu_idle=false which defers TickEngine with GpuBusy.
+        let sig_idle = crate::agents_tick::build_scheduler_tick_signals(
+            &idle_svc,
+            chrono_tz::America::New_York,
+            now_i64,
+        );
+        assert!(sig_idle.gpu_idle, "idle Service must wire gpu_idle=true");
+
+        let (eng2, _) = ScriptedEngine::new(vec![]);
+        let busy_svc = Service::new(
+            Arc::clone(&store),
+            Some(eng2),
+            Timing::default(),
+            Arc::new(|| 1),
+            None,
+        );
+        let sig_busy = crate::agents_tick::build_scheduler_tick_signals(
+            &busy_svc,
+            chrono_tz::America::New_York,
+            now_i64,
+        );
+        assert!(
+            !sig_busy.gpu_idle,
+            "busy Service (active admission lease) must wire gpu_idle=false"
+        );
+
+        let mut engine = autorouter::tick::TickEngine::new();
+        let decision = engine
+            .step(
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &autorouter::tick::TickSignals {
+                    now_utc_ms: sig_busy.now_utc_ms,
+                    local_hour: sig_busy.local_hour,
+                    run_all_exit_code: 0,
+                    failure_signature: String::new(),
+                    aging_thread_count: 4,
+                    oldest_thread_hours: 48,
+                    passion_count: 2,
+                    active_plan_count: 3,
+                    waiting_room_count: 0,
+                    is_brief_pass: false,
+                    gpu_idle: sig_busy.gpu_idle,
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                decision,
+                autorouter::tick::TickDecision::SkipKeepGoing {
+                    reason_code: autorouter::tick::TickReasonCode::GpuBusyDeferred,
+                    ..
+                }
+            ),
+            "busy admission lease must defer tick with GpuBusy, got {decision:?}"
+        );
     }
 }

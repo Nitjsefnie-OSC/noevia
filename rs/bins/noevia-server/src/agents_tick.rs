@@ -448,6 +448,13 @@ pub fn read_workspace_files_sealed(
     if components.is_empty() {
         return Err(TickDispatchError::DiaryForbidden);
     }
+    // R7-2: Reject normalized forbidden system or Diary roots BEFORE calling open("/").
+    let normalized_root = format!("/{}", components.join("/"));
+    if text_touches_diary_canonical(&normalized_root)
+        || path_is_forbidden_system_or_diary_root(&normalized_root)
+    {
+        return Err(TickDispatchError::DiaryForbidden);
+    }
 
     // Pure descriptor walk from `/` with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` at EVERY step.
     let mut cur_fd = open(
@@ -1017,17 +1024,15 @@ async fn check_tick_governance_async(
         .map_err(|_| TickDispatchError::StoreError("governance_join_failed".to_owned()))?
 }
 
-/// Validate and dispatch a `TickProposal` through the `#4245`/`#4268` Agents action layer.
-///
-/// Atomically checks `admin.allows(user)`, `admin.task_tools_enabled`, and `!settings.paused`
-/// inside `server_agents::Store::create_run_checked`'s SQLite `IMMEDIATE` transaction.
-pub fn dispatch_tick_proposal(
+/// Phase (a) helper: validate proposal privacy/bounds/Diary guards and stage an unspawned `queued`
+/// run row (with its run lock held, `supersede = false`, and NO `tick_families` / `spawn_with`).
+fn stage_tick_proposal(
     svc: &Arc<Service>,
     user: &str,
     privacy: SessionPrivacy,
     proposal: &TickProposal,
     now_ms: i64,
-) -> Result<String, TickDispatchError> {
+) -> Result<(crate::agents_runner::StagedTickTask, String), TickDispatchError> {
     match privacy {
         SessionPrivacy::StandardLocal => {}
         SessionPrivacy::DiaryPrivate => {
@@ -1091,22 +1096,8 @@ pub fn dispatch_tick_proposal(
         reply_scope: None,
     };
 
-    match svc.create_tick_task(user, title, spec, proposal.family.clone()) {
-        Ok(Ok(run_id)) => {
-            let _ = svc.store.audit(
-                user,
-                now_ms,
-                &server_agents::Audit {
-                    run_id: Some(&run_id),
-                    actor: RHYTHM_TICK_TRIGGER,
-                    action: "tick.dispatch",
-                    target: Some(&family_key),
-                    outcome: "accepted",
-                    detail_code: Some("ask"),
-                },
-            );
-            Ok(run_id)
-        }
+    match svc.create_tick_task_unspawned(user, title, spec, proposal.family.clone()) {
+        Ok(Ok(staged)) => Ok((staged, family_key)),
         Ok(Err(server_agents::Refusal::NotAllowed)) => {
             audit_denied(svc, user, now_ms, "not_allowed");
             Err(TickDispatchError::NotAllowed)
@@ -1124,9 +1115,24 @@ pub fn dispatch_tick_proposal(
             Err(TickDispatchError::Refused(refusal))
         }
         Err(err) => Err(TickDispatchError::StoreError(format!(
-            "create_task_triggered_checked failed: {err:?}"
+            "create_tick_task_unspawned failed: {err:?}"
         ))),
     }
+}
+
+/// Validate and dispatch a `TickProposal` through the `#4245`/`#4268` Agents action layer.
+///
+/// Atomically checks `admin.allows(user)`, `admin.task_tools_enabled`, and `!settings.paused`
+/// inside `server_agents::Store::create_run_checked`'s SQLite `IMMEDIATE` transaction.
+pub fn dispatch_tick_proposal(
+    svc: &Arc<Service>,
+    user: &str,
+    privacy: SessionPrivacy,
+    proposal: &TickProposal,
+    now_ms: i64,
+) -> Result<String, TickDispatchError> {
+    let (staged, family_key) = stage_tick_proposal(svc, user, privacy, proposal, now_ms)?;
+    Ok(svc.activate_staged_tick_task(staged, &family_key, now_ms))
 }
 
 /// Single-authority fail-closed server ingress for raw runner-emitted `tick_proposal.json` bytes.
@@ -1232,14 +1238,18 @@ fn map_refusal_to_tick_error(r: server_agents::Refusal) -> TickDispatchError {
     }
 }
 
-/// Apply a validated runner bundle against `(svc, harness, snap_gen)` with **admission-before-commit**
-/// semantics (R6-1):
+/// Apply a validated runner bundle against `(svc, harness, snap_gen)` with **two-phase
+/// stage-without-spawn -> CAS commit -> spawn/abort** semantics (R6-1 + R7-1):
 /// - If `harness.current_tick_gen() != snap_gen`, drops the stale bundle with zero dispatch and
 ///   zero state overwrite.
-/// - For `TickDecision::Propose`, performs a dry admission check (`Store::check_run_admission`)
-///   and dispatches `dispatch_tick_proposal` **BEFORE** committing `bundle.state` to
-///   `BrainHarnessState`. On any refusal (`UserPaused`, `NotAllowed`, `TaskToolsDisabled`, `Busy`,
-///   `Cap`), discards the state update so no phantom `pending_proposal` or counter bump is persisted!
+/// - For `TickDecision::Propose`:
+///   (a) dry admission check (`Store::check_run_admission`) + stage an unspawned `queued` run row
+///   with its run lock held (NO `tick_families`, NO `spawn_with`);
+///   (b) `apply_verified_tick_state_cas(snap_gen, bundle.state)` (result ALWAYS matched, never
+///   discarded);
+///   (c) on `Ok(true)`, register `tick_families`, audit `tick.dispatch`, and `spawn_with`;
+///   (d) on `Ok(false)` or `Err`, cancel the unspawned row (`cancelled: state_moved`) and release
+///   the run lock — zero self-race, zero orphaned run, zero approval card, zero phantom state.
 pub(crate) fn commit_validated_bundle_with_admission(
     svc: &Arc<Service>,
     harness: &Arc<BrainHarnessState>,
@@ -1249,12 +1259,35 @@ pub(crate) fn commit_validated_bundle_with_admission(
     bundle: TickRunnerOutput,
     now_ms: i64,
 ) -> Result<(TickRunnerOutput, Option<String>), TickDispatchError> {
+    commit_validated_bundle_with_stage_hook(
+        svc,
+        harness,
+        user,
+        privacy,
+        snap_gen,
+        bundle,
+        now_ms,
+        || {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_validated_bundle_with_stage_hook<F: FnOnce()>(
+    svc: &Arc<Service>,
+    harness: &Arc<BrainHarnessState>,
+    user: &str,
+    privacy: SessionPrivacy,
+    snap_gen: u64,
+    bundle: TickRunnerOutput,
+    now_ms: i64,
+    after_stage: F,
+) -> Result<(TickRunnerOutput, Option<String>), TickDispatchError> {
     if harness.current_tick_gen() != snap_gen {
         return Ok((bundle, None));
     }
     match &bundle.decision {
         TickDecision::Propose { proposal, .. } => {
-            // Dry admission check before dispatch/commit (R6-1).
+            // Dry admission check before staging (R6-1).
             match svc.store.check_run_admission(user, now_ms, true, true) {
                 Ok(Ok(())) => {}
                 Ok(Err(refusal)) => {
@@ -1270,24 +1303,39 @@ pub(crate) fn commit_validated_bundle_with_admission(
             if harness.current_tick_gen() != snap_gen {
                 return Ok((bundle, None));
             }
-            // Dispatch BEFORE committing pending_proposal/counters to BrainHarnessState (R6-1).
-            let run_id = dispatch_tick_proposal(svc, user, privacy, proposal, now_ms)?;
-            let _ = harness
-                .apply_verified_tick_state_cas(snap_gen, bundle.state.clone())
-                .map_err(|e| match e {
-                    TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
-                    _ => TickDispatchError::InvalidProposal("state_apply_failed"),
-                })?;
-            Ok((bundle, Some(run_id)))
+            // Phase (a): insert queued row + hold run lock WITHOUT registering tick_families or spawning.
+            let (staged, family_key) = stage_tick_proposal(svc, user, privacy, proposal, now_ms)?;
+            after_stage();
+            // Phase (b): CAS commit BEFORE spawning so fast-failing runs can never self-race CAS.
+            match harness.apply_verified_tick_state_cas(snap_gen, bundle.state.clone()) {
+                Ok(true) => {
+                    // Phase (c): register tick_families, audit tick.dispatch, and spawn_with.
+                    let run_id = svc.activate_staged_tick_task(staged, &family_key, now_ms);
+                    Ok((bundle, Some(run_id)))
+                }
+                Ok(false) => {
+                    // Phase (d): concurrent outcome moved tick_gen — cancel unspawned row & drop lock.
+                    svc.abort_staged_tick_task(staged, &family_key, "state_moved", now_ms);
+                    Ok((bundle, None))
+                }
+                Err(e) => {
+                    // Phase (d): CAS error — cancel unspawned row & drop lock before returning Err.
+                    svc.abort_staged_tick_task(staged, &family_key, "state_moved", now_ms);
+                    Err(match e {
+                        TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
+                        _ => TickDispatchError::InvalidProposal("state_apply_failed"),
+                    })
+                }
+            }
         }
         TickDecision::SkipKeepGoing { .. } => {
-            let _ = harness
-                .apply_verified_tick_state_cas(snap_gen, bundle.state.clone())
-                .map_err(|e| match e {
+            match harness.apply_verified_tick_state_cas(snap_gen, bundle.state.clone()) {
+                Ok(true) | Ok(false) => Ok((bundle, None)),
+                Err(e) => Err(match e {
                     TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
                     _ => TickDispatchError::InvalidProposal("state_apply_failed"),
-                })?;
-            Ok((bundle, None))
+                }),
+            }
         }
     }
 }
@@ -1370,6 +1418,19 @@ pub async fn run_sealed_tick_and_ingest(
     .map_err(|_| TickDispatchError::StoreError("commit_join_failed".to_owned()))?
 }
 
+/// Build live scheduler tick signals from owner IANA timezone and live admission leases (`!svc.busy`, R6-4/R7-3).
+#[cfg(unix)]
+pub(crate) fn build_scheduler_tick_signals(
+    svc: &Service,
+    tz: Tz,
+    now_i64: i64,
+) -> TickContainerSignals {
+    let now_u64 = u64::try_from(now_i64).unwrap_or(0);
+    let local_hour = local_hour_in_tz(now_i64, tz);
+    let gpu_idle = !svc.busy(now_i64);
+    TickContainerSignals::for_workspace_sensing(now_u64, local_hour, false, gpu_idle)
+}
+
 /// Execute one scheduler tick (testable directly for R6-1 pause/governance gating and R6-4
 /// real `gpu_idle` + owner timezone `local_hour`).
 #[cfg(unix)]
@@ -1386,11 +1447,7 @@ pub(crate) async fn run_scheduler_tick_once(
     if check_tick_governance_async(svc, user).await.is_err() {
         return Ok(None);
     }
-    let now_u64 = u64::try_from(now_i64).unwrap_or(0);
-    // R6-4: Owner timezone local hour + live admission lease gpu_idle (!svc.busy).
-    let local_hour = local_hour_in_tz(now_i64, tz);
-    let gpu_idle = !svc.busy(now_i64);
-    let signals = TickContainerSignals::for_workspace_sensing(now_u64, local_hour, false, gpu_idle);
+    let signals = build_scheduler_tick_signals(svc, tz, now_i64);
     let out = run_sealed_tick_and_ingest(
         svc,
         harness,
