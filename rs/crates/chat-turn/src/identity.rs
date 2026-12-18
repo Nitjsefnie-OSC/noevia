@@ -11,7 +11,7 @@ use js_json::JValue;
 use regex::Regex;
 
 /// The assistant name.
-pub const ASSISTANT: &str = "Noevia";
+pub const ASSISTANT: &str = "Novie";
 
 /// Anchor line immediately preceding the per-request tool capability block.
 pub const IDENTITY_ANCHOR: &str =
@@ -361,7 +361,7 @@ pub fn tools_capability_block(tools_offered: bool, bound_tools: &[BoundTool]) ->
 pub fn part(r: &Runtime<'_>) -> String {
     let model = clean(r.model);
     let mut lines = vec![format!(
-        "You are {ASSISTANT}, the owner's personal assistant."
+        "You are {ASSISTANT}, the owner's personal AI partner living inside Noevia."
     )];
     let where_line = match r.served_by {
         ServedBy::Local { machine } => {
@@ -482,7 +482,10 @@ mod tests {
             tools_offered: false,
             bound_tools: &[],
         });
-        assert!(t.contains("You are Noevia"), "{t}");
+        assert!(
+            t.contains("You are Novie, the owner's personal AI partner living inside Noevia."),
+            "{t}"
+        );
         assert!(t.contains("`test-model-7b-q4`"), "{t}");
         assert!(
             t.contains("running locally on the owner's own computer (Box One)"),
@@ -532,7 +535,7 @@ mod tests {
         assert_eq!(
             t,
             format!(
-                "You are Noevia, the owner's personal assistant. When the owner states a fact about their own setup, believe it.\n{NO_TOOLS_LINE}"
+                "You are Novie, the owner's personal AI partner living inside Noevia. When the owner states a fact about their own setup, believe it.\n{NO_TOOLS_LINE}"
             )
         );
     }

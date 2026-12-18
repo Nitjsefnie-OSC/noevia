@@ -106,6 +106,7 @@ function sysTextOf(req) {
 }
 
 test('#4031 shared table: runtime-identity.cjs matches Rust identity.rs grounding rules (categories, MCP honesty, offered-but-empty)', () => {
+  assert.equal(runtimeIdentity.ASSISTANT, 'Novie');
   assert.ok(groundingFixture.cases.length >= 14);
   for (const c of groundingFixture.cases) {
     const filtered = c.boundTools.filter((t) => t.name !== 'more_tools');
@@ -122,6 +123,7 @@ test('#4031 shared table: runtime-identity.cjs matches Rust identity.rs groundin
       toolsOffered: c.toolsOffered,
       boundTools: c.boundTools,
     });
+    assert.ok(text.includes("You are Novie, the owner's personal AI partner living inside Noevia."), `${c.name}: expected Novie identity in:\n${text}`);
     for (const needle of c.expectContains) {
       assert.ok(text.includes(needle), `${c.name}: expected ${JSON.stringify(needle)} in:\n${text}`);
     }
