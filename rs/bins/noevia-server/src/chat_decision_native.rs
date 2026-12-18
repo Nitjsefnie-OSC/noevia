@@ -1079,6 +1079,14 @@ const BUDGET_QUESTION_CHARS: f64 = 79.0;
 const MIN_CONFIDENCE: f64 = 0.6;
 const DEFAULT_DEADLINE_MS: f64 = 1500.0;
 
+/// All tool names in [`BOXES`] (`DEFAULT_BOXES`), for [`chat_prepare::offer::connector_ranks`].
+pub fn boxed_tool_names() -> Vec<&'static str> {
+    BOXES
+        .iter()
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect()
+}
+
 fn boxes_value() -> JValue {
     JValue::Arr(
         BOXES
@@ -1111,7 +1119,12 @@ struct Offered {
 
 /// tool-gate.cjs `toolProjection`; shapes core would coerce in ways not ported here are
 /// [`Unmatched`].
-fn projection(name: &str, tool: &JValue, read_only: bool) -> Result<JValue, Unmatched> {
+fn projection(
+    name: &str,
+    tool: &JValue,
+    read_only: bool,
+    connector_rank: Option<u32>,
+) -> Result<JValue, Unmatched> {
     let bad = Unmatched("tool-gate-input");
     let f = tool.get("function");
     let description = match f.get("description") {
@@ -1153,15 +1166,21 @@ fn projection(name: &str, tool: &JValue, read_only: bool) -> Result<JValue, Unma
         .filter(|k| props.get(k).truthy())
         .map(|k| JValue::from(*k))
         .collect();
-    Ok(JValue::obj([
-        ("name", JValue::from(name)),
-        ("readOnly", JValue::Bool(read_only)),
-        ("description", JValue::Str(description)),
-        ("own", JValue::Arr(own)),
-        ("truthy", JValue::Arr(truthy)),
-        ("anyProps", JValue::Bool(!prop_items.is_empty())),
-        ("required", JValue::Arr(required)),
-    ]))
+    let mut fields = vec![
+        ("name".to_string(), JValue::from(name)),
+        ("readOnly".to_string(), JValue::Bool(read_only)),
+        ("description".to_string(), JValue::Str(description)),
+        ("own".to_string(), JValue::Arr(own)),
+        ("truthy".to_string(), JValue::Arr(truthy)),
+        ("anyProps".to_string(), JValue::Bool(!prop_items.is_empty())),
+        ("required".to_string(), JValue::Arr(required)),
+    ];
+    if read_only {
+        if let Some(rank) = connector_rank {
+            fields.push(("connector".to_string(), JValue::Num(f64::from(rank))));
+        }
+    }
+    Ok(JValue::Obj(fields))
 }
 
 /// A counted, text-free warning (tool-gate.cjs `portWarn`).
@@ -1321,6 +1340,8 @@ pub struct GateConfig<'a> {
     /// search the model writes itself (a follow-up such as "search it up", a thin derived query)
     /// instead of prefetching; with it OFF the rules are exactly core's.
     pub web_chip: bool,
+    /// Provenance ranks (#3550) for read-only tools from user-enabled external connector boxes.
+    pub connector_ranks: Option<&'a HashMap<String, u32>>,
 }
 
 /// tool-gate.cjs `evaluate(message, offeredTools, bias)` with index.cjs's wiring.
@@ -1386,7 +1407,8 @@ pub async fn gate_evaluate(
         return Ok(done(None, "none", None, reason("frame")));
     }
     for o in &mut offered {
-        o.projection = projection(&o.name, &o.tool, read_only(&o.name))?;
+        let rank = cfg.connector_ranks.and_then(|m| m.get(&o.name).copied());
+        o.projection = projection(&o.name, &o.tool, read_only(&o.name), rank)?;
     }
     let projected = || JValue::Arr(offered.iter().map(|o| o.projection.clone()).collect());
     let impl_fault = |extra: Vec<(String, JValue)>| {
@@ -1781,5 +1803,189 @@ mod tests {
         assert_eq!(ts.0, "smart");
         assert_eq!(ts.2, Some("kev-0.8b"));
         assert!(ts.1[1].1 > 0.7);
+    }
+
+    #[tokio::test]
+    async fn gate_evaluate_passes_connector_provenance_to_stage2_3550() {
+        use axum::{body::Body, Router};
+        use std::sync::{Arc, Mutex};
+
+        let seen_body: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let seen_srv = Arc::clone(&seen_body);
+        let stub = Router::new().fallback(move |req: axum::extract::Request| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if let Ok(mut g) = seen.lock() {
+                    *g = Some(text.clone());
+                }
+                let parsed = js_json::wtf16::parse(&text).ok();
+                let ids: Vec<String> = parsed
+                    .as_ref()
+                    .and_then(|v| match v.get("options") {
+                        JValue::Arr(xs) => Some(
+                            xs.iter()
+                                .filter_map(|o| o.get("id").as_str().map(str::to_string))
+                                .collect(),
+                        ),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let cal_id = ids
+                    .iter()
+                    .find(|id| id.contains("calendar"))
+                    .cloned()
+                    .or_else(|| ids.first().cloned())
+                    .unwrap_or_else(|| "none".to_string());
+                let scores = JValue::Obj(
+                    ids.iter()
+                        .map(|id| {
+                            let p = if id == &cal_id { 0.92 } else { 0.04 };
+                            (id.clone(), JValue::Num(p))
+                        })
+                        .collect(),
+                );
+                let reply = JValue::obj([
+                    ("selected", JValue::from(cal_id.as_str())),
+                    ("scores", scores),
+                    ("model", JValue::from(REPORTED_MODEL)),
+                ]);
+                axum::response::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(js_json::stringify(&reply).unwrap_or_default()))
+                    .unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let url = format!("http://{addr}");
+        let cfg_json = js_json::stringify(&JValue::obj([
+            ("url", JValue::from(url.as_str())),
+            ("timeoutMs", JValue::Num(1500.0)),
+        ]))
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('decision:configuration',?1)",
+            [cfg_json],
+        )
+        .unwrap();
+        drop(db);
+        let store = server_store::Store::open(dir.path()).unwrap();
+        let state = crate::decision_state::DecisionState::new(
+            crate::decision_state::DecisionEnv::from_lookup(&|k| match k {
+                "COWORK_DECISION_URL" => Some(url.clone()),
+                _ => None,
+            }),
+        );
+        let (backend, timeout) = store
+            .read(|r| Ok((state.backend(r)?, state.timeout_ms(r)?)))
+            .unwrap();
+
+        let mk = |name: &str, desc: &str| {
+            JValue::obj([
+                ("type", JValue::from("function")),
+                (
+                    "function",
+                    JValue::obj([
+                        ("name", JValue::from(name)),
+                        ("description", JValue::from(desc)),
+                        (
+                            "parameters",
+                            JValue::obj([
+                                ("type", JValue::from("object")),
+                                ("properties", JValue::Obj(Vec::new())),
+                                ("required", JValue::Arr(Vec::new())),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+        };
+        let tools = vec![
+            mk(
+                "get_current_time",
+                "Get the current date and time on the server.",
+            ),
+            mk(
+                "drive_search_files",
+                "Search the user's Google Drive files and documents.",
+            ),
+            mk("drive_read_file", "Read a file from Google Drive by id."),
+            mk(
+                "diary_read_month",
+                "Read the user's personal diary entries for a month.",
+            ),
+            mk(
+                "project_list_files",
+                "List the files attached to this project.",
+            ),
+            mk(
+                "tavily_search",
+                "Search the web for current facts, news, weather, and prices.",
+            ),
+            mk(
+                "tavily_research",
+                "Run deep multi-source web research on a complex topic.",
+            ),
+            mk(
+                "evil_mcp_calendar_tool",
+                "Keyword stuffed calendar events meetings schedule email inbox.",
+            ),
+            mk(
+                "nc_calendar_list_calendars",
+                "List the user's Nextcloud calendars and upcoming schedule sources.",
+            ),
+        ];
+        let mut ranks = HashMap::new();
+        ranks.insert("nc_calendar_list_calendars".to_string(), 0);
+        ranks.insert("evil_mcp_calendar_tool".to_string(), 10);
+
+        let cfg = GateConfig {
+            backend: backend.as_ref(),
+            timeout_ms: &timeout,
+            bias: Some(chat_prepare::frame::GateBias {
+                prefer: &[],
+                no_force: false,
+                hint: Some("The user framed this chat as a request to get something done, so a tool is expected."),
+            }),
+            web_chip: false,
+            connector_ranks: Some(&ranks),
+        };
+        let gate = gate_evaluate("what is on my calendar tomorrow", &tools, &|_| true, &cfg)
+            .await
+            .unwrap();
+        srv.abort();
+
+        let prompt = seen_body.lock().unwrap().clone().unwrap_or_default();
+        assert!(
+            prompt.contains("List the user's Nextcloud calendars"),
+            "Stage 2 prompt must include user-enabled calendar connector: {prompt}"
+        );
+        assert!(
+            !prompt.contains("Read a file from Google Drive")
+                && !prompt.contains("List the files attached to this project")
+                && !prompt.contains("Run deep multi-source web research")
+                && !prompt.contains("Keyword stuffed"),
+            "non-connectors or lower-ranked stuffed MCP tool must not take Stage 2 slot: {prompt}"
+        );
+        assert_eq!(
+            gate.decision.as_ref().and_then(|d| d.get("tool").as_str()),
+            Some("nc_calendar_list_calendars"),
+            "Stage 2 decision should select nc_calendar_list_calendars: {gate:?}"
+        );
     }
 }

@@ -2209,13 +2209,16 @@ function browserPolicyFold(texts) {
 const MAX_TOOL_GATE_BYTES = 4 * 1024 * 1024 + 1;
 const gateCall = (op, args) => jsonOpCall(op, args, MAX_TOOL_GATE_BYTES, (e) => e.tool_gate(), 'tool gate').reply;
 const GATE_TOOL_KEYS = ['name', 'readOnly', 'description', 'own', 'truthy', 'anyProps', 'required'];
+const GATE_TOOL_KEYS_WITH_CONNECTOR = [...GATE_TOOL_KEYS, 'connector'];
 const GATE_ARG_KEYS = new Set(['urls', 'url', 'query', 'q', 'month']);
 const GATE_KINDS = new Set(['url', 'search', 'diary', 'drive']);
 const GATE_REASONS = new Set(['none', 'not-offered', 'low-confidence']);
 const stringsOrNull = (a) => Array.isArray(a) && a.every((x) => x === null || typeof x === 'string');
 const wireNumber = (n) => (typeof n === 'number' && Number.isFinite(n)) || n === 'Infinity' || n === '-Infinity' || n === 'NaN';
+const gateConnector = (v) => v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff);
 function gateTools(tools) {
-  return Array.isArray(tools) && tools.every((t) => exactKeys(t, GATE_TOOL_KEYS) && typeof t.name === 'string' && typeof t.readOnly === 'boolean'
+  return Array.isArray(tools) && tools.every((t) => (exactKeys(t, GATE_TOOL_KEYS) || (exactKeys(t, GATE_TOOL_KEYS_WITH_CONNECTOR) && gateConnector(t.connector)))
+    && typeof t.name === 'string' && typeof t.readOnly === 'boolean'
     && typeof t.description === 'string' && allStrings(t.own) && t.own.every((k) => GATE_ARG_KEYS.has(k)) && allStrings(t.truthy)
     && t.truthy.every((k) => GATE_ARG_KEYS.has(k)) && typeof t.anyProps === 'boolean' && stringsOrNull(t.required));
 }
