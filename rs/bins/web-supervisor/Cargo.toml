@@ -1,7 +1,7 @@
 [package]
 name = "web-supervisor"
 version = "0.1.0"
-description = "Native entrypoint of the web image: pairs noevia-server with Core and supervises both (replaces build/web-supervisor.sh; not wired)"
+description = "Native entrypoint of the web image: pairs noevia-server with Core and supervises both (shipped in web image; opt-in via NOEVIA_WEB_SUPERVISOR_RUST=1)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

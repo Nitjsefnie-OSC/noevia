@@ -253,6 +253,9 @@ services:
       #   noevia|http://127.0.0.1:8022/mcp|internal
       MCP_INTERNAL_PORT: ${MCP_INTERNAL_PORT:-0}
       UI_DATA_DIR: /app/server/ui-data
+      # Rust web pair supervisor cutover (#4205, default OFF; distinct from NOEVIA_RUST_SUPERVISOR).
+      # Set to 1 (after canary + owner GO) to exec /usr/local/bin/noevia-web-supervisor.
+      NOEVIA_WEB_SUPERVISOR_RUST: ${NOEVIA_WEB_SUPERVISOR_RUST:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
       # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
       # NOEVIA_OWNER_LOOP: "1"

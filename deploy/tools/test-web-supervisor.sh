@@ -1170,5 +1170,51 @@ check "store_token is unset before Core and the front are started" '[ -n "$unset
 check "nothing after the unset expands the secret" '[ -n "$unset_line" ] && ! tail -n +"$((unset_line+1))" "$work/xtrace" | grep -qF -- "$secret_value"'
 check "the secret is never exported" '! grep -Eq "^\+* (export|declare -x|typeset -x) .*store_token" "$work/xtrace" && ! grep -Eq "(export|declare -x|typeset -x)[^#]*store_token" "$sup"'
 
+
+# sbstndalton/noevia#4205: NOEVIA_WEB_SUPERVISOR_RUST cutover switch (default OFF, strict, distinct from NOEVIA_RUST_SUPERVISOR).
+cat > "$work/stub-rust-sup" <<'RUSTSUP'
+#!/usr/bin/env bash
+printf 'RUST_SUP_EXEC pid=%s args=%s rust_sw=%s\n' "$$" "$*" "${NOEVIA_WEB_SUPERVISOR_RUST-unset}"
+exit 0
+RUSTSUP
+chmod +x "$work/stub-rust-sup"
+
+# Default OFF (unset, "", 0) runs the shell supervisor, never execs the Rust binary.
+for off_val in "" "0"; do
+  reset; touch "$work/die-front"
+  out="$(run NOEVIA_WEB_SUPERVISOR_RUST="$off_val" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" 2>"$work/err")"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$off_val' stays on shell supervisor (default OFF)" '[ $rc -eq 3 ] && ! grep -q "RUST_SUP_EXEC" <<<"$out" && grep -q "^front " "$work/log"'
+done
+
+# Invalid values refuse (exit 2) without starting anything and without echoing the value.
+for bad in 2 yes true on " 1" "1 " SECRETVALUE4205; do
+  reset
+  run NOEVIA_WEB_SUPERVISOR_RUST="$bad" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$bad' refuses (2), nothing started" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+  if [ "$bad" = SECRETVALUE4205 ]; then
+    check "#4205: invalid NOEVIA_WEB_SUPERVISOR_RUST value is never echoed" '! grep -q SECRETVALUE4205 "$work/err"'
+  fi
+done
+
+# Combining NOEVIA_WEB_SUPERVISOR_RUST=1 with NOEVIA_RUST_SUPERVISOR=1 (or invalid NOEVIA_RUST_SUPERVISOR) refuses (2).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + NOEVIA_RUST_SUPERVISOR=1 refuses (2)" '[ $rc -eq 2 ] && grep -q "cannot be combined with NOEVIA_RUST_SUPERVISOR=1" "$work/err" && [ ! -s "$work/log" ]'
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=bogus NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + invalid NOEVIA_RUST_SUPERVISOR refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1" "$work/err" && [ ! -s "$work/log" ]'
+
+# Missing binary refuses (2) clearly.
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err" && [ ! -s "$work/log" ]'
+
+# NOEVIA_WEB_SUPERVISOR_RUST=1 execs the binary (replacing bash, forwarding --check and --health).
+reset
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --check 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 execs noevia-web-supervisor and forwards --check" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--check rust_sw=1$" <<<"$out"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 --health execs noevia-web-supervisor --health" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--health rust_sw=1$" <<<"$out"'
+
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

@@ -611,6 +611,13 @@ jobs:
         env:
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/check-oci-labels.sh "cowork-web:$SHA"
+      # #4205: verify the shipped noevia-web-supervisor binary lacks the `tests` feature hook
+      # and reports RLIMIT_CORE=0/0 dumpable=0, and that NOEVIA_WEB_SUPERVISOR_RUST=1 execs it.
+      - name: Verify Rust web-supervisor binary in web image
+        if: env.RUN_JOB == 'true'
+        env:
+          SHA: ${{ steps.assemble.outputs.sha }}
+        run: bash deploy/tools/check-web-supervisor-image.sh "cowork-web:$SHA"
       # #2077, #2078: the shipping runtime must include and execute the complete
       # native-claim qualification, including account seeding and synthetic shims.
       - name: Required native legacy claim and provider migration in the web image
