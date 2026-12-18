@@ -173,7 +173,7 @@ impl Service {
         }
         let cron = request::timing(description).map_err(NoDraft::Refused)?;
         let _one = self.drafting.try_acquire().map_err(|_| NoDraft::Busy)?;
-        let ports = ServerPorts { svc: self, user };
+        let ports = ServerPorts { svc: self, user, trigger: "manual" };
         let write = async {
             let mut problem: Option<String> = None;
             let mut refusal = None;
@@ -264,7 +264,7 @@ impl Service {
         definition.check().map_err(|e| NoDraft::Invalid(e.0))?;
         let inputs = runner::inputs_for(definition, given).map_err(|e| NoDraft::Invalid(e.0))?;
         let _one = self.drafting.try_acquire().map_err(|_| NoDraft::Busy)?;
-        let ports = DryPorts(ServerPorts { svc: self, user });
+        let ports = DryPorts(ServerPorts { svc: self, user, trigger: "manual" });
         let steps: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
         let report = |step: runner::StepReport<'_>| {
             let mut all = steps.lock().unwrap_or_else(PoisonError::into_inner);

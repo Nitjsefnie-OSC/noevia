@@ -770,3 +770,91 @@ async fn a_dry_run_sends_nothing_posts_nothing_and_keeps_nothing() {
     assert!(agents.store.feed_since("u1", 0).unwrap().is_empty());
     assert!(svc.store.runs("u1", None, 10).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn manual_flow_notify_bypasses_decide_gate_during_quiet_hours_and_when_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = agents(dir.path());
+    agents.set_decide_speak_v1(true);
+    let (svc, _) = service_with(dir.path(), true, said("Unused."), Some(Arc::clone(&agents)));
+
+    let definition: Definition = serde_json::from_str(
+        r#"{"name":"NotifyTest","steps":[{"id":"note","name":"Note","kind":"notify","title":"Flow alert","body":"Synthetic update."}]}"#,
+    )
+    .unwrap();
+    let wf_id = svc.store.create("u1", &definition, None, now_ms()).unwrap();
+    let wf = svc.store.get("u1", &wf_id).unwrap().unwrap();
+
+    let wait_done = |run_id: String, store: Arc<Store>| async move {
+        for _ in 0..100 {
+            if let Some((r, _steps)) = store.run("u1", &run_id).unwrap() {
+                if r.state == "succeeded" || r.state == "failed" || r.state == "cancelled" {
+                    return r;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        panic!("flow run {run_id} did not finish in time");
+    };
+
+    // Case 1: Active quiet hours covering the current local hour.
+    let cur_hour = crate::agents_tick::local_hour_in_tz(now_ms(), agents.owner_tz());
+    let mut s = agents.store.settings("u1").unwrap();
+    s.paused = false;
+    s.quiet_start_hour = cur_hour;
+    s.quiet_end_hour = (cur_hour + 2) % 24;
+    agents.store.put_settings_with_quiet("u1", &s, true).unwrap();
+
+    // Scheduled flow is gated by Decide-Then-Speak and suppressed during quiet hours.
+    let sched_quiet = svc
+        .start("u1", wf.clone(), "schedule", &HashMap::new(), None)
+        .unwrap();
+    let r_sq = wait_done(sched_quiet, Arc::clone(&svc.store)).await;
+    assert_eq!(r_sq.state, "succeeded");
+    assert_eq!(
+        agents.store.feed_since("u1", 0).unwrap().len(),
+        0,
+        "scheduled flow notify must be suppressed during quiet hours"
+    );
+
+    // Manual (user-clicked) flow MUST bypass Decide-Then-Speak and still post during quiet hours!
+    let manual_quiet = svc
+        .start("u1", wf.clone(), "manual", &HashMap::new(), None)
+        .unwrap();
+    let r_mq = wait_done(manual_quiet, Arc::clone(&svc.store)).await;
+    assert_eq!(r_mq.state, "succeeded");
+    assert_eq!(
+        agents.store.feed_since("u1", 0).unwrap().len(),
+        1,
+        "r3-MED-1: manual flow notify must still post during quiet hours"
+    );
+
+    // Case 2: Autonomous agents paused (`paused = true`).
+    s.paused = true;
+    agents.store.put_settings_with_quiet("u1", &s, true).unwrap();
+
+    let sched_paused = svc
+        .start("u1", wf.clone(), "schedule", &HashMap::new(), None)
+        .unwrap();
+    let r_sp = wait_done(sched_paused, Arc::clone(&svc.store)).await;
+    assert_eq!(
+        r_sp.state, "failed",
+        "scheduled flow notify must be blocked when autonomous agents are paused"
+    );
+    assert_eq!(agents.store.feed_since("u1", 0).unwrap().len(), 1);
+
+    // Manual (user-clicked) flow MUST still post even while autonomous agents are paused!
+    let manual_paused = svc
+        .start("u1", wf, "manual", &HashMap::new(), None)
+        .unwrap();
+    let r_mp = wait_done(manual_paused, Arc::clone(&svc.store)).await;
+    assert_eq!(
+        r_mp.state, "succeeded",
+        "r3-MED-1: manual flow notify must succeed even when agents are paused"
+    );
+    assert_eq!(
+        agents.store.feed_since("u1", 0).unwrap().len(),
+        2,
+        "r3-MED-1: manual flow notify must post even when agents are paused"
+    );
+}
