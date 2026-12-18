@@ -50,11 +50,32 @@ health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bo
     exec 3>&-
     [[ "$line" =~ ^HTTP/1\.[01]\ 2[0-9][0-9] ]]; return
   fi
-  node -e "fetch('http://127.0.0.1:'+(process.env.UI_PORT||8021)+'/api/setup/status',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  node -e "fetch('http://127.0.0.1:'+(process.env.UI_PORT||8021)+'/api/setup/status',{redirect:'manual',signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status>=200&&r.status<300?0:1)).catch(()=>process.exit(1))"
+}
+# #4250 L2: NOEVIA_WEB_SUPERVISOR_BIN may override /usr/local/bin/noevia-web-supervisor ONLY in
+# non-image test harnesses that set NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 when the shipped
+# binary does not exist. In a shipped image (or without the test marker) an override refuses (exit 2).
+resolve_rust_web_supervisor_bin() {
+  local shipped="/usr/local/bin/noevia-web-supervisor"
+  if [ -n "${NOEVIA_WEB_SUPERVISOR_BIN:-}" ]; then
+    if [ "${NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE:-}" = "1" ] && [ ! -e "$shipped" ]; then
+      printf '%s\n' "$NOEVIA_WEB_SUPERVISOR_BIN"
+      return 0
+    fi
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_BIN override is not allowed; refusing to start" >&2
+    return 2
+  fi
+  printf '%s\n' "$shipped"
 }
 if [ "${1:-}" = --health ]; then
-  if [ "$(strict_switch NOEVIA_WEB_SUPERVISOR_RUST 2>/dev/null || echo bad)" = 1 ]; then
-    web_sup_bin="${NOEVIA_WEB_SUPERVISOR_BIN:-/usr/local/bin/noevia-web-supervisor}"
+  if ! web_sup_rust_h="$(strict_switch NOEVIA_WEB_SUPERVISOR_RUST)"; then
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing health check" >&2
+    exit 2
+  fi
+  if [ "$web_sup_rust_h" = 1 ]; then
+    if ! web_sup_bin="$(resolve_rust_web_supervisor_bin)"; then
+      exit 2
+    fi
     if [ -x "$web_sup_bin" ]; then
       exec "$web_sup_bin" --health
     fi
@@ -234,7 +255,8 @@ esac
 # Distinct from NOEVIA_RUST_SUPERVISOR (the shell-under-tini single-process/restart loop below).
 # Default OFF (unset, "" or 0 = shell supervisor); 1 = exec noevia-web-supervisor directly so the Rust
 # binary owns memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0), zeroized secret pipes, and the
-# owner-loop secret pipe. Any other value refuses to start (exit 2) without echoing the value.
+# owner-loop secret pipe. #4250 L1: any malformed value (true, " 1", 2, etc.) refuses to start (exit 2)
+# without echoing the value rather than falling back to OFF, so a typo never silently runs the shell supervisor.
 if ! web_sup_rust="$(strict_switch NOEVIA_WEB_SUPERVISOR_RUST)"; then
   echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" >&2
   exit 2
@@ -248,7 +270,9 @@ if [ "$web_sup_rust" = 1 ]; then
     echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST=1 cannot be combined with NOEVIA_RUST_SUPERVISOR=1; refusing to start" >&2
     exit 2
   fi
-  web_sup_bin="${NOEVIA_WEB_SUPERVISOR_BIN:-/usr/local/bin/noevia-web-supervisor}"
+  if ! web_sup_bin="$(resolve_rust_web_supervisor_bin)"; then
+    exit 2
+  fi
   if [ ! -x "$web_sup_bin" ]; then
     echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST=1 but this image has no noevia-web-supervisor; update the image" >&2
     exit 2
