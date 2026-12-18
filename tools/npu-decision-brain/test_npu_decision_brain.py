@@ -250,6 +250,79 @@ class TestPrivacyAndDatasetIntegrity(unittest.TestCase):
         self.assertEqual(digest, dp.constants_digest())
 
 
+
+
+class TestWebToolGateCalibration(unittest.TestCase):
+    def test_holdout_dataset_well_formed_and_disjoint(self) -> None:
+        dev = json.loads((Path(__file__).resolve().parent / "eval_dataset.json").read_text(encoding="utf-8"))["cases"]
+        ho = json.loads((Path(__file__).resolve().parent / "eval_dataset_holdout.json").read_text(encoding="utf-8"))["cases"]
+        self.assertEqual(len(ho), 100)
+        dev_msgs = {c["message"].strip().lower() for c in dev}
+        ho_msgs = {c["message"].strip().lower() for c in ho}
+        self.assertEqual(len(ho_msgs), 100, "holdout messages must be unique")
+        self.assertEqual(dev_msgs & ho_msgs, set(), "holdout must be strictly disjoint from dev")
+        tiers = {t: 0 for t in dp.DEPTH_LADDER}
+        for c in ho:
+            tiers[c["gold"]["thinking_depth"]] += 1
+            self.assertIn(c["gold"]["brain_mode"], {"single", "dual"})
+            self.assertIsInstance(c["gold"]["web_tool_gate"], bool)
+        self.assertEqual(tiers, {t: 20 for t in dp.DEPTH_LADDER})
+
+    def test_calibrated_thresholds_cues_hard_negatives_and_privacy_seal(self) -> None:
+        flags = dp.FeatureFlags(master=True, tool_gate=True)
+        low_s1 = {"category": "general", "flags": {"needs_tools": 0.05, "needs_vision": 0.0}}
+
+        # Borderline coding/knowledge FP at 0.52 is now suppressed by calibrated 0.60 threshold
+        borderline = {"category": "coding", "flags": {"needs_tools": 0.52, "needs_vision": 0.0}}
+        self.assertFalse(dp.decide_web_tool_gate(borderline, "Add unit tests for LRU cache.", flags=flags)["enable_tools"])
+        above = {"category": "coding", "flags": {"needs_tools": 0.62, "needs_vision": 0.0}}
+        self.assertTrue(dp.decide_web_tool_gate(above, "Audit every SQL query in this repo.", flags=flags)["enable_tools"])
+
+        # Calibrated vision threshold (0.50) enables screenshot critique at 0.52
+        vis = {"category": "design", "flags": {"needs_tools": 0.05, "needs_vision": 0.52}}
+        self.assertEqual(
+            dp.decide_web_tool_gate(vis, "Compare these UI mockup screenshots.", flags=flags)["reason"],
+            "npu_vision_gate",
+        )
+
+        # Deterministic URL / recency / explicit-tool / bg-worker cues fire even at p_tools=0.05
+        for msg, expected_reason in [
+            ("Fetch https://status.example.net/health and report status.", "deterministic_url_cue"),
+            ("Check today's weather forecast in Seattle.", "deterministic_recency_cue"),
+            ("What is the current stock price of ExampleTech Inc?", "deterministic_recency_cue"),
+            ("What is the latest breaking news in chips today?", "deterministic_recency_cue"),
+            ("Search GitHub issues for deadlock reports in hyper-util.", "deterministic_tool_cue"),
+            ("Use the calculator tool to compute monthly mortgage payment.", "deterministic_tool_cue"),
+            ("Spin up a specialist worker to benchmark indexes in the background.", "deterministic_bg_worker_cue"),
+        ]:
+            res = dp.decide_web_tool_gate(low_s1, msg, flags=flags)
+            self.assertTrue(res["enable_tools"], f"expected tools ON for: {msg}")
+            self.assertEqual(res["reason"], expected_reason)
+
+        # Adversarial hard negatives must stay OFF
+        for neg in [
+            "What does URL stand for?",
+            "Write a binary search function in Rust.",
+            "Explain how a consumer price index works.",
+            "How does electric current flow in parallel resistors?",
+            "Write a SQL query for the latest order per customer.",
+            "Explain how a news aggregator ranks articles.",
+            "Why do essays say 'today is a gift'?",
+        ]:
+            res = dp.decide_web_tool_gate(low_s1, neg, flags=flags)
+            self.assertFalse(res["enable_tools"], f"hard negative falsely triggered: {neg} ({res})")
+
+        # Rung-0 Diary/local privacy seal STILL overrides URL and recency cues (fail-closed)
+        for sealed in [
+            "Check my private diary entry about today's weather.",
+            "Review my personal journal notes about https://status.example.net without using the internet.",
+        ]:
+            res = dp.decide_web_tool_gate(low_s1, sealed, flags=flags)
+            self.assertFalse(res["enable_tools"])
+            self.assertFalse(res["enable_web"])
+            self.assertEqual(res["reason"], "rung0_privacy_local_lock")
+
+
 if __name__ == "__main__":
     unittest.main()
 

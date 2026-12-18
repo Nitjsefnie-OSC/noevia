@@ -146,7 +146,9 @@ Builds directly on the existing state machine in `rs/crates/autorouter/src/mode_
 Integrates with `rs/crates/tool-gate/` and `rs/bins/noevia-server/src/chat_decision_native.rs` (`gate_evaluate`) behind `NOEVIA_NPU_TOOL_GATE_V1=1`:
 - **Fail-closed privacy first (Rung 0):** any Diary-tainted, Diary-mention, or local-only turn immediately returns `enable_web = false` in deterministic Rust before consulting the NPU.
 - **Permission ceiling preserved:** NPU may only gate *within* the user's selected toolboxes (`toolboxes-permitted`); it can never grant a toolbox or bypass write-approval cards.
-- **Trigger:** `flags.needs_tools >= 0.45` OR `category == "tool_use"` OR `flags.needs_vision >= 0.55`.
+- **Trigger (calibrated, zero-cost pre-model cues + NPU thresholds):** Evaluated strictly **after** Rung-0 Diary/local privacy lock and toolbox checks:
+  1. Zero-cost deterministic cues (`6.3 µs`/prompt): explicit `https?://` URL, live recency/price/news/weather lookup (`today's weather`, `current stock price`, `exchange rate`, `latest CVE/news/release`, `live price ... right now`), explicit web/GitHub search or local tool invocation (`search the web/GitHub`, `use the <x> tool`, `run pytest/unit tests`, `check if port`, `query sqlite`), or parallel background worker cue (`BG_PARALLEL_RE`).
+  2. Calibrated NPU thresholds: `flags.needs_vision >= 0.50` (`vision_tool_threshold_milli = 500`), `flags.needs_tools >= 0.60` (`tool_gate_threshold_milli = 600`), or `category == "tool_use"`.
 
 ---
 
@@ -195,8 +197,22 @@ All options are evaluated on the **same 100-item labelled synthetic set** (`tool
   1. **Latency:** Neither GPU model meets the 50–200 ms target even with 100% shared-KV prefix hits—Qwen4 measures **314.66 ms p50 / 383.66 ms p95** (1-token logit floor **224.99 ms p50**) and NemoChonk measures **469.01 ms p50 / 787.34 ms p95**. Option A1 is **20x–30x faster** at **15.77 ms p50 / 17.42 ms p95**.
   2. **Quality:** Option A1 beats both GPU probes on thinking-depth exact (**57.0%** vs Qwen4 54.0% / NemoChonk 22.0%) and single/dual brain accuracy (**98.0%** vs Qwen4 85.0% / NemoChonk 58.0%), while matching Qwen4 at **95.0% ±1 depth** with **0/20 greetings overthought** and **0/20 complex prompts underthought**. NemoChonk with reasoning OFF fails the quality bar outright (49.0% ±1 depth, 25% greetings overthought, 50% complex underthought, 0.557 tool F1).
   3. **Interference & Gate Contention:** Option A1 has **zero interference** (+0.3 ms under active 512K GPU+CPU load). Under concurrent user generation, Option B degrades Qwen4 user decode by **-19.9%** (`48.88 -> 39.16 t/s`), stalls **7,149 ms** and **wipes the user's KV prefix** (`cache_n=0`, `656 ms` re-prefill) on NemoChonk, and is blocked on automated lanes by `409 engine_busy` during user owner-hold and `409 automated_load_denied` / `400 model is not loaded` when cold.
-  4. **Closing the sole narrow gap without GPU calls:** Qwen4's small `+3.0 pp` / `+0.064 F1` lead on `web_tool_gate` (`91.0% / 0.824` vs Option A1 `88.0% / 0.760`) should be addressed by calibrating `needs_tools` thresholds and deterministic recency/URL cues on top of the NPU router output—at **0 ms** added latency and **0%** GPU interference—rather than introducing a hybrid GPU probe.
+  4. **Sole narrow gap closed without GPU calls (verified on held-out split):** Calibrating `tool_gate_threshold_milli` (`450 -> 600`) and `vision_tool_threshold_milli` (`550 -> 500`) plus zero-cost deterministic URL/recency/price/news/tool cues (`6.3 µs`/prompt, strictly after Rung-0 privacy seal) lifts Option A1 web/tool gating to **98.0% / 0.963 F1** on the dev split and **97.0% / 0.949 F1** on a strictly disjoint 100-item held-out split (`eval_dataset_holdout.json`, including 15+ adversarial hard negatives and 2 Diary privacy-sealed prompts), beating Qwen4 (`91.0% / 0.824`) by **+6.0 pp / +0.125 F1** at **15.96 ms p50 / 16.86 ms p95** with **zero regression** in thinking depth (`65%` exact / `97%` ±1, `0/20` greetings overthought, `0/20` complex underthought) or brain mode (`97%`).
 <!-- RECOMMENDATION_END -->
+
+### 7.4 Web / Tool Gate Calibration Verification (Dev vs Strictly Held-Out Split)
+
+Thresholds and deterministic cues were tuned strictly on the 100-item dev split (`eval_dataset.json`) and evaluated live against `noevia-s1-router` (`/dev/accel/accel0`, `[128, 512]`) on a brand-new, disjoint 100-item held-out split (`eval_dataset_holdout.json`, containing 15+ adversarial hard negatives with `URL`/`today`/`latest`/`price`/`news`/`current`/`search`/`tool` in conceptual contexts and 2 Diary privacy-sealed prompts):
+
+| Split (n = 100 live NPU) | Web/Tool Acc | Web/Tool F1 | Confusion (TP/FP/FN/TN) | Depth Exact / ±1 | Greetings Overthought / Complex Underthought | Brain Mode Acc | Wall p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Dev — Baseline (`0.45` / no cues) | 88.0% | 0.760 | 19 / 5 / 7 / 69 | 57.0% / 95.0% | 0/20 / 0/20 | 98.0% | 15.77 ms / 17.42 ms |
+| **Dev — Calibrated (`0.60` + cues)** | **98.0%** | **0.963** | **26 / 2 / 0 / 72** | **57.0% / 95.0%** | **0/20 / 0/20** | **98.0%** | 17.52 ms / 20.06 ms* |
+| Holdout — Baseline (`0.45` / no cues) | 89.0% | 0.784 | 20 / 2 / 9 / 69 | 65.0% / 97.0% | 0/20 / 0/20 | 97.0% | 15.65 ms / 17.02 ms |
+| **Holdout — Calibrated (`0.60` + cues)** | **97.0%** | **0.949** | **28 / 2 / 1 / 69** | **65.0% / 97.0%** | **0/20 / 0/20** | **97.0%** | **15.96 ms / 16.86 ms** |
+
+\* Policy regex overhead measured directly at **6.33 µs/prompt** (`0.006 ms`); the one-off 20.06 ms dev wall p95 reflected concurrent host CPU load (`model_ms` p95 `18.6 ms`), while the held-out live NPU run measured **15.96 ms p50 / 16.86 ms p95** (`model_ms` p50 `14.5 ms` / p95 `15.4 ms`).
+
 
 ---
 

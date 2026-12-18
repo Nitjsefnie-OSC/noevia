@@ -45,8 +45,9 @@ CONSTANTS = {
     "urgent_min_dwell_ms": 5_000,
     "scale_back_cooldown_ms": 1_200_000,
     "quiesce_timeout_ms": 120_000,
-    "tool_gate_threshold_milli": 450,
+    "tool_gate_threshold_milli": 600,
     "vision_dual_threshold_milli": 550,
+    "vision_tool_threshold_milli": 500,
     "nemochonk_low_budget_tokens": 128,
     "nemochonk_medium_budget_tokens": 512,
     "qwen4_low_budget_tokens": 256,
@@ -64,7 +65,34 @@ BG_PARALLEL_RE = re.compile(
 )
 BRAIN_SLASH_RE = re.compile(r"^\s*/brain\s+(single|dual|auto)\b", re.IGNORECASE)
 DIARY_LOCAL_RE = re.compile(
-    r"\b(my diary|sealed diary|in my journal|my journal|diary entry|local only|stay local|no cloud|offline only)\b",
+    r"\b(my (?:private |personal )?(?:diary|journal)|sealed diary|in my journal|diary entry|"
+    r"local only|stay local|no cloud|offline only|without using the internet)\b",
+    re.IGNORECASE,
+)
+# Zero-cost deterministic web/recency/URL/tool cues (evaluated strictly after Rung-0 privacy seal).
+WEB_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+WEB_RECENCY_RE = re.compile(
+    r"\b("
+    r"today'?s\s+(?:weather|news|price|prices|score|scores|headlines|forecast|rate|rates)|"
+    r"(?:current|live)\s+(?:stock\s+price|price|exchange\s+rate|weather|forecast|status|score|scores|news|version|release|ceo)|"
+    r"latest\s+(?:news|breaking\s+news|release|version|update|cve|cves|advisory|advisories|price|score|benchmark|headlines)|"
+    r"breaking\s+news|"
+    r"stock\s+price\s+of|"
+    r"exchange\s+rate\s+(?:between|from|for)|"
+    r"weather\s+(?:forecast\s+)?(?:in|for)\s+[a-z]|"
+    r"(?:price|weather|score|status)\s+.{0,24}\bright\s+now"
+    r")\b",
+    re.IGNORECASE,
+)
+WEB_TOOL_CUE_RE = re.compile(
+    r"\b("
+    r"search\s+(?:the\s+web|online|github|the\s+internet)|"
+    r"look\s+up\s+(?:the\s+)?(?:current|latest|today'?s|live|price|weather|exchange|status)|"
+    r"use\s+(?:the\s+)?[a-z0-9_-]+\s+tool|"
+    r"run\s+(?:pytest|cargo\s+test|npm\s+test|the\s+(?:unit\s+)?test(?:s|\s+suite))|"
+    r"check\s+if\s+port\s+\d+|"
+    r"query\s+(?:the\s+)?(?:local\s+)?(?:sqlite|postgres|database|db)"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -433,13 +461,29 @@ def decide_web_tool_gate(
     p_vision = float(s1_flags.get("needs_vision", 0.0))
     cat = str(s1.get("category", "general"))
     thresh = CONSTANTS["tool_gate_threshold_milli"] / 1000.0
+    vis_thresh = CONSTANTS["vision_tool_threshold_milli"] / 1000.0
+    msg = message or ""
 
-    needs_tools = (p_tools >= thresh) or (cat == "tool_use") or (p_vision >= 0.55)
+    reason = "npu_no_tools"
+    needs_tools = False
+    if WEB_URL_RE.search(msg):
+        needs_tools, reason = True, "deterministic_url_cue"
+    elif WEB_RECENCY_RE.search(msg):
+        needs_tools, reason = True, "deterministic_recency_cue"
+    elif WEB_TOOL_CUE_RE.search(msg):
+        needs_tools, reason = True, "deterministic_tool_cue"
+    elif BG_PARALLEL_RE.search(msg):
+        needs_tools, reason = True, "deterministic_bg_worker_cue"
+    elif p_vision >= vis_thresh:
+        needs_tools, reason = True, "npu_vision_gate"
+    elif (p_tools >= thresh) or (cat == "tool_use"):
+        needs_tools, reason = True, "npu_tool_gate"
+
     enable_web = needs_tools and ("web" in selected_toolboxes)
     return {
         "enable_tools": needs_tools,
         "enable_web": enable_web,
-        "reason": "npu_tool_gate" if needs_tools else "npu_no_tools",
+        "reason": reason,
         "p_tools": round(p_tools, 3),
     }
 

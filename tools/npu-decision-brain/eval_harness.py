@@ -291,10 +291,11 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=4)
     ap.add_argument("--no-grammar", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--dataset", default=str(DATASET_PATH), help="Path to eval dataset JSON")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
-    cases = json.loads(DATASET_PATH.read_text(encoding="utf-8"))["cases"]
+    cases = json.loads(Path(args.dataset).read_text(encoding="utf-8"))["cases"]
     if args.mode == "npu":
         res = eval_option_a(args.url, cases)
     else:
