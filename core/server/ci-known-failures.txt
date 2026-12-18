@@ -1,0 +1,46 @@
+# Pre-existing core/server/*.test.cjs failures on main discovered when wiring core/server tests
+# into CI (#4249). Every entry must cite a tracking issue and reason.
+# CI enforces a ratchet: shard 1 runs every listed file and FAILS if a listed file now passes,
+# so entries must be removed as they are fixed and this list can only shrink to zero.
+# No Diary, parity, scope, or egress test may be listed here.
+
+# #4134: chat.cjs finally block missing braces around tombstone check calls deleteChat unconditionally
+chat-interrupted-turn-679.test.cjs
+rust-chat-turn.test.cjs
+
+# #4253: index.cjs pre-auth source pin drift (10 files)
+rust-chat-mirror.test.cjs
+rust-chatgpt-oauth.test.cjs
+rust-google-drive.test.cjs
+rust-mcp-credentials.test.cjs
+rust-mcp-directory.test.cjs
+rust-provider-models.test.cjs
+rust-provider-test.test.cjs
+rust-research.test.cjs
+rust-storage-connection.test.cjs
+rust-vault-mirror-preferences.test.cjs
+
+# #4253: mock fetch missing .clone() (upstream.clone is not a function)
+chat-context-profile-1079.test.cjs
+chat-sampling.test.cjs
+
+# #4253: other pre-existing drifts on main
+chat-tool-round-paths.test.cjs
+llamacpp-presets.test.cjs
+project-create-files-687.test.cjs
+project-edit-in-place.test.cjs
+provider-migration.test.cjs
+response-read-guard-920.test.cjs
+specialist-page-save.chat.test.cjs
+specialist-page-save.test.cjs
+storage-login-check-770.test.cjs
+tool-exchange.test.cjs
+write-decline-666.test.cjs
+
+# #4253: pre-existing main path/env drifts after web v2 / monorepo split / #4247
+deployment-config.test.cjs
+gdrive-tools.test.cjs
+model-loader-contract.test.cjs
+project-docs-drive-659.test.cjs
+project-name-limit.test.cjs
+write-safety-658.test.cjs

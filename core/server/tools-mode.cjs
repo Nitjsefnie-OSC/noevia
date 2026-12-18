@@ -236,7 +236,7 @@ function webOpenOnNode(choice, message, earlier = [], diary = false, toolKind = 
       if (v === 'yes') sawWeb = true;
       else if (v === 'personal') stop = true;
     } else if (e && typeof e.tool === 'string') {
-      if (e.tool.startsWith('diary_')) { stop = true; continue; }
+      if (require('./diary-scope.cjs').isDiaryTool(e.tool)) { stop = true; continue; }
       const kind = toolKind(e.tool);
       if (kind === 'web') sawWeb = true;
       else if (kind !== 'public') stop = true;
@@ -378,7 +378,7 @@ function carriedPublicBoxes({ history, boxes }) {
       }
       if (!stopPublic) for (const id of ids) add(id);
     } else if (h.role === 'tool' || h.role === 'function') {
-      if (typeof h.name === 'string' && h.name.startsWith('diary_')) {
+      if (typeof h.name === 'string' && require('./diary-scope.cjs').isDiaryTool(h.name)) {
         diaryUsed = true;
         stopPublic = true;
         continue;

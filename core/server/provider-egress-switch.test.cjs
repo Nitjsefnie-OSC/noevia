@@ -146,3 +146,11 @@ test('warnings carry no input: no path, label, URL or argument text', () => {
   assert.ok(seen.some((l) => /wasm_fault \(reply\)/.test(l)), seen.join('\n'));
   for (const line of seen) assert.doesNotMatch(line, /Private|Secret|private\.example|path/);
 });
+
+test('toolRefusal routes Diary tool names through shared isDiaryTool helper (#4249)', () => {
+  for (const name of ['Diary_search', 'DIARY_read', 'diary-append', '\u202Adiary_read', '\u2066diary_search', 'D\uFE0Fiary_read', '\u{E0001}diary_read', 'mcp__noevia_diary__search']) {
+    const res = pe.toolRefusal({ provider: REMOTE, toolName: name, rawArgs: '{}', storage: STORAGE }, fakePort({ external: EXTERNAL }));
+    assert.match(res, /Diary content is never sent to an external provider/, name);
+    assert.equal(pe.toolRefusal({ provider: LOCAL, toolName: name, rawArgs: '{}', storage: STORAGE }, fakePort({ external: LOCAL_REPLY })), null, `local allows ${name}`);
+  }
+});
