@@ -1209,28 +1209,27 @@ pub fn options(
             //      every core box (search, diary, drive) keeps its first representative.
             // Always fall back to the plain top-k at the SAME `k` if the reservation pushes `per`
             // below `floor`, so a long-named connector can never shrink Stage 2 to fewer tools.
-            let mut candidates: [Option<Vec<usize>>; 2] = [None, None];
-            let mut candidate_count = 0usize;
-            if pass == 0 && k >= 2 {
-                if let Some(unboxed) = best_unboxed {
-                    if !base_kept.contains(&unboxed) {
-                        if let Some(&victim) = base_kept.last() {
-                            let victim_key = keys.get(victim).copied().unwrap_or((2, 0, victim));
-                            if victim_key.0 > 0 && (victim_key.1 >= 1 || has_hint) {
-                                let mut reserved = base_kept.clone();
-                                if let Some(last) = reserved.last_mut() {
-                                    *last = unboxed;
-                                }
-                                candidates[candidate_count] = Some(reserved);
-                                candidate_count += 1;
-                            }
-                        }
+            let reserved_kept = if pass == 0 && k >= 2 {
+                best_unboxed.and_then(|unboxed| {
+                    if base_kept.contains(&unboxed) {
+                        return None;
                     }
-                }
-            }
-            candidates[candidate_count] = Some(base_kept);
-            candidate_count += 1;
-            for mut kept in candidates.into_iter().take(candidate_count).flatten() {
+                    let &victim = base_kept.last()?;
+                    let victim_key = keys.get(victim).copied().unwrap_or((2, 0, victim));
+                    if victim_key.0 > 0 && (victim_key.1 >= 1 || has_hint) {
+                        let mut reserved = base_kept.clone();
+                        if let Some(last) = reserved.last_mut() {
+                            *last = unboxed;
+                        }
+                        Some(reserved)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            for mut kept in [reserved_kept, Some(base_kept)].into_iter().flatten() {
                 kept.sort_unstable();
                 let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
                 let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
