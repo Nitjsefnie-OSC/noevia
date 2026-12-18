@@ -6545,6 +6545,7 @@ mod engine_metrics_captured_fixture_tests {
             egress: false,
             local_turn: true,
             diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -6552,7 +6553,6 @@ mod engine_metrics_captured_fixture_tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
-            time_zone: None,
         };
         host.emit(&js::obj([
             ("type", js::s("error")),

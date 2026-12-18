@@ -204,6 +204,18 @@ impl Work {
         if left.folder {
             return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FOLDER_LEFT, true);
         }
+        if !left.cli_revoke_unconfirmed.is_empty() {
+            return reply::json(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "ok": true,
+                    "revokeConfirmed": false,
+                    "unconfirmedRevokes": left.cli_revoke_unconfirmed,
+                    "revokeWarning": "Account removed on this device; the provider did not confirm the revoke. Revoke access in those provider account settings."
+                }),
+                true,
+            );
+        }
         reply::json(StatusCode::OK, &serde_json::json!({"ok": true}), true)
     }
 }
@@ -238,6 +250,8 @@ fn parse(body: Option<server_account::Body>) -> Result<JValue, &'static str> {
 pub struct Left {
     /// The account's folder could not be removed completely.
     pub folder: bool,
+    /// CLI providers whose remote revoke was not confirmed during account wipe (#4110).
+    pub cli_revoke_unconfirmed: Vec<String>,
 }
 
 /// An account's leftovers outside the auth database. The account row is already gone: nothing here
@@ -291,17 +305,58 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
     };
     // Subscription sign-in slice 1: the account's CLI sign-ins and homes (the runner's `wipe`).
     let cli = async {
+        let mut unconfirmed: Vec<String> = Vec::new();
         if app.config.cli_runner.is_some() {
+            let outcome_slot = std::sync::Mutex::new(None);
             // SEC-1 R2 (T2 F2): the id is on disk before the first try (the handler recorded it before the delete);
             // only an acknowledged wipe crosses it off, otherwise the sweep (cli_wipe_pending.rs) asks again.
-            crate::cli_wipe_pending::wipe_now(data_dir, id, || async {
-                crate::cli_provider_routes::wipe(app, id).await.is_ok()
+            let wiped = crate::cli_wipe_pending::wipe_now(data_dir, id, || async {
+                match crate::cli_provider_routes::wipe(app, id).await {
+                    Ok(outcome) => {
+                        if let Ok(mut g) = outcome_slot.lock() {
+                            *g = Some(outcome);
+                        }
+                        true
+                    }
+                    Err(_) => false,
+                }
             })
             .await;
+            if wiped {
+                if let Ok(mut g) = outcome_slot.lock() {
+                    if let Some(outcome) = g.take() {
+                        if !outcome.revoke_confirmed {
+                            unconfirmed = if outcome.unconfirmed_revokes.is_empty() {
+                                vec!["cli".to_owned()]
+                            } else {
+                                outcome
+                                    .unconfirmed_revokes
+                                    .into_iter()
+                                    .map(|c| c.as_str().to_owned())
+                                    .collect()
+                            };
+                            eprintln!(
+                                "noevia-server: warning: deleted account provider revoke unconfirmed for: {}",
+                                unconfirmed.join(", ")
+                            );
+                        }
+                    }
+                }
+            } else {
+                unconfirmed = vec!["cli".to_owned()];
+                eprintln!(
+                    "noevia-server: warning: deleted account CLI runner unreachable; provider revoke unconfirmed and queued for sweep"
+                );
+            }
         }
+        unconfirmed
     };
-    let (folder, (), (), (), (), ()) = tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
-    Left { folder: !folder }
+    let (folder, (), (), (), (), cli_revoke_unconfirmed) =
+        tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
+    Left {
+        folder: !folder,
+        cli_revoke_unconfirmed,
+    }
 }
 
 /// Asks again (twice more, after 200 ms and 1 s) when a broker could not do it.
