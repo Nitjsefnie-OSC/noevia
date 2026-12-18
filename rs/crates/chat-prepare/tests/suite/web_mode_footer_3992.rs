@@ -273,3 +273,49 @@ fn footer_lists_google_drive_only_when_enabled_for_the_turn() {
     assert_eq!(blocked.scope_ids, vec!["core", "web-search"]);
     assert_eq!(blocked.scope_text, "Core, Web search");
 }
+
+#[test]
+fn partial_account_web_block_with_web_mode_on_3992() {
+    // 1. tavily_extract blocked while tavily_search allowed
+    let r1 = run_native(Case {
+        web_mode: Some("on"),
+        blocked: vec!["tavily_extract"],
+        ..Default::default()
+    });
+    assert!(!r1.tools.iter().any(|t| t == "tavily_extract"));
+    assert!(r1.tools.iter().any(|t| t == "tavily_search"));
+    assert!(!r1.scope_text.contains("tavily_extract"));
+    assert_eq!(r1.scope_ids, vec!["core", "web-search"]);
+
+    // 2. Reverse: tavily_search blocked while tavily_extract allowed
+    let r2 = run_native(Case {
+        message: "Search the web for the latest Go release notes",
+        web_mode: Some("on"),
+        blocked: vec!["tavily_search"],
+        ..Default::default()
+    });
+    assert!(!r2.tools.iter().any(|t| t == "tavily_search"));
+    assert!(r2.tools.iter().any(|t| t == "tavily_extract"));
+    assert!(!r2.scope_text.contains("tavily_search"));
+    assert_eq!(r2.scope_ids, vec!["core", "web-search"]);
+
+    // 3. tavily_research blocked while tavily_search allowed
+    let r3 = run_native(Case {
+        web_mode: Some("on"),
+        blocked: vec!["tavily_research"],
+        ..Default::default()
+    });
+    assert!(!r3.tools.iter().any(|t| t == "tavily_research"));
+    assert!(r3.tools.iter().any(|t| t == "tavily_search"));
+    assert!(!r3.scope_text.contains("tavily_research"));
+
+    // 4. All web tools blocked -> web-search box drops completely from footer.
+    let r4 = run_native(Case {
+        web_mode: Some("on"),
+        blocked: vec!["tavily_search", "tavily_extract", "tavily_research"],
+        ..Default::default()
+    });
+    assert!(!r4.tools.iter().any(|t| t.starts_with("tavily_")));
+    assert!(!r4.scope_ids.iter().any(|id| id == "web-search"));
+    assert_eq!(r4.scope_text, "");
+}

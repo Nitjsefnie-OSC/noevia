@@ -663,6 +663,9 @@ async fn a_relayed_web_search_reaches_the_client_marked_public() {
 struct Engine {
     addr: SocketAddr,
     chats: Mutex<Vec<serde_json::Value>>,
+    /// When non-empty, round 0 emits these `(tool_name, args_json)` tool calls verbatim even if a
+    /// tool was not offered, so tests can verify blocked tools are never callable when named by the model.
+    forced_calls: Mutex<Vec<(&'static str, &'static str)>>,
 }
 
 fn sse(body: String) -> Response<UpBody> {
@@ -678,6 +681,7 @@ async fn engine() -> Arc<Engine> {
     let engine = Arc::new(Engine {
         addr: listener.local_addr().unwrap(),
         chats: Mutex::new(Vec::new()),
+        forced_calls: Mutex::new(Vec::new()),
     });
     let e = Arc::clone(&engine);
     tokio::spawn(async move {
@@ -715,6 +719,26 @@ async fn engine() -> Arc<Engine> {
                         let answered = v["messages"]
                             .as_array()
                             .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+                        let forced = e.forced_calls.lock().unwrap().clone();
+                        if !forced.is_empty() && !answered {
+                            let calls: Vec<serde_json::Value> = forced
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (name, args))| {
+                                    serde_json::json!({
+                                        "index": idx,
+                                        "id": format!("call_qa_forced_{idx}"),
+                                        "type": "function",
+                                        "function": { "name": name, "arguments": args }
+                                    })
+                                })
+                                .collect();
+                            let call = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls},"finish_reason":null}]});
+                            let end = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+                            return Ok(sse(format!(
+                                "data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n"
+                            )));
+                        }
                         if offered && !answered {
                             let call = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_qa_1","type":"function","function":{"name":"tavily_search","arguments":"{\"query\":\"latest news Go programming language\"}"}}]},"finish_reason":null}]});
                             let end = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
@@ -1173,4 +1197,172 @@ async fn account_without_web_permission_plus_web_mode_on_stays_off_3992() {
         "blocked account must not be offered web tools even with webMode=on: {text}"
     );
     assert_eq!(tool_calls(&ns.up), 0);
+}
+
+/// #3992 follow-up: partial account web block with `webMode: "on"` on BOTH Rust-native and deferred relay paths.
+/// Covers:
+/// 1) `tavily_extract` blocked while `tavily_search` allowed
+/// 2) `tavily_search` blocked while `tavily_extract` allowed
+/// 3) `tavily_research` blocked while `tavily_search` allowed
+/// Asserts that the blocked tool is never offered, never callable even if the model names it, and
+/// never listed in the footer, while the allowed tool executes cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_account_web_block_native_and_deferred_3992() {
+    let _serial = SERIAL.lock().await;
+    let cases: [(&str, &str, &str, &str); 3] = [
+        (
+            "tavily_extract",
+            r#"{"urls":["https://qa.example/a"]}"#,
+            "tavily_search",
+            r#"{"query":"qa partial block search"}"#,
+        ),
+        (
+            "tavily_search",
+            r#"{"query":"qa partial block search"}"#,
+            "tavily_extract",
+            r#"{"urls":["https://qa.example/b"]}"#,
+        ),
+        (
+            "tavily_research",
+            r#"{"input":"qa partial block research"}"#,
+            "tavily_search",
+            r#"{"query":"qa partial block research fallback"}"#,
+        ),
+    ];
+
+    // 1. Rust-native path: full snapshot with all three Tavily tools; model explicitly attempts BOTH tools.
+    for (blocked_tool, blocked_args, allowed_tool, allowed_args) in cases {
+        let (ns, engine) = native_setup(A, ADMIN).await;
+        write_snapshot(
+            &ns.front,
+            ns._dir.path(),
+            serde_json::json!({ "boxes": [{
+                "id": "web-search",
+                "label": "Web search",
+                "description": "Search the web",
+                "source": "mcp",
+                "inApp": false,
+                "server": "tavily",
+                "tools": [
+                    { "name": "tavily_search", "description": "Search the web", "write": false },
+                    { "name": "tavily_extract", "description": "Extract a web page", "write": false },
+                    { "name": "tavily_research", "description": "Research a topic", "write": false }
+                ],
+            }] }),
+        );
+        {
+            let db =
+                server_store::rusqlite::Connection::open(ns._dir.path().join("cowork.db")).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, blocked_tool, "block"),
+            )
+            .unwrap();
+        }
+        *engine.forced_calls.lock().unwrap() =
+            vec![(blocked_tool, blocked_args), (allowed_tool, allowed_args)];
+
+        let (status, text) = chat(
+            &ns,
+            &serde_json::json!({
+                "mode": "chat",
+                "spaceId": "chat",
+                "message": MESSAGE,
+                "history": [],
+                "webMode": "on"
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case block={blocked_tool}: {text}");
+        assert!(
+            ns.core.turns.lock().unwrap().is_empty(),
+            "native path must not defer: {text}"
+        );
+        let offered = web_tools_offered(&engine, &text);
+        assert!(
+            !offered.iter().any(|t| t == blocked_tool),
+            "blocked {blocked_tool} must never be offered: {offered:?}"
+        );
+        assert!(
+            offered.iter().any(|t| t == allowed_tool),
+            "allowed {allowed_tool} must be offered: {offered:?}"
+        );
+        let executed: Vec<String> = ns
+            .core
+            .executed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !executed.iter().any(|t| t == blocked_tool),
+            "blocked {blocked_tool} must never execute even when model names it: {executed:?}"
+        );
+        assert!(
+            executed.iter().any(|t| t == allowed_tool),
+            "allowed {allowed_tool} must execute: {executed:?}"
+        );
+        let evs = events(&text);
+        for scope in evs.iter().filter(|e| e["type"] == "tools_scope") {
+            let scope_text = scope["text"].as_str().unwrap_or("");
+            assert!(
+                !scope_text.contains(blocked_tool),
+                "blocked tool name must not appear in footer: {scope}"
+            );
+        }
+    }
+
+    // 2. Rust deferred relay path (`POST /v1/mcp/call`): per-tool policy enforced fail-closed even while webMode=on.
+    for (blocked_tool, blocked_args, allowed_tool, allowed_args) in cases {
+        let s = setup(A, ADMIN, "native").await;
+        {
+            let db =
+                server_store::rusqlite::Connection::open(s._dir.path().join("cowork.db")).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, blocked_tool, "block"),
+            )
+            .unwrap();
+        }
+        let before_calls = tool_calls(&s.up);
+        let blocked_body = serde_json::json!({
+            "server": "tavily",
+            "name": blocked_tool,
+            "arguments": serde_json::from_str::<serde_json::Value>(blocked_args).unwrap(),
+            "user": A,
+            "write": false,
+        })
+        .to_string();
+        let (st_blocked, ans_blocked) = store_call(s.front.store, &blocked_body).await;
+        assert_eq!(st_blocked, 200);
+        assert!(
+            ans_blocked["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not allowed for this account"),
+            "expected per-tool block refusal for {blocked_tool}, got {ans_blocked}"
+        );
+        assert_eq!(
+            tool_calls(&s.up),
+            before_calls,
+            "blocked {blocked_tool} must never reach upstream MCP server"
+        );
+
+        let allowed_body = serde_json::json!({
+            "server": "tavily",
+            "name": allowed_tool,
+            "arguments": serde_json::from_str::<serde_json::Value>(allowed_args).unwrap(),
+            "user": A,
+            "write": false,
+        })
+        .to_string();
+        let (st_allowed, ans_allowed) = store_call(s.front.store, &allowed_body).await;
+        assert_eq!(st_allowed, 200);
+        assert_eq!(
+            ans_allowed["text"], ANSWER,
+            "allowed {allowed_tool} must succeed while {blocked_tool} is blocked: {ans_allowed}"
+        );
+        assert_eq!(tool_calls(&s.up), before_calls + 1);
+    }
 }

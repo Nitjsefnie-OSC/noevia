@@ -31,6 +31,8 @@ async function run(t, {
   narrowTo = null,
   toolsMode = 'auto',
   projectToolboxes = ['core'],
+  modelToolCalls = [],
+  boxes = BOXES,
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-3992-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -42,8 +44,28 @@ async function run(t, {
   res.end = () => { res.writableEnded = true; res.emit('finish'); };
   const blockedSet = new Set(blockedTools);
   let offered = null;
+  let round = 0;
+  const executed = [];
   const fetch = async (_url, init) => {
-    offered = (JSON.parse(init.body).tools || []).map((x) => x.function.name);
+    const req = JSON.parse(init.body);
+    if (round === 0) offered = (req.tools || []).map((x) => x.function.name);
+    round += 1;
+    if (round === 1 && modelToolCalls.length > 0) {
+      const toolCalls = modelToolCalls.map((c, idx) => ({
+        index: idx,
+        id: `call_qa_${idx}`,
+        type: 'function',
+        function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
+      }));
+      return {
+        ok: true,
+        body: (async function* () {
+          yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { role: 'assistant', tool_calls: toolCalls }, finish_reason: null }] }) + '\n\n');
+          yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n');
+          yield Buffer.from('data: [DONE]\n\n');
+        })(),
+      };
+    }
     return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' } }] }) + '\n\n'); })() };
   };
   const user = { id: 'qa-3992-member', role: 'member' };
@@ -75,7 +97,7 @@ async function run(t, {
     toolPolicy: { mode: (_u, name) => (blockedSet.has(name) ? 'block' : 'allow') },
     requestScope: { getStore: () => ({ authn: { user } }) },
     resolveTools: (project, _model, blocked) => ({
-      tools: BOXES.filter((b) => project.toolboxes.includes(b.id)).flatMap((b) => b.tools).filter((x) => !blocked(x.function.name)),
+      tools: boxes.filter((b) => project.toolboxes.includes(b.id)).flatMap((b) => b.tools).filter((x) => !blocked(x.function.name)),
       dropped: [],
     }),
     isWriteTool: () => false,
@@ -89,8 +111,8 @@ async function run(t, {
     saveChats: () => {},
     endpointApproved: () => true,
     diaryHeaders: () => ({}),
-    allToolboxes: () => BOXES,
-    executeToolCall: async () => 'ok',
+    allToolboxes: () => boxes,
+    executeToolCall: async (_project, name) => { executed.push(name); return JSON.stringify({ ok: true, tool: name }); },
     chatWideApproved: () => false,
     awaitApproval: async () => true,
     recordUsage: () => {},
@@ -105,7 +127,7 @@ async function run(t, {
   }, { user });
   const events = written.join('').split('\n').filter((l) => l.startsWith('data: ')).map((l) => { try { return JSON.parse(l.slice(6)); } catch { return null; } }).filter(Boolean);
   const scope = events.find((e) => e.type === 'tools_scope') || { text: '' };
-  return { offered: offered || [], scope, scopeIds: (scope.boxes || []).map((b) => b.id) };
+  return { offered: offered || [], executed, scope, scopeIds: (scope.boxes || []).map((b) => b.id), events };
 }
 
 test('#3992 Node-deferred: webMode on (no webChip) enables tavily_search + tavily_extract, survives tool routing, and appears in tools_scope', async (t) => {
@@ -169,4 +191,68 @@ test('#3992 Node-deferred: turn footer lists Google Drive only when Drive is ena
   assert.equal(driveBlocked.offered.includes('drive_search_files'), false);
   assert.deepEqual(driveBlocked.scopeIds, ['core', 'web-search']);
   assert.equal(driveBlocked.scope.text, 'Core, Web search');
+});
+
+test('#3992 partial account block on Node-deferred path with webMode on: blocked tool never offered, never callable, never in footer while allowed tool works', async (t) => {
+  // 1. tavily_extract blocked while tavily_search allowed
+  const r1 = await run(t, {
+    webMode: 'on',
+    blockedTools: ['tavily_extract'],
+    modelToolCalls: [
+      { name: 'tavily_extract', args: { urls: ['https://qa.example/a'] } },
+      { name: 'tavily_search', args: { query: 'qa partial block' } },
+    ],
+  });
+  assert.equal(r1.offered.includes('tavily_extract'), false, 'blocked tavily_extract must never be offered');
+  assert.equal(r1.offered.includes('tavily_search'), true, 'allowed tavily_search must be offered');
+  assert.deepEqual(r1.executed, ['tavily_search'], 'only allowed tavily_search executes even when model names tavily_extract');
+  assert.equal(r1.scope.text.includes('tavily_extract'), false, 'blocked tool name never in footer');
+  const blockedRes1 = r1.events.find((e) => e.type === 'tool_result' && e.name === 'tavily_extract');
+  assert.ok(blockedRes1 && /not|error|blocked|allow/i.test(String(blockedRes1.text || '')), `expected refusal for tavily_extract: ${JSON.stringify(blockedRes1)}`);
+
+  // 2. Reverse: tavily_search blocked while tavily_extract allowed (even on web-search wording!)
+  const r2 = await run(t, {
+    message: 'Search the web for the latest Go release notes',
+    webMode: 'on',
+    blockedTools: ['tavily_search'],
+    modelToolCalls: [
+      { name: 'tavily_search', args: { query: 'latest Go release' } },
+      { name: 'tavily_extract', args: { urls: ['https://qa.example/go'] } },
+    ],
+  });
+  assert.equal(r2.offered.includes('tavily_search'), false, 'blocked tavily_search must never be offered');
+  assert.equal(r2.offered.includes('tavily_extract'), true, 'allowed tavily_extract must be offered');
+  assert.deepEqual(r2.executed, ['tavily_extract'], 'only allowed tavily_extract executes even when model names tavily_search');
+  assert.equal(r2.scope.text.includes('tavily_search'), false, 'blocked tool name never in footer');
+
+  // 3. tavily_research blocked while tavily_search allowed
+  const r3 = await run(t, {
+    webMode: 'on',
+    blockedTools: ['tavily_research'],
+    modelToolCalls: [
+      { name: 'tavily_research', args: { input: 'deep qa topic' } },
+      { name: 'tavily_search', args: { query: 'qa search' } },
+    ],
+  });
+  assert.equal(r3.offered.includes('tavily_research'), false, 'blocked tavily_research must never be offered');
+  assert.equal(r3.offered.includes('tavily_search'), true, 'allowed tavily_search must be offered');
+  assert.deepEqual(r3.executed, ['tavily_search'], 'only allowed tavily_search executes even when model names tavily_research');
+  assert.equal(r3.scope.text.includes('tavily_research'), false, 'blocked tool name never in footer');
+
+  // 4. Footer box exclusion when a box holds only the blocked tool
+  const splitBoxes = [
+    { id: 'core', label: 'Core', source: 'builtin', tools: [fn('get_current_time')] },
+    { id: 'web-search', label: 'Web search', source: 'mcp', tools: [fn('tavily_extract')], reads: ['tavily_extract'] },
+    { id: 'offline-wikipedia', label: 'Wikipedia', source: 'mcp', tools: [fn('wikipedia_search')], reads: ['wikipedia_search'] },
+  ];
+  const r4 = await run(t, {
+    webMode: 'on',
+    boxes: splitBoxes,
+    toolsMode: 'manual',
+    projectToolboxes: ['core', 'offline-wikipedia'],
+    blockedTools: ['tavily_extract'],
+    narrowTo: ['core', 'web-search', 'offline-wikipedia'],
+  });
+  assert.equal(r4.offered.includes('tavily_extract'), false);
+  assert.equal(r4.scopeIds.includes('web-search'), false, 'box whose only tool is blocked must not appear in footer');
 });
