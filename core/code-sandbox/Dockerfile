@@ -99,6 +99,7 @@ WORKDIR /srv
 # The verifier is native-only. Its frozen Node reference stays in tests/oracles and
 # is never installed as a production fallback.
 COPY supervisor.cjs pi-acp-bridge.cjs ./
+COPY --chmod=0555 session-reaper.py /srv/session-reaper.py
 # SANDBOX_BRIDGE_IMPL=rust (#999; default js): the loader, its lock and the checked module. Read-only
 # like everything else here; the loader re-checks the module's sha256 against the lock at startup.
 COPY sandbox-bridge-wasm.cjs sandbox-bridge.lock ./

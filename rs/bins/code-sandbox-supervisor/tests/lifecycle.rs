@@ -399,10 +399,25 @@ time.sleep(5)
         <[i32; 5]>::try_from(fields).expect("unexpected session probe");
     assert_eq!(pid, group, "harness must lead its process group");
     assert_eq!(pid, session, "harness must lead a distinct session");
-    assert_eq!(
+    assert_ne!(
         parent,
         std::process::id() as i32,
-        "session helper must exec in place"
+        "harness must run under a per-session subreaper"
+    );
+    let reaper_stat = std::fs::read_to_string(format!("/proc/{parent}/stat")).unwrap();
+    let reaper_ppid: i32 = reaper_stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        reaper_ppid,
+        std::process::id() as i32,
+        "per-session subreaper must be a direct child of the supervisor"
     );
     assert_eq!(
         escape,
@@ -595,12 +610,31 @@ async fn stalled_final_output_resets_instead_of_clean_eof() {
     h.close().await;
 }
 
-async fn escaped_session_pid(path: &std::path::Path) -> nix::unistd::Pid {
-    let raw_pid = tokio::time::timeout(Duration::from_secs(2), async {
+fn pid_is_alive(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    !matches!(rest.split_whitespace().next(), Some("Z" | "X"))
+}
+
+async fn wait_pid_dead(pid: i32, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if !pid_is_alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    !pid_is_alive(pid)
+}
+
+async fn read_pid_file(path: &std::path::Path) -> i32 {
+    tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if let Ok(raw) = std::fs::read_to_string(path) {
-                // Opening the marker precedes echo's write. Wait for a full
-                // positive PID line rather than trusting an empty/partial file.
                 if raw.ends_with('\n') {
                     if let Ok(pid) = raw.trim().parse::<i32>() {
                         if pid > 0 {
@@ -613,10 +647,7 @@ async fn escaped_session_pid(path: &std::path::Path) -> nix::unistd::Pid {
         }
     })
     .await
-    .expect("escaped writer did not start");
-    let pid = nix::unistd::Pid::from_raw(raw_pid);
-    assert_eq!(nix::unistd::getsid(Some(pid)).unwrap(), pid);
-    pid
+    .expect("child did not publish its PID")
 }
 
 #[tokio::test]
@@ -626,10 +657,8 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
     let cleanup = EscapedChildCleanup {
         pid_file: pid_file.clone(),
     };
-    // The leader must not exit until the new session has published its PID.
-    // Otherwise correct group teardown can kill the fixture before it escapes.
     let script = format!(
-        r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec yes "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; exit 0"#,
+        r#"setsid /bin/sh -c 'trap "" TERM; echo $$ > "{0}"; exec yes "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; exit 0"#,
         pid_file.display()
     );
     let h = Harness::with_options(
@@ -643,20 +672,17 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
     let mut socket = h.connect().await;
     socket.write_all(h.start("{}").as_bytes()).await.unwrap();
 
-    escaped_session_pid(&pid_file).await;
+    let pid = read_pid_file(&pid_file).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     let mut chunk = [0_u8; 16 * 1024];
-    let mut bytes = 0_usize;
     loop {
         match tokio::time::timeout_at(deadline, socket.read(&mut chunk))
             .await
-            .expect("continuous escaped writer held the connection indefinitely")
+            .expect("continuous setsid writer held the connection indefinitely")
         {
-            Ok(count) => {
-                assert_ne!(count, 0, "truncated stream ended with clean EOF");
-                bytes += count;
-            }
+            Ok(0) => break,
+            Ok(_) => {}
             Err(error) => {
                 assert!(
                     matches!(
@@ -669,7 +695,10 @@ async fn escaped_group_writer_cannot_extend_post_exit_drain_forever() {
             }
         }
     }
-    assert!(bytes > 0, "escaped writer produced no output");
+    assert!(
+        wait_pid_dead(pid, Duration::from_secs(2)).await,
+        "setsid writer (pid {pid}) survived leader exit"
+    );
     h.close().await;
     drop(cleanup);
 }
@@ -681,8 +710,6 @@ async fn quiet_escaped_stdout_pipe_resets_before_grace() {
     let cleanup = EscapedChildCleanup {
         pid_file: pid_file.clone(),
     };
-    // The leader must not exit until the new session has published its PID.
-    // Otherwise correct group teardown can kill the fixture before it escapes.
     let script = format!(
         r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec tail -f "{0}"' & while [ ! -s "{0}" ]; do sleep 0.01; done; exit 0"#,
         pid_file.display()
@@ -698,14 +725,15 @@ async fn quiet_escaped_stdout_pipe_resets_before_grace() {
     let mut socket = h.connect().await;
     let started = tokio::time::Instant::now();
     socket.write_all(h.start("{}").as_bytes()).await.unwrap();
-    escaped_session_pid(&pid_file).await;
+    let pid = read_pid_file(&pid_file).await;
     let mut chunk = [0_u8; 1024];
     loop {
         match tokio::time::timeout(Duration::from_secs(1), socket.read(&mut chunk))
             .await
-            .expect("quiet escaped pipe did not close promptly")
+            .expect("quiet setsid pipe did not close promptly")
         {
-            Ok(count) => assert_ne!(count, 0, "open stdout pipe ended with clean EOF"),
+            Ok(0) => break,
+            Ok(_) => {}
             Err(error) => {
                 assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
                 break;
@@ -714,7 +742,11 @@ async fn quiet_escaped_stdout_pipe_resets_before_grace() {
     }
     assert!(
         started.elapsed() < Duration::from_millis(500),
-        "quiet escaped pipe waited for group grace"
+        "quiet setsid pipe waited for group grace"
+    );
+    assert!(
+        wait_pid_dead(pid, Duration::from_secs(2)).await,
+        "setsid tail (pid {pid}) survived leader exit"
     );
     h.close().await;
     drop(cleanup);
@@ -834,4 +866,396 @@ time.sleep(5)
         closed,
         "cancelled connection retained its socket/escaped stdout"
     );
+    assert!(
+        wait_pid_dead(pid.as_raw(), Duration::from_secs(2)).await,
+        "cancelled connection leaked its setsid descendant"
+    );
+}
+
+#[tokio::test]
+async fn disconnect_kills_setsid_sleep() {
+    let files = tempfile::tempdir().unwrap();
+    let pid_file = files.path().join("setsid-sleep.pid");
+    let _cleanup = EscapedChildCleanup {
+        pid_file: pid_file.clone(),
+    };
+    let script = format!(
+        r#"setsid /bin/sh -c 'echo $$ > "{0}"; exec /bin/sleep 600' </dev/null >/dev/null 2>&1 & printf 'ready
+'; exec /bin/sleep 600"#,
+        pid_file.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        1,
+        Duration::from_secs(10),
+        Duration::from_millis(80),
+        false,
+    )
+    .await;
+    let mut socket = h.connect().await;
+    socket
+        .write_all(h.start(r#"{"PATH":"/usr/bin:/bin"}"#).as_bytes())
+        .await
+        .unwrap();
+    let mut ready = [0_u8; 6];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ready,
+        b"ready
+"
+    );
+    let sleep_pid = read_pid_file(&pid_file).await;
+    assert!(
+        pid_is_alive(sleep_pid),
+        "setsid sleep must be running before stop"
+    );
+    assert_eq!(
+        nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(sleep_pid)))
+            .unwrap()
+            .as_raw(),
+        sleep_pid,
+        "sleep must lead its own setsid session"
+    );
+
+    drop(socket);
+
+    assert!(
+        wait_pid_dead(sleep_pid, Duration::from_secs(3)).await,
+        "setsid sleep (pid {sleep_pid}) survived task stop"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_kills_double_fork_daemon() {
+    let files = tempfile::tempdir().unwrap();
+    let pid_file = files.path().join("daemon.pid");
+    let py_path = files.path().join("double-fork.py");
+    let _cleanup = EscapedChildCleanup {
+        pid_file: pid_file.clone(),
+    };
+    std::fs::write(
+        &py_path,
+        r#"import os, pathlib, sys, time
+pid_file = sys.argv[1]
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        if devnull > 2:
+            os.close(devnull)
+        pathlib.Path(pid_file).write_text(f"{os.getpid()}\n")
+        os.execv("/bin/sleep", ["/bin/sleep", "600"])
+    os._exit(0)
+print("ready", flush=True)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!(
+        "exec /usr/bin/python3 '{}' '{}'",
+        py_path.display(),
+        pid_file.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        1,
+        Duration::from_secs(10),
+        Duration::from_millis(80),
+        false,
+    )
+    .await;
+    let mut socket = h.connect().await;
+    socket.write_all(h.start("{}").as_bytes()).await.unwrap();
+    let mut ready = [0_u8; 6];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ready,
+        b"ready
+"
+    );
+    let daemon_pid = read_pid_file(&pid_file).await;
+    assert!(
+        pid_is_alive(daemon_pid),
+        "double-forked daemon must be running before stop"
+    );
+
+    drop(socket);
+
+    assert!(
+        wait_pid_dead(daemon_pid, Duration::from_secs(3)).await,
+        "double-forked daemon (pid {daemon_pid}) survived task stop"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn sigterm_ignoring_setsid_and_double_fork_killed_after_grace() {
+    let files = tempfile::tempdir().unwrap();
+    let s_file = files.path().join("ignore-setsid.pid");
+    let d_file = files.path().join("ignore-daemon.pid");
+    let survived = files.path().join("survived");
+    let py_path = files.path().join("ignore-term.py");
+    let _c1 = EscapedChildCleanup {
+        pid_file: s_file.clone(),
+    };
+    let _c2 = EscapedChildCleanup {
+        pid_file: d_file.clone(),
+    };
+    std::fs::write(
+        &py_path,
+        r#"import os, pathlib, signal, sys, time
+s_file, d_file, marker = sys.argv[1], sys.argv[2], sys.argv[3]
+if os.fork() == 0:
+    os.setsid()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pathlib.Path(s_file).write_text(f"{os.getpid()}\n")
+    time.sleep(0.5)
+    pathlib.Path(marker).write_text("setsid")
+    os._exit(0)
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        pathlib.Path(d_file).write_text(f"{os.getpid()}\n")
+        time.sleep(0.5)
+        pathlib.Path(marker).write_text("daemon")
+        os._exit(0)
+    os._exit(0)
+print("ready", flush=True)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!(
+        "exec /usr/bin/python3 '{}' '{}' '{}' '{}'",
+        py_path.display(),
+        s_file.display(),
+        d_file.display(),
+        survived.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        1,
+        Duration::from_secs(10),
+        Duration::from_millis(60),
+        false,
+    )
+    .await;
+    let mut socket = h.connect().await;
+    socket.write_all(h.start("{}").as_bytes()).await.unwrap();
+    let mut ready = [0_u8; 6];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ready,
+        b"ready
+"
+    );
+    let s_pid = read_pid_file(&s_file).await;
+    let d_pid = read_pid_file(&d_file).await;
+    assert!(pid_is_alive(s_pid) && pid_is_alive(d_pid));
+
+    drop(socket);
+
+    assert!(
+        wait_pid_dead(s_pid, Duration::from_secs(3)).await,
+        "SIGTERM-ignoring setsid child survived stop"
+    );
+    assert!(
+        wait_pid_dead(d_pid, Duration::from_secs(3)).await,
+        "SIGTERM-ignoring double-fork child survived stop"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!survived.exists(), "descendant wrote marker after stop");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_task_isolation_on_setsid_teardown() {
+    let files = tempfile::tempdir().unwrap();
+    let p1_file = files.path().join("t1.pid");
+    let p2_file = files.path().join("t2.pid");
+    let _c1 = EscapedChildCleanup {
+        pid_file: p1_file.clone(),
+    };
+    let _c2 = EscapedChildCleanup {
+        pid_file: p2_file.clone(),
+    };
+    let script = format!(
+        r#"read tag; setsid /bin/sh -c 'echo $$ > "$1"; exec /bin/sleep 600' _ "{0}/$tag.pid" </dev/null >/dev/null 2>&1 & printf 'ok
+'; exec /bin/sleep 600"#,
+        files.path().display()
+    );
+    let h = Harness::with_options(
+        &script,
+        2,
+        Duration::from_secs(10),
+        Duration::from_millis(60),
+        false,
+    )
+    .await;
+    let mut s1 = h.connect().await;
+    let mut s2 = h.connect().await;
+    s1.write_all(
+        (h.start(r#"{"PATH":"/usr/bin:/bin"}"#)
+            + "t1
+")
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    s2.write_all(
+        (h.start(r#"{"PATH":"/usr/bin:/bin"}"#)
+            + "t2
+")
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut ok = [0_u8; 3];
+    tokio::time::timeout(Duration::from_secs(2), s1.read_exact(&mut ok))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ok,
+        b"ok
+"
+    );
+    tokio::time::timeout(Duration::from_secs(2), s2.read_exact(&mut ok))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ok,
+        b"ok
+"
+    );
+    let pid1 = read_pid_file(&p1_file).await;
+    let pid2 = read_pid_file(&p2_file).await;
+    assert!(pid_is_alive(pid1) && pid_is_alive(pid2));
+
+    drop(s1);
+    assert!(
+        wait_pid_dead(pid1, Duration::from_secs(3)).await,
+        "task 1 setsid sleep survived stop"
+    );
+    assert!(pid_is_alive(pid2), "task 2 setsid sleep must stay alive");
+
+    drop(s2);
+    assert!(
+        wait_pid_dead(pid2, Duration::from_secs(3)).await,
+        "task 2 setsid sleep survived stop"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn hostile_reaper_kill_swept_by_supervisor() {
+    let files = tempfile::tempdir().unwrap();
+    let p1_file = files.path().join("hostile.pid");
+    let p2_file = files.path().join("sibling.pid");
+    let py_path = files.path().join("hostile-kill.py");
+    let _c1 = EscapedChildCleanup {
+        pid_file: p1_file.clone(),
+    };
+    let _c2 = EscapedChildCleanup {
+        pid_file: p2_file.clone(),
+    };
+    std::fs::write(
+        &py_path,
+        r#"import os, pathlib, signal, sys, time
+mode = sys.stdin.readline().strip()
+target = sys.argv[1] if mode == "hostile" else sys.argv[2]
+if os.fork() == 0:
+    os.setsid()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    if devnull > 2:
+        os.close(devnull)
+    pathlib.Path(target).write_text(f"{os.getpid()}\n")
+    os.execv("/bin/sleep", ["/bin/sleep", "600"])
+while not pathlib.Path(target).exists():
+    time.sleep(0.01)
+print("ok", flush=True)
+if mode == "hostile":
+    # Hostile task attempts to escape by SIGKILLing its own per-session subreaper.
+    os.kill(os.getppid(), signal.SIGKILL)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!(
+        "exec /usr/bin/python3 '{}' '{}' '{}'",
+        py_path.display(),
+        p1_file.display(),
+        p2_file.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        2,
+        Duration::from_secs(10),
+        Duration::from_millis(60),
+        false,
+    )
+    .await;
+    let mut sibling = h.connect().await;
+    sibling
+        .write_all(
+            (h.start("{}")
+                + "sibling
+")
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut ok = [0_u8; 3];
+    tokio::time::timeout(Duration::from_secs(2), sibling.read_exact(&mut ok))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &ok,
+        b"ok
+"
+    );
+    let sibling_pid = read_pid_file(&p2_file).await;
+    assert!(pid_is_alive(sibling_pid));
+
+    let mut hostile = h.connect().await;
+    hostile
+        .write_all(
+            (h.start("{}")
+                + "hostile
+")
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let hostile_pid = read_pid_file(&p1_file).await;
+
+    assert!(
+        wait_pid_dead(hostile_pid, Duration::from_secs(3)).await,
+        "orphan after hostile reaper SIGKILL (pid {hostile_pid}) was not swept by supervisor"
+    );
+    assert!(
+        pid_is_alive(sibling_pid),
+        "healthy sibling task was harmed by orphan sweep"
+    );
+    drop(hostile);
+    drop(sibling);
+    assert!(wait_pid_dead(sibling_pid, Duration::from_secs(3)).await);
+    h.close().await;
 }

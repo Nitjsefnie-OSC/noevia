@@ -89,6 +89,7 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-session-exec/);
   assert.match(dockerfile, /COPY --chmod=0555 native-supervisor-entrypoint\.sh \/srv\/native-supervisor-entrypoint\.sh/);
   assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
+  assert.match(dockerfile, /^COPY --chmod=0555 session-reaper\.py \/srv\/session-reaper\.py$/m);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);

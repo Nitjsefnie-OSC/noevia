@@ -79,8 +79,80 @@ function parseStartJs(line) {
  * @param {{command: string, args?: string[], root: string, spawnFn?: Function,
  *          log?: (line: string) => void, graceMs?: number}} deps
  */
+const DEFAULT_REAPER_PATH = path.join(__dirname, 'session-reaper.py');
+const DEFAULT_PYTHON_BIN = '/usr/bin/python3';
+
+function validateReaper(reaperPath, pythonBin) {
+  let st;
+  try { st = fs.lstatSync(reaperPath); } catch { return false; }
+  if (!st.isFile() || st.isSymbolicLink()) return false;
+  try { fs.accessSync(reaperPath, fs.constants.R_OK); } catch { return false; }
+  let py;
+  try { py = fs.statSync(pythonBin); } catch { return false; }
+  return py.isFile() && (py.mode & 0o111) !== 0;
+}
+
+function readPpid(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rparen = raw.lastIndexOf(')');
+    if (rparen < 0) return null;
+    const parts = raw.slice(rparen + 1).trim().split(/\s+/);
+    if (parts.length < 2) return null;
+    const ppid = Number(parts[1]);
+    return Number.isInteger(ppid) ? ppid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fallback orphan sweep on Linux: if a per-task subreaper dies abnormally (e.g. SIGKILLed by a
+ * hostile child), any orphaned descendant reparented to this supervisor (PID 1 inside the sandbox
+ * container) has PPID === supervisorPid and is NOT in activeReapers. Kill those subtrees without
+ * touching any live sibling task in activeReapers.
+ */
+function sweepOrphans(supervisorPid, activeReapers, killFn = process.kill.bind(process)) {
+  if (process.platform !== 'linux') return [];
+  let entries;
+  try { entries = fs.readdirSync('/proc'); } catch { return []; }
+  const parents = new Map();
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (pid === supervisorPid) continue;
+    const ppid = readPpid(pid);
+    if (ppid !== null) parents.set(pid, ppid);
+  }
+  const orphans = [];
+  for (const pid of parents.keys()) {
+    if (activeReapers.has(pid)) continue;
+    let cur = pid;
+    const seen = new Set();
+    while (parents.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      if (activeReapers.has(cur)) break;
+      const parent = parents.get(cur);
+      if (parent === supervisorPid) {
+        orphans.push(pid);
+        break;
+      }
+      if (activeReapers.has(parent)) break;
+      cur = parent;
+    }
+  }
+  for (const sig of ['SIGSTOP', 'SIGKILL']) {
+    for (const pid of orphans) {
+      try { killFn(pid, sig); } catch { /* ESRCH */ }
+    }
+  }
+  return orphans;
+}
+
 function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () => {}, graceMs = 5000,
-  maxConnections = DEFAULT_MAX_CONNECTIONS, maxWallMs = DEFAULT_MAX_WALL_MS, kill = process.kill.bind(process), bridgeImpl = 'js' }) {
+  maxConnections = DEFAULT_MAX_CONNECTIONS, maxWallMs = DEFAULT_MAX_WALL_MS, kill = process.kill.bind(process), bridgeImpl = 'js',
+  useReaper = (process.platform === 'linux' && spawnFn === spawn),
+  reaperPath = DEFAULT_REAPER_PATH, pythonBin = DEFAULT_PYTHON_BIN }) {
   // SANDBOX_BRIDGE_IMPL=rust (#999): the start line and insideRoot's decision through
   // sandbox-bridge.wasm, and the flag handed to the agent (pi-acp-bridge.cjs reads it). A module
   // that is missing or fails refuses the connection with one fixed message; nothing falls back.
@@ -91,6 +163,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
   const wall = positive(maxWallMs, DEFAULT_MAX_WALL_MS);
   let live = 0;
   const sockets = new Set();
+  const activeReapers = new Set();
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -110,7 +183,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
     // left running in the background must still be stopped when the connection goes.
     // `done` is set once this connection has been refused or its agent has gone; after that no
     // byte on the socket is read, buffered or allowed to start a second agent.
-    let buffer = '', agent = null, pid = null, done = false, stopped = false;
+    let buffer = '', agent = null, pid = null, done = false, stopped = false, exited = false, killTimer = null;
 
     const refuse = (reason) => {
       done = true;
@@ -127,10 +200,31 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
       if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
       if (!pid || stopped) return;
       stopped = true;
-      const group = -pid;
+      const targetPid = pid;
+      if (useReaper) {
+        if (exited) return;
+        // Signal the per-task subreaper with SIGTERM so it tears down the full descendant tree
+        // (including setsid/double-fork children) until ECHILD. Only escalate to SIGKILL if the
+        // reaper itself fails to exit after graceMs + slack.
+        try { kill(targetPid, 'SIGTERM'); } catch { /* ESRCH: reaper already gone */ }
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          if (exited) return;
+          try { kill(targetPid, 'SIGKILL'); } catch { /* gone */ }
+          try { kill(-targetPid, 'SIGKILL'); } catch { /* gone */ }
+          activeReapers.delete(targetPid);
+          sweepOrphans(process.pid, activeReapers, kill);
+        }, Math.max(0, Number(graceMs) || 0) + 2000);
+        killTimer.unref?.();
+        return;
+      }
+      const group = -targetPid;
       try { kill(group, 'SIGTERM'); } catch { /* ESRCH: the whole group is already gone */ }
-      const timer = setTimeout(() => { try { kill(group, 'SIGKILL'); } catch { /* gone */ } }, graceMs);
-      timer.unref?.();
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        try { kill(group, 'SIGKILL'); } catch { /* gone */ }
+      }, graceMs);
+      killTimer.unref?.();
     };
 
     socket.on('data', (chunk) => {
@@ -153,9 +247,19 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
 
       const env = cleanEnv(start.env);
       if (rust) env.SANDBOX_BRIDGE_IMPL = 'rust';
-      const child = spawnFn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+      let spawnCmd = command;
+      let spawnArgs = args;
+      if (useReaper) {
+        if (!validateReaper(reaperPath, pythonBin)) {
+          return refuse('the sandbox session reaper is unavailable');
+        }
+        spawnCmd = pythonBin;
+        spawnArgs = [reaperPath, '--grace-ms', String(Math.max(0, Number(graceMs) || 0)), '--', command, ...args];
+      }
+      const child = spawnFn(spawnCmd, spawnArgs, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       agent = child;
       pid = child.pid || null;
+      if (useReaper && pid) activeReapers.add(pid);
       log(`started ${command} in ${cwd}`);
       wallTimer = setTimeout(() => {
         wallTimer = null;
@@ -173,6 +277,14 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
       child.stderr.on('data', (out) => log(`agent: ${String(out).slice(0, 2000).trimEnd()}`));
       child.on('error', (error) => { log(`agent failed: ${error.message}`); stopAgent(); socket.destroy(); });
       child.on('exit', (code, sig) => {
+        exited = true;
+        if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+        if (useReaper && pid) {
+          activeReapers.delete(pid);
+          // If the reaper died from a signal (e.g. SIGKILL by a hostile child), sweep any
+          // orphans reparented to this supervisor without touching active sibling tasks.
+          if (sig) sweepOrphans(process.pid, activeReapers, kill);
+        }
         log(`agent exited (${sig || code})`);
         // Its children may still be running in its group; stop them now, not only at close.
         stopAgent();
@@ -193,13 +305,17 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
     close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }) };
 }
 
-module.exports = { createSupervisor, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS };
+module.exports = { createSupervisor, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS, sweepOrphans, validateReaper };
 
 if (require.main === module) {
   const command = process.env.CODE_HARNESS_COMMAND;
   const root = process.env.WORKSPACE_ROOT;
   if (!command || !root) {
     console.error('code-sandbox: CODE_HARNESS_COMMAND and WORKSPACE_ROOT are required');
+    process.exit(2);
+  }
+  if (process.platform === 'linux' && !validateReaper(DEFAULT_REAPER_PATH, DEFAULT_PYTHON_BIN)) {
+    console.error('code-sandbox: session-reaper.py or /usr/bin/python3 is unavailable');
     process.exit(2);
   }
   const log = (line) => console.log(`[code-sandbox] ${line}`);

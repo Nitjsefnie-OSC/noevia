@@ -2,15 +2,16 @@
 //! Source-only: no image or selector uses this binary yet.
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use nix::sys::signal::{killpg, Signal};
-use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
+use nix::sys::wait::{waitid, waitpid, Id, WaitPidFlag, WaitStatus};
 use nix::unistd::{getpgid, getsid, Pid};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +23,9 @@ use tokio::time::Instant;
 
 mod limits;
 mod reactor;
+pub mod tree;
+
+const REAPER_EXIT_SLACK: Duration = Duration::from_secs(2);
 
 const MAX_START_BYTES: usize = 64 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -264,24 +268,105 @@ async fn refuse(stream: &mut TcpStream, message: &str) {
     let _ = stream.shutdown().await;
 }
 
+// PR_SET_CHILD_SUBREAPER is a per-process kernel attribute, so active session
+// reapers must be tracked process-wide to prevent any concurrent listener or
+// test in the same process from sweeping another listener's live reaper.
+static ACTIVE_REAPERS: OnceLock<StdMutex<HashSet<i32>>> = OnceLock::new();
+static SPAWN_SWEEP_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+
+fn active_reapers() -> &'static StdMutex<HashSet<i32>> {
+    ACTIVE_REAPERS.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+fn spawn_sweep_lock() -> &'static StdMutex<()> {
+    SPAWN_SWEEP_LOCK.get_or_init(|| StdMutex::new(()))
+}
+
+fn sweep_orphans_serialized() {
+    if let Ok(sup_pid) = i32::try_from(std::process::id()) {
+        let _guard = spawn_sweep_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live = snapshot_reapers();
+        tree::sweep_orphaned_subtrees(sup_pid, &live);
+    }
+}
+
+fn register_reaper(pid: i32) {
+    match active_reapers().lock() {
+        Ok(mut set) => {
+            set.insert(pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().insert(pid);
+        }
+    }
+}
+
+fn unregister_reaper(pid: i32) {
+    match active_reapers().lock() {
+        Ok(mut set) => {
+            set.remove(&pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().remove(&pid);
+        }
+    }
+}
+
+fn snapshot_reapers() -> HashSet<i32> {
+    active_reapers()
+        .lock()
+        .map(|set| set.clone())
+        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+}
+
+struct ReaperSlot(Option<i32>);
+
+impl ReaperSlot {
+    fn new(pid: i32) -> Self {
+        register_reaper(pid);
+        Self(Some(pid))
+    }
+
+    fn release(&mut self) {
+        if let Some(pid) = self.0.take() {
+            unregister_reaper(pid);
+        }
+    }
+}
+
+impl Drop for ReaperSlot {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 struct GroupGuard {
     pid: Pid,
     armed: bool,
+    slot: ReaperSlot,
 }
 
 impl GroupGuard {
-    fn new(pid: Pid) -> Self {
-        Self { pid, armed: true }
+    fn new(pid: Pid, slot: ReaperSlot) -> Self {
+        Self {
+            pid,
+            armed: true,
+            slot,
+        }
     }
 
     fn signal(&self, signal: Signal) -> nix::Result<()> {
         killpg(self.pid, signal)
     }
 
-    // Only call after SIGKILL while the leader is still waitable. Reaping
-    // releases the numeric PGID for reuse; Drop must not signal after that.
+    // Only call after teardown while the leader is still waitable or already
+    // reaped. Releases the PID from ACTIVE_REAPERS so any abnormal orphans can
+    // be swept without touching live sibling tasks.
     fn disarm(&mut self) {
         self.armed = false;
+        self.slot.release();
     }
 }
 
@@ -289,6 +374,12 @@ impl Drop for GroupGuard {
     fn drop(&mut self) {
         if self.armed {
             let _ = self.signal(Signal::SIGKILL);
+            // Reap the killed reaper so the kernel finishes reparenting any
+            // descendants to this supervisor (PR_SET_CHILD_SUBREAPER), then
+            // sweep all orphans outside ACTIVE_REAPERS.
+            let _ = waitpid(self.pid, Some(WaitPidFlag::__WALL));
+            self.slot.release();
+            sweep_orphans_serialized();
         }
     }
 }
@@ -394,8 +485,12 @@ async fn connection(
             return;
         }
     };
+    let grace_ms = u64::try_from(config.grace.as_millis()).unwrap_or(u64::MAX);
     let mut command = Command::new(&config.session_helper);
     command
+        .arg("--grace-ms")
+        .arg(grace_ms.to_string())
+        .arg("--")
         .arg(&config.command)
         .args(&config.args)
         .current_dir(&start.cwd)
@@ -404,22 +499,32 @@ async fn connection(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(false);
     if config.rust_bridge {
         // The downstream pi bridge must keep its pinned Rust/WASM framing.
         command.env("SANDBOX_BRIDGE_IMPL", "rust");
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let spawned = {
+        let _spawn_guard = spawn_sweep_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        command.spawn().map(|child| {
+            let pid = child.id().and_then(|id| i32::try_from(id).ok());
+            let slot = pid.map(ReaperSlot::new);
+            (child, pid, slot)
+        })
+    };
+    let (mut child, pid, reaper_slot) = match spawned {
+        Ok((child, Some(pid), Some(slot))) => (child, pid, slot),
+        Ok((mut child, _, _)) => {
+            stop_unready_child(&mut child).await;
+            refuse(&mut stream, "the sandbox agent could not start").await;
+            return;
+        }
         Err(_) => {
             refuse(&mut stream, "the sandbox agent could not start").await;
             return;
         }
-    };
-    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        stop_unready_child(&mut child).await;
-        refuse(&mut stream, "the sandbox agent could not start").await;
-        return;
     };
     let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -453,7 +558,7 @@ async fn connection(
     }
     // Arm while the helper still owns the verified, waitable session leader,
     // before the acknowledgement can allow the harness to execute.
-    let mut guard = GroupGuard::new(Pid::from_raw(pid));
+    let mut guard = GroupGuard::new(Pid::from_raw(pid), reaper_slot);
     // The one-byte ack is sent only after the bounded, verified phase. Do not
     // wrap this write in a cancellable timeout: if it were delivered just as
     // the timeout fired, the harness could exec before direct-PID cleanup.
@@ -665,19 +770,37 @@ async fn connection(
     } else {
         drop(writer);
     }
-    // Node releases its connection slot on socket close, before SIGKILL's
-    // grace timer. The cleanup task still owns the waitable leader.
+    // Release the connection slot on socket close while the session reaper
+    // completes its descendant teardown (SIGTERM -> grace -> SIGKILL -> ECHILD).
     drop(permit);
-    if term_sent && !group_killed {
-        tokio::time::sleep_until(grace_deadline).await;
-    }
+    let mut sweep_needed = false;
     if identity_ok && !group_killed {
-        let _ = guard.signal(Signal::SIGKILL);
+        let wait_budget = config.grace.saturating_add(REAPER_EXIT_SLACK);
+        match tokio::time::timeout(wait_budget, child.wait()).await {
+            Ok(Ok(status)) => {
+                // If the reaper died from a signal (e.g. a hostile child
+                // SIGKILLed it) rather than exiting cleanly after ECHILD,
+                // sweep any orphans reparented to this supervisor.
+                if status.signal().is_some() {
+                    sweep_needed = true;
+                }
+                guard.disarm();
+            }
+            Ok(Err(_)) | Err(_) => {
+                let _ = guard.signal(Signal::SIGKILL);
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                guard.disarm();
+                sweep_needed = true;
+            }
+        }
+    } else {
+        let status = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         guard.disarm();
+        sweep_needed = !matches!(status, Ok(Ok(st)) if st.signal().is_none());
     }
-    // Reap only after the last group signal. A failed wait cannot revive the
-    // disarmed numeric PGID.
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    if sweep_needed {
+        let _ = tokio::task::spawn_blocking(sweep_orphans_serialized).await;
+    }
 }
 
 /// Serve until the watch sender announces shutdown. The caller owns the listener.
@@ -690,6 +813,7 @@ pub async fn serve(
     if *shutdown.borrow() {
         return Ok(());
     }
+    tree::enable_subreaper_and_shield()?;
     let (stop_connections, connection_shutdown) = watch::channel(false);
     let permits = Arc::new(Semaphore::new(config.max_connections));
     let mut tasks = JoinSet::new();
