@@ -143,6 +143,9 @@ pub struct Admin {
     pub enabled: bool,
     pub global_token_cap: i64,
     pub allowed_users: Vec<String>,
+    /// Admin switch (default OFF): whether free-text task runs receive governed chat tool schemas
+    /// and execute tool calls (noevia#4238).
+    pub task_tools_enabled: bool,
 }
 
 impl Default for Admin {
@@ -152,6 +155,7 @@ impl Default for Admin {
             enabled: false,
             global_token_cap: DEFAULT_GLOBAL_TOKEN_CAP,
             allowed_users: Vec::new(),
+            task_tools_enabled: false,
         }
     }
 }
@@ -163,6 +167,7 @@ impl Admin {
     pub fn json(&self) -> Value {
         json!({
             "enabled": self.enabled,
+            "taskToolsEnabled": self.task_tools_enabled,
             "maxConcurrentRuns": 1,
             "globalTokenCapPerDay": self.global_token_cap,
             "allowedUsers": self.allowed_users,
@@ -351,7 +356,7 @@ CREATE TABLE IF NOT EXISTS agent_settings(
   full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_admin(
   id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
-  allowed_users TEXT NOT NULL);
+  allowed_users TEXT NOT NULL, task_tools_enabled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agent_channels(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
   project_id TEXT NOT NULL DEFAULT '', memory_namespace TEXT NOT NULL DEFAULT '',
@@ -446,6 +451,7 @@ impl Store {
                 migrate_agent_channels_v3(&tx)?;
                 tx.pragma_update(None, "user_version", SCHEMA)?;
             }
+            ensure_agent_admin_task_tools(&tx)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -1085,6 +1091,110 @@ impl Store {
         Ok(id)
     }
 
+    /// Inserts a feed approval card linked to `approval_id` (noevia#4238).
+    pub fn add_approval_feed(
+        &self,
+        user: &str,
+        item: NewFeed<'_>,
+        approval_id: &str,
+        now: i64,
+    ) -> Result<String> {
+        let id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json,approval_id)                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    id,
+                    user,
+                    item.run_id,
+                    item.kind,
+                    item.channel,
+                    now,
+                    item.title,
+                    body,
+                    approval_id
+                ],
+            )
+        })?;
+        Ok(id)
+    }
+
+    /// Updates the persisted `approval.state` on `user`'s feed card for `approval_id`.
+    pub fn set_feed_approval_state(
+        &self,
+        user: &str,
+        approval_id: &str,
+        state: &str,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, body_json FROM feed_items WHERE user_id=?1 AND approval_id=?2 LIMIT 1",
+                    params![user, approval_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((id, raw)) = row else {
+                return Ok(false);
+            };
+            let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+            if let Some(o) = body.as_object_mut() {
+                let entry = o
+                    .entry("approval")
+                    .or_insert_with(|| json!({"id": approval_id, "state": state}));
+                if let Some(ao) = entry.as_object_mut() {
+                    ao.insert("id".into(), json!(approval_id));
+                    ao.insert("state".into(), json!(state));
+                }
+            }
+            let updated = tx.execute(
+                "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
+                params![user, id, body.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(updated > 0)
+        })
+    }
+
+    /// Marks any still-open approval feed cards belonging to `(user, run_id)` as `expired`.
+    pub fn expire_run_approvals(&self, user: &str, run_id: &str) -> Result<usize> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let rows: Vec<(String, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, approval_id, body_json FROM feed_items                      WHERE user_id=?1 AND run_id=?2 AND approval_id IS NOT NULL",
+                )?;
+                let mapped = stmt.query_map(params![user, run_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                mapped.collect::<rusqlite::Result<_>>()?
+            };
+            let mut changed = 0usize;
+            for (id, aid, raw) in rows {
+                let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                let is_open = body
+                    .pointer("/approval/state")
+                    .and_then(Value::as_str)
+                    == Some("open");
+                if !is_open {
+                    continue;
+                }
+                if let Some(ao) = body.get_mut("approval").and_then(Value::as_object_mut) {
+                    ao.insert("id".into(), json!(aid));
+                    ao.insert("state".into(), json!("expired"));
+                }
+                changed += tx.execute(
+                    "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
+                    params![user, id, body.to_string()],
+                )?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
     /// The user's feed, newest first, without dismissed items. `before` is a `createdAt` cursor.
     pub fn feed(
         &self,
@@ -1260,7 +1370,7 @@ fn supersede_in(
 
 fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
     c.query_row(
-        "SELECT enabled,global_token_cap,allowed_users FROM agent_admin WHERE id=1",
+        "SELECT enabled,global_token_cap,allowed_users,task_tools_enabled FROM agent_admin WHERE id=1",
         [],
         |r| {
             let users: String = r.get(2)?;
@@ -1268,6 +1378,7 @@ fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
                 enabled: r.get::<_, i64>(0)? != 0,
                 global_token_cap: r.get(1)?,
                 allowed_users: serde_json::from_str(&users).unwrap_or_default(),
+                task_tools_enabled: r.get::<_, i64>(3)? != 0,
             })
         },
     )
@@ -1278,9 +1389,14 @@ fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
 fn put_admin_in(c: &Connection, a: &Admin) -> rusqlite::Result<()> {
     let users = serde_json::to_string(&a.allowed_users).unwrap_or_else(|_| "[]".to_owned());
     c.execute(
-        "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users) VALUES(1,?1,?2,?3) \
-         ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3",
-        params![i64::from(a.enabled), a.global_token_cap, users],
+        "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users,task_tools_enabled) VALUES(1,?1,?2,?3,?4) \
+         ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3, task_tools_enabled=?4",
+        params![
+            i64::from(a.enabled),
+            a.global_token_cap,
+            users,
+            i64::from(a.task_tools_enabled)
+        ],
     )
     .map(|_| ())
 }
@@ -1339,6 +1455,26 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 #[cfg(test)]
 mod tests;
 
+
+/// Additive, rollback-safe migration: adds `task_tools_enabled` (default 0 / OFF) to `agent_admin`
+/// without bumping `SCHEMA`, so older binaries that SELECT only the original 3 columns keep working.
+fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut st = conn.prepare("PRAGMA table_info(agent_admin)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    if !existing.contains("task_tools_enabled") {
+        conn.execute(
+            "ALTER TABLE agent_admin ADD COLUMN task_tools_enabled INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 fn migrate_agent_channels_v3(conn: &Connection) -> Result<()> {
     let mut existing = std::collections::HashSet::new();
@@ -2800,3 +2936,4 @@ mod channel_migration_tests {
         );
     }
 }
+

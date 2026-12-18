@@ -10,6 +10,7 @@ pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
 pub mod approval_registry;
@@ -1158,6 +1159,7 @@ impl App {
         });
         if let Some(agents) = app.agents.as_ref() {
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
+            agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
             // After the loader: a run kept over the restart may need one.
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();

@@ -202,7 +202,7 @@ pub(crate) async fn allow_a(addr: std::net::SocketAddr) {
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v,
-        json!({"enabled": true, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
+        json!({"enabled": true, "taskToolsEnabled": false, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
     );
 }
 
@@ -1315,4 +1315,246 @@ async fn d6_run_outputs_and_steer_enforce_auth_csrf_ownership_and_traversal_thro
     assert_eq!(vs["steerable"], true);
 
     let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn admin_task_tools_switch_defaults_off_and_approvals_route_enforces_validation_and_ownership() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[("NOEVIA_AGENTS_FEED", "1")]).await;
+
+    // Default admin config has taskToolsEnabled = false.
+    let (s, v) = call(addr, "GET", "/api/admin/agents", COOKIE_ADMIN, "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], false);
+
+    // Non-admin cannot read or flip taskToolsEnabled.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_A,
+        r#"{"taskToolsEnabled":true}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Invalid non-boolean value is rejected with 400.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        r#"{"taskToolsEnabled":"yes"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    // Admin enables agents + taskToolsEnabled for QA_A.
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "taskToolsEnabled": true, "allowedUsers": [QA_A]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], true);
+
+    // POST /api/agents/approvals/:id validates id shape, body choice, and returns 404 when missing.
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"maybe"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve","extra":true}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+    // Disallowed user B gets 404 before body parsing.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_B,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn app_tool_host_enforces_workspace_scoping_live_policy_and_diary_refusal() {
+    use noevia_server::agents_tools::{AppToolHost, ToolDecision, ToolHost, decide_tool_call};
+
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+
+    // Seed QA_A's project with a synthetic text file, and QA_B's separate project.
+    let dir_a = d.path().join("users").join(QA_A);
+    let dir_b = d.path().join("users").join(QA_B);
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(
+        dir_a.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-a",
+                "name": "QA A Workspace",
+                "files": [
+                    { "name": "checklist.md", "content": "QA_A synthetic checklist line 1" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_b.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-b",
+                "name": "QA B Private Workspace",
+                "files": [
+                    { "name": "secret-b.md", "content": "QA_B private content" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Seed a Code policy row for QA_A (`code:read_workspace = ask`, `code:network = block`).
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));").unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:read_workspace', 'ask', 1)",
+            [QA_A],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:network', 'block', 1)",
+            [QA_A],
+        )
+        .unwrap();
+    }
+
+    let env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().to_string_lossy().into_owned()),
+        ("NOEVIA_AGENTS_FEED", "1".to_string()),
+    ]);
+    let cfg = Config::from_lookup(|k: &str| env.get(k).cloned()).unwrap();
+    let app = App::new(cfg);
+    let host = AppToolHost(Arc::downgrade(&app));
+
+    // 1. Resolve for QA_A in QA_A's own project -> lists >0 governed tools, never Diary.
+    let resolved = host.resolve(QA_A, "synth-model", Some("proj-qa-a")).await;
+    assert!(!resolved.is_empty());
+    assert_eq!(resolved.project_id.as_deref(), Some("proj-qa-a"));
+    assert!(resolved.routes.contains_key("get_current_time"));
+    assert!(resolved.routes.contains_key("read_project_file"));
+    assert!(resolved.routes.contains_key("project_list_files"));
+    assert!(resolved.routes.contains_key("project_read_file"));
+    assert!(!resolved.routes.keys().any(|k| k.contains("diary")));
+
+    // 2. Live policy snapshot reads QA_A's Code policy from SQLite (`read_workspace = ask`).
+    let live = host.policy_snapshot(QA_A).await;
+    let dec = decide_tool_call(
+        "read_project_file",
+        &js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &live,
+        "ask",
+    );
+    assert!(
+        matches!(dec, ToolDecision::Ask { .. }),
+        "expected Ask when code:read_workspace=ask, got {dec:?}"
+    );
+
+    // 3. Real tool execution reads QA_A's own project file and server clock.
+    let stopped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let read_route = resolved.routes.get("read_project_file").unwrap();
+    let read_out = host
+        .execute(
+            QA_A,
+            read_route,
+            resolved.project_id.as_deref(),
+            js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!read_out.failed, "read failed: {}", read_out.text);
+    assert!(read_out.text.contains("QA_A synthetic checklist line 1"), "{}", read_out.text);
+
+    let list_route = resolved.routes.get("project_list_files").unwrap();
+    let list_out = host
+        .execute(
+            QA_A,
+            list_route,
+            resolved.project_id.as_deref(),
+            js_json::JValue::Obj(Vec::new()),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!list_out.failed, "list failed: {}", list_out.text);
+    assert!(list_out.text.contains("checklist.md"), "{}", list_out.text);
+
+    // 4. Cross-tenant isolation: QA_A cannot resolve or read QA_B's project.
+    let cross = host.resolve(QA_A, "synth-model", Some("proj-qa-b")).await;
+    assert_eq!(cross.project_id, None, "QA_A must not bind to QA_B's project");
+    let cross_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-b"),
+            js_json::wtf16::parse(r#"{"name":"secret-b.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(cross_out.failed, "cross-tenant read must fail: {}", cross_out.text);
+    assert!(!cross_out.text.contains("QA_B private content"));
+
+    // 5. Diary isolation at executor boundary: Diary project and Diary path are refused.
+    let diary_res = host
+        .resolve(QA_A, "synth-model", Some("cowork-diary-extras"))
+        .await;
+    assert_eq!(diary_res.project_id, None);
+    let diary_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-a"),
+            js_json::wtf16::parse(r#"{"name":"diary/2026-12.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(diary_out.failed, "diary path must fail: {}", diary_out.text);
 }
