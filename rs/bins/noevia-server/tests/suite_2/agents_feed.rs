@@ -1884,6 +1884,7 @@ async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
 #[tokio::test]
 async fn legacy_briefing_put_preserves_richer_rule_on_enabled_toggle_and_409_on_flatten() {
     let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
     let (addr, stop) = start(d.path(), &[("NOEVIA_AGENTS_FEED", "1")]).await;
     allow_a(addr).await;
 
