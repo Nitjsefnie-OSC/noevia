@@ -7946,6 +7946,12 @@ mod browser_sidecar_tests {
     }
 
     #[tokio::test]
+    #[allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
     async fn memory_identity_routes_default_off_404_and_flag_on_trait_approval() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());

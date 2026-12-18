@@ -185,15 +185,19 @@ fn is_valid_journal_filename(name: &str) -> bool {
     if name == "passions.md" {
         return true;
     }
-    let b = name.as_bytes();
-    // Strictly `YYYY-MM-DD.md` (13 ASCII bytes)
-    b.len() == 13
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[4] == b'-'
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit)
-        && &b[10..13] == b".md"
+    let Ok([y0, y1, y2, y3, d0, m0, m1, d1, day0, day1, dot, e0, e1]) =
+        <[u8; 13]>::try_from(name.as_bytes())
+    else {
+        return false;
+    };
+    [y0, y1, y2, y3, m0, m1, day0, day1]
+        .iter()
+        .all(u8::is_ascii_digit)
+        && d0 == b'-'
+        && d1 == b'-'
+        && dot == b'.'
+        && e0 == b'm'
+        && e1 == b'd'
 }
 
 /// Pure `openat` + `O_NOFOLLOW` + `O_DIRECTORY` root walk (matching `agents_tick.rs`), rejecting
