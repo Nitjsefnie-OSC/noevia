@@ -338,6 +338,9 @@ impl Default for Timing {
     }
 }
 
+/// Resolves a user's active member effort cap at dispatch time (#4202).
+type EffortCapResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub struct Service {
     pub store: Arc<Store>,
     engine: Option<Arc<dyn Engine>>,
@@ -345,7 +348,7 @@ pub struct Service {
     loader: std::sync::OnceLock<Arc<dyn Loader>>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
     /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
-    effort_cap: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    effort_cap: std::sync::OnceLock<EffortCapResolver>,
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
@@ -822,7 +825,7 @@ impl Service {
 
     /// Registers the dispatch-time effort-cap resolver (#4202 MED-A, NIT-A, NIT-C).
     /// Returns `Some(max_effort)` for non-admins and `None` for admins (uncapped).
-    pub fn set_effort_cap(&self, resolver: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+    pub fn set_effort_cap(&self, resolver: EffortCapResolver) {
         let _ = self.effort_cap.set(resolver);
     }
 
@@ -2229,8 +2232,8 @@ impl Service {
                 None => {
                     let f = facts.as_ref().cloned().unwrap_or_default();
                     let mut body = request_body(&model, &f);
-                    if let Some(eff) = self.effective_briefing_effort(user) {
-                        body["reasoning_effort"] = json!(eff);
+                    if let (Some(eff), Some(obj)) = (self.effective_briefing_effort(user), body.as_object_mut()) {
+                        obj.insert("reasoning_effort".to_owned(), json!(eff));
                     }
                     body
                 }
