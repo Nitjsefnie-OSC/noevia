@@ -197,6 +197,16 @@ export function CliProviderCards({
   const words = useCliWords();
   const [refreshingCli, setRefreshingCli] = useState<CliName | null>(null);
   const [errorByCli, setErrorByCli] = useState<Partial<Record<CliName, V2Key>>>({});
+  const [revokeWarningByCli, setRevokeWarningByCli] = useState<Partial<Record<CliName, V2Key>>>({});
+
+  const revokeWarningKey = (cli: CliName): V2Key => {
+    switch (cli) {
+      case 'claude': return 'ai.cli.revokeUnconfirmed.claude';
+      case 'codex': return 'ai.cli.revokeUnconfirmed.codex';
+      case 'agy': return 'ai.cli.revokeUnconfirmed.agy';
+      default: return 'ai.cli.revokeUnconfirmed.other';
+    }
+  };
   const [sheetCli, setSheetCli] = useState<CliName | null>(null);
   const [confirmOutCli, setConfirmOutCli] = useState<CliName | null>(null);
   const [signingOut, setSigningOut] = useState(false);
@@ -252,6 +262,7 @@ export function CliProviderCards({
   const refresh = async (p: CliProvider) => {
     setRefreshingCli(p.cli);
     setErrorByCli((prev) => ({ ...prev, [p.cli]: undefined }));
+    setRevokeWarningByCli((prev) => ({ ...prev, [p.cli]: undefined }));
     try {
       onProvider(await refreshCliProvider(p.cli));
     } catch (err: unknown) {
@@ -264,8 +275,13 @@ export function CliProviderCards({
   const signOut = async (p: CliProvider) => {
     setSigningOut(true);
     setErrorByCli((prev) => ({ ...prev, [p.cli]: undefined }));
+    setRevokeWarningByCli((prev) => ({ ...prev, [p.cli]: undefined }));
     try {
-      onProvider(await logoutCli(p.cli));
+      const updated = await logoutCli(p.cli);
+      onProvider(updated);
+      if (updated.revokeConfirmed === false) {
+        setRevokeWarningByCli((prev) => ({ ...prev, [p.cli]: revokeWarningKey(p.cli) }));
+      }
       setConfirmOutCli(null);
     } catch (err: unknown) {
       setConfirmOutCli(null);
@@ -364,6 +380,11 @@ export function CliProviderCards({
                   {!isReal && (
                     <p id={`cli-unreported-${p.cli}`} data-cli-unreported="" className="max-w-prose text-xs text-fg-muted">
                       {t('ai.cli.unreported')}
+                    </p>
+                  )}
+                  {p.state !== 'signed_in' && revokeWarningByCli[p.cli] && (
+                    <p role="alert" data-cli-revoke-warning="" className="max-w-prose text-xs text-warning">
+                      {t(revokeWarningByCli[p.cli]!)}
                     </p>
                   )}
                   {rowError && (
