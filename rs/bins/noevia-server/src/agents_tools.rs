@@ -459,12 +459,10 @@ fn route_is_live_discoverable(route: &ToolRoute, live: &LivePolicy) -> bool {
         return false;
     }
     if let ToolExecKind::McpRead { ref server } = route.exec {
-        let Some(server_auth) = live.server_auth.as_ref() else {
-            return false;
-        };
         if !server_credentials_ready(
+            &route.box_id,
             Some(server.as_str()),
-            server_auth,
+            live.server_auth.as_ref(),
             &live.signed_in_servers,
             &live.key_ready_servers,
         ) {
