@@ -863,7 +863,7 @@ async fn gate_leaves_models_without_enable_thinking_capability_unchanged() {
         "chat_template": "{% for m in messages %}{{ m.content }}{% endfor %}",
         "chat_template_caps": {
             "supports_reasoning_effort": true,
-            "reasoning_effort_levels": ["low", "medium", "high"],
+            "reasoning_effort_levels": ["none", "low", "medium", "high"],
             "reasoning_effort_rejected": []
         }
     });

@@ -300,19 +300,28 @@ async fn load(app: &Arc<App>, router: &Router, name: &str, only_if_free: bool) -
     }
     // noevia#2115: the gate's queue; leaving it (this future dropped) starts no switch.
     let lease = match maint.gate.as_ref() {
-        Some(gate) => match gate.lease(name).await {
-            Ok(lease) => lease,
-            Err(f) => {
-                let mut pairs = vec![("error", json!(f.message)), ("code", json!(f.code))];
-                if f.retryable {
-                    pairs.push(("retryable", json!(true)));
+        Some(gate) => {
+            let queued = crate::inference_queue::Queued {
+                lane: crate::inference_queue::Lane::User,
+                ticket: crate::inference_queue::new_ticket(),
+            };
+            match crate::inference_queue::QUEUED
+                .scope(queued, gate.lease(name))
+                .await
+            {
+                Ok(lease) => lease,
+                Err(f) => {
+                    let mut pairs = vec![("error", json!(f.message)), ("code", json!(f.code))];
+                    if f.retryable {
+                        pairs.push(("retryable", json!(true)));
+                    }
+                    let body: serde_json::Map<String, Value> =
+                        pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+                    return refused(f.status, &Some(Value::Object(body)), &[])
+                        .unwrap_or_else(|| failed(Verb::Load, f.status));
                 }
-                let body: serde_json::Map<String, Value> =
-                    pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-                return refused(f.status, &Some(Value::Object(body)), &[])
-                    .unwrap_or_else(|| failed(Verb::Load, f.status));
             }
-        },
+        }
         None => None,
     };
     let answer = loaded(app, router, name, lease.as_ref(), only_if_free).await;

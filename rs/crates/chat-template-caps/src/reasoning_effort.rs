@@ -173,6 +173,10 @@ pub enum MappedEffort {
     /// Disable thinking via `chat_template_kwargs.enable_thinking = false` and drop
     /// `reasoning_effort` (for `"none"`/`"off"` on templates that support `enable_thinking`).
     DisableThinking,
+    /// Disable thinking via sampler `reasoning_budget_tokens = 0` while setting `reasoning_effort`
+    /// to the lowest supported template level (for `"none"`/`"off"` on templates like Mistral 5 /
+    /// NemoChonk that reject `"none"`, ignore `enable_thinking`, and default to `"high"` if omitted).
+    DisableWithBudgetZero(String),
     /// Remove the `reasoning_effort` key (leaving `enable_thinking` and other fields intact).
     Drop,
 }
@@ -181,14 +185,14 @@ impl MappedEffort {
     pub fn header_value(&self) -> &str {
         match self {
             Self::Keep(s) | Self::Remapped(s) => s.as_str(),
-            Self::DisableThinking => "none",
+            Self::DisableThinking | Self::DisableWithBudgetZero(_) => "none",
             Self::Drop => "dropped",
         }
     }
 
     pub fn applied_str(&self) -> Option<&str> {
         match self {
-            Self::Keep(s) | Self::Remapped(s) => Some(s.as_str()),
+            Self::Keep(s) | Self::Remapped(s) | Self::DisableWithBudgetZero(s) => Some(s.as_str()),
             Self::DisableThinking | Self::Drop => None,
         }
     }
@@ -222,9 +226,14 @@ pub fn map_effort(requested: &str, caps: &EffortCaps, allow_above_high: bool) ->
 
     let is_rejected = |lvl: &str| caps.rejected.iter().any(|r| r == lvl);
 
-    if req == "none" {
-        return if !is_rejected("none") {
+    if matches!(req.as_str(), "none" | "off") {
+        let supports_none = caps.levels.iter().any(|l| l == "none") && !is_rejected("none");
+        return if req == "none" && supports_none {
             MappedEffort::Keep("none".to_owned())
+        } else if let Some(lowest) =
+            nearest_level("none", &caps.levels, &caps.rejected, Some(HIGH_IDX))
+        {
+            MappedEffort::DisableWithBudgetZero(lowest)
         } else {
             MappedEffort::Drop
         };
@@ -331,12 +340,21 @@ pub fn rewrite_chat_template_kwargs_effort(
             kwargs.remove("reasoning_effort");
             kwargs.insert("enable_thinking".to_owned(), Value::Bool(false));
         }
+        MappedEffort::DisableWithBudgetZero(lvl) => {
+            kwargs.insert("reasoning_effort".to_owned(), Value::String(lvl.clone()));
+        }
         MappedEffort::Drop => {
             kwargs.remove("reasoning_effort");
         }
     }
     if kwargs.is_empty() {
         root.remove("chat_template_kwargs");
+    }
+    if matches!(mapped, MappedEffort::DisableWithBudgetZero(_)) {
+        root.insert(
+            "reasoning_budget_tokens".to_owned(),
+            Value::Number(0.into()),
+        );
     }
     Some(RewriteResult { requested, mapped })
 }
@@ -383,6 +401,13 @@ pub fn rewrite_top_level_effort(
                 }
                 Some(_) => {}
             }
+        }
+        MappedEffort::DisableWithBudgetZero(lvl) => {
+            root.insert("reasoning_effort".to_owned(), Value::String(lvl.clone()));
+            root.insert(
+                "reasoning_budget_tokens".to_owned(),
+                Value::Number(0.into()),
+            );
         }
         MappedEffort::Drop => {
             root.remove("reasoning_effort");
@@ -602,15 +627,59 @@ mod tests {
     }
 
     #[test]
-    fn none_preserved_when_not_rejected_and_dropped_when_rejected() {
-        let c_ok = caps(&["low", "medium", "high"], &["minimal"]);
+    fn none_preserved_when_in_levels_and_disables_with_budget_zero_when_absent_or_rejected() {
+        let c_ok = caps(&["none", "low", "medium", "high"], &["minimal"]);
         assert_eq!(
             map_effort("none", &c_ok, false),
             MappedEffort::Keep("none".into())
         );
 
+        // Live Mistral 5 / NemoChonk shape: none is omitted from BOTH levels and rejected.
+        let c_omitted = caps(&["low", "high", "max"], &["minimal", "medium", "xhigh"]);
+        assert_eq!(
+            map_effort("none", &c_omitted, false),
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(
+            map_effort("off", &c_omitted, false),
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+
         let c_rej = caps(&["low", "high", "xhigh"], &["none", "minimal", "medium"]);
-        assert_eq!(map_effort("none", &c_rej, false), MappedEffort::Drop);
+        assert_eq!(
+            map_effort("none", &c_rej, false),
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+
+        let c_empty = caps(&[], &["none"]);
+        assert_eq!(map_effort("none", &c_empty, false), MappedEffort::Drop);
+    }
+
+    #[test]
+    fn rewrite_top_level_and_kwargs_apply_disable_with_budget_zero() {
+        let c = caps(&["low", "high", "max"], &["minimal", "medium", "xhigh"]);
+
+        let mut top = json!({"model": "m", "reasoning_effort": "none"});
+        let rw_top = rewrite_top_level_effort(&mut top, &c, false).unwrap();
+        assert_eq!(
+            rw_top.mapped,
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(top["reasoning_effort"], "low");
+        assert_eq!(top["reasoning_budget_tokens"], 0);
+
+        let mut kw = json!({
+            "model": "m",
+            "chat_template_kwargs": { "reasoning_effort": "none", "other": 1 }
+        });
+        let rw_kw = rewrite_chat_template_kwargs_effort(&mut kw, &c, false).unwrap();
+        assert_eq!(
+            rw_kw.mapped,
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(kw["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert_eq!(kw["chat_template_kwargs"]["other"], 1);
+        assert_eq!(kw["reasoning_budget_tokens"], 0);
     }
 
     #[test]
@@ -788,7 +857,7 @@ mod tests {
             "chat_template": "{{ messages[0].content }}",
             "chat_template_caps": {
                 "supports_reasoning_effort": true,
-                "reasoning_effort_levels": ["low", "medium", "high"],
+                "reasoning_effort_levels": ["none", "low", "medium", "high"],
                 "reasoning_effort_rejected": ["minimal"]
             }
         });

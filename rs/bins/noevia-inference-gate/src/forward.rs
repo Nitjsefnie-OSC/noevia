@@ -52,7 +52,7 @@ enum Outgoing {
 }
 
 pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().map(str::to_owned);
     if !inference_admission::classify::valid_path(&path) {
@@ -138,8 +138,11 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
         }
         Class::Model {
-            model, autoload, ..
+            mut model,
+            mut autoload,
+            ..
         } => {
+            let mut outgoing = outgoing;
             let lease = match lease_from_headers(&gate, &parts.headers) {
                 Ok(lease) => lease,
                 Err(refusal) => return refuse(&gate, refusal),
@@ -149,6 +152,26 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Err(refusal) => return refuse(&gate, refusal),
             };
             let lane = crate::queue::lane_of_request(&gate, &parts.headers);
+            let explicit_class = crate::queue::explicit_class_of(&parts.headers);
+            // R2-H3: Validate any supplied X-Noevia-Lease BEFORE automated_no_load so an expired
+            // interactive user lease returns 409 `lease_unknown` (allowing renewal) instead of
+            // being misclassified as `Lane::Unproven` / `automated_load_denied`.
+            let lease_class = if let Some(l) = lease {
+                let check = gate.with(|inner, _| {
+                    let canon_req = inner.sched.canon(&model);
+                    match inner.sched.lease_model(l) {
+                        None => Err(Refusal::LeaseUnknown),
+                        Some(lm) if lm != canon_req => Err(Refusal::LeaseModelMismatch),
+                        Some(_) => Ok(inner.sched.lease_class(l)),
+                    }
+                });
+                match check {
+                    Ok(cls) => cls,
+                    Err(refusal) => return refuse(&gate, refusal),
+                }
+            } else {
+                None
+            };
             let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
             if lane == crate::queue::Lane::HermesAgent {
                 gate.emit_log(
@@ -160,12 +183,126 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     ],
                 );
             }
+            // Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold,
+            // non-User-lease, plus any caller explicitly asking for `x-noevia-class: background`)
+            // must never load a side model or evict the active GPU model.
+            let automated_no_load = gate.cfg.automated_no_load
+                && by_hold.is_none()
+                && autoload
+                && crate::queue::is_automated_no_load_caller(lane, explicit_class, lease_class);
+            let mut rerouted: Option<(String, String)> = None;
+            let mut forced_no_autoload = false;
+            if automated_no_load {
+                // Ensure the router listing has been observed before inspecting exemptions / active holder.
+                let _ = gate.known(&model).await;
+                let (is_exempt, canon_req, strictly_loaded, is_transitioning) =
+                    gate.with(|inner, _| {
+                        let canon = inner.sched.canon(&model);
+                        let exempt = inner.sched.exempt(&canon);
+                        let loaded = inner.sched.strictly_loaded_holder().map(str::to_owned);
+                        let transitioning = inner.sched.is_transitioning();
+                        (exempt, canon, loaded, transitioning)
+                    });
+                if !is_exempt {
+                    let is_chat = path == "/v1/chat/completions";
+                    let Some(active) = strictly_loaded else {
+                        let refusal = if is_transitioning {
+                            Refusal::EngineBusy
+                        } else {
+                            Refusal::AutomatedLoadDenied
+                        };
+                        gate.emit_log(
+                            "gate.automated_load_denied",
+                            &[
+                                ("requested", model.as_str().into()),
+                                ("lane", lane.label().into()),
+                                ("class", meta.class.as_str().into()),
+                                ("code", refusal.code().into()),
+                            ],
+                        );
+                        return refuse(&gate, refusal);
+                    };
+                    if canon_req != active {
+                        // H3: never rewrite non-chat paths (/v1/embeddings, /tokenize, /models/load).
+                        if !is_chat {
+                            gate.emit_log(
+                                "gate.automated_load_denied",
+                                &[
+                                    ("requested", model.as_str().into()),
+                                    ("lane", lane.label().into()),
+                                    ("class", meta.class.as_str().into()),
+                                    ("reason", "non_chat_path".into()),
+                                ],
+                            );
+                            gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            return respond::refusal_with(
+                                Refusal::AutomatedLoadDenied,
+                                "Automated callers cannot reroute non-chat requests onto a different GPU model.",
+                                false,
+                                None,
+                            );
+                        }
+                        // R2-H1: fail-closed capability verification (vision, tools, context size).
+                        let req_needs = inspect_chat_request_needs(&outgoing);
+                        let active_caps = gate.ensure_runtime_props(&active).await;
+                        if let Some(mismatch) = check_capability_mismatch(&req_needs, &active_caps)
+                        {
+                            gate.emit_log(
+                                "gate.automated_load_denied",
+                                &[
+                                    ("requested", model.as_str().into()),
+                                    ("active", active.as_str().into()),
+                                    ("lane", lane.label().into()),
+                                    ("class", meta.class.as_str().into()),
+                                    ("reason", mismatch.into()),
+                                ],
+                            );
+                            gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            return respond::refusal_with(
+                                Refusal::AutomatedLoadDenied,
+                                "The active GPU model does not support the capabilities required by this request, and automated callers cannot switch models.",
+                                false,
+                                None,
+                            );
+                        }
+                        let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
+                            return refuse(&gate, Refusal::AutomatedLoadDenied);
+                        };
+                        outgoing = rewritten;
+                        rerouted = Some((model.clone(), active.clone()));
+                        model = active;
+                    }
+                    autoload = false;
+                    forced_no_autoload = true;
+                    // H5: explicitly pass autoload=false upstream so stale listing/sleep races
+                    // can never trigger an upstream GPU load or wake.
+                    parts.uri = with_autoload_false(&parts.uri);
+                }
+            }
             match admit_request(
-                &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
+                &gate,
+                &model,
+                autoload,
+                lease,
+                max_wait,
+                body_kib,
+                by_hold,
+                meta.clone(),
             )
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if let Some((ref req_model, ref active_model)) = rerouted {
+                        gate.emit_log(
+                            "gate.automated_reroute",
+                            &[
+                                ("requested", req_model.as_str().into()),
+                                ("routed_to", active_model.as_str().into()),
+                                ("lane", lane.label().into()),
+                                ("class", meta.class.as_str().into()),
+                            ],
+                        );
+                    }
                     // A session request: the router maps its conversation id to the model and
                     // may keep generating for a resume after the client leaves.
                     if let Some(conv_id) = conversation_id(&parts.headers) {
@@ -174,11 +311,38 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         }
                         guard.set_session(conv_id);
                     }
-                    send_model_request(&gate, &parts, &path, &model, outgoing, Some(guard), permit)
-                        .await
+                    send_model_request(
+                        &gate,
+                        &parts,
+                        &path,
+                        &model,
+                        lane,
+                        rerouted,
+                        outgoing,
+                        Some(guard),
+                        permit,
+                    )
+                    .await
                 }
                 Ok(None) => {
-                    send_model_request(&gate, &parts, &path, &model, outgoing, None, permit).await
+                    // Fail closed: an automated request that reached Arrival::Pass (e.g. model
+                    // unloaded mid-flight) must never forward to upstream.
+                    if forced_no_autoload {
+                        gate.emit_log(
+                            "gate.automated_load_denied",
+                            &[
+                                ("requested", model.as_str().into()),
+                                ("lane", lane.label().into()),
+                                ("class", meta.class.as_str().into()),
+                                ("reason", "arrival_pass".into()),
+                            ],
+                        );
+                        return refuse(&gate, Refusal::AutomatedLoadDenied);
+                    }
+                    send_model_request(
+                        &gate, &parts, &path, &model, lane, rerouted, outgoing, None, permit,
+                    )
+                    .await
                 }
                 Err(refusal) => refuse(&gate, refusal),
             }
@@ -266,7 +430,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     Ok(response) => crate::unload_outcome(response.status().as_u16()),
                     Err(_) => UnloadOutcome::Failed,
                 };
-                task_gate.effort_caps.invalidate(&canonical);
+                task_gate.invalidate_model_caps(&canonical);
                 task_gate.with(|inner, now| inner.sched.unload_result(now, &canonical, outcome));
                 task_gate.kick();
                 let response = match answer {
@@ -285,7 +449,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             {
                 return respond::refusal(refusal);
             }
-            gate.effort_caps.clear();
+            gate.clear_model_caps();
             log("gate.reload", &[("forced", force.into())]);
             // The reload runs on its own task and holds the maintenance state until the router
             // has answered (bounded), whatever happens to the client: the router unloads changed
@@ -441,11 +605,78 @@ fn forwardable(name: &HeaderName, listed: &[String]) -> bool {
     !HOP_BY_HOP.contains(&name) && !listed.iter().any(|l| l == name)
 }
 
+const REROUTED_HEADER: &str = "x-noevia-rerouted";
+const ROUTED_MODEL_HEADER: &str = "x-noevia-routed-model";
+const REQUESTED_MODEL_HEADER: &str = "x-noevia-requested-model";
+
+fn attach_reroute_headers(resp: &mut Response, rerouted: Option<&(String, String)>) {
+    use axum::http::HeaderValue;
+    let Some((requested, active)) = rerouted else {
+        return;
+    };
+    resp.headers_mut().insert(
+        HeaderName::from_static(REROUTED_HEADER),
+        HeaderValue::from_static("true"),
+    );
+    if let Ok(val) = HeaderValue::from_str(active) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ROUTED_MODEL_HEADER), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(requested) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(REQUESTED_MODEL_HEADER), val);
+    }
+}
+
+/// Apply `GATE_LOW_REASONING_BUDGET_TOKENS` ONLY when:
+/// - the caller originally asked for `"low"` (never when `"medium"` was rounded down to `"low"`),
+/// - thinking was not disabled,
+/// - the target matches `GATE_LOW_REASONING_BUDGET_MODELS` (if configured) OR defaults to
+///   `Lane::HermesAgent` on non-`enable_thinking` templates (never Qwen4 or non-Hermes users),
+/// - and the caller did not supply an explicit reasoning/thinking token budget.
+fn apply_scoped_low_budget(
+    cfg: &crate::GateConfig,
+    lane: crate::queue::Lane,
+    canon: &str,
+    caps: Option<&chat_template_caps::reasoning_effort::EffortCaps>,
+    original_requested: &str,
+    thinking_disabled: bool,
+    body_val: &mut serde_json::Value,
+) {
+    let Some(budget) = cfg.low_reasoning_budget_tokens else {
+        return;
+    };
+    if thinking_disabled || !original_requested.trim().eq_ignore_ascii_case("low") {
+        return;
+    }
+    let in_scope = if !cfg.low_reasoning_budget_models.is_empty() {
+        cfg.low_reasoning_budget_models.contains(canon)
+    } else {
+        lane == crate::queue::Lane::HermesAgent && caps.is_some_and(|c| !c.supports_enable_thinking)
+    };
+    if !in_scope {
+        return;
+    }
+    if let Some(obj) = body_val.as_object_mut() {
+        if !obj.contains_key("reasoning_budget_tokens")
+            && !obj.contains_key("thinking_budget_tokens")
+        {
+            obj.insert(
+                "reasoning_budget_tokens".to_owned(),
+                serde_json::Value::Number(budget.into()),
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn send_model_request(
     gate: &Arc<Gate>,
     parts: &Parts,
     path: &str,
     model: &str,
+    lane: crate::queue::Lane,
+    rerouted: Option<(String, String)>,
     outgoing: Outgoing,
     guard: Option<InflightGuard>,
     permit: Option<OwnedSemaphorePermit>,
@@ -457,33 +688,93 @@ async fn send_model_request(
     };
 
     if !path.ends_with("/chat/completions") {
-        return send(gate, parts, outgoing, guard, permit).await;
+        let mut resp = send(gate, parts, outgoing, guard, permit).await;
+        attach_reroute_headers(&mut resp, rerouted.as_ref());
+        return resp;
     }
     let Outgoing::Buffered(raw_bytes) = outgoing else {
-        return send(gate, parts, outgoing, guard, permit).await;
+        let mut resp = send(gate, parts, outgoing, guard, permit).await;
+        attach_reroute_headers(&mut resp, rerouted.as_ref());
+        return resp;
     };
     let Ok(mut body_val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) else {
-        return send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
+        let mut resp = send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
+        attach_reroute_headers(&mut resp, rerouted.as_ref());
+        return resp;
     };
-    let Some(requested_effort) = body_val
+    // M2: Normalize OpenRouter/Hermes `reasoning: {enabled, effort}` into top-level
+    // `reasoning_effort`, respecting null/empty `reasoning_effort` and stripping stale `reasoning`.
+    let mut body_mutated = normalize_reasoning_object(&mut body_val);
+
+    let canon = gate.canon_model(model);
+    let requested_effort = body_val
         .get("reasoning_effort")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
-        return send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
+        .map(str::to_owned);
+
+    // H6: Per-request preserve_reasoning=false ONLY for Lane::HermesAgent when configured off,
+    // never globally in models.ini.
+    let need_hermes_no_preserve =
+        !gate.cfg.hermes_preserve_reasoning && lane == crate::queue::Lane::HermesAgent;
+    let caps = if requested_effort.is_some() || need_hermes_no_preserve {
+        gate.fetch_effort_caps(&canon).await
+    } else {
+        None
+    };
+
+    if need_hermes_no_preserve
+        && gate
+            .ensure_runtime_props(&canon)
+            .await
+            .supports_preserve_reasoning
+    {
+        if let Some(obj) = body_val.as_object_mut() {
+            let has_kw = obj
+                .get("chat_template_kwargs")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|kw| kw.contains_key("preserve_reasoning"));
+            if !has_kw {
+                let entry = obj
+                    .entry("chat_template_kwargs".to_owned())
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                if let Some(kw) = entry.as_object_mut() {
+                    kw.insert(
+                        "preserve_reasoning".to_owned(),
+                        serde_json::Value::Bool(false),
+                    );
+                    body_mutated = true;
+                }
+            }
+        }
+    }
+
+    let Some(requested_effort) = requested_effort else {
+        let out_bytes = if body_mutated {
+            serde_json::to_vec(&body_val)
+                .map(Bytes::from)
+                .unwrap_or(raw_bytes)
+        } else {
+            raw_bytes
+        };
+        let mut resp = send(gate, parts, Outgoing::Buffered(out_bytes), guard, permit).await;
+        attach_reroute_headers(&mut resp, rerouted.as_ref());
+        return resp;
     };
 
     let allow_above_high = gate.admin(&parts.headers);
-    let canon = gate.canon_model(model);
-    let caps = gate.fetch_effort_caps(&canon).await;
     let can_retry_400 = caps.as_ref().is_none_or(|c| c.partial);
     let mut effort_header: Option<String> = None;
     let mut effective_requested = requested_effort.clone();
 
+    let mut thinking_disabled = false;
     if let Some(ref c) = caps {
         if let Some(rw) = rewrite_top_level_effort(&mut body_val, c, allow_above_high) {
+            let disable_thinking = matches!(
+                rw.mapped,
+                MappedEffort::DisableThinking | MappedEffort::DisableWithBudgetZero(_)
+            );
+            thinking_disabled = disable_thinking;
             if rw.mapped.was_changed() {
-                let disable_thinking = matches!(rw.mapped, MappedEffort::DisableThinking);
                 log(
                     "gate.reasoning_effort_remap",
                     &[
@@ -500,6 +791,7 @@ async fn send_model_request(
             effort_header = Some(rw.mapped.header_value().to_owned());
         }
     } else {
+        // M5: when /props is unavailable (e.g. cold start), keep exact prior behavior.
         let clamped = clamp_without_caps(&requested_effort, allow_above_high);
         if let MappedEffort::Keep(ref norm) = clamped {
             if norm != &requested_effort {
@@ -531,6 +823,17 @@ async fn send_model_request(
         effort_header = Some(clamped.header_value().to_owned());
     }
 
+    // H4: Scoped low reasoning budget (never global, never rounds medium down).
+    apply_scoped_low_budget(
+        &gate.cfg,
+        lane,
+        &canon,
+        caps.as_ref(),
+        &requested_effort,
+        thinking_disabled,
+        &mut body_val,
+    );
+
     let send_bytes = match serde_json::to_vec(&body_val) {
         Ok(v) => Bytes::from(v),
         Err(_) => raw_bytes.clone(),
@@ -549,7 +852,8 @@ async fn send_model_request(
         Err(refusal) => return refuse(gate, refusal),
     };
 
-    let mut final_resp = if can_retry_400 && upstream.status() == StatusCode::BAD_REQUEST {
+    let mut final_resp = if upstream.status().as_u16() == 400 && can_retry_400 {
+        use http_body_util::BodyExt as _;
         let sniff_timeout = max_wait_from_headers(gate, &parts.headers)
             .ok()
             .map_or(Duration::from_secs(5), |ms| {
@@ -578,10 +882,14 @@ async fn send_model_request(
             EffortCaps::from_supported_levels_error(&err_bytes, &effective_requested)
         {
             let merged_caps = gate.effort_caps.merge_partial(canon.clone(), parsed_caps);
-            let parsed_caps = merged_caps;
+            let mut retry_thinking_disabled = thinking_disabled;
             if let Some(rw) =
-                rewrite_top_level_effort(&mut body_val, &parsed_caps, allow_above_high)
+                rewrite_top_level_effort(&mut body_val, &merged_caps, allow_above_high)
             {
+                retry_thinking_disabled = matches!(
+                    rw.mapped,
+                    MappedEffort::DisableThinking | MappedEffort::DisableWithBudgetZero(_)
+                );
                 log(
                     "gate.reasoning_effort_remap",
                     &[
@@ -592,6 +900,15 @@ async fn send_model_request(
                 );
                 effort_header = Some(rw.mapped.header_value().to_owned());
             }
+            apply_scoped_low_budget(
+                &gate.cfg,
+                lane,
+                &canon,
+                Some(&merged_caps),
+                &requested_effort,
+                retry_thinking_disabled,
+                &mut body_val,
+            );
             let retry_bytes = match serde_json::to_vec(&body_val) {
                 Ok(v) => Bytes::from(v),
                 Err(_) => raw_bytes,
@@ -630,6 +947,7 @@ async fn send_model_request(
                 .insert(HeaderName::from_static(EFFORT_HEADER), val);
         }
     }
+    attach_reroute_headers(&mut final_resp, rerouted.as_ref());
     final_resp
 }
 
@@ -788,4 +1106,188 @@ impl HttpBody for GuardedBody {
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
     }
+}
+
+/// Rewrite the top-level `"model"` field of a buffered JSON request body to `target_model`.
+fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing, ()> {
+    let Outgoing::Buffered(raw) = outgoing else {
+        return Err(());
+    };
+    let mut val = serde_json::from_slice::<serde_json::Value>(&raw).map_err(|_| ())?;
+    let obj = val.as_object_mut().ok_or(())?;
+    if !obj.contains_key("model") {
+        return Err(());
+    }
+    obj.insert(
+        "model".to_owned(),
+        serde_json::Value::String(target_model.to_owned()),
+    );
+    let encoded = serde_json::to_vec(&val).map_err(|_| ())?;
+    Ok(Outgoing::Buffered(Bytes::from(encoded)))
+}
+
+/// H5: Append `autoload=false` to an upstream URI, replacing any existing `autoload=` query
+/// parameter so upstream llama-server can never load or wake a model on an automated no-load path.
+fn with_autoload_false(uri: &axum::http::Uri) -> axum::http::Uri {
+    let path = uri.path();
+    let kept: Vec<&str> = uri
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.starts_with("autoload=") && *pair != "autoload")
+        .collect();
+    let mut next = String::from(path);
+    next.push('?');
+    for pair in kept {
+        next.push_str(pair);
+        next.push('&');
+    }
+    next.push_str("autoload=false");
+    next.parse::<axum::http::Uri>()
+        .unwrap_or_else(|_| uri.clone())
+}
+
+struct ChatRequestNeeds {
+    needs_vision: bool,
+    needs_tools: bool,
+    est_tokens: u32,
+}
+
+fn inspect_chat_request_needs(outgoing: &Outgoing) -> ChatRequestNeeds {
+    let Outgoing::Buffered(bytes) = outgoing else {
+        return ChatRequestNeeds {
+            needs_vision: false,
+            needs_tools: false,
+            est_tokens: 0,
+        };
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return ChatRequestNeeds {
+            needs_vision: false,
+            needs_tools: false,
+            est_tokens: 0,
+        };
+    };
+    let mut needs_vision = false;
+    let mut total_chars: usize = 0;
+    if let Some(msgs) = val.get("messages").and_then(serde_json::Value::as_array) {
+        for m in msgs {
+            match m.get("content") {
+                Some(serde_json::Value::String(text)) => {
+                    total_chars = total_chars.saturating_add(text.len());
+                }
+                Some(serde_json::Value::Array(parts)) => {
+                    for part in parts {
+                        let ty = part
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        if matches!(ty, "image_url" | "input_image" | "image" | "input_audio")
+                            || part.get("image_url").is_some()
+                        {
+                            needs_vision = true;
+                        }
+                        if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                            total_chars = total_chars.saturating_add(text.len());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let needs_tools = val
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+        || val
+            .get("functions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+    let max_out = val
+        .get("max_completion_tokens")
+        .or_else(|| val.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    // Conservative token estimate (~3 chars/token) + requested output budget.
+    let est_prompt = u32::try_from(total_chars.div_ceil(3)).unwrap_or(u32::MAX);
+    let est_tokens = est_prompt.saturating_add(max_out);
+    ChatRequestNeeds {
+        needs_vision,
+        needs_tools,
+        est_tokens,
+    }
+}
+
+fn check_capability_mismatch(
+    needs: &ChatRequestNeeds,
+    caps: &crate::ModelRuntimeCaps,
+) -> Option<&'static str> {
+    if needs.needs_vision && caps.effective_has_vision() != Some(true) {
+        return Some("vision_unsupported");
+    }
+    // R2-H1: fail closed whenever tool support is unknown or false.
+    if needs.needs_tools && caps.supports_tools != Some(true) {
+        return Some("tools_unsupported");
+    }
+    // R2-H1: fail closed whenever effective ctx_size is unknown or exceeded.
+    if caps
+        .effective_ctx_size()
+        .is_none_or(|ctx| needs.est_tokens > ctx)
+    {
+        return Some("context_exceeded");
+    }
+    None
+}
+
+/// M2: Normalize OpenRouter/Hermes `reasoning: {enabled, effort}` into top-level `reasoning_effort`.
+/// - A non-empty top-level `reasoning_effort` string takes precedence, and any conflicting nested
+///   `reasoning` key is removed so upstream cannot let it override the mapped effort.
+/// - A `null` or empty/whitespace `reasoning_effort` does NOT shadow `reasoning`; it is removed
+///   before normalizing `reasoning`.
+///
+/// Returns `true` if `body` was modified.
+fn normalize_reasoning_object(body: &mut serde_json::Value) -> bool {
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
+    let has_effective_top = obj
+        .get("reasoning_effort")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_effective_top {
+        return obj.remove("reasoning").is_some();
+    }
+    let mut mutated = false;
+    if obj.contains_key("reasoning_effort") {
+        obj.remove("reasoning_effort");
+        mutated = true;
+    }
+    let Some(reasoning_val) = obj.get("reasoning").and_then(serde_json::Value::as_object) else {
+        return mutated;
+    };
+    let enabled = reasoning_val
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool);
+    let effort = reasoning_val
+        .get("effort")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let normalized = if enabled == Some(false) {
+        Some("none".to_owned())
+    } else {
+        effort
+    };
+    obj.remove("reasoning");
+    mutated = true;
+    if let Some(lvl) = normalized {
+        obj.insert(
+            "reasoning_effort".to_owned(),
+            serde_json::Value::String(lvl),
+        );
+    }
+    mutated
 }
