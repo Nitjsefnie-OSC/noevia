@@ -104,7 +104,7 @@ Apply it only after the server install; give qualification and rehearsal sandbox
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.
 - **Held switches (#3200).** `held-switches.txt` lists keys that must stay out of the live `.env` until their flip is approved
-  (now only `NOEVIA_RUST_SUPERVISOR_NODE`: the PB24 holds `NOEVIA_RUST_CHAT_FENCE` (#3282/#3283 closed), `NOEVIA_RUST_ADMISSION_AUTHORITY`
+  (including `NOEVIA_RUST_SUPERVISOR_NODE`, `NOEVIA_RUST_BROWSER`, and `NOEVIA_WEB_SUPERVISOR_RUST` for the #4205 Rust pair-supervisor cutover until live canary + owner GO; the PB24 holds `NOEVIA_RUST_CHAT_FENCE` (#3282/#3283 closed), `NOEVIA_RUST_ADMISSION_AUTHORITY`
   (#3295 closed, live-stack proof) and `NOEVIA_RUST_MODEL_STATE_FORGET` (#3301 closed by #3380) are released, with dependency rows below; PB22: `NOEVIA_RUST_SUPERVISOR` and `NOEVIA_RUST_SUPERVISOR_ACK` were released in this kit and may be set together by the flip runner's SUPERVISOR+ACK chain, last in the flip order #3249; the three keys are read by the web container's start
   script, so a value in `.env` would act at the next recreate with no kit step in between). A forward `switch.sh` refuses to set one
   (`held_switch_refused`) and refuses to run at all while the `.env` carries one (`env_carries_held_switch:<keys>`); removing one

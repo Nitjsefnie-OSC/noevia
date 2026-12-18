@@ -1,5 +1,6 @@
-//! Native port of noevia `build/web-supervisor.sh`, the web image's entrypoint (inert: no image
-//! starts this binary yet; the script stays the entrypoint until a release switches it).
+//! Native port of noevia `build/web-supervisor.sh`, the web image's entrypoint (shipped in the web
+//! image at `/usr/local/bin/noevia-web-supervisor`; enabled by `NOEVIA_WEB_SUPERVISOR_RUST=1`,
+//! default OFF until the release cutover).
 //!
 //! noevia-server faces the network on UI_HOST:UI_PORT with Node behind it on UI_PORT+1000. Before
 //! either starts, the selected front's `--features` is paired with the installed Core (its files and
@@ -15,7 +16,8 @@ pub mod pairing;
 pub mod plan;
 pub mod supervise;
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -241,6 +243,87 @@ pub fn describe(launch: &plan::Launch) -> String {
     out
 }
 
+
+/// Total wall-time budget for the `--health` probe (matches `build/web-supervisor.sh`'s 5 s bound).
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+const HEALTH_MAX_BYTES: usize = 1024;
+
+/// True when `line` is an HTTP/1.0 or HTTP/1.1 2xx status line (`HTTP/1.[01] 2[0-9][0-9]`).
+pub fn is_http_2xx_status_line(line: &str) -> bool {
+    let Some(rest) = line
+        .strip_prefix("HTTP/1.0 ")
+        .or_else(|| line.strip_prefix("HTTP/1.1 "))
+    else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    matches!(bytes.first(), Some(b'2'))
+        && bytes.get(1).is_some_and(u8::is_ascii_digit)
+        && bytes.get(2).is_some_and(u8::is_ascii_digit)
+        && bytes
+            .get(3)
+            .is_none_or(|b| matches!(b, b' ' | b'\r' | b'\n'))
+}
+
+/// Image `HEALTHCHECK` probe (`--health`): HTTP/1.0 `GET /api/setup/status` on loopback
+/// `127.0.0.1:${UI_PORT:-8021}`, bounded at 5 s total wall time. Returns 0 on HTTP 2xx, 1
+/// otherwise. Runs with no `node` or `curl` dependency.
+pub fn health_probe(env: &Env) -> i32 {
+    let raw = env.get_or("UI_PORT", "8021");
+    if raw.is_empty() || raw.len() > 5 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return 1;
+    }
+    let Ok(port) = raw.parse::<u16>() else {
+        return 1;
+    };
+    if port == 0 {
+        return 1;
+    }
+    let deadline = Instant::now() + HEALTH_TIMEOUT;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT) else {
+        return 1;
+    };
+    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+        return 1;
+    };
+    if stream.set_write_timeout(Some(rem)).is_err() {
+        return 1;
+    }
+    if stream
+        .write_all(b"GET /api/setup/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        .is_err()
+    {
+        return 1;
+    }
+    let mut buf = Vec::with_capacity(128);
+    let mut chunk = [0u8; 128];
+    while buf.len() < HEALTH_MAX_BYTES {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return 1;
+        };
+        if stream.set_read_timeout(Some(rem)).is_err() {
+            return 1;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(HEALTH_MAX_BYTES.saturating_sub(buf.len()));
+                if let Some(slice) = chunk.get(..take) {
+                    buf.extend_from_slice(slice);
+                }
+                if buf.contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(_) => return 1,
+        }
+    }
+    let first_line = String::from_utf8_lossy(&buf);
+    let line = first_line.split('\n').next().unwrap_or("");
+    if is_http_2xx_status_line(line) { 0 } else { 1 }
+}
+
 /// The entrypoint: the exit code the container ends with. With `--check` it runs every pre-launch
 /// check, prints the plan and exits (0 paired, 2 refused) without taking the lock or starting
 /// anything; any other argument is ignored, as the script ignored its arguments.
@@ -262,6 +345,9 @@ pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
     if let Err(msg) = harden() {
         eprintln!("web-supervisor: {msg}; refusing to start");
         return 2;
+    }
+    if std::env::args_os().skip(1).any(|a| a == "--health") {
+        return health_probe(&Env::from_process());
     }
     let check_only = std::env::args_os().skip(1).any(|a| a == "--check");
     let mut env = Env::from_process();
@@ -295,5 +381,28 @@ mod tests {
     fn a_hardening_that_fails_ends_the_start_with_exit_2_before_anything_else() {
         // `run_with` returns before it reads the environment, makes a secret or starts a child.
         assert_eq!(super::run_with(|| Err("cannot set PR_SET_DUMPABLE=0: test".to_owned())), 2);
+    }
+
+    #[test]
+    fn http_2xx_status_line_parser_accepts_only_http_1_2xx() {
+        for ok in [
+            "HTTP/1.0 200 OK\r",
+            "HTTP/1.1 200 OK\r",
+            "HTTP/1.1 204 No Content\r",
+            "HTTP/1.0 299",
+        ] {
+            assert!(super::is_http_2xx_status_line(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "HTTP/1.1 404 Not Found\r",
+            "HTTP/1.1 500 Internal Server Error\r",
+            "HTTP/1.1 302 Found\r",
+            "HTTP/1.1 2000 OK\r",
+            "HTTP/2 200 OK\r",
+            "GARBAGE",
+        ] {
+            assert!(!super::is_http_2xx_status_line(bad), "{bad}");
+        }
     }
 }

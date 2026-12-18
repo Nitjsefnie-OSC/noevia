@@ -154,6 +154,9 @@ docker build -f "$remote_tree/noevia/build/web.Dockerfile" \
   --build-arg REQUIRE_RELEASE_VERSION=1 \
   "$@" \
   -t "$image" "$remote_tree" >&2
+if grep -q 'noevia-web-supervisor' "$remote_tree/noevia/build/web.Dockerfile"; then
+  bash "$remote_tree/noevia/deploy/tools/check-web-supervisor-image.sh" "$image" >&2
+fi
 docker run --rm --entrypoint cat "$image" /app/dist/version.json
 REMOTE_BUILD
   )"
@@ -173,6 +176,9 @@ else
     ${extra_args[@]+"${extra_args[@]}"} \
     "${oci_args[@]}" \
     -t "$image" "$tree"
+  if grep -q 'noevia-web-supervisor' "$dockerfile"; then
+    bash "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/check-web-supervisor-image.sh" "$image"
+  fi
   stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
 fi
 if ! grep -q "\"version\":\"$sha\"" <<<"$stamped"; then

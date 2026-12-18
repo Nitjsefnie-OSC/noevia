@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SUITE_CHECKS: u32 = 370;
+const SUITE_CHECKS: u32 = 430;
 
 fn have(program: &str) -> bool {
     Command::new(program)
@@ -81,7 +81,8 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
     );
     let (passed, failed) = native_counts.unwrap_or_default();
     assert_eq!(failed, 0);
-    // The script's suite makes 364 checks: 363 at noevia 11bf2da7, plus the slow-front check of
-    // sbstndalton/noevia#2362.
+    // 370 baseline checks + 60 parity checks (#2690/#3512 UI_PORT, #2436 core_requires tokenizer,
+    // turn-fence, owner-loop/front-only scrubbing, #4204 NODE_OPTIONS/OPENSSL_CONF/--disable-sigusr1/RLIMIT_CORE,
+    // and --health without node/curl).
     assert_eq!(passed, SUITE_CHECKS, "the suite ran {passed} checks");
 }
