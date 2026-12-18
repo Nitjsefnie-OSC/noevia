@@ -2,11 +2,13 @@
 //! Source-only: no image or selector uses this binary yet.
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use nix::sys::signal::{killpg, Signal};
@@ -16,12 +18,15 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
-use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{watch, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 mod limits;
 mod reactor;
+pub mod tree;
+
+const REAPER_EXIT_SLACK: Duration = Duration::from_secs(2);
 
 const MAX_START_BYTES: usize = 64 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -264,31 +269,449 @@ async fn refuse(stream: &mut TcpStream, message: &str) {
     let _ = stream.shutdown().await;
 }
 
+// PR_SET_CHILD_SUBREAPER is a per-process kernel attribute, so active session
+// reapers must be tracked process-wide to prevent any concurrent listener or
+// test in the same process from sweeping another listener's live reaper.
+#[derive(Default)]
+struct SweepState {
+    requested_gen: u64,
+    completed_gen: u64,
+    active: bool,
+    handoff_pending: bool,
+}
+
+/// RAII counter guard constructed synchronously BEFORE `handle.spawn(...)` and moved
+/// into the spawned future so dropping an unpolled future on runtime shutdown still
+/// decrements `DETACHED_CLEANUPS`.
+struct DetachedCleanupGuard;
+
+impl DetachedCleanupGuard {
+    fn new() -> Self {
+        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DetachedCleanupGuard {
+    fn drop(&mut self) {
+        DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// RAII handoff guard constructed while holding `SWEEP_STATE` (after setting
+/// `handoff_pending = true`) and moved into the spawned continuation future.
+/// Guarantees zero zero-count gap against `wait_for_cleanup_idle()` and zero leak
+/// if the spawned future is dropped before its first poll.
+struct DetachedHandoffGuard {
+    pending_cleared: bool,
+}
+
+impl DetachedHandoffGuard {
+    fn new_under_lock(state: &mut SweepState) -> Self {
+        state.handoff_pending = true;
+        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
+        Self {
+            pending_cleared: false,
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        if !self.pending_cleared {
+            let mut state = lock_sweep_state();
+            state.handoff_pending = false;
+            self.pending_cleared = true;
+        }
+    }
+}
+
+impl Drop for DetachedHandoffGuard {
+    fn drop(&mut self) {
+        if !self.pending_cleared {
+            let mut state = lock_sweep_state();
+            state.handoff_pending = false;
+        }
+        DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+static ACTIVE_REAPERS: OnceLock<StdMutex<HashSet<i32>>> = OnceLock::new();
+static SPAWN_SWEEP_LOCK: OnceLock<Arc<Mutex<()>>> = OnceLock::new();
+static SWEEP_STATE: OnceLock<StdMutex<SweepState>> = OnceLock::new();
+static SWEEP_NOTIFY: OnceLock<Notify> = OnceLock::new();
+static DETACHED_CLEANUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn active_reapers() -> &'static StdMutex<HashSet<i32>> {
+    ACTIVE_REAPERS.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+fn spawn_sweep_lock() -> &'static Arc<Mutex<()>> {
+    SPAWN_SWEEP_LOCK.get_or_init(|| Arc::new(Mutex::new(())))
+}
+
+fn sweep_state() -> &'static StdMutex<SweepState> {
+    SWEEP_STATE.get_or_init(|| StdMutex::new(SweepState::default()))
+}
+
+fn lock_sweep_state() -> std::sync::MutexGuard<'static, SweepState> {
+    sweep_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn sweep_notify() -> &'static Notify {
+    SWEEP_NOTIFY.get_or_init(Notify::new)
+}
+
+/// Coalesced, cancellation-safe async orphan sweep:
+/// - Tracks requests with a mutex-guarded generation counter + `tokio::sync::Notify` so
+///   there is no lost-wakeup race and coalesced callers ALWAYS await completion of a sweep
+///   pass that started at or after their request before releasing their connection permit.
+/// - Moves an `OwnedMutexGuard` of `SPAWN_SWEEP_LOCK` into each `spawn_blocking` pass so
+///   cancelling an async task cannot release the lock while `sweep_orphaned_pass` is running.
+async fn sweep_orphans_serialized() {
+    // Atomically bump `requested_gen` AND claim `active = true` (if idle) under the SAME
+    // SWEEP_STATE lock so no observer can ever see `!active && completed_gen < requested_gen`.
+    let mut target_gen: Option<u64> = None;
+    loop {
+        let notified = sweep_notify().notified();
+        tokio::pin!(notified);
+        let became_runner = {
+            let mut state = lock_sweep_state();
+            let target = *target_gen.get_or_insert_with(|| {
+                state.requested_gen = state.requested_gen.saturating_add(1);
+                state.requested_gen
+            });
+            if state.completed_gen >= target {
+                return;
+            }
+            if !state.active {
+                state.active = true;
+                true
+            } else {
+                // Register waiter BEFORE releasing SWEEP_STATE so notify_waiters() cannot be missed.
+                notified.as_mut().enable();
+                false
+            }
+        };
+        if became_runner {
+            break;
+        }
+        notified.await;
+    }
+
+    struct RunnerGuard {
+        armed: bool,
+    }
+    impl Drop for RunnerGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                // Construct DetachedHandoffGuard while STILL holding SWEEP_STATE so
+                // DETACHED_CLEANUPS is incremented atomically before state.active=false
+                // becomes visible to wait_for_cleanup_idle() (zero race window, at most
+                // one continuation via handoff_pending).
+                let handoff_guard = {
+                    let mut state = lock_sweep_state();
+                    state.active = false;
+                    sweep_notify().notify_waiters();
+                    if state.completed_gen < state.requested_gen && !state.handoff_pending {
+                        Some(DetachedHandoffGuard::new_under_lock(&mut state))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut handoff_guard) = handoff_guard {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        // Move handoff_guard INTO the future before spawn so dropping an
+                        // unpolled future on runtime shutdown still clears handoff_pending
+                        // and decrements DETACHED_CLEANUPS.
+                        handle.spawn(async move {
+                            handoff_guard.clear_pending();
+                            sweep_orphans_serialized().await;
+                            drop(handoff_guard);
+                        });
+                    }
+                    // If no runtime is active, dropping handoff_guard here immediately
+                    // restores handoff_pending=false and decrements DETACHED_CLEANUPS.
+                }
+            }
+        }
+    }
+    let mut runner_guard = RunnerGuard { armed: true };
+
+    let Ok(sup_pid) = i32::try_from(std::process::id()) else {
+        let mut state = lock_sweep_state();
+        state.completed_gen = state.requested_gen;
+        state.active = false;
+        runner_guard.armed = false;
+        sweep_notify().notify_waiters();
+        return;
+    };
+    let sup_start = tree::read_proc_info(sup_pid)
+        .map(|i| i.starttime)
+        .unwrap_or(0);
+
+    loop {
+        let batch_gen = {
+            let mut state = lock_sweep_state();
+            if state.completed_gen >= state.requested_gen {
+                state.active = false;
+                runner_guard.armed = false;
+                sweep_notify().notify_waiters();
+                break;
+            }
+            state.requested_gen
+        };
+
+        let mut last_pidfd_error = false;
+        for _ in 0..200 {
+            let lock_guard = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+            let live = snapshot_reapers();
+            let outcome = tokio::task::spawn_blocking(move || {
+                // Keep SPAWN_SWEEP_LOCK held until `sweep_orphaned_pass` finishes, even if the
+                // awaiting async task is cancelled mid-pass.
+                let _held = lock_guard;
+                tree::sweep_orphaned_pass(sup_pid, sup_start, &live)
+            })
+            .await
+            .unwrap_or(tree::SweepPassOutcome {
+                has_more: false,
+                pidfd_error: true,
+            });
+            last_pidfd_error = outcome.pidfd_error;
+            if !outcome.has_more {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if last_pidfd_error {
+            eprintln!("code-sandbox: supervisor orphan sweep exhausted retries with pidfd errors");
+        }
+
+        let mut state = lock_sweep_state();
+        if batch_gen > state.completed_gen {
+            state.completed_gen = batch_gen;
+        }
+        if state.completed_gen >= state.requested_gen {
+            state.active = false;
+            runner_guard.armed = false;
+            sweep_notify().notify_waiters();
+            break;
+        }
+        sweep_notify().notify_waiters();
+    }
+}
+
+/// Wait until any in-flight detached `GroupGuard::drop` cleanup and coalesced orphan
+/// sweep have finished. Used by shutdown and integration tests sharing a single PID.
+#[doc(hidden)]
+pub async fn wait_for_cleanup_idle() {
+    loop {
+        let (idle, needs_drive) = {
+            let state = lock_sweep_state();
+            let detached = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+            if detached == 0 && !state.active {
+                if state.completed_gen >= state.requested_gen {
+                    (true, false)
+                } else {
+                    (false, true)
+                }
+            } else {
+                (false, false)
+            }
+        };
+        if idle {
+            break;
+        }
+        if needs_drive {
+            sweep_orphans_serialized().await;
+            continue;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn register_reaper(pid: i32) {
+    match active_reapers().lock() {
+        Ok(mut set) => {
+            set.insert(pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().insert(pid);
+        }
+    }
+}
+
+fn unregister_reaper(pid: i32) {
+    match active_reapers().lock() {
+        Ok(mut set) => {
+            set.remove(&pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().remove(&pid);
+        }
+    }
+}
+
+fn snapshot_reapers() -> HashSet<i32> {
+    active_reapers()
+        .lock()
+        .map(|set| set.clone())
+        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+}
+
+struct ReaperSlot(Option<i32>);
+
+impl ReaperSlot {
+    fn new(pid: i32) -> Self {
+        register_reaper(pid);
+        Self(Some(pid))
+    }
+
+    fn release(&mut self) {
+        if let Some(pid) = self.0.take() {
+            unregister_reaper(pid);
+        }
+    }
+}
+
+impl Drop for ReaperSlot {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Exclusively owns the session reaper's `tokio::process::Child` and its `ReaperSlot` so the PID
+/// stays in `ACTIVE_REAPERS` until Tokio itself has reaped `Child` (never double-reaped with raw
+/// `waitpid`, and never blocking in `Drop`).
 struct GroupGuard {
     pid: Pid,
     armed: bool,
+    child: Option<Child>,
+    slot: Option<ReaperSlot>,
 }
 
 impl GroupGuard {
-    fn new(pid: Pid) -> Self {
-        Self { pid, armed: true }
+    fn new(pid: Pid, child: Child, slot: ReaperSlot) -> Self {
+        Self {
+            pid,
+            armed: true,
+            child: Some(child),
+            slot: Some(slot),
+        }
     }
 
     fn signal(&self, signal: Signal) -> nix::Result<()> {
         killpg(self.pid, signal)
     }
 
-    // Only call after SIGKILL while the leader is still waitable. Reaping
-    // releases the numeric PGID for reuse; Drop must not signal after that.
-    fn disarm(&mut self) {
+    fn finish_slot(slot: Option<ReaperSlot>, reaped: bool) {
+        if let Some(mut slot) = slot {
+            if reaped {
+                slot.release();
+            } else {
+                // Child remained unreaped (e.g. stuck in uninterruptible D-state); keep PID
+                // reserved in ACTIVE_REAPERS so sweep_orphaned_pass cannot race with Tokio's
+                // background OrphanQueue.
+                std::mem::forget(slot);
+            }
+        }
+    }
+
+    /// Kill, reap through Tokio's `Child::wait`, and only THEN release `ReaperSlot`.
+    async fn kill_and_reap(&mut self) {
+        let _ = self.signal(Signal::SIGKILL);
+        let reaped = if let Some(mut child) = self.child.take() {
+            matches!(
+                tokio::time::timeout(Duration::from_secs(1), child.wait()).await,
+                Ok(Ok(_))
+            ) || matches!(child.try_wait(), Ok(Some(_)))
+        } else {
+            true
+        };
         self.armed = false;
+        Self::finish_slot(self.slot.take(), reaped);
+    }
+
+    /// Wait for the session reaper to finish teardown and reap through Tokio's `Child::wait`
+    /// before releasing `ReaperSlot`. Returns `true` if the supervisor must run an orphan sweep.
+    async fn wait_reap_and_disarm(&mut self, wait_budget: Duration, wait_gracefully: bool) -> bool {
+        let mut sweep_needed = false;
+        let reaped = if let Some(mut child) = self.child.take() {
+            if wait_gracefully {
+                match tokio::time::timeout(wait_budget, child.wait()).await {
+                    Ok(Ok(status)) => {
+                        if status.signal().is_some() {
+                            sweep_needed = true;
+                        }
+                        true
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        let _ = self.signal(Signal::SIGKILL);
+                        let killed_reaped = matches!(
+                            tokio::time::timeout(Duration::from_secs(1), child.wait()).await,
+                            Ok(Ok(_))
+                        ) || matches!(child.try_wait(), Ok(Some(_)));
+                        sweep_needed = true;
+                        killed_reaped
+                    }
+                }
+            } else {
+                match tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
+                    Ok(Ok(status)) => {
+                        sweep_needed = status.signal().is_some();
+                        true
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        sweep_needed = true;
+                        matches!(child.try_wait(), Ok(Some(_)))
+                    }
+                }
+            }
+        } else {
+            true
+        };
+        self.armed = false;
+        Self::finish_slot(self.slot.take(), reaped);
+        sweep_needed
     }
 }
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.signal(Signal::SIGKILL);
+            self.armed = false;
+            let pid = self.pid;
+            let child = self.child.take();
+            let slot = self.slot.take();
+            let _ = killpg(pid, Signal::SIGKILL);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                // Construct DetachedCleanupGuard BEFORE handle.spawn and move it into the
+                // future so dropping an unpolled task on runtime shutdown cannot leak the counter.
+                let cleanup_guard = DetachedCleanupGuard::new();
+                handle.spawn(async move {
+                    let _cleanup_guard = cleanup_guard;
+                    let reaped = if let Some(mut c) = child {
+                        matches!(
+                            tokio::time::timeout(Duration::from_secs(2), c.wait()).await,
+                            Ok(Ok(_))
+                        ) || matches!(c.try_wait(), Ok(Some(_)))
+                    } else {
+                        true
+                    };
+                    GroupGuard::finish_slot(slot, reaped);
+                    sweep_orphans_serialized().await;
+                });
+            } else {
+                // Runtime is shutting down: non-blocking try_wait through Child only.
+                if let Some(mut c) = child {
+                    if matches!(c.try_wait(), Ok(Some(_))) {
+                        drop(slot);
+                    } else {
+                        // Keep slot leaked only during process shutdown if unreaped.
+                        std::mem::forget(slot);
+                    }
+                }
+            }
         }
     }
 }
@@ -363,11 +786,14 @@ async fn observe_leader(pid: Pid) -> Stop {
     }
 }
 
-async fn stop_unready_child(child: &mut Child) {
+async fn stop_unready_child(child: &mut Child) -> bool {
     // Before the readiness exchange, this PID may still be in our own
     // process group. Never address a numeric PGID here.
     let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    matches!(
+        tokio::time::timeout(Duration::from_secs(1), child.wait()).await,
+        Ok(Ok(_))
+    ) || matches!(child.try_wait(), Ok(Some(_)))
 }
 
 async fn connection(
@@ -394,8 +820,12 @@ async fn connection(
             return;
         }
     };
+    let grace_ms = u64::try_from(config.grace.as_millis()).unwrap_or(u64::MAX);
     let mut command = Command::new(&config.session_helper);
     command
+        .arg("--grace-ms")
+        .arg(grace_ms.to_string())
+        .arg("--")
         .arg(&config.command)
         .args(&config.args)
         .current_dir(&start.cwd)
@@ -404,27 +834,36 @@ async fn connection(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(false);
     if config.rust_bridge {
         // The downstream pi bridge must keep its pinned Rust/WASM framing.
         command.env("SANDBOX_BRIDGE_IMPL", "rust");
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let spawned = {
+        let _spawn_guard = spawn_sweep_lock().lock().await;
+        command.spawn().map(|child| {
+            let pid = child.id().and_then(|id| i32::try_from(id).ok());
+            let slot = pid.map(ReaperSlot::new);
+            (child, pid, slot)
+        })
+    };
+    let (mut child, pid, reaper_slot) = match spawned {
+        Ok((child, Some(pid), Some(slot))) => (child, pid, slot),
+        Ok((mut child, _, _)) => {
+            stop_unready_child(&mut child).await;
+            refuse(&mut stream, "the sandbox agent could not start").await;
+            return;
+        }
         Err(_) => {
             refuse(&mut stream, "the sandbox agent could not start").await;
             return;
         }
     };
-    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        stop_unready_child(&mut child).await;
-        refuse(&mut stream, "the sandbox agent could not start").await;
-        return;
-    };
     let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        stop_unready_child(&mut child).await;
+        let reaped = stop_unready_child(&mut child).await;
+        GroupGuard::finish_slot(Some(reaper_slot), reaped);
         refuse(&mut stream, "the sandbox agent could not start").await;
         return;
     };
@@ -447,20 +886,19 @@ async fn connection(
     })
     .await;
     if !matches!(ready, Ok(Ok(()))) {
-        stop_unready_child(&mut child).await;
+        let reaped = stop_unready_child(&mut child).await;
+        GroupGuard::finish_slot(Some(reaper_slot), reaped);
         refuse(&mut stream, "the sandbox agent could not start").await;
         return;
     }
     // Arm while the helper still owns the verified, waitable session leader,
     // before the acknowledgement can allow the harness to execute.
-    let mut guard = GroupGuard::new(Pid::from_raw(pid));
+    let mut guard = GroupGuard::new(Pid::from_raw(pid), child, reaper_slot);
     // The one-byte ack is sent only after the bounded, verified phase. Do not
     // wrap this write in a cancellable timeout: if it were delivered just as
     // the timeout fired, the harness could exec before direct-PID cleanup.
     if stdin.write_all(&[SESSION_ACK]).await.is_err() {
-        let _ = guard.signal(Signal::SIGKILL);
-        guard.disarm();
-        stop_unready_child(&mut child).await;
+        guard.kill_and_reap().await;
         refuse(&mut stream, "the sandbox agent could not start").await;
         return;
     }
@@ -563,7 +1001,6 @@ async fn connection(
         // If some external reaper stole the child, the numeric PGID is no
         // longer safe to address. Fail closed on this connection.
         eprintln!("code-sandbox: child identity was lost before group teardown");
-        guard.disarm();
         false
     };
     if !matches!(reason, Stop::Input) {
@@ -591,7 +1028,6 @@ async fn connection(
                 _ = tokio::time::sleep_until(drain_deadline) => break OutputDrain::Deadline,
                 _ = tokio::time::sleep_until(grace_deadline), if !group_killed && term_sent => {
                     let _ = guard.signal(Signal::SIGKILL);
-                    guard.disarm();
                     group_killed = true;
                 }
                 changed = output_progress_rx.changed() => {
@@ -665,19 +1101,16 @@ async fn connection(
     } else {
         drop(writer);
     }
-    // Node releases its connection slot on socket close, before SIGKILL's
-    // grace timer. The cleanup task still owns the waitable leader.
+    // Wait for the session reaper to finish teardown (SIGTERM -> grace -> SIGKILL -> ECHILD)
+    // and reap through Tokio before releasing the PID from ACTIVE_REAPERS and freeing `permit`.
+    let wait_budget = config.grace.saturating_add(REAPER_EXIT_SLACK);
+    let sweep_needed = guard
+        .wait_reap_and_disarm(wait_budget, identity_ok && !group_killed)
+        .await;
+    if sweep_needed {
+        sweep_orphans_serialized().await;
+    }
     drop(permit);
-    if term_sent && !group_killed {
-        tokio::time::sleep_until(grace_deadline).await;
-    }
-    if identity_ok && !group_killed {
-        let _ = guard.signal(Signal::SIGKILL);
-        guard.disarm();
-    }
-    // Reap only after the last group signal. A failed wait cannot revive the
-    // disarmed numeric PGID.
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
 }
 
 /// Serve until the watch sender announces shutdown. The caller owns the listener.
@@ -690,6 +1123,7 @@ pub async fn serve(
     if *shutdown.borrow() {
         return Ok(());
     }
+    tree::enable_subreaper_and_shield()?;
     let (stop_connections, connection_shutdown) = watch::channel(false);
     let permits = Arc::new(Semaphore::new(config.max_connections));
     let mut tasks = JoinSet::new();
@@ -726,6 +1160,7 @@ pub async fn serve(
     // Do not return an error while JoinSet would merely abort live connections.
     let _ = stop_connections.send(true);
     while tasks.join_next().await.is_some() {}
+    wait_for_cleanup_idle().await;
     result
 }
 
@@ -817,5 +1252,137 @@ mod tests {
         for value in ["1.5", "1e3", "0.5", "NaN", "", "0", "-1"] {
             assert!(positive_integer("limit", value).is_err(), "{value}");
         }
+    }
+
+    // Serialize the 4 sweep unit tests that mutate process-wide SWEEP_STATE / DETACHED_CLEANUPS.
+    static SWEEP_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    async fn sweep_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        SWEEP_TEST_LOCK.get_or_init(|| Mutex::new(())).lock().await
+    }
+
+    #[tokio::test]
+    async fn coalesced_sweeps_complete_cleanly_even_when_runner_is_cancelled() {
+        let _sweep_guard = sweep_test_lock().await;
+        // Hold SPAWN_SWEEP_LOCK so the first runner blocks inside `lock_owned`,
+        // then launch a second coalesced caller, cancel the first runner, release
+        // the lock, and prove the second caller takes over and completes cleanly
+        // with zero lost wakeup.
+        let held = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+        let first = tokio::spawn(sweep_orphans_serialized());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let second = tokio::spawn(sweep_orphans_serialized());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        first.abort();
+        let _ = first.await;
+        drop(held);
+
+        tokio::time::timeout(Duration::from_secs(3), second)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sole_runner_cancellation_with_no_waiters_hands_off_and_never_deadlocks() {
+        let _sweep_guard = sweep_test_lock().await;
+        // Hold SPAWN_SWEEP_LOCK so the sole runner blocks inside `lock_owned()`, then
+        // cancel it with ZERO concurrent waiters. RunnerGuard::drop must hand off the
+        // pending generation so `wait_for_cleanup_idle()` finishes cleanly instead of hanging.
+        let held = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+        let sole = tokio::spawn(sweep_orphans_serialized());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        sole.abort();
+        let _ = sole.await;
+        drop(held);
+
+        tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
+            .await
+            .unwrap();
+        let state = lock_sweep_state();
+        assert!(!state.active);
+        assert!(!state.handoff_pending);
+        assert!(state.completed_gen >= state.requested_gen);
+    }
+
+    #[tokio::test]
+    async fn detached_guards_moved_into_unpolled_futures_decrement_counter_on_drop() {
+        let _sweep_guard = sweep_test_lock().await;
+        let base = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+        {
+            let cleanup_guard = DetachedCleanupGuard::new();
+            assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base + 1);
+            let unpolled = async move {
+                let _g = cleanup_guard;
+            };
+            drop(unpolled);
+        }
+        assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base);
+
+        {
+            let handoff_guard = {
+                let mut state = lock_sweep_state();
+                DetachedHandoffGuard::new_under_lock(&mut state)
+            };
+            assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base + 1);
+            assert!(lock_sweep_state().handoff_pending);
+            let unpolled = async move {
+                let _g = handoff_guard;
+            };
+            drop(unpolled);
+        }
+        assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base);
+        assert!(!lock_sweep_state().handoff_pending);
+    }
+
+    #[tokio::test]
+    async fn runner_guard_drop_never_exposes_zero_detached_gap_before_handoff() {
+        let _sweep_guard = sweep_test_lock().await;
+        // Hold SPAWN_SWEEP_LOCK and repeatedly abort a sole runner while a concurrent
+        // thread inspects SWEEP_STATE + DETACHED_CLEANUPS in a tight loop. Because
+        // DetachedHandoffGuard::new_under_lock increments DETACHED_CLEANUPS BEFORE
+        // releasing SWEEP_STATE, the observer must NEVER see (!active && detached==0 &&
+        // completed_gen < requested_gen).
+        use std::sync::atomic::AtomicBool;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let saw_gap = Arc::new(AtomicBool::new(false));
+        let stop_obs = Arc::clone(&stop);
+        let gap_obs = Arc::clone(&saw_gap);
+
+        let observer = std::thread::spawn(move || {
+            while !stop_obs.load(Ordering::Relaxed) {
+                let state = lock_sweep_state();
+                let detached = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+                if !state.active && detached == 0 && state.completed_gen < state.requested_gen {
+                    gap_obs.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        for _ in 0..25 {
+            let held = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+            let sole = tokio::spawn(sweep_orphans_serialized());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            sole.abort();
+            let _ = sole.await;
+            drop(held);
+            tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
+                .await
+                .unwrap();
+        }
+
+        stop.store(true, Ordering::SeqCst);
+        observer.join().unwrap();
+        assert!(
+            !saw_gap.load(Ordering::SeqCst),
+            "observed gap where !active && DETACHED_CLEANUPS==0 && completed_gen < requested_gen"
+        );
     }
 }

@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createPresetStore}=require('./llamacpp-presets.cjs');
+const {createPresetStore,checkedCanonicalOptions}=require('./llamacpp-presets.cjs');
 const {createModelManager}=require('./model-manager.cjs');
 function fixture(t,{duplicateAlias=false}={}){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'native-presets-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));const file=path.join(dir,'models.ini');fs.writeFileSync(file,`version = 1\n[*]\ncache-type-k = q8_0\n[synthetic]\n; keep projector and private operator options\nmodel = /models/test.gguf\nmmproj = /models/mmproj.gguf\nc = 8192\n${duplicateAlias?'LLAMA_ARG_CTX_SIZE = 16384\n':''}ngl = 999\njinja = true\n[other]\nc = 4096\n`);return {file,store:createPresetStore(file)};}
 test('profile update preserves unrelated options and sections, replaces all aliases atomically',async t=>{const {file,store}=fixture(t,{duplicateAlias:true}),profile=store.get('synthetic');const c=store.prepare({model:'synthetic',baseRevision:profile.revision,options:{'ctx-size':'32768','cache-type-v':'q8_0'}});await store.commit(c);const text=fs.readFileSync(file,'utf8');assert.match(text,/mmproj = \/models\/mmproj.gguf/);assert.match(text,/ngl = 999/);assert.match(text,/\[other\]\nc = 4096/);assert.doesNotMatch(text,/LLAMA_ARG_CTX_SIZE/);assert.equal(store.get('synthetic').options['ctx-size'],'32768');assert.equal(store.get('synthetic').defaults['cache-type-k'],'q8_0');await assert.rejects(store.commit(c),{status:409});});
@@ -110,4 +110,54 @@ test('#1231 a non-string model name is refused, not coerced into a section name'
   const store=createPresetStore(file);
   assert.throws(()=>store.prepare({model,baseRevision:store.get(section).revision,options:{'ctx-size':'4096'}}),e=>e.status===400&&/Invalid preset model name/.test(e.message));
  }
+});
+
+test('placement levers (80a2991f2): parse, checkedCanonicalOptions, prepare+commit deduplicate aliases without 422 duplicate keys',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'native-presets-placement-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'models.ini');
+ fs.writeFileSync(file,'version = 1\n[synthetic]\nmodel = /models/test.gguf\nc = 8192\nthreads = 16\nncmoe = 4\nts = 1,1\nmg = 0\nsm = none\n');
+ const store=createPresetStore(file);
+ const initial=store.get('synthetic');
+ assert.deepEqual(
+  ['threads','n-cpu-moe','tensor-split','main-gpu','split-mode'].map(k=>initial.options[k]),
+  ['16','4','1,1','0','none'],
+  'parse() must read canonical and alias placement levers'
+ );
+
+ // checkedCanonicalOptions must accept all 5 levers across canonical, short alias, LLAMA_ARG_*, and -- forms.
+ const canon=checkedCanonicalOptions({
+  '--threads':' 32 ',t:'16',LLAMA_ARG_THREADS:'24',
+  ncmoe:'13',ts:'49,33',mg:'1',sm:'layer',
+  model:'/models/test.gguf',
+ });
+ assert.equal(canon.refused,null);
+ assert.deepEqual(canon.options,{
+  threads:'24','n-cpu-moe':'13','tensor-split':'49,33','main-gpu':'1','split-mode':'layer',
+ });
+
+ // prepare() + commit() runs models-ini-guard.cjs:assertSound; updating all 5 must strip prior canonical & alias lines.
+ const c=store.prepare({
+  model:'synthetic',
+  baseRevision:initial.revision,
+  options:{threads:'32','n-cpu-moe':'13','tensor-split':'49,33','main-gpu':'1','split-mode':'layer'},
+ });
+ await store.commit(c);
+ const text=fs.readFileSync(file,'utf8');
+ for(const old of [/^threads = 16$/m,/^ncmoe =/m,/^ts =/m,/^mg =/m,/^sm =/m])assert.doesNotMatch(text,old);
+ assert.equal((text.match(/^threads =/gm)||[]).length,1,'exactly one threads line after update');
+ assert.deepEqual(
+  ['threads','n-cpu-moe','tensor-split','main-gpu','split-mode'].map(k=>store.get('synthetic').options[k]),
+  ['32','13','49,33','1','layer']
+ );
+
+ // Clearing a placement lever removes it cleanly without leaving stale lines.
+ await store.commit(store.prepare({model:'synthetic',baseRevision:store.get('synthetic').revision,options:{'tensor-split':''}}));
+ assert.equal(store.get('synthetic').options['tensor-split'],undefined);
+ assert.doesNotMatch(fs.readFileSync(file,'utf8'),/^tensor-split =/m);
+
+ // Out-of-range or malformed placement values are still rejected with 400 and never modify the file.
+ const rev=store.get('synthetic').revision,before=fs.readFileSync(file,'utf8');
+ for(const options of [{threads:'0'},{threads:'513'},{'n-cpu-moe':'1000'},{'tensor-split':'0,0'},{'tensor-split':'1,,2'},{'main-gpu':'16'},{'split-mode':'tensor'}])
+  assert.throws(()=>store.prepare({model:'synthetic',baseRevision:rev,options}),{status:400});
+ assert.equal(fs.readFileSync(file,'utf8'),before);
 });
