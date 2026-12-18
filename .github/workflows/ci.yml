@@ -562,8 +562,8 @@ jobs:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
-      # #3937: restore the shared layer cache read-only on PRs and save only on main (or initial bootstrap when no
-      # v4 cache exists yet), rotating through a fresh dest dir with zstd compression so superseded blobs never
+      # #3937: restore the shared layer cache read-only on PRs and save only on main, rotating through a fresh
+      # dest dir with zstd compression after image verification/boot checks pass so superseded blobs never
       # accumulate and per-PR uploads never exhaust the 10 GB repo cache cap.
       - name: Restore the image layer cache
         if: env.RUN_JOB == 'true'
@@ -571,13 +571,15 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/buildx-cache
-          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
+          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
           restore-keys: web-image-layers-v4-
       # #3936: a change under rs/ misses the layer cache above and recompiles the Rust stages. Third-party crates
       # and compiled dependencies live in BuildKit cache mounts keyed only on Cargo.lock (one shared entry across
       # all branches), restored here and injected/extracted via buildkit-cache-dance on the active buildx builder.
+      # Gate both steps on layercache.outputs.cache-hit != 'true' so an exact layer-cache hit skips rustdeps
+      # entirely (and never lets actions/cache post-save a stale restore-key fallback under a new exact key).
       - name: Restore the Rust dependency cache
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && steps.layercache.outputs.cache-hit != 'true'
         id: rustdeps
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -589,7 +591,7 @@ jobs:
           key: web-rust-deps-v3-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
           restore-keys: web-rust-deps-v3-
       - name: Inject the Rust dependency cache into BuildKit
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && steps.layercache.outputs.cache-hit != 'true'
         uses: reproducible-containers/buildkit-cache-dance@5b6db76d1da5c8b307d5d2e0706d266521b710de # v3.1.2
         with:
           cache-map: |
@@ -599,7 +601,7 @@ jobs:
               "cache-web-supervisor-target": {"target": "/src/target", "id": "noevia-web-supervisor-target"},
               "cache-planner-target": {"target": "/src/vendor/ae-plan/target", "id": "noevia-planner-target"}
             }
-          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit == 'true' || steps.layercache.outputs.cache-hit == 'true' }}
+          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit == 'true' }}
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
@@ -608,14 +610,14 @@ jobs:
           SHA: ${{ steps.assemble.outputs.sha }}
           # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
           WEB_QUALIFY_TESTS: '0'
-          SAVE_LAYER_CACHE: ${{ (github.ref == 'refs/heads/main' || steps.layercache.outputs.cache-matched-key == '') && steps.layercache.outputs.cache-hit != 'true' }}
-          # --load puts the image in the daemon's store for the steps below. When saving the layer cache (main or
-          # initial bootstrap), export to a fresh buildx-cache-new directory with zstd compression so dead blobs from
-          # earlier builds are pruned before save; PR runs with a warm base skip layer export altogether.
+          SAVE_LAYER_CACHE: ${{ github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true' }}
+          # --load puts the image in the daemon's store for the steps below. When saving the layer cache (main
+          # only, on a cache miss), export to a fresh buildx-cache-new directory with zstd compression so dead
+          # blobs from earlier builds are pruned before save; PR runs skip layer export altogether.
           NOEVIA_WEB_BUILD_EXTRA_ARGS: >-
             --load
             ${{ steps.layercache.outputs.cache-matched-key != '' && format('--cache-from type=local,src={0}/buildx-cache', runner.temp) || '' }}
-            ${{ (github.ref == 'refs/heads/main' || steps.layercache.outputs.cache-matched-key == '') && steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache-new,mode=max,compression=zstd', runner.temp) || '' }}
+            ${{ github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache-new,mode=max,compression=zstd', runner.temp) || '' }}
         run: |
           set -euo pipefail
           bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
@@ -624,12 +626,6 @@ jobs:
             mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"
             du -sh "$RUNNER_TEMP/buildx-cache"
           fi
-      - name: Save the image layer cache (main or bootstrap only)
-        if: env.RUN_JOB == 'true' && (github.ref == 'refs/heads/main' || steps.layercache.outputs.cache-matched-key == '') && steps.layercache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/buildx-cache
-          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
       - name: Verify OCI revision labels on built web image
         if: env.RUN_JOB == 'true'
         env:
@@ -773,6 +769,12 @@ jobs:
           [ "$(docker inspect -f '{{.State.Running}}' noevia-web-rust)" = true ]
           docker logs noevia-web-rust || true
           docker rm -f noevia-web-rust
+      - name: Save the image layer cache (main only)
+        if: env.RUN_JOB == 'true' && github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
       # #3509: build the code-sandbox image from the assembled tree (its rs-pins are staged, no token) and check
       # the interpreters a code task may run (node, bash, git, python3 without pip) under the production
       # container restrictions. Only when core/code-sandbox (or CI) changed: the build compiles Rust.
