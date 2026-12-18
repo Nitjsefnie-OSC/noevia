@@ -1175,8 +1175,10 @@ fn projection(
         ("anyProps".to_string(), JValue::Bool(!prop_items.is_empty())),
         ("required".to_string(), JValue::Arr(required)),
     ];
-    if let Some(rank) = connector_rank {
-        fields.push(("connector".to_string(), JValue::Num(f64::from(rank))));
+    if read_only {
+        if let Some(rank) = connector_rank {
+            fields.push(("connector".to_string(), JValue::Num(f64::from(rank))));
+        }
     }
     Ok(JValue::Obj(fields))
 }

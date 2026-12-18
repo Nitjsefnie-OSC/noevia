@@ -38,7 +38,7 @@ pub mod re;
 use prompt_framing::js::{is_js_space, trim, units};
 use prompt_framing::json::{self, Value};
 use re::{bounded, digit, group, rep, space, words, ws0, ws1, Re, P};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The largest request [`call`] accepts (the op byte and the JSON).
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024 + 1;
@@ -1168,17 +1168,22 @@ pub fn options(
     // `maxOptions - 1 = 7` under production `SERVICE_LIMITS`), so built-in/in-app/web tools ahead
     // in `ordered` cannot slice off a user-enabled connector before reservation runs.
     let has_hint = hint.is_some_and(|h| !h.is_empty());
-    let in_any_box = |name: &[u16]| {
+    work.charge(
         boxes
-            .iter()
-            .any(|(_, names)| names.iter().any(|n| n.as_deref() == Some(name)))
-    };
+            .len()
+            .saturating_add(known.len())
+            .saturating_add(ordered.len()),
+    )?;
+    let boxed_names: HashSet<&[u16]> = boxes
+        .iter()
+        .flat_map(|(_, names)| names.iter().flatten().map(Vec::as_slice))
+        .collect();
     let mut best_unboxed: Option<(u32, usize)> = None; // (connector_rank, index in `ordered`)
     for (i, t) in ordered.iter().enumerate() {
         let Some(rank) = t.connector_rank else {
             continue;
         };
-        if in_any_box(&t.name) {
+        if boxed_names.contains(t.name.as_slice()) {
             continue;
         }
         if best_unboxed.is_none_or(|(best_rank, _)| rank < best_rank) {

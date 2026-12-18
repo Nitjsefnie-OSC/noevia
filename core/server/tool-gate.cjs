@@ -262,11 +262,12 @@ const keyOf = (k) => (typeof k === 'symbol' ? null : String(k));
 function toolProjection(tool, readOnly, connectorRank = null) {
   const name = toolName(tool);
   const props = propsOf(tool);
+  const ro = readOnly(name) === true;
   return {
-    name, readOnly: readOnly(name) === true, description: String(tool.function?.description || ''),
+    name, readOnly: ro, description: String(tool.function?.description || ''),
     own: ARG_KEYS.filter((k) => Object.hasOwn(props, k)), truthy: ARG_KEYS.filter((k) => !!props[k]),
     anyProps: Object.keys(props).length > 0, required: Array.from(requiredOf(tool), keyOf),
-    ...(Number.isInteger(connectorRank) && connectorRank >= 0 ? { connector: connectorRank } : {}),
+    ...(ro && Number.isInteger(connectorRank) && connectorRank >= 0 && connectorRank <= 0xffffffff ? { connector: connectorRank } : {}),
   };
 }
 /** The request's Map of offered tools, in its order. */
