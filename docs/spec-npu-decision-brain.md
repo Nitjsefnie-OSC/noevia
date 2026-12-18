@@ -146,7 +146,9 @@ Builds directly on the existing state machine in `rs/crates/autorouter/src/mode_
 Integrates with `rs/crates/tool-gate/` and `rs/bins/noevia-server/src/chat_decision_native.rs` (`gate_evaluate`) behind `NOEVIA_NPU_TOOL_GATE_V1=1`:
 - **Fail-closed privacy first (Rung 0):** any Diary-tainted, Diary-mention, or local-only turn immediately returns `enable_web = false` in deterministic Rust before consulting the NPU.
 - **Permission ceiling preserved:** NPU may only gate *within* the user's selected toolboxes (`toolboxes-permitted`); it can never grant a toolbox or bypass write-approval cards.
-- **Trigger:** `flags.needs_tools >= 0.45` OR `category == "tool_use"` OR `flags.needs_vision >= 0.55`.
+- **Trigger (calibrated, zero-cost pre-model cues + NPU thresholds):** Evaluated strictly **after** Rung-0 Diary/local privacy lock and toolbox checks:
+  1. Zero-cost deterministic cues (`6.3 µs`/prompt): explicit `https?://` URL, live recency/price/news/weather lookup (`today's weather`, `current stock price`, `exchange rate`, `latest CVE/news/release`, `live price ... right now`), explicit web/GitHub search or local tool invocation (`search the web/GitHub`, `use the <x> tool`, `run pytest/unit tests`, `check if port`, `query sqlite`), or parallel background worker cue (`BG_PARALLEL_RE`).
+  2. Calibrated NPU thresholds: `flags.needs_vision >= 0.50` (`vision_tool_threshold_milli = 500`), `flags.needs_tools >= 0.60` (`tool_gate_threshold_milli = 600`), or `category == "tool_use"`.
 
 ---
 
@@ -157,43 +159,60 @@ All options are evaluated on the **same 100-item labelled synthetic set** (`tool
 ### 7.1 Measured Results Table
 
 <!-- OPTION_BC_TABLE_START -->
-| Metric | Option A1: NPU `s1-router` (`[128, 512]`) | Option A2: NPU `s1-router` (`[512]` low-RAM) | Option B: Resident GPU System-1 Probe (reasoning OFF, 3-tok grammar + shared KV) | Option C: Hybrid (Option B hot + low-RAM fallback cold) |
-| --- | --- | --- | --- | --- |
-| **Status** | **Measured (live NPU)** | **Measured (live NPU)** | **Queued behind L61 `GPU claim`** (harness staged; never guessed) | Derived from A + B + host RAM math |
-| **Thinking Depth Exact (5-class)** | **57.0%** | **57.0%** | *Pending live GPU run* | *Pending Option B* |
-| **Thinking Depth ±1 Tier** | **95.0%** | **95.0%** | *Pending live GPU run* | *Pending Option B* |
-| **Greetings Overthought (`off` -> `>=med`)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | *Pending live GPU run* | *Pending Option B* |
-| **Complex Underthought (`max` -> `<=low`)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | *Pending live GPU run* | *Pending Option B* |
-| **Single / Dual Brain Acc** | **98.0%** | **98.0%** | *Pending live GPU run* | *Pending Option B* |
-| **Web / Tool Gate Acc / F1** | **88.0% / 0.76** | **88.0% / 0.76** | *Pending live GPU run* | *Pending Option B* |
-| **Parse Errors** | **0 / 100** | **0 / 100** | *Pending live GPU run* | *Pending Option B* |
-| **Latency p50 / p95 (wall, idle)** | **15.77 ms / 17.42 ms** | **46.69 ms / 54.51 ms** | *Pending live GPU run (target 50–200 ms)* | *Pending Option B* |
-| **Latency p50 / p95 (under 512K load)** | **16.07 ms / 18.07 ms** | ~47 ms / ~55 ms | *Pending live GPU interference probe* | Contends when GPU hot |
-| **Host RAM Footprint (VmRSS / Peak)** | **1,056.8 MiB / 1,241.8 MiB** (`1.7%` of 61 GiB) | **796.3 MiB / 979.9 MiB** (`1.3%` of 61 GiB) | **0 MiB weights**, but Slot-0 KV protection needs `--cache-ram` (4 GiB) or `--parallel 2` (2x KV/RS) | Saves 0.78–1.03 GiB only if NPU dropped |
-| **GPU VRAM Overhead** | **0 MiB** | **0 MiB** | 0 MiB weights (shares KV/compute slot) | 0 MiB weights |
-| **CPU Usage** | **1.22 ms/req (7.25% avg)** | **1.59 ms/req (3.33% avg)** | Host MoE threads during prefill/decode | Depends on hot/cold |
-| **In-Flight User Interference** | **Zero** (<1.2 ms delta under active 512K GPU+CPU load) | **Zero** | Competes on `GATE_CHAT_SLOTS=1` / NemoChonk `parallel=1` (`cache-ram=0`); measured next | Non-zero unless deferred |
-| **Cold GPU Behavior** | **15.8 ms (always hot)** | **46.7 ms (always hot)** | **Unavailable** (`?autoload=false` refuses; cold load = 26–68 s) | Falls back to deterministic rules |
+| Metric | Option A1: NPU `s1-router` (`[128, 512]`) | Option A2: NPU `s1-router` (`[512]` low-RAM) | Option B (Qwen4-35B-A3B, reasoning OFF, 3-tok grammar + shared KV) | Option B (NemoChonk-95B-A7B, reasoning OFF, 3-tok grammar + shared KV) | Option C: Hybrid (Option B hot + low-RAM fallback cold) |
+| --- | --- | --- | --- | --- | --- |
+| **Status** | **Measured (live NPU)** | **Measured (live NPU)** | **Measured (live GPU, `user` lane, warm)** | **Measured (live GPU, warm)** | Derived from live A + B + host RAM math |
+| **Thinking Depth Exact (5-class)** | **57.0%** | **57.0%** | 54.0% | 22.0% | 22.0–54.0% (hot, model-dependent) |
+| **Thinking Depth ±1 Tier** | **95.0%** | **95.0%** | **95.0%** | 49.0% | 49.0–95.0% (fails when NemoChonk active) |
+| **Greetings Overthought (`off` -> `>=med`)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | 5 / 20 (25.0%) | 0–25% (model-dependent) |
+| **Complex Underthought (`max` -> `<=low`)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | **0 / 20 (0.0%)** | 10 / 20 (50.0%) | 0–50% (model-dependent) |
+| **Single / Dual Brain Acc** | **98.0%** | **98.0%** | 85.0% | 58.0% | 58.0–85.0% |
+| **Web / Tool Gate Acc / F1** | 88.0% / 0.760 | 88.0% / 0.760 | **91.0% / 0.824** | 65.0% / 0.557 | 65.0–91.0% |
+| **Parse Errors** | **0 / 100** | **0 / 100** | **0 / 100** | **0 / 100** | 0 / 100 |
+| **Latency p50 / p95 (wall, warm)** | **15.77 ms / 17.42 ms** | 46.69 ms / 54.51 ms | 314.66 ms / 383.66 ms (cold prefix: 2,165 ms; 100% KV hit) | 469.01 ms / 787.34 ms (cold prefix: 1,794 ms; 100% KV hit) | 315–469 ms p50 hot; rules-only cold |
+| **1-Token Logit Probe p50 / p95** | N/A (single encoder pass) | N/A | 224.99 ms / 236.93 ms (`19/19` KV hits; misses 50–200 ms target) | 1,332.11 ms / 1,366.80 ms (cache miss; 42.2 ms decode-only floor) | Misses 50–200 ms target |
+| **Latency Under Active User Load** | **16.07 ms / 18.07 ms** (+0.3 ms delta) | ~47 ms / ~55 ms | 366–413 ms probes; **user decode -19.9%** (`48.88 -> 39.16 t/s`, wall `2,815 -> 3,278 ms`) | **7,149 ms stall** on probe 1 (`1,408–1,450 ms` probes 2–3); **wiped user KV** (`cache_n=0`, `656 ms` re-prefill) | Contends with active user whenever GPU hot |
+| **Host RAM Footprint** | **1,056.8 MiB RSS** (1,241.8 MiB peak; `1.7%` of 61 GiB) | **796.3 MiB RSS** (979.9 MiB peak; `1.3%` of 61 GiB) | 0 MiB weights, **+1,789 MiB** cgroup RSS delta (`cache-ram=8192`, `parallel=2`) | 0 MiB weights, **+695 MiB** cgroup RSS delta (`cache-ram=4096`, `parallel=1`) | Saves 0.78–1.03 GiB only if NPU dropped (0 MiB VRAM saved) |
+| **GPU VRAM Overhead** | **0 MiB** | **0 MiB** | 0 MiB weights (shares GPU compute + KV slots) | 0 MiB weights (shares GPU compute + KV slot 0) | 0 MiB weights |
+| **CPU Usage** | **1.22 ms/req (7.25% avg)** | **1.59 ms/req (3.33% avg)** | Host orchestration + prefill threads | 16 CPU MoE threads during prefill + decode | Depends on hot/cold |
+| **Cold GPU / Owner-Hold Behavior** | **15.8 ms (always hot)** | **46.7 ms (always hot)** | **Unavailable cold** (`409 automated_load_denied` `Retry-After: 30` / `400 model is not loaded` in `0.9–5.7 ms`; cold load `19.6 s`); automated lane gets `409 engine_busy` during user owner-hold | **Unavailable cold** (`409 automated_load_denied` / `400 model is not loaded`; cold load `33.5–50.1 s`); automated lane gets `409 engine_busy` during user owner-hold | Falls back to deterministic rules when cold or held |
 <!-- OPTION_BC_TABLE_END -->
 
 ### 7.2 Option B Mechanism Notes (MTP / DFlash2, Shared KV Prefix, Early Exit)
 - **Single-pass grammar-constrained probe (1–4 tokens) & 1-token logit read:** Supported natively today by `llama-server` via `grammar: "root ::= [0-4] [SD] [YN]"`, `max_tokens: 4`, `temperature: 0`, `reasoning_budget: 0`, `chat_template_kwargs: {"enable_thinking": false}`, `cache_prompt: true`, `autoload: false`.
-- **1-step MTP / DFlash2 draft-head prediction (confirmed with Moonshot engine lane, 2026-12-18 16:37Z):** Built-in MTP (`nemochonk.cpp` `build_mtp`, `blk.40`) and DFlash2 compute `eh_proj(concat(e, h))`, which **structurally requires the full trunk hidden state `h`** produced by a 40-layer base-model prefill. Therefore MTP cannot run standalone before trunk prefill; once trunk prefill produces `h`, a 1-step `blk.40` pass takes ~5–6 ms (~17–18 ms for 3 steps) and could only inform *post-prefill* decisions (too late to skip prefill or choose brain mode / tool schemas / thinking-off prompt template before generation starts).
+- **1-step MTP / DFlash2 draft-head prediction (confirmed with Moonshot engine lane, 2026-12-18 16:37Z):** Built-in MTP (`nemochonk.cpp` `build_mtp`, `blk.40`) and DFlash2 compute `eh_proj(concat(e, h))`, which **structurally requires the full trunk hidden state `h`** produced by a 40-layer base-model prefill. Therefore MTP cannot run standalone before trunk prefill; once trunk prefill produces `h`, a 1-step `blk.40` MTP draft pass takes ~3.1–6.9 ms/step (and a constrained 1-token pass with `reasoning_budget=0` has a 42.2 ms decode floor on lossless MXFP4 or 27.2 ms on VRAM-fit `-sm tensor`, before prompt prefill) and could only inform *post-prefill* decisions (too late to skip prefill or choose brain mode / tool schemas / thinking-off prompt template before generation starts).
 - **Early-exit / dedicated-slot hooks & Slot-0 interference (confirmed with Moonshot, 2026-12-18 16:37Z):** No custom early-exit or dedicated-slot engine hook is planned ahead of the tok/s moonshot. On current `--parallel 1` serving (`NemoChonk`), Option B runs as a standard grammar-constrained `/v1/chat/completions` call where Slot-0 KV protection relies on `--cache-ram` / prefix caching (or `--parallel 2`, which doubles KV + recurrent-state memory—costing multiple GiB of RAM/VRAM, strictly more than `s1-router`'s 0.78–1.03 GiB). On `Qwen4` (`parallel = 2`, `cache-ram = 8192`), Slot 1 can hold a probe prefix when idle, but still contends for GPU compute and gate admission (`GATE_CHAT_SLOTS = 1`) during an active user turn.
 
 ### 7.3 RAM Trade-Off Analysis & Recommendation
 <!-- RECOMMENDATION_START -->
 **Exact RAM Trade-Off Math ("Can the dedicated NPU router be dropped to give RAM to NemoChonk?"):**
 - **No — dropping `noevia-s1-router` buys zero extra GPU-resident experts and negligible context headroom.**
-  1. **VRAM is the expert bottleneck, not host RAM:** NemoChonk places 14 MoE layers on the 2x 16 GiB GPUs (32 GiB VRAM ceiling) and 14 MoE layers on host CPU RAM. `noevia-s1-router` uses **0 MiB of GPU VRAM**.
-  2. **Host RAM already has 16–20 GiB free headroom:** Live measurements on the inference host show **19.9 GiB** (128K), **18.8 GiB** (256K), **16.4 GiB** (512K), and **16.2 GiB** (1M context) of *available* host RAM while NemoChonk is loaded. Reclaiming `s1-router`'s **0.78 GiB (`[512]`) to 1.03 GiB (`[128, 512]`)** recovers only 1.3–1.7% of total RAM where >16 GiB is already idle.
-  3. **Protecting Slot-0 KV under Option B costs more RAM than Option A:** Per Moonshot (2026-12-18 16:37Z), protecting an active user's Slot-0 KV prefix from Option B probes requires either `--cache-ram` (4,096+ MiB host RAM) or `--parallel 2` (2x KV + recurrent state), which consumes **4x+ more memory** than keeping `s1-router` permanently resident on the NPU.
+  1. **VRAM is the expert bottleneck, not host RAM:** NemoChonk places 12–14 MoE layers on the 2x 16 GiB GPUs (32 GiB VRAM ceiling) and the remainder on host CPU RAM. `noevia-s1-router` uses **0 MiB of GPU VRAM**.
+  2. **Host RAM already has 15.3–19.9 GiB free headroom:** Live measurements on the inference host show **19.9 GiB** (128K), **18.8 GiB** (256K), **15.3–16.4 GiB** (512K with `cache-ram=4096` and `--cache-idle-slots` enabled), and **16.2 GiB** (1M context) of *available* host RAM while NemoChonk is loaded. Reclaiming `s1-router`'s **0.78 GiB (`[512]`) to 1.03 GiB (`[128, 512]`)** recovers only 1.3–1.7% of total RAM where >15 GiB is already idle.
+  3. **Option B itself consumes comparable or more host RAM under caching:** During the live 100-prompt + interference benchmark, the llama-server cgroup grew by **+695 MiB** on NemoChonk (`cache-ram=4096`) and **+1,789 MiB** on Qwen4 (`cache-ram=8192`, `parallel=2`), whereas `s1-router` stays flat at **1,056.8 MiB** (`[128, 512]`) or **796.3 MiB** (`[512]`) with zero VRAM use.
 
-**Provisional Recommendation (to be locked once the queued Option B live GPU run completes after L61 releases the GPU):**
-- **Keep Option A1 (permanently resident NPU `s1-router`, `[128, 512]` buckets) as the primary always-on decision brain**, with **Option A2 (`[512]` single-bucket, 796 MiB RSS, 46.7 ms p50)** as an env-configurable low-RAM mode if host memory ever tightens.
-- **Reason:** Option A delivers **15.8 ms p50 / 17.4 ms p95**, **95% ±1 thinking depth** with **0/20 greetings overthought** and **0/20 complex prompts underthought**, **98% brain-mode accuracy**, **88% tool-gate accuracy**, **zero interference under active 512K load**, **always-hot cold-GPU availability**, and **0 MiB VRAM**. Neither MTP nor DFlash2 can bypass trunk prefill (Moonshot confirmed `eh_proj(concat(e, h))` requires full trunk hidden state `h`).
-- **Next step before promotion:** As soon as L61 releases the GPU slot, run `tools/npu-decision-brain/eval_harness.py --mode gpu-probe` (and the concurrent interference + 1-token logit probe) against both Qwen4 and NemoChonk under a GPU claim, fill the Option B / C cells in §7.1 with exact measured data, and confirm whether Option B earns any selective hybrid role (e.g., high-stakes tie-breaking when the GPU is already hot and idle) without ever dropping the resident NPU router.
+**Final Recommendation (Locked on Live Head-to-Head Measurements):**
+- **Choose Option A1 (permanently resident NPU `s1-router`, `[128, 512]` buckets) as the sole always-on decision brain**, keeping **Option A2 (`[512]` single-bucket, 796.3 MiB RSS, 46.69 ms p50)** as an env-configurable low-RAM fallback if host memory ever tightens.
+- **Reject Option B as a primary router and reject Option C (dropping the NPU router):**
+  1. **Latency:** Neither GPU model meets the 50–200 ms target even with 100% shared-KV prefix hits—Qwen4 measures **314.66 ms p50 / 383.66 ms p95** (1-token logit floor **224.99 ms p50**) and NemoChonk measures **469.01 ms p50 / 787.34 ms p95**. Option A1 is **20x–30x faster** at **15.77 ms p50 / 17.42 ms p95**.
+  2. **Quality:** Option A1 beats both GPU probes on thinking-depth exact (**57.0%** vs Qwen4 54.0% / NemoChonk 22.0%) and single/dual brain accuracy (**98.0%** vs Qwen4 85.0% / NemoChonk 58.0%), while matching Qwen4 at **95.0% ±1 depth** with **0/20 greetings overthought** and **0/20 complex prompts underthought**. NemoChonk with reasoning OFF fails the quality bar outright (49.0% ±1 depth, 25% greetings overthought, 50% complex underthought, 0.557 tool F1).
+  3. **Interference & Gate Contention:** Option A1 has **zero interference** (+0.3 ms under active 512K GPU+CPU load). Under concurrent user generation, Option B degrades Qwen4 user decode by **-19.9%** (`48.88 -> 39.16 t/s`), stalls **7,149 ms** and **wipes the user's KV prefix** (`cache_n=0`, `656 ms` re-prefill) on NemoChonk, and is blocked on automated lanes by `409 engine_busy` during user owner-hold and `409 automated_load_denied` / `400 model is not loaded` when cold.
+  4. **Sole narrow gap closed without GPU calls (verified on held-out split):** Calibrating `tool_gate_threshold_milli` (`450 -> 600`) and `vision_tool_threshold_milli` (`550 -> 500`) plus zero-cost deterministic URL/recency/price/news/tool cues (`6.3 µs`/prompt, strictly after Rung-0 privacy seal) lifts Option A1 web/tool gating to **98.0% / 0.963 F1** on the dev split and **97.0% / 0.949 F1** on a strictly disjoint 100-item held-out split (`eval_dataset_holdout.json`, including 15+ adversarial hard negatives and 2 Diary privacy-sealed prompts), beating Qwen4 (`91.0% / 0.824`) by **+6.0 pp / +0.125 F1** at **15.96 ms p50 / 16.86 ms p95** with **zero regression** in thinking depth (`65%` exact / `97%` ±1, `0/20` greetings overthought, `0/20` complex underthought) or brain mode (`97%`).
 <!-- RECOMMENDATION_END -->
+
+### 7.4 Web / Tool Gate Calibration Verification (Dev vs Strictly Held-Out Split)
+
+Thresholds and deterministic cues were tuned strictly on the 100-item dev split (`eval_dataset.json`) and evaluated live against `noevia-s1-router` (`/dev/accel/accel0`, `[128, 512]`) on a brand-new, disjoint 100-item held-out split (`eval_dataset_holdout.json`, containing 15+ adversarial hard negatives with `URL`/`today`/`latest`/`price`/`news`/`current`/`search`/`tool` in conceptual contexts and 2 Diary privacy-sealed prompts):
+
+| Split (n = 100 live NPU) | Web/Tool Acc | Web/Tool F1 | Confusion (TP/FP/FN/TN) | Depth Exact / ±1 | Greetings Overthought / Complex Underthought | Brain Mode Acc | Wall p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Dev — Baseline (`0.45` / no cues) | 88.0% | 0.760 | 19 / 5 / 7 / 69 | 57.0% / 95.0% | 0/20 / 0/20 | 98.0% | 15.77 ms / 17.42 ms |
+| **Dev — Calibrated (`0.60` + cues)** | **98.0%** | **0.963** | **26 / 2 / 0 / 72** | **57.0% / 95.0%** | **0/20 / 0/20** | **98.0%** | 17.52 ms / 20.06 ms* |
+| Holdout — Baseline (`0.45` / no cues) | 89.0% | 0.784 | 20 / 2 / 9 / 69 | 65.0% / 97.0% | 0/20 / 0/20 | 97.0% | 15.65 ms / 17.02 ms |
+| **Holdout — Calibrated (`0.60` + cues)** | **97.0%** | **0.949** | **28 / 2 / 1 / 69** | **65.0% / 97.0%** | **0/20 / 0/20** | **97.0%** | **15.96 ms / 16.86 ms** |
+
+\* Policy regex overhead measured directly at **6.33 µs/prompt** (`0.006 ms`); the one-off 20.06 ms dev wall p95 reflected concurrent host CPU load (`model_ms` p95 `18.6 ms`), while the held-out live NPU run measured **15.96 ms p50 / 16.86 ms p95** (`model_ms` p50 `14.5 ms` / p95 `15.4 ms`).
+
 
 ---
 
