@@ -17,6 +17,7 @@
 
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
 
 // Statuses the router counts as running (server-models.h is_running(): loaded, loading, sleeping);
 // a reload unloads any of them whose preset changed.
@@ -35,16 +36,136 @@ function engineView(rows) {
   return JSON.stringify(Object.keys(out).sort().map((id) => [id, out[id]]));
 }
 
-// sbstndalton/noevia#2210: the Rust front also makes reloads (POST /api/models/presets/reload,
+// sbstndalton/noevia#2210 / #3562: the Rust front also makes reloads (POST /api/models/presets/reload,
 // noevia-rs bins/noevia-server model_maint/reload.rs) and records its baseline in this same file. So
 // with a state file this guard keeps nothing in memory: every use reads the file, and every write
-// takes the lock file `<stateFile>.lock` (created exclusively; a lock older than LOCK_STALE_MS belongs
-// to a writer that died and is taken over) and replaces the file atomically (temp file, rename). The
-// front does the same, so neither side overwrites the other's half-written state, and a baseline one
-// of them records is the other's next baseline. Without a state file (tests) the baseline is in memory.
+// holds a kernel `flock(2)` exclusive lock on the persistent lock file `<stateFile>.lock` (which is
+// NEVER unlinked, renamed, or hard-linked) and replaces the state file atomically (temp file, rename).
+// Because the OS releases `flock(2)` automatically when a holder exits or crashes, there is no stale
+// takeover and no `lstat -> unlink` TOCTOU window. Without a state file (tests) the baseline is in memory.
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 5000;
+const FLOCK_BUSY_EXIT = 75;
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const PY_FLOCK_SCRIPT = [
+  'import fcntl, os, sys',
+  'flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)',
+  'fd = os.open(sys.argv[1], flags, 0o600)',
+  'try:',
+  '    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+  'except BlockingIOError:',
+  `    sys.exit(${FLOCK_BUSY_EXIT})`,
+  'sys.stdout.write("OK\\n")',
+  'sys.stdout.flush()',
+  'try:',
+  '    sys.stdin.read(1)',
+  'except Exception:',
+  '    pass',
+].join('\n');
+
+let cachedFlockRunner = null;
+function resolveFlockRunner() {
+  if (cachedFlockRunner) return cachedFlockRunner;
+  const probe = spawnSync('flock', ['--version'], { stdio: 'ignore' });
+  if (!probe.error && probe.status === 0) {
+    cachedFlockRunner = (lockPath) => spawn(
+      'flock',
+      ['-x', '-n', '-E', String(FLOCK_BUSY_EXIT), lockPath, 'sh', '-c', 'printf "OK\\n"; read _'],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    return cachedFlockRunner;
+  }
+  cachedFlockRunner = (lockPath) => spawn(
+    'python3',
+    ['-c', PY_FLOCK_SCRIPT, lockPath],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  return cachedFlockRunner;
+}
+
+function ensureLockFile(lockPath) {
+  const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(lockPath, flags, 0o600);
+  fs.closeSync(fd);
+}
+
+function tryAcquireFlockOnce(lockPath) {
+  return new Promise((resolve, reject) => {
+    const child = resolveFlockRunner()(lockPath);
+    let settled = false;
+    let out = '';
+    let errText = '';
+    let exited = false;
+    const exitWaiters = [];
+    const onExit = () => {
+      exited = true;
+      while (exitWaiters.length) exitWaiters.shift()();
+    };
+    child.once('exit', onExit);
+    child.once('close', onExit);
+
+    const release = () => {
+      if (exited || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+      return new Promise((done) => {
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }, 500);
+        timer.unref?.();
+        exitWaiters.push(() => { clearTimeout(timer); done(); });
+        try { child.stdin.end(); } catch { /* closed */ }
+        if (exited || child.exitCode !== null || child.signalCode !== null) {
+          clearTimeout(timer);
+          done();
+        }
+      });
+    };
+
+    child.stdout.on('data', (chunk) => {
+      if (settled) return;
+      out += chunk.toString('utf8');
+      if (out.includes('OK\n')) {
+        settled = true;
+        resolve({ acquired: true, path: lockPath, pid: child.pid, release });
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (errText.length < 512) errText += chunk.toString('utf8');
+    });
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.once('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === FLOCK_BUSY_EXIT) {
+        resolve({ acquired: false, busy: true });
+      } else {
+        const err = new Error(`preset reload flock helper exited ${code}: ${errText.trim()}`);
+        err.code = 'EIO';
+        reject(err);
+      }
+    });
+  });
+}
+
+async function acquireLock(stateFile, { waitMs = LOCK_WAIT_MS } = {}) {
+  const lock = `${stateFile}.lock`;
+  ensureLockFile(lock);
+  const started = Date.now();
+  for (;;) {
+    const attempt = await tryAcquireFlockOnce(lock);
+    if (attempt.acquired) return attempt;
+    if (Date.now() - started > waitMs) {
+      const err = new Error('preset reload lock busy');
+      err.code = 'EAGAIN';
+      throw err;
+    }
+    await pause(20);
+  }
+}
 
 function readBaseline(stateFile) {
   try {
@@ -55,31 +176,14 @@ function readBaseline(stateFile) {
   return null;
 }
 
-async function writeLocked(stateFile, text, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS } = {}) {
-  const lock = `${stateFile}.lock`;
-  const started = Date.now();
-  let fd = null;
-  for (;;) {
-    try { fd = fs.openSync(lock, 'wx', 0o600); break; }
-    catch (e) {
-      if (e?.code !== 'EEXIST') throw e;
-      let age = 0;
-      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > staleMs) { try { fs.unlinkSync(lock); } catch { /* another writer took it over */ } continue; }
-      if (Date.now() - started > waitMs) throw e;
-      await pause(20);
-    }
-  }
-  const temporary = `${stateFile}.${process.pid}.tmp`;
-  // Removed below only while it is still this writer's: a stale takeover may have made it another writer's.
-  const owner = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
+async function writeLocked(stateFile, text, lockOpts = {}) {
+  const handle = await acquireLock(stateFile, lockOpts);
+  const temporary = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeSync(fd, owner);
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, stateFile);
   } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
-    try { if (fs.readFileSync(lock, 'utf8') === owner) fs.unlinkSync(lock); } catch { /* gone */ }
+    await handle.release();
     try { fs.rmSync(temporary, { force: true }); } catch { /* gone */ }
   }
 }
@@ -309,4 +413,4 @@ function createBridgeReloadGuard({ client, legacy = () => createReloadGuard(), l
   return guard;
 }
 
-module.exports = { createReloadGuard, createBridgeReloadGuard, engineView, liveIds, LIVE, LOCK_STALE_MS, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
+module.exports = { createReloadGuard, createBridgeReloadGuard, acquireLock, engineView, liveIds, LIVE, LOCK_STALE_MS, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };

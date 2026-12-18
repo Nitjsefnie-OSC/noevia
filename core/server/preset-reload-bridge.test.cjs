@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createReloadGuard, createBridgeReloadGuard, engineView, BRIDGE_TIMEOUT_MS } = require('./preset-reload.cjs');
+const { createReloadGuard, createBridgeReloadGuard, acquireLock, engineView, BRIDGE_TIMEOUT_MS } = require('./preset-reload.cjs');
 const { createFakePresetBaseline } = require('./preset-baseline-fixture.cjs');
 const { createLlamaCppManager } = require('./llamacpp-manager.cjs');
 const { createClient } = require('./project-store-client.cjs');
@@ -219,6 +219,8 @@ test('invalidate answers saved only when the front or the local file took the to
   const stateFile = path.join(tmp(t), 'reload.json');
   const local = createReloadGuard({ stateFile, check: same, lock: { waitMs: 30 } });
   assert.deepEqual(await local.invalidate(), { saved: true });
-  fs.writeFileSync(`${stateFile}.lock`, 'other');
+  const held = await acquireLock(stateFile);
+  t.after(() => held.release());
   assert.deepEqual(await local.invalidate(), { saved: false });
+  await held.release();
 });

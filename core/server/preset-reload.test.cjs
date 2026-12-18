@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createReloadGuard, createBridgeReloadGuard, engineView } = require('./preset-reload.cjs');
+const { createReloadGuard, createBridgeReloadGuard, acquireLock, engineView } = require('./preset-reload.cjs');
 const { createFakePresetBaseline } = require('./preset-baseline-fixture.cjs');
 const { createLlamaCppManager } = require('./llamacpp-manager.cjs');
 const davParseWasm = require('./dav-parse-wasm.cjs');
@@ -312,68 +312,104 @@ test('#2210 the file the front writes and the file Core writes are the same shap
   await guard.record(BASE, router, BASE);
   assert.equal(fs.readFileSync(stateFile, 'utf8'), JSON.stringify({ text: BASE, view: engineView(router) }));
   assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
-  assert.equal(fs.existsSync(`${stateFile}.lock`), false, 'the lock is released');
-  assert.deepEqual(fs.readdirSync(path.dirname(stateFile)).sort(), ['state.json']);
+  assert.equal(fs.existsSync(`${stateFile}.lock`), true, 'the persistent lockfile stays on disk');
+  assert.deepEqual(fs.readdirSync(path.dirname(stateFile)).sort(), ['state.json', 'state.json.lock']);
 });
 
-test('#2210 a write waits for the other writer\'s lock, takes over a dead one, and never half-writes', async (t) => {
+test('#2210/#3562 a write waits for a live kernel flock, never unlinks the persistent lockfile, and acquires immediately after release or crash', async (t) => {
   const dir = tmp(t), stateFile = path.join(dir, 'state.json'), lock = `${stateFile}.lock`;
   const logs = [];
   const router = rows(['loaded-model']);
-  // A live lock (the front is writing): the write gives up after its wait, logs it, and changes nothing.
   const first = createReloadGuard({ stateFile, check: fakeCheck, log: (m) => logs.push(m), lock: { waitMs: 150 } });
   await first.record(BASE, router, BASE);
   const before = fs.readFileSync(stateFile, 'utf8');
-  fs.writeFileSync(lock, '4242');
+  const st1 = fs.lstatSync(lock, { bigint: true });
+  assert.equal(Number(st1.mode & 0o777n), 0o600);
+  // A live kernel flock (another writer is writing): gives up after waitMs, logs it, and changes nothing.
+  const held = await acquireLock(stateFile);
+  t.after(() => held.release());
   await first.forget();
   assert.equal(fs.readFileSync(stateFile, 'utf8'), before, 'the file the other writer is replacing is left alone');
   assert.equal(logs.length, 1);
   assert.match(logs[0], /could not save the preset reload baseline/);
-  assert.equal(fs.existsSync(lock), true, 'a lock that is not mine is not removed');
-  // A lock older than the stale limit belongs to a writer that died: taken over.
-  const old = new Date(Date.now() - LOCK_STALE_MS - 5000);
-  fs.utimesSync(lock, old, old);
+  assert.equal(fs.existsSync(lock), true, 'persistent lockfile stays on disk');
+  // Releasing (or crashing) the holder frees the kernel lock immediately with no stale timeout.
+  await held.release();
   await first.forget();
   assert.equal(fs.readFileSync(stateFile, 'utf8'), '{}');
-  assert.equal(fs.existsSync(lock), false);
+  assert.equal(fs.existsSync(lock), true, 'persistent lockfile is never unlinked');
+  const st2 = fs.lstatSync(lock, { bigint: true });
+  assert.equal(st2.ino, st1.ino, 'same persistent inode across acquires');
   assert.equal(logs.length, 1);
 });
 
 test('#2210: a write that cannot take the lock is reported and the baseline is unknown until a write succeeds', async (t) => {
   const stateFile = path.join(tmp(t), 'state.json');
   const logs = [];
-  const guard = createReloadGuard({ stateFile, check: fakeCheck, log: (m) => logs.push(m), lock: { waitMs: 30 } });
+  const guard = createReloadGuard({ stateFile, check: fakeCheck, log: (m) => logs.push(m), lock: { waitMs: 50 } });
   await guard.record('text', rows([]), 'text');
   assert.equal(guard.known(), true);
-  // Another writer holds the lock: this forget cannot write, so the old baseline is still on disk.
-  fs.writeFileSync(`${stateFile}.lock`, 'other');
+  // Another writer holds the kernel lock: this forget cannot write, so the old baseline is still on disk.
+  const held = await acquireLock(stateFile);
+  t.after(() => held.release());
   await guard.forget();
   assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).text, 'the old baseline is still on disk');
   assert.equal(guard.known(), false, 'and is not trusted');
   assert.equal(guard.verdict('text', rows([]), []).safe, false);
   assert.match(logs.join('\n'), /could not save/);
-  fs.rmSync(`${stateFile}.lock`);
+  await held.release();
   await guard.record('text', rows([]), 'text');
   assert.equal(guard.known(), true, 'a later write that succeeds restores it');
 });
 
-test('#2210: a writer does not remove a lock another writer has taken over', async (t) => {
-  const stateFile = path.join(tmp(t), 'state.json');
-  const lock = `${stateFile}.lock`;
-  const realRename = fs.renameSync;
-  // While this writer is inside its write, its lock goes stale and another writer takes it over.
-  t.mock.method(fs, 'renameSync', (...args) => { fs.writeFileSync(lock, 'another-writer'); return realRename(...args); });
-  await createReloadGuard({ stateFile, check: fakeCheck }).forget();
-  assert.equal(fs.readFileSync(lock, 'utf8'), 'another-writer');
+test('#3562: symlink at lock path is refused immediately via O_NOFOLLOW (never spins or follows)', async (t) => {
+  const dir = tmp(t), stateFile = path.join(dir, 'state.json'), lock = `${stateFile}.lock`;
+  const victim = path.join(dir, 'victim.txt');
+  fs.writeFileSync(victim, 'keep');
+  fs.symlinkSync(victim, lock);
+  const started = Date.now();
+  await assert.rejects(acquireLock(stateFile, { waitMs: 300 }).then(async (h) => { await h.release(); return h; }), (e) => e?.code !== 'EAGAIN');
+  assert.ok(Date.now() - started < 150, 'symlink must fail closed immediately without waiting');
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'keep');
 });
 
- test('#2216 waiting for a baseline lock yields to other requests and remains unknown meanwhile', async (t) => {
-  const stateFile = path.join(tmp(t), 'state.json'), lock = `${stateFile}.lock`;
-  const guard = createReloadGuard({ stateFile, check: fakeCheck, lock: { waitMs: 300 } });
+test('#3562: crashed holder (SIGKILL) releases kernel flock immediately with zero stale wait', async (t) => {
+  const dir = tmp(t), stateFile = path.join(dir, 'state.json');
+  const held = await acquireLock(stateFile, { waitMs: 200 });
+  t.after(() => held.release());
+  await assert.rejects(acquireLock(stateFile, { waitMs: 50 }), (e) => e?.code === 'EAGAIN');
+  // Simulate hard crash of the holder process.
+  process.kill(held.pid, 'SIGKILL');
+  const started = Date.now();
+  const next = await acquireLock(stateFile, { waitMs: 300 });
+  try {
+    assert.ok(Date.now() - started < 200, 'lock must become available immediately after SIGKILL');
+  } finally {
+    await next.release();
+  }
+});
+
+test('#3562: concurrent Node writers serialize cleanly under contention with zero torn writes', async (t) => {
+  const dir = tmp(t), stateFile = path.join(dir, 'state.json');
+  const guards = Array.from({ length: 6 }, () => createReloadGuard({ stateFile, check: fakeCheck, lock: { waitMs: 3000 } }));
+  const results = await Promise.all(
+    guards.map((g, i) => g.record(`baseline-${i}`, rows([`m-${i}`]), `baseline-${i}`)),
+  );
+  assert.ok(results.every((ok) => ok === true), 'every contended write must succeed');
+  const final = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.match(final.text, /^baseline-[0-5]$/);
+  const leftovers = fs.readdirSync(dir).filter((f) => f.includes('.tmp') || f.includes('.stale.'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('#2216 waiting for a baseline lock yields to other requests and remains unknown meanwhile', async (t) => {
+  const stateFile = path.join(tmp(t), 'state.json');
+  const guard = createReloadGuard({ stateFile, check: fakeCheck, lock: { waitMs: 500 } });
   await guard.record(BASE, rows([]), BASE);
-  fs.writeFileSync(lock, 'another-writer');
+  const held = await acquireLock(stateFile);
+  t.after(() => held.release());
   let tick = false;
-  const timer = setTimeout(() => { tick = true; fs.unlinkSync(lock); }, 20);
+  const timer = setTimeout(() => { tick = true; void held.release(); }, 40);
   t.after(() => clearTimeout(timer));
   const forgotten = guard.forget();
   assert.equal(guard.known(), false, 'pending invalidation never trusts the old baseline');
