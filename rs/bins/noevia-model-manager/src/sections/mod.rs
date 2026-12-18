@@ -2,6 +2,7 @@
 pub(crate) mod access;
 mod defaults;
 pub mod ini;
+pub(crate) mod removed;
 pub mod role;
 #[cfg(feature = "native-safe-defaults")]
 pub(crate) mod safe_defaults;
@@ -320,12 +321,389 @@ fn shard(filename: &str) -> Result<(String, Option<u32>, Option<u32>), Error> {
         caps.get(2).and_then(|m| m.as_str().parse().ok()),
     ))
 }
+/// INI keys whose GGUF path claims a file so it is never auto-sectioned (noevia#4265).
+pub(crate) const CLAIM_KEYS: [&str; 6] = [
+    "model",
+    "m",
+    "model-draft",
+    "md",
+    "spec-draft-model",
+    "mmproj",
+];
+
+/// Returns true only when the filename carries BOTH a `dflash`/`dflash<N>` token AND a `tap<N>`
+/// token (noevia#4265 R67 rule (c)). Bare `eagle`/`medusa`/`tap<N>` are NOT always-draft.
+pub(super) fn is_dflash_tap_name(filename: &str) -> bool {
+    let low = filename.to_ascii_lowercase();
+    let stem = low.strip_suffix(".gguf").unwrap_or(&low);
+    let mut has_dflash = false;
+    let mut has_tap = false;
+    for tok in stem.split(['-', '_', '.', '/']) {
+        if let Some(rest) = tok.strip_prefix("dflash") {
+            if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+                has_dflash = true;
+            }
+        }
+        if let Some(rest) = tok.strip_prefix("tap") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                has_tap = true;
+            }
+        }
+    }
+    has_dflash && has_tap
+}
+
+/// Name-pattern draft/MTP heuristic (noevia#4265 R67 rule (b), applied ONLY when size <= 2 GiB).
+pub(super) fn looks_like_draft_or_mtp_name(filename: &str) -> bool {
+    if model_autoconfig::files::looks_like_draft(filename) {
+        return true;
+    }
+    let low = filename.to_ascii_lowercase();
+    for neg in [
+        "nomtp", "no-mtp", "no_mtp", "nodraft", "no-draft", "no_draft",
+    ] {
+        if low.contains(neg) {
+            return false;
+        }
+    }
+    let stem = low.strip_suffix(".gguf").unwrap_or(&low);
+    if stem.contains("draft-head")
+        || stem.contains("draft_head")
+        || stem.contains("mtp-head")
+        || stem.contains("mtp_head")
+    {
+        return true;
+    }
+    for tok in stem.split(['-', '_', '.', '/']) {
+        if tok == "medusa" {
+            return true;
+        }
+        if let Some(rest) = tok.strip_prefix("dflash") {
+            if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+        if let Some(rest) = tok.strip_prefix("eagle") {
+            if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn companion(filename: &str, size: u64) -> bool {
     let low = filename.to_lowercase();
     low.contains("mmproj")
         || low.contains("imatrix")
-        || (model_autoconfig::files::looks_like_draft(filename) && size <= 2 * 1024 * 1024 * 1024)
+        || is_dflash_tap_name(filename)
+        || (looks_like_draft_or_mtp_name(filename)
+            && size <= model_autoconfig::files::HEAD_MAX_BYTES as u64)
 }
+
+pub(super) type StemMaps = (HashMap<String, String>, HashMap<String, String>);
+
+/// Collect auto-registerable `stem -> relative` mappings from walked GGUFs.
+/// Split parts other than `00001-of-N` are never added; split sets missing part 1 are returned
+/// in the second map and logged when `log_orphans` is true (noevia#4265).
+pub(super) fn collect_model_stems(models: &[Model], log_orphans: bool) -> Result<StemMaps, Error> {
+    let mut stems = HashMap::new();
+    stems
+        .try_reserve(models.len())
+        .map_err(|_| Error::Refused)?;
+    let mut non_primary: HashMap<String, String> = HashMap::new();
+    for model in models {
+        let filename = model.relative.rsplit('/').next().ok_or(Error::Refused)?;
+        if companion(filename, model.size) {
+            continue;
+        }
+        let (base, part, _total) = shard(filename)?;
+        let stem = if base.to_lowercase().ends_with(".gguf") {
+            base.get(..base.len().saturating_sub(5))
+                .ok_or(Error::Refused)?
+        } else {
+            &base
+        };
+        if part.is_some_and(|p| p != 1) {
+            non_primary
+                .entry(stem.to_owned())
+                .or_insert_with(|| model.relative.clone());
+            continue;
+        }
+        stems.insert(stem.to_owned(), model.relative.clone());
+    }
+    let mut orphans = HashMap::new();
+    for (stem, rel) in non_primary {
+        if !stems.contains_key(&stem) {
+            if log_orphans {
+                eprintln!(
+                    "model-manager: skipping split model '{stem}' because part 1 (00001-of-N) is missing (found {rel})"
+                );
+            }
+            orphans.insert(stem, rel);
+        }
+    }
+    Ok((stems, orphans))
+}
+
+#[cfg(unix)]
+pub(super) fn file_identity(file: &std::fs::File) -> Result<(u64, u64), Error> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().map_err(|_| Error::Refused)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+pub(super) fn file_identity(_file: &std::fs::File) -> Result<(u64, u64), Error> {
+    Err(Error::Refused)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClaimReason {
+    PrimaryModel,
+    DraftOf(String),
+    ProjectorOf(String),
+    HeldName,
+    HeldFile,
+    Removed,
+}
+
+impl ClaimReason {
+    #[cfg(feature = "native-safe-defaults")]
+    pub(super) fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Removed => Some("operator_removed"),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "native-safe-defaults")]
+    pub(super) fn message(&self) -> String {
+        match self {
+            Self::PrimaryModel => "another settings section already uses this file".to_owned(),
+            Self::DraftOf(sec) => format!("used as a draft by [{sec}]; add it manually"),
+            Self::ProjectorOf(sec) => format!("used as a projector by [{sec}]; add it manually"),
+            Self::HeldName => "section is held in models.held.ini".to_owned(),
+            Self::HeldFile => "this model file is held in models.held.ini".to_owned(),
+            Self::Removed => "section was removed by an operator".to_owned(),
+        }
+    }
+
+    fn priority(&self) -> u8 {
+        match self {
+            Self::PrimaryModel => 5,
+            Self::HeldName | Self::HeldFile => 4,
+            Self::Removed => 3,
+            Self::DraftOf(_) => 2,
+            Self::ProjectorOf(_) => 1,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ClaimSet {
+    pub(super) blocked_names: HashMap<String, ClaimReason>,
+    pub(super) paths: HashMap<String, ClaimReason>,
+    pub(super) ids: HashMap<(u64, u64), ClaimReason>,
+}
+
+impl ClaimSet {
+    fn insert_path(&mut self, path: String, reason: ClaimReason) {
+        self.paths
+            .entry(path)
+            .and_modify(|existing| {
+                if reason.priority() > existing.priority() {
+                    *existing = reason.clone();
+                }
+            })
+            .or_insert(reason);
+    }
+
+    fn insert_id(&mut self, id: (u64, u64), reason: ClaimReason) {
+        self.ids
+            .entry(id)
+            .and_modify(|existing| {
+                if reason.priority() > existing.priority() {
+                    *existing = reason.clone();
+                }
+            })
+            .or_insert(reason);
+    }
+
+    pub(super) fn reason_for_name(&self, name: &str) -> Option<&ClaimReason> {
+        self.blocked_names.get(name)
+    }
+
+    pub(super) fn reason_for_file(
+        &self,
+        canonical_rel: &str,
+        target_id: Option<(u64, u64)>,
+    ) -> Option<&ClaimReason> {
+        let by_path = self.paths.get(canonical_rel);
+        let by_id = target_id.and_then(|id| self.ids.get(&id));
+        match (by_path, by_id) {
+            (Some(a), Some(b)) => Some(if a.priority() >= b.priority() { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Files {
+    /// Read `models.held.ini` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
+    /// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/parse errors.
+    pub(super) fn read_held_ini(&self, budget: &mut Budget) -> Result<Option<ini::Ini>, Error> {
+        let bytes = self.ini_root.ini(removed::HELD_FILE, budget)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let decoded = std::str::from_utf8(&bytes).map_err(|_| Error::Refused)?;
+        let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+        Ok(Some(ini::Ini::parse(&normalized, budget)?))
+    }
+
+    /// Read `models.removed.json` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
+    /// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/JSON errors.
+    pub(super) fn read_removed(&self, budget: &mut Budget) -> Result<removed::RemovedStore, Error> {
+        let bytes = self.ini_root.ini(removed::REMOVED_FILE, budget).inspect_err(|_| {
+            eprintln!(
+                "model-manager: {} could not be read or exceeds INI_CAP; refusing (delete or rename {} to recover)",
+                removed::REMOVED_FILE,
+                removed::REMOVED_FILE
+            );
+        })?;
+        removed::RemovedStore::parse(&bytes)
+    }
+
+    /// Build the unified claim set shared by `GET /api/v1/sections` (`unregistered`) and
+    /// `POST /api/v1/sections/{name}/safe-defaults` (noevia#4265).
+    /// When `strict_paths` is true (safe-defaults), malformed/traversal paths in INI claim keys
+    /// fail closed with `Err(Error::Refused)`.
+    pub(super) fn build_claim_set(
+        &self,
+        parsed: &ini::Ini,
+        held: Option<&ini::Ini>,
+        removed: &removed::RemovedStore,
+        stems: &HashMap<String, String>,
+        strict_paths: bool,
+        budget: &mut Budget,
+    ) -> Result<ClaimSet, Error> {
+        let mut set = ClaimSet::default();
+        for section in parsed.names() {
+            let items = parsed.items(section, budget)?.unwrap_or_default();
+            let mut saw_external = false;
+            let mut resolved_existing = false;
+            for (key, value) in &items {
+                if value.trim().is_empty() {
+                    continue;
+                }
+                let is_primary = key.eq_ignore_ascii_case("model") || key.eq_ignore_ascii_case("m");
+                let is_draft_key = key.eq_ignore_ascii_case("model-draft")
+                    || key.eq_ignore_ascii_case("md")
+                    || key.eq_ignore_ascii_case("spec-draft-model");
+                let is_mmproj_key = key.eq_ignore_ascii_case("mmproj");
+                if !is_primary && !is_draft_key && !is_mmproj_key {
+                    continue;
+                }
+                let reason = if is_primary {
+                    ClaimReason::PrimaryModel
+                } else if is_draft_key {
+                    ClaimReason::DraftOf(section.to_owned())
+                } else {
+                    ClaimReason::ProjectorOf(section.to_owned())
+                };
+                match removed::normalize_claim_path(value) {
+                    None => {
+                        if strict_paths {
+                            return Err(Error::Refused);
+                        }
+                    }
+                    Some((norm, false)) => {
+                        // External path (e.g. /library/...): record normalized path; do not abort
+                        // the scan for later sections.
+                        set.insert_path(norm, reason);
+                        if is_primary {
+                            saw_external = true;
+                        }
+                    }
+                    Some((rel, true)) => {
+                        let opened = self.models.file(&rel, false, budget)?;
+                        set.insert_path(rel, reason.clone());
+                        if let Some(f) = opened.as_ref() {
+                            if let Ok(id) = file_identity(f) {
+                                set.insert_id(id, reason);
+                            }
+                            if is_primary {
+                                resolved_existing = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !saw_external && !resolved_existing {
+                if let Some(stem_rel) = stems.get(section) {
+                    if let Some((rel, true)) = removed::normalize_claim_path(stem_rel) {
+                        let opened = self.models.file(&rel, false, budget)?;
+                        set.insert_path(rel, ClaimReason::PrimaryModel);
+                        if let Some(f) = opened.as_ref() {
+                            if let Ok(id) = file_identity(f) {
+                                set.insert_id(id, ClaimReason::PrimaryModel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(held_ini) = held {
+            for hname in held_ini.names() {
+                set.blocked_names
+                    .entry(hname.to_owned())
+                    .or_insert(ClaimReason::HeldName);
+                let items = held_ini.items(hname, budget)?.unwrap_or_default();
+                for (key, value) in &items {
+                    if !CLAIM_KEYS.iter().any(|ck| key.eq_ignore_ascii_case(ck))
+                        || value.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    match removed::normalize_claim_path(value) {
+                        None => {
+                            if strict_paths {
+                                return Err(Error::Refused);
+                            }
+                        }
+                        Some((norm, in_models)) => {
+                            set.insert_path(norm.clone(), ClaimReason::HeldFile);
+                            if in_models {
+                                if let Some(f) = self.models.file(&norm, false, budget)? {
+                                    if let Ok(id) = file_identity(&f) {
+                                        set.insert_id(id, ClaimReason::HeldFile);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for entry in &removed.entries {
+            set.blocked_names
+                .entry(entry.name.clone())
+                .or_insert(ClaimReason::Removed);
+            for f in &entry.files {
+                if !f.path.is_empty() {
+                    set.insert_path(f.path.clone(), ClaimReason::Removed);
+                }
+                if let (Some(d), Some(i)) = (f.dev, f.ino) {
+                    set.insert_id((d, i), ClaimReason::Removed);
+                }
+            }
+        }
+        Ok(set)
+    }
+}
+
 fn valid_name(name: &str) -> bool {
     let name = name.strip_suffix('\n').unwrap_or(name);
     !name.is_empty()
@@ -371,6 +749,7 @@ impl Read for Files {
             };
             stems.insert(stem.to_owned(), model.relative.clone());
         }
+        let (auto_stems, _orphans) = collect_model_stems(&models, true)?;
         budget.charge(include_str!("schema.json").len() + 128)?;
         let revision = format!("{:x}", Sha256::digest(&bytes));
         let response = if let Some(name) = name {
@@ -428,17 +807,45 @@ impl Read for Files {
                 if let Some(file) = &matched {
                     claimed.insert(file.clone());
                 }
+
                 names.insert(name);
                 rows.try_reserve(1).map_err(|_| Error::Refused)?;
                 rows.push(json!({"name":name,"items":items,"hasFile":matched.is_some(),"file":matched,"cli":cli}));
             }
+            // noevia#4265: read models.held.ini and models.removed.json once via access::Root
+            // (fail closed on read/parse error) and reuse the exact same ClaimSet + GGUF draft
+            // check as safe-defaults so the client poller never POSTs for a file that will 400/409.
+            let held_ini = self.read_held_ini(&mut budget)?;
+            let removed_store = self.read_removed(&mut budget)?;
+            let claim_set = self.build_claim_set(
+                &parsed,
+                held_ini.as_ref(),
+                &removed_store,
+                &auto_stems,
+                false,
+                &mut budget,
+            )?;
             let mut unregistered = Vec::new();
-            for (stem, relative) in stems {
-                if !names.contains(stem.as_str()) && !claimed.contains(&relative) {
-                    budget.charge(stem.len() + 8)?;
-                    unregistered.try_reserve(1).map_err(|_| Error::Refused)?;
-                    unregistered.push(stem);
+            for (stem, relative) in auto_stems {
+                if names.contains(stem.as_str())
+                    || claim_set.reason_for_name(stem.as_str()).is_some()
+                    || claimed.contains(&relative)
+                {
+                    continue;
                 }
+                let opened = self.models.file(&relative, false, &mut budget)?;
+                let target_id = opened.as_ref().and_then(|f| file_identity(f).ok());
+                if claim_set.reason_for_file(&relative, target_id).is_some() {
+                    continue;
+                }
+                if let Some(file) = opened {
+                    if defaults::is_draft_or_mtp_gguf(file, &budget)? {
+                        continue;
+                    }
+                }
+                budget.charge(stem.len() + 8)?;
+                unregistered.try_reserve(1).map_err(|_| Error::Refused)?;
+                unregistered.push(stem);
             }
             unregistered.sort();
             budget.charge(text.len())?;

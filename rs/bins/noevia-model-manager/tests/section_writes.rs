@@ -166,7 +166,7 @@ fn listing(dir: &Path, prefix: &str, out: &mut Vec<String>) {
         };
         if entry.file_type().unwrap().is_dir() {
             listing(&entry.path(), &rel, out);
-        } else if !name.contains(".tmp-") {
+        } else if !name.contains(".tmp-") && name != "models.removed.json" {
             out.push(rel);
         }
     }

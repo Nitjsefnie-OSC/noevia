@@ -324,6 +324,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} ist fertig heruntergeladen. Es erscheint in der Liste, sobald die geladenen Modelle entladen sind.",
   "engine.get.setUpNoReload": "{name} ist fertig heruntergeladen und seine Einstellungen sind gespeichert. Es erscheint nach dem nächsten Neuladen der Engine in der Liste.",
   "engine.get.setUpFailed": "{name} ist fertig heruntergeladen, aber seine Einstellungen konnten nicht geschrieben werden, daher ist es noch nicht in der Liste.",
+  "engine.get.setUpRemoved": "{name} wurde zuvor von einem Administrator entfernt. Füge die Einstellungen manuell unter Konfigurieren hinzu, um es wieder zu aktivieren.",
   "engine.conn.accounts": "API-Schlüssel",
   "engine.conn.accountsHint": "Verbinden Sie einen Anbieter mit einem API-Schlüssel, den Sie auf dessen Website erstellen. Der Schlüssel bleibt auf diesem Server und wird nie wieder angezeigt.",
   "engine.acct.withKey": "Angemeldet mit Schlüssel {key}",
