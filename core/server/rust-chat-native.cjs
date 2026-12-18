@@ -832,7 +832,19 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     }
     const title = text(body?.title, 400);
     if (!title) return json(res, 400, { error: 'title is required.' });
-    try { chatTitles.save(list, chat, title, first); } catch { /* the client saves it too */ }
+    // #3546: await async title persistence (bounded to 2 s, matching Rust TITLE_SAVE_WAIT) before
+    // answering 204 so a reload right after stream close reads the persisted title.
+    try {
+      const saveFn = typeof chatTitles.saveAsync === 'function' ? chatTitles.saveAsync : chatTitles.save;
+      const pending = saveFn(list, chat, title, first);
+      if (pending && typeof pending.then === 'function') {
+        let timer;
+        await Promise.race([
+          pending.catch(() => undefined),
+          new Promise((resolve) => { timer = setTimeout(resolve, 2000); timer.unref?.(); }),
+        ]).finally(() => clearTimeout(timer));
+      }
+    } catch { /* the client saves it too */ }
     return noContent(res);
   }
   // The skill bridges: a list of {file, hash, name} as the prepared frame carries them, or null.

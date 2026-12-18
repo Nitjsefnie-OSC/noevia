@@ -3287,7 +3287,19 @@ function createChatHandler({
       if (chatSignal.signal.aborted) return;
       if (title) {
         send({ type: 'title', chatId: titleChatId, title });
-        try { chatTitles.save(titleListId, titleChatId, title, firstMessage); } catch { /* the client saves it too */ }
+        // #3546: await async title persistence (bounded to 2 s, matching Rust TITLE_SAVE_WAIT)
+        // before res.end() so a reload right after stream EOF sees the persisted title.
+        try {
+          const saveFn = typeof chatTitles.saveAsync === 'function' ? chatTitles.saveAsync : chatTitles.save;
+          const pending = saveFn(titleListId, titleChatId, title, firstMessage);
+          if (pending && typeof pending.then === 'function') {
+            let timer;
+            await Promise.race([
+              pending.catch(() => undefined),
+              new Promise((resolve) => { timer = setTimeout(resolve, 2000); timer.unref?.(); }),
+            ]).finally(() => clearTimeout(timer));
+          }
+        } catch { /* the client saves it too */ }
       }
     }
     res.end();

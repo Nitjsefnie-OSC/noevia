@@ -15,7 +15,11 @@ export function deriveChatTitle(text: string): string {
   return head.replace(/\s+$/, '') + '…';
 }
 
-/** Placeholder title assigned to server-created project chats until titled (#3418, #3836, #3546). */
+/** Placeholder title assigned to server-created project chats until titled (#3418, #3836, #3546).
+ *  Matches server persistence (`rs/bins/noevia-server/src/chat_saves.rs` and `core/server/projects.cjs`),
+ *  where server-created project chat entries carry no separate provenance bit (the stored meta schema is
+ *  pinned to `id`, `title`, `updatedAt`, `preview`). On project chats, `"New task"` is therefore treated
+ *  as replaceable by the first prompt / generated title; on free chats, `"New task"` is always preserved. */
 export const PROJECT_CHAT_PLACEHOLDER = 'New task';
 
 /** Only an automatically derived or server-generated title follows an edited first prompt (#4105). */

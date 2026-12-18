@@ -998,7 +998,24 @@ test('#3546: project chat starting with New task placeholder adopts generated ti
     });
     await d.waitFor(() => d.q('[data-testid="probe-title"]')?.textContent === 'QA Project Title', { what: 'project chat title adopted' });
 
-    // 2. Also verify startChatStream adopts generated title when row is absent and upsert meta is undefined.
+    // 2. Free chat manually named "New task" (f-chat-1) must NOT be overwritten by first send or generated title.
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe, { chatId: 'f-chat-1' })));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded && d.q('[data-testid="probe-title"]')?.textContent === 'New task', { what: 'free chat f-chat-1 loaded' });
+    await d.act(async () => { void chatRef.send(prompt); });
+    await d.waitFor(() => world.streamList.length === 2, { what: 'free chat stream started' });
+    const sf = world.streamList[1];
+    await d.act(async () => {
+      sf.push({ type: 'delta', text: 'Free answer.' });
+      sf.push({ type: 'done', model: 'm' });
+      sf.push({ type: 'title', chatId: 'f-chat-1', title: 'QA Overwrite Attempt' });
+      sf.finish();
+    });
+    await d.settle(40);
+    assert.equal(d.q('[data-testid="probe-title"]')?.textContent, 'New task', 'free chat named New task must not be overwritten');
+    const savedFree = world.freeChatPosts.at(-1)?.chats?.find((c) => c.id === 'f-chat-1');
+    assert.equal(savedFree?.title, 'New task', 'freeChats post must preserve New task on free chat');
+
+    // 3. Also verify startChatStream adopts generated title when row is absent and upsert meta is undefined.
     const upserted = [];
     const sRes = streamsMod.startChatStream({
       chatId: 'brand-new-3546',
@@ -1014,8 +1031,8 @@ test('#3546: project chat starting with New task placeholder adopts generated ti
       patchChat: async () => {},
       upsertChat: async (_home, _id, make) => { upserted.push(make(undefined)); },
     });
-    await d.waitFor(() => world.streamList.length === 2, { what: 'brand-new stream started' });
-    const sn = world.streamList[1];
+    await d.waitFor(() => world.streamList.length === 3, { what: 'brand-new stream started' });
+    const sn = world.streamList[2];
     await d.act(async () => {
       sn.push({ type: 'delta', text: 'Answer.' });
       sn.push({ type: 'done', model: 'm' });
