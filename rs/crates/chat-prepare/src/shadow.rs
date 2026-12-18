@@ -745,16 +745,18 @@ fn route_fields(
     // chat.cjs: the project's own effort is kept; the account default is lowered on a Fast route.
     let project_effort = project.get("reasoningEffort");
     let resolved = effort::resolve_effort(project, settings.effort_default);
+    let message = t.body.get("message").as_str().unwrap_or_default();
     let chosen = if effort::valid_effort(project_effort) {
         resolved
     } else {
-        effort::effort_for_route(resolved, role.filter(|_| auto))
+        effort::effort_for_route_with_message(resolved, role.filter(|_| auto), message)
     };
-    let thinking_off = effort::fast_route_thinking_off(auto, role, project_effort)
-        && frame.get("provider").get("localEngine") == &JValue::Bool(true);
+    let thinking_off =
+        effort::fast_route_thinking_off_for_message(auto, role, project_effort, message)
+            && frame.get("provider").get("localEngine") == &JValue::Bool(true);
     let presets = sampling::select(
         role,
-        t.body.get("message").as_str().unwrap_or_default(),
+        message,
         project.get("sampling"),
         route::sampling_auto_enabled(settings.sampling_presets),
     );

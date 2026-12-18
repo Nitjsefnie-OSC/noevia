@@ -1287,6 +1287,9 @@ function createChatHandler({
       // A verdict with no model behind it falls back to smart rather than sending an
       // empty model name upstream.
       if (!roles[routedRole]) routedRole = roles.smart ? 'smart' : 'fast';
+      // #3635: an explicit think/reason request overrides Auto->Fast routing when Smart is configured
+      // (and fastRouteThinkingOff below also keeps thinking on if no Smart role is configured).
+      if (routedRole === 'fast' && roles.smart && require('./auto-router.cjs').heuristicWantsReasoning(message)) routedRole = 'smart';
       // #1667: a prompt the sampling classifier marks creative goes to the Creative role when one is assigned (local
       // route only: a cloud route keeps its own model). Unassigned, the router's pick stands with creative sampling.
       // #1816: the budget is one chat model at a time, so this move happens only when it costs no swap: the Creative model is
@@ -1592,12 +1595,12 @@ function createChatHandler({
     const effortFrom = turnEffort ? { ...project, reasoningEffort: turnEffort } : project;
     const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
     const effort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
-      : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null);
-    // #1788 reopen: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
+      : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null, message);
+    // #1788 reopen + #3635: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
     // Automatic turn routed Fast at the account-default effort runs with thinking OFF on the local engine, through the
     // template switch the describe call uses (enable_thinking: false; gemma-4 and Qwen3/3.5 templates read it, others
-    // ignore it). An explicit project effort, Smart, Code and explicit picks keep their thinking.
-    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort })
+    // ignore it). An explicit project effort, explicit think/reason request (#3635), Smart, Code and explicit picks keep their thinking.
+    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort, message })
       && ((provider.id === DEFAULT_PROVIDER_ID && typeof reasoningEffort.localEngine === 'function' && reasoningEffort.localEngine(provider)) || !!provider.machine);
     const thinkingOffFields = fastThinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {};
     // Task-aware sampling presets (issue #194): applied only when the operator has not turned
