@@ -1070,15 +1070,15 @@ impl<H: Host> Turn<'_, H> {
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
+                // #4031 r3: match chat.cjs:2686 — never re-attach tools on a final_pass fallback.
                 // #4108: if an empty forced answer armed self.markup on a round whose fallback
                 // re-offers tools, disarm it so fallback is not guarded while tools are active.
-                let fallback_tools = self.offers_tools(&s).then_some(s.tools.as_slice());
+                let fallback_tools =
+                    (!s.final_pass && self.offers_tools(&s)).then_some(s.tools.as_slice());
                 if fallback_tools.is_some() {
                     self.markup = None;
                 }
-                // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
-                // on the final pass too, as there).
-                let forced = self.forced(&s, round);
+                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
                 self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
                     .await;
             }

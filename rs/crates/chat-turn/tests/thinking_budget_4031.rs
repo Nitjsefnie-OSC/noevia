@@ -678,3 +678,59 @@ fn rust_final_tools_sync_on_more_tools_widening_4031() {
         "widened execution tool must drop NO_CODE_EXEC_LINE: {sys1}"
     );
 }
+
+#[test]
+fn rust_final_pass_empty_stream_fallback_omits_tools_and_syncs_capability_4031() {
+    // Prefetch with no write tools sets final_pass = true.
+    // Round 0 streams an empty SSE reply (`data: [DONE]`), triggering non-streaming fallback.
+    // Fallback request MUST NOT re-attach tools and MUST preserve NO_TOOLS_LINE.
+    let mut p = prepared_with_identity(vec![
+        tool_schema("web_search"),
+        tool_schema("get_current_time"),
+    ]);
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("query", js::s("synthetic news"))]));
+    let host = SyncHost::new(
+        vec![
+            // Streamed round 0: empty (saw_anything = false, finish_reason_length = false).
+            MockReply::sse(vec!["data: [DONE]\n\n".to_owned()]),
+            // Non-streaming fallback response.
+            MockReply::sse(vec![
+                "{\"choices\":[{\"message\":{\"content\":\"Fallback answer.\"}}]}".to_owned(),
+            ]),
+        ],
+        true,
+        true,
+    );
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let reqs = host.requests();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "expected streamed round 0 + non-streaming fallback"
+    );
+    // Request 0 (streamed final_pass): no tools + NO_TOOLS_LINE.
+    assert_eq!(reqs[0].get("stream"), &JValue::Bool(true));
+    assert!(matches!(reqs[0].get("tools"), JValue::Undefined));
+    let sys0 = system_text_of(&reqs[0]);
+    assert!(sys0.contains(NO_TOOLS_LINE), "{sys0}");
+    assert!(!sys0.contains("Tools bound for this turn:"), "{sys0}");
+
+    // Request 1 (non-streaming fallback on final_pass): MUST keep tools omitted + NO_TOOLS_LINE.
+    assert_eq!(reqs[1].get("stream"), &JValue::Bool(false));
+    assert!(
+        matches!(reqs[1].get("tools"), JValue::Undefined),
+        "final_pass empty-stream fallback must not re-attach tools: {:?}",
+        reqs[1].get("tools")
+    );
+    let sys1 = system_text_of(&reqs[1]);
+    assert!(
+        sys1.contains(NO_TOOLS_LINE),
+        "final_pass fallback must keep NO_TOOLS_LINE: {sys1}"
+    );
+    assert!(
+        !sys1.contains("Tools bound for this turn:"),
+        "final_pass fallback must not claim bound tools: {sys1}"
+    );
+}

@@ -108,6 +108,8 @@ const PLAUSIBLE_EXEC_TOKENS: &[&str] = &[
     "exec",
     "execute",
     "execution",
+    "executor",
+    "runner",
     "shell",
     "bash",
     "zsh",
@@ -140,40 +142,66 @@ const PLAUSIBLE_EXEC_TOKENS: &[&str] = &[
     "notebook",
     "compile",
     "compiler",
-    "run",
-    "spawn",
-    "launch",
+];
+
+/// Verbs that indicate execution only when paired with an execution target token (so benign tools
+/// like `run_report` or `run_summary` do not over-match, while `VMRun` / `run_code` do).
+const EXEC_ACTION_VERBS: &[&str] = &["run", "spawn", "launch"];
+const EXEC_ACTION_TARGETS: &[&str] = &[
+    "code",
+    "vm",
+    "container",
+    "docker",
+    "test",
+    "tests",
+    "process",
+    "program",
+    "binary",
+    "cli",
+    "js",
+    "javascript",
+    "ts",
+    "typescript",
+    "snippet",
+    "snippets",
+    "cell",
 ];
 
 fn exec_description_re() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:execute|run|eval(?:uate)?)\s+(?:arbitrary\s+)?(?:python|code|scripts?|shell|bash|commands?|programs?|tests?)\b|\b(?:python|code)\s+(?:repl|interpreter|sandbox|runner|executor)\b|\b(?:shell|bash|terminal|command[- ]line)\s+(?:access|execution|runner|tool|commands?)\b",
+            r"(?i)\b(?:execut(?:e[sd]?|ing)|run(?:s|ning)?|eval(?:uat(?:e[sd]?|ing)|s)?)(?:\s+(?:a|an|the|any|unit|arbitrary|custom|local|remote|sandboxed|isolated|inline|user|provided|interactive|integration|automated))*\s+(?:python|javascript|typescript|js|ts|code|snippets?|scripts?|shell|bash|commands?|programs?|tests?)(?:\s+(?:snippets?|scripts?|code|commands?|tests?|files?))?\b|\b(?:python|javascript|typescript|code)\s+(?:repl|interpreter|sandbox|runner|executor)\b|\b(?:shell|bash|terminal|command[- ]line)\s+(?:access|execution|runner|tool|commands?)\b",
         )
         .ok()
     })
     .as_ref()
 }
 
-/// Splits a tool identifier into lowercase alphanumeric tokens on delimiters and camelCase boundaries.
+/// Splits a tool identifier into lowercase alphanumeric tokens on delimiters, camelCase
+/// boundaries (`runPythonCode`), and acronym boundaries (`SSHExec` -> `ssh`, `exec`; `CLIExec`; `VMRun`).
 fn name_tokens(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
     let mut tokens = Vec::new();
     let mut cur = String::new();
-    let mut prev_lower = false;
-    for ch in name.chars() {
+    for (i, &ch) in chars.iter().enumerate() {
         if !ch.is_ascii_alphanumeric() {
             if !cur.is_empty() {
                 tokens.push(std::mem::take(&mut cur));
             }
-            prev_lower = false;
             continue;
         }
-        if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
-            tokens.push(std::mem::take(&mut cur));
+        if !cur.is_empty() && ch.is_ascii_uppercase() {
+            let prev = i.checked_sub(1).and_then(|idx| chars.get(idx)).copied();
+            let next = chars.get(i + 1).copied();
+            let camel = prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit());
+            let acronym = prev.is_some_and(|p| p.is_ascii_uppercase())
+                && next.is_some_and(|n| n.is_ascii_lowercase());
+            if camel || acronym {
+                tokens.push(std::mem::take(&mut cur));
+            }
         }
         cur.push(ch.to_ascii_lowercase());
-        prev_lower = ch.is_ascii_lowercase();
     }
     if !cur.is_empty() {
         tokens.push(cur);
@@ -260,9 +288,16 @@ pub fn could_execute_tool(tool: &BoundTool) -> bool {
         // Unknown declared category: fail toward honesty.
         return true;
     }
-    if name_tokens(&tool.name)
+    let tokens = name_tokens(&tool.name);
+    if tokens
         .iter()
         .any(|tok| PLAUSIBLE_EXEC_TOKENS.contains(&tok.as_str()))
+        || (tokens
+            .iter()
+            .any(|tok| EXEC_ACTION_VERBS.contains(&tok.as_str()))
+            && tokens
+                .iter()
+                .any(|tok| EXEC_ACTION_TARGETS.contains(&tok.as_str())))
     {
         return true;
     }

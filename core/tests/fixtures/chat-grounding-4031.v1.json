@@ -1,7 +1,7 @@
 {
-  "version": 2,
+  "version": 3,
   "issue": 4031,
-  "description": "Shared Node + Rust test table for runtime identity bound-tool capability grounding (declared categories + uncategorized MCP honesty).",
+  "description": "Shared Node + Rust test table for runtime identity bound-tool capability grounding (declared categories, uncategorized MCP honesty, acronym splitting, inflected descriptions, and safe negatives).",
   "cases": [
     {
       "name": "regular_chat_default_core_tools",
@@ -11,8 +11,14 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "get_current_time", "description": "Get the current date and time on the server." },
-        { "name": "read_project_file", "description": "Read an attached source or enabled instruction skill." }
+        {
+          "name": "get_current_time",
+          "description": "Get the current date and time on the server."
+        },
+        {
+          "name": "read_project_file",
+          "description": "Read an attached source or enabled instruction skill."
+        }
       ],
       "expectCouldExecute": false,
       "expectContains": [
@@ -48,7 +54,10 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "more_tools", "description": "Widen tools." }
+        {
+          "name": "more_tools",
+          "description": "Widen tools."
+        }
       ],
       "expectCouldExecute": false,
       "expectContains": [
@@ -68,8 +77,13 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "get_current_time" },
-        { "name": "workspace_helper", "category": "shell" }
+        {
+          "name": "get_current_time"
+        },
+        {
+          "name": "workspace_helper",
+          "category": "shell"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -87,7 +101,10 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "desktop_helper", "category": "os_actions" }
+        {
+          "name": "desktop_helper",
+          "category": "os_actions"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -105,7 +122,10 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "patch_helper", "category": "edit" }
+        {
+          "name": "patch_helper",
+          "category": "edit"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -123,7 +143,10 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "run_search", "category": "search" }
+        {
+          "name": "run_search",
+          "category": "search"
+        }
       ],
       "expectCouldExecute": false,
       "expectContains": [
@@ -140,8 +163,12 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "get_current_time" },
-        { "name": "execute_command" }
+        {
+          "name": "get_current_time"
+        },
+        {
+          "name": "execute_command"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -159,7 +186,9 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "execute_python" }
+        {
+          "name": "execute_python"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -177,7 +206,9 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "run_python_code" }
+        {
+          "name": "run_python_code"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -195,7 +226,9 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "python_repl" }
+        {
+          "name": "python_repl"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -213,7 +246,9 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "run_bash" }
+        {
+          "name": "run_bash"
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -231,7 +266,10 @@
       "providerLabel": null,
       "toolsOffered": true,
       "boundTools": [
-        { "name": "custom_mcp_helper", "description": "Run Python scripts in an isolated container and return stdout." }
+        {
+          "name": "custom_mcp_helper",
+          "description": "Run Python scripts in an isolated container and return stdout."
+        }
       ],
       "expectCouldExecute": true,
       "expectContains": [
@@ -249,8 +287,12 @@
       "providerLabel": "Synthetic API",
       "toolsOffered": true,
       "boundTools": [
-        { "name": "web_search" },
-        { "name": "more_tools" }
+        {
+          "name": "web_search"
+        },
+        {
+          "name": "more_tools"
+        }
       ],
       "expectCouldExecute": false,
       "expectContains": [
@@ -262,6 +304,339 @@
         "more_tools",
         "not a cloud service"
       ]
+    },
+    {
+      "name": "uncategorized_code_runner",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "code_runner",
+          "description": "Executes Python snippets in an isolated workspace."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: code_runner."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_code_executor",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "code_executor",
+          "description": "Executes code."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: code_executor."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_test_runner",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "test_runner",
+          "description": "Runs unit tests and reports pass/fail results."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: test_runner."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_container_runner",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "container_runner",
+          "description": "Execute a Python script inside Docker."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: container_runner."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_js_runner",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "js_runner",
+          "description": "Evaluates JavaScript code and returns output."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: js_runner."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_acronym_ssh_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "SSHExec",
+          "description": "Connects over SSH."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: SSHExec."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_acronym_cli_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "CLIExec",
+          "description": "Connects to a CLI endpoint."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: CLIExec."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_acronym_vm_run",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "VMRun",
+          "description": "Starts a guest action."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: VMRun."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_desc_executes_python_snippets",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "workspace_helper",
+          "description": "Executes Python snippets in an isolated workspace."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: workspace_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_desc_runs_unit_tests",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "qa_suite_helper",
+          "description": "Runs unit tests and returns pass/fail counts."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: qa_suite_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_desc_execute_a_python_script",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "docker_helper",
+          "description": "Execute a Python script inside Docker."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: docker_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_desc_evaluates_javascript_code",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "expr_helper",
+          "description": "Evaluates JavaScript code and returns JSON."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: expr_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_desc_evaluates_typescript_snippets",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "ts_helper",
+          "description": "Evaluates TypeScript snippets."
+        }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: ts_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_negative_run_report",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "run_report",
+          "description": "Returns the latest sales report."
+        }
+      ],
+      "expectCouldExecute": false,
+      "expectContains": [
+        "Tools bound for this turn: run_report.",
+        "No code-execution or shell tool is bound for this turn"
+      ],
+      "expectExcludes": []
+    },
+    {
+      "name": "uncategorized_negative_runtime_info",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "runtime_info",
+          "description": "Shows the runtime version."
+        }
+      ],
+      "expectCouldExecute": false,
+      "expectContains": [
+        "Tools bound for this turn: runtime_info.",
+        "No code-execution or shell tool is bound for this turn"
+      ],
+      "expectExcludes": []
+    },
+    {
+      "name": "uncategorized_negative_run_summary",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        {
+          "name": "run_summary",
+          "description": "Summarizes the weekly run log."
+        }
+      ],
+      "expectCouldExecute": false,
+      "expectContains": [
+        "Tools bound for this turn: run_summary.",
+        "No code-execution or shell tool is bound for this turn"
+      ],
+      "expectExcludes": []
     }
   ]
 }

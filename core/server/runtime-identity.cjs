@@ -30,16 +30,22 @@ const NON_EXEC_CATEGORIES = new Set([
 ]);
 
 const PLAUSIBLE_EXEC_TOKENS = new Set([
-  'exec', 'execute', 'execution', 'shell', 'bash', 'zsh', 'sh',
+  'exec', 'execute', 'execution', 'executor', 'runner', 'shell', 'bash', 'zsh', 'sh',
   'cmd', 'command', 'commands', 'terminal', 'tty', 'pty', 'repl',
   'interpreter', 'python', 'python3', 'py', 'node', 'nodejs',
   'deno', 'bun', 'ruby', 'perl', 'powershell', 'pwsh', 'eval',
   'script', 'scripts', 'subprocess', 'sandbox', 'jupyter', 'notebook',
-  'compile', 'compiler', 'run', 'spawn', 'launch',
+  'compile', 'compiler',
+]);
+
+const EXEC_ACTION_VERBS = new Set(['run', 'spawn', 'launch']);
+const EXEC_ACTION_TARGETS = new Set([
+  'code', 'vm', 'container', 'docker', 'test', 'tests', 'process', 'program',
+  'binary', 'cli', 'js', 'javascript', 'ts', 'typescript', 'snippet', 'snippets', 'cell',
 ]);
 
 const EXEC_DESCRIPTION_RE =
-  /\b(?:execute|run|eval(?:uate)?)\s+(?:arbitrary\s+)?(?:python|code|scripts?|shell|bash|commands?|programs?|tests?)\b|\b(?:python|code)\s+(?:repl|interpreter|sandbox|runner|executor)\b|\b(?:shell|bash|terminal|command[- ]line)\s+(?:access|execution|runner|tool|commands?)\b/i;
+  /\b(?:execut(?:e[sd]?|ing)|run(?:s|ning)?|eval(?:uat(?:e[sd]?|ing)|s)?)(?:\s+(?:a|an|the|any|unit|arbitrary|custom|local|remote|sandboxed|isolated|inline|user|provided|interactive|integration|automated))*\s+(?:python|javascript|typescript|js|ts|code|snippets?|scripts?|shell|bash|commands?|programs?|tests?)(?:\s+(?:snippets?|scripts?|code|commands?|tests?|files?))?\b|\b(?:python|javascript|typescript|code)\s+(?:repl|interpreter|sandbox|runner|executor)\b|\b(?:shell|bash|terminal|command[- ]line)\s+(?:access|execution|runner|tool|commands?)\b/i;
 
 function clean(value) {
   if (typeof value !== 'string') return null;
@@ -50,21 +56,26 @@ function clean(value) {
 
 function nameTokens(name) {
   if (typeof name !== 'string') return [];
+  const chars = Array.from(name);
   const tokens = [];
   let cur = '';
-  let prevLower = false;
-  for (const ch of name) {
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
     if (!/[A-Za-z0-9]/.test(ch)) {
       if (cur) { tokens.push(cur); cur = ''; }
-      prevLower = false;
       continue;
     }
-    if (/[A-Z]/.test(ch) && prevLower && cur) {
-      tokens.push(cur);
-      cur = '';
+    if (cur && /[A-Z]/.test(ch)) {
+      const prev = i > 0 ? chars[i - 1] : '';
+      const next = i + 1 < chars.length ? chars[i + 1] : '';
+      const camel = /[a-z0-9]/.test(prev);
+      const acronym = /[A-Z]/.test(prev) && /[a-z]/.test(next);
+      if (camel || acronym) {
+        tokens.push(cur);
+        cur = '';
+      }
     }
     cur += ch.toLowerCase();
-    prevLower = /[a-z]/.test(ch);
   }
   if (cur) tokens.push(cur);
   return tokens;
@@ -132,7 +143,12 @@ function couldExecuteTool(entry) {
     if (NON_EXEC_CATEGORIES.has(lower)) return false;
     return true;
   }
-  if (nameTokens(tool.name).some((tok) => PLAUSIBLE_EXEC_TOKENS.has(tok))) {
+  const tokens = nameTokens(tool.name);
+  if (
+    tokens.some((tok) => PLAUSIBLE_EXEC_TOKENS.has(tok)) ||
+    (tokens.some((tok) => EXEC_ACTION_VERBS.has(tok)) &&
+      tokens.some((tok) => EXEC_ACTION_TARGETS.has(tok)))
+  ) {
     return true;
   }
   if (tool.description && EXEC_DESCRIPTION_RE.test(tool.description)) {
