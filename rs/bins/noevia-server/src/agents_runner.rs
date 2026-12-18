@@ -760,20 +760,18 @@ impl Service {
                     let dir_tick = dir.clone();
                     let svc_tick = Arc::clone(&svc_bg);
                     let now = crate::identity::now_ms();
-                    let store_check = Arc::clone(&svc_tick.store);
-                    let Some(due) = schedule_tick(&dir_tick, &mut state, now, &mut failing, |u| {
-                        store_check.settings(u).map(|st| st.paused).unwrap_or(true)
-                    }) else {
-                        continue;
-                    };
-                    for d in due {
-                        let s = Arc::clone(&svc_tick);
-                        let dir_fire = dir_tick.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let result = start_scheduled(&s, &d);
-                            crate::agent_schedules::record_fire(&dir_fire, &d.user, &d.id, now, result);
-                        })
-                        .await;
+                    let state_in = std::mem::take(&mut state);
+                    let failing_in = failing;
+                    if let Ok((state_out, failing_out)) = tokio::task::spawn_blocking(move || {
+                        let mut st = state_in;
+                        let mut fl = failing_in;
+                        let _ = run_schedule_tick(&svc_tick, &dir_tick, &mut st, now, &mut fl);
+                        (st, fl)
+                    })
+                    .await
+                    {
+                        state = state_out;
+                        failing = failing_out;
                     }
                 }
             });
@@ -3531,9 +3529,34 @@ fn streak_log(failing: &mut bool, ok: bool) -> Option<&'static str> {
     }
 }
 
+/// Computes newly due schedules in `(since, now]` against `fired` without persisting yet.
+fn compute_newly_due(
+    dir: &std::path::Path,
+    last_tick_ms: Option<i64>,
+    now: i64,
+    fired: &mut std::collections::HashMap<String, String>,
+    failing: &mut bool,
+    is_paused: impl Fn(&str) -> bool,
+) -> Option<Vec<crate::agent_schedules::Due>> {
+    // Look from the last tick (saved, so a restart or a stop in between is covered), but never further back than the
+    // catch-up limit, and always at least the last minute.
+    let since = last_tick_ms
+        .unwrap_or(now - 60_000)
+        .max(now - crate::agents_routes::CATCH_UP_MS)
+        .min(now - 60_000);
+    // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set. This also takes over each
+    // user's old briefing row the first time it looks.
+    let due = crate::agent_schedules::try_tick_since(dir, since, now, fired, is_paused);
+    if let Some(line) = streak_log(failing, due.is_ok()) {
+        eprintln!("{line}");
+    }
+    due.ok()
+}
+
 /// One look at the schedules, as the ticker does it: what came due in `(since, now]`, with `state` updated. `None` when the
 /// store cannot be read: nothing fired and the "looked up to here" mark stays where it was, so the slots it hid are caught
 /// up (within the catch-up limit) once it can be read.
+#[cfg(test)]
 fn schedule_tick(
     dir: &std::path::Path,
     state: &mut crate::agents_routes::SchedulerState,
@@ -3541,25 +3564,322 @@ fn schedule_tick(
     failing: &mut bool,
     is_paused: impl Fn(&str) -> bool,
 ) -> Option<Vec<crate::agent_schedules::Due>> {
-    // Look from the last tick (saved, so a restart or a stop in between is covered), but never further back than the
-    // catch-up limit, and always at least the last minute.
-    let since = state
-        .last_tick_ms
-        .unwrap_or(now - 60_000)
-        .max(now - crate::agents_routes::CATCH_UP_MS)
-        .min(now - 60_000);
-    // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set. This also takes over each
-    // user's old briefing row the first time it looks.
-    let due = crate::agent_schedules::try_tick_since(dir, since, now, &mut state.fired, is_paused);
-    if let Some(line) = streak_log(failing, due.is_ok()) {
-        eprintln!("{line}");
-    }
-    let due = due.ok()?;
+    let due = compute_newly_due(dir, state.last_tick_ms, now, &mut state.fired, failing, is_paused)?;
     state.last_tick_ms = Some(now);
     if crate::agents_routes::save_scheduler_state(dir, state).is_err() {
         eprintln!("noevia-server: agent schedules: the scheduler state could not be saved; a restart may repeat a slot that just fired");
     }
     Some(due)
+}
+
+fn push_unique_capped_pending(
+    target: &mut Vec<crate::agents_routes::PendingSlot>,
+    seen: &mut std::collections::HashSet<(String, String)>,
+    slot: crate::agents_routes::PendingSlot,
+) -> bool {
+    if !seen.insert((slot.user.clone(), slot.id.clone())) {
+        return true;
+    }
+    if target.len() >= crate::agents_routes::MAX_PENDING_SLOTS {
+        return false;
+    }
+    target.push(slot);
+    true
+}
+
+/// Runs one scheduler tick including pending due-but-busy retries (#3970):
+/// - Sanitizes `state.pending` before resolving: deduplicates by `(user, id)`, drops slots past
+///   `CATCH_UP_MS` (6 h) or beyond `MAX_BACKWARD_CLOCK_SKEW_MS` (5 min future skew) or over
+///   `MAX_PENDING_SLOTS` (256), keeps small backward clock steps (`-5 min <= age < 0`) pending.
+/// - Resolves pending slots BEFORE committing `fired`/`last_tick_ms` so a `resolve_pending` failure
+///   never drops `newly_due` slots.
+/// - Persists a durable claim on disk BEFORE calling `start_scheduled` for every slot; if the claim
+///   save fails, the slot is NOT started, preventing double-fire across crashes or save failures.
+/// - Logs every dropped slot with schedule id and reason, records `lastResult = "missed"`, and
+///   persists whenever the pending set changes compared to before draining.
+struct ScheduleTickHooks<FResolve, FSave, FLogDrop> {
+    resolve: FResolve,
+    save: FSave,
+    log_drop: FLogDrop,
+}
+
+fn run_schedule_tick_inner<FResolve, FSave, FLogDrop>(
+    svc: &Arc<Service>,
+    dir: &std::path::Path,
+    state: &mut crate::agents_routes::SchedulerState,
+    now: i64,
+    failing: &mut bool,
+    mut hooks: ScheduleTickHooks<FResolve, FSave, FLogDrop>,
+) -> Vec<(String, String, &'static str)>
+where
+    FResolve: FnMut(
+        &std::path::Path,
+        i64,
+        &[(String, String, i64, String)],
+    ) -> Result<Vec<crate::agent_schedules::Due>, crate::agent_schedules::Problem>,
+    FSave: FnMut(&std::path::Path, &crate::agents_routes::SchedulerState) -> std::io::Result<()>,
+    FLogDrop: FnMut(&str, &str),
+{
+    use crate::agents_routes::{
+        CATCH_UP_MS, MAX_BACKWARD_CLOCK_SKEW_MS, MAX_PENDING_SLOTS, PendingSlot, SchedulerState,
+    };
+
+    let initial_pending = state.pending.clone();
+    let prev_fired = state.fired.clone();
+    let prev_last_tick_ms = state.last_tick_ms;
+
+    // 1. Dedupe, check catch-up / clock skew, and cap pending slots BEFORE resolving.
+    let mut seen_pending = std::collections::HashSet::with_capacity(
+        state.pending.len().min(MAX_PENDING_SLOTS),
+    );
+    let mut ready_pending: Vec<PendingSlot> = Vec::new();
+    let mut clock_deferred: Vec<PendingSlot> = Vec::new();
+    let mut dropped_missed: Vec<(PendingSlot, &'static str)> = Vec::new();
+    let mut kept_count = 0usize;
+
+    for p in state.pending.iter().cloned() {
+        if !seen_pending.insert((p.user.clone(), p.id.clone())) {
+            (hooks.log_drop)(&p.id, "duplicate");
+            continue;
+        }
+        let age = now.saturating_sub(p.due_at_ms);
+        if age > CATCH_UP_MS {
+            dropped_missed.push((p, "expired_catch_up"));
+            continue;
+        }
+        if age < -MAX_BACKWARD_CLOCK_SKEW_MS {
+            dropped_missed.push((p, "clock_skew_future"));
+            continue;
+        }
+        if kept_count >= MAX_PENDING_SLOTS {
+            dropped_missed.push((p, "pending_cap"));
+            continue;
+        }
+        kept_count += 1;
+        if age < 0 {
+            // Small backward clock step within MAX_BACKWARD_CLOCK_SKEW_MS: keep pending, do not drop.
+            clock_deferred.push(p);
+        } else {
+            ready_pending.push(p);
+        }
+    }
+
+    // 2. Resolve pending BEFORE advancing `fired` or `last_tick_ms` so a resolve error cannot lose newly_due.
+    let ready_tuples: Vec<(String, String, i64, String)> = ready_pending
+        .iter()
+        .map(|p| (p.user.clone(), p.id.clone(), p.due_at_ms, p.slot.clone()))
+        .collect();
+    let retry_due = match (hooks.resolve)(dir, now, &ready_tuples) {
+        Ok(list) => list,
+        Err(_) => {
+            if let Some(line) = streak_log(failing, false) {
+                eprintln!("{line}");
+            }
+            for (p, reason) in &dropped_missed {
+                (hooks.log_drop)(&p.id, reason);
+                crate::agent_schedules::record_fire(dir, &p.user, &p.id, now, "missed");
+            }
+            let mut surviving = ready_pending;
+            surviving.extend(clock_deferred);
+            state.pending = surviving;
+            if state.pending != initial_pending && (hooks.save)(dir, state).is_err() {
+                eprintln!("noevia-server: agent schedules: the scheduler state could not be saved after pending sanitization");
+            }
+            return Vec::new();
+        }
+    };
+
+    // 3. Compute newly due slots on a working copy of `fired` (commit only once persisted).
+    let store_check = Arc::clone(&svc.store);
+    let is_paused = |u: &str| store_check.settings(u).map(|st| st.paused).unwrap_or(true);
+    let mut next_fired = prev_fired.clone();
+    let Some(newly_due) = compute_newly_due(dir, prev_last_tick_ms, now, &mut next_fired, failing, is_paused) else {
+        for (p, reason) in &dropped_missed {
+            (hooks.log_drop)(&p.id, reason);
+            crate::agent_schedules::record_fire(dir, &p.user, &p.id, now, "missed");
+        }
+        let mut surviving = ready_pending;
+        surviving.extend(clock_deferred);
+        state.pending = surviving;
+        if state.pending != initial_pending && (hooks.save)(dir, state).is_err() {
+            eprintln!("noevia-server: agent schedules: the scheduler state could not be saved after pending sanitization");
+        }
+        return Vec::new();
+    };
+
+    // Record and log pre-drain drops (expired past 6h, clock-skew far-future, or over MAX_PENDING_SLOTS).
+    for (p, reason) in &dropped_missed {
+        (hooks.log_drop)(&p.id, reason);
+        crate::agent_schedules::record_fire(dir, &p.user, &p.id, now, "missed");
+    }
+
+    let fresh_keys: std::collections::HashSet<(String, String)> = newly_due
+        .iter()
+        .map(|d| (d.user.clone(), d.id.clone()))
+        .collect();
+    clock_deferred.retain(|p| !fresh_keys.contains(&(p.user.clone(), p.id.clone())));
+
+    let mut queue: Vec<crate::agent_schedules::Due> = retry_due
+        .into_iter()
+        .filter(|d| !fresh_keys.contains(&(d.user.clone(), d.id.clone())))
+        .collect();
+    queue.extend(newly_due);
+
+    // 4. Empty queue: persist updated last_tick_ms / fired and any pre-drain pending changes.
+    if queue.is_empty() {
+        state.fired = next_fired;
+        state.last_tick_ms = Some(now);
+        state.pending = clock_deferred;
+        let state_changed = state.pending != initial_pending
+            || state.fired != prev_fired
+            || state.last_tick_ms != prev_last_tick_ms;
+        if state_changed && (hooks.save)(dir, state).is_err() {
+            eprintln!("noevia-server: agent schedules: the scheduler state could not be saved");
+        }
+        return Vec::new();
+    }
+
+    // 5. Claim-before-start loop: persist disk state excluding `queue[i]` BEFORE calling `start_scheduled`.
+    let mut outcomes = Vec::with_capacity(queue.len());
+    let mut already_busy: Vec<PendingSlot> = Vec::new();
+    let mut last_saved_pending: Option<Vec<PendingSlot>> = None;
+    let mut committed_tick = false;
+
+    for (i, d) in queue.iter().enumerate() {
+        let mut claim_pending: Vec<PendingSlot> = Vec::new();
+        let mut claim_seen: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for p in &clock_deferred {
+            let _ = push_unique_capped_pending(&mut claim_pending, &mut claim_seen, p.clone());
+        }
+        for p in &already_busy {
+            let _ = push_unique_capped_pending(&mut claim_pending, &mut claim_seen, p.clone());
+        }
+        for rem in queue.get(i + 1..).unwrap_or(&[]) {
+            let _ = push_unique_capped_pending(
+                &mut claim_pending,
+                &mut claim_seen,
+                PendingSlot {
+                    user: rem.user.clone(),
+                    id: rem.id.clone(),
+                    due_at_ms: rem.due_at_ms,
+                    slot: rem.slot.clone(),
+                },
+            );
+        }
+
+        let claim_state = SchedulerState {
+            fired: next_fired.clone(),
+            last_tick_ms: Some(now),
+            pending: claim_pending.clone(),
+        };
+        if (hooks.save)(dir, &claim_state).is_err() {
+            eprintln!(
+                "noevia-server: agent schedules: failed to persist claim before starting schedule id={}; skipping start to prevent double fire",
+                d.id
+            );
+            if !committed_tick {
+                // Nothing was persisted for this tick yet: restore pre-tick fired/last_tick_ms and surviving pending.
+                state.fired = prev_fired;
+                state.last_tick_ms = prev_last_tick_ms;
+                let mut surviving = ready_pending;
+                surviving.extend(clock_deferred);
+                state.pending = surviving;
+            } else {
+                // Earlier slots in this tick already committed fired/last_tick_ms on disk; keep unstarted tail pending.
+                let mut surviving = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for p in &clock_deferred {
+                    let _ = push_unique_capped_pending(&mut surviving, &mut seen, p.clone());
+                }
+                for p in &already_busy {
+                    let _ = push_unique_capped_pending(&mut surviving, &mut seen, p.clone());
+                }
+                for rem in queue.get(i..).unwrap_or(&[]) {
+                    let _ = push_unique_capped_pending(
+                        &mut surviving,
+                        &mut seen,
+                        PendingSlot {
+                            user: rem.user.clone(),
+                            id: rem.id.clone(),
+                            due_at_ms: rem.due_at_ms,
+                            slot: rem.slot.clone(),
+                        },
+                    );
+                }
+                state.pending = surviving;
+            }
+            return outcomes;
+        }
+
+        committed_tick = true;
+        last_saved_pending = Some(claim_pending.clone());
+        state.fired = claim_state.fired;
+        state.last_tick_ms = claim_state.last_tick_ms;
+        state.pending = claim_pending;
+
+        let result = start_scheduled(svc, d);
+        crate::agent_schedules::record_fire(dir, &d.user, &d.id, now, result);
+        if result == "busy" {
+            let age = now.saturating_sub(d.due_at_ms);
+            if age > CATCH_UP_MS {
+                (hooks.log_drop)(&d.id, "expired_catch_up");
+                crate::agent_schedules::record_fire(dir, &d.user, &d.id, now, "missed");
+            } else if clock_deferred.len() + already_busy.len() >= MAX_PENDING_SLOTS {
+                (hooks.log_drop)(&d.id, "pending_cap");
+                crate::agent_schedules::record_fire(dir, &d.user, &d.id, now, "missed");
+            } else if !already_busy.iter().any(|p| p.user == d.user && p.id == d.id) {
+                already_busy.push(PendingSlot {
+                    user: d.user.clone(),
+                    id: d.id.clone(),
+                    due_at_ms: d.due_at_ms,
+                    slot: d.slot.clone(),
+                });
+            }
+        }
+        outcomes.push((d.user.clone(), d.id.clone(), result));
+    }
+
+    // 6. Finalize pending list and persist if it differs from the last claim save (e.g. last item was busy).
+    let mut final_pending = Vec::new();
+    let mut final_seen = std::collections::HashSet::new();
+    for p in clock_deferred {
+        let _ = push_unique_capped_pending(&mut final_pending, &mut final_seen, p);
+    }
+    for p in already_busy {
+        let _ = push_unique_capped_pending(&mut final_pending, &mut final_seen, p);
+    }
+    let needs_final_save = last_saved_pending.as_ref() != Some(&final_pending);
+    state.pending = final_pending;
+    if needs_final_save && (hooks.save)(dir, state).is_err() {
+        eprintln!("noevia-server: agent schedules: the scheduler state could not be saved; pending busy retries may be lost on restart");
+    }
+    outcomes
+}
+
+fn run_schedule_tick(
+    svc: &Arc<Service>,
+    dir: &std::path::Path,
+    state: &mut crate::agents_routes::SchedulerState,
+    now: i64,
+    failing: &mut bool,
+) -> Vec<(String, String, &'static str)> {
+    run_schedule_tick_inner(
+        svc,
+        dir,
+        state,
+        now,
+        failing,
+        ScheduleTickHooks {
+            resolve: crate::agent_schedules::resolve_pending,
+            save: crate::agents_routes::save_scheduler_state,
+            log_drop: |id: &str, reason: &str| {
+                eprintln!(
+                    "noevia-server: agent schedules: dropping pending schedule id={id} reason={reason}"
+                );
+            },
+        },
+    )
 }
 
 fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'static str {
@@ -4334,6 +4654,8 @@ mod task_tests {
             timezone: "America/New_York".to_owned(),
             channel: Some("ops".to_owned()),
             channel_id: Some(ops_v1.id.clone()),
+            due_at_ms: 0,
+            slot: String::new(),
         };
         assert_eq!(start_scheduled(&svc, &due), "started");
         // Wait for run to finish and verify it ran in #ops with ops_v1's persona prompt
@@ -6386,6 +6708,8 @@ mod task_tests {
             timezone: "UTC".to_owned(),
             channel: None,
             channel_id: None,
+            due_at_ms: 0,
+            slot: String::new(),
         };
         assert_eq!(start_scheduled(&svc, &due_task), "started");
         let saved_runs = store.runs("member_u", None, None, 10).unwrap();
@@ -6428,6 +6752,8 @@ mod task_tests {
             timezone: "UTC".to_owned(),
             channel: None,
             channel_id: None,
+            due_at_ms: 0,
+            slot: String::new(),
         };
         assert_eq!(start_scheduled(&svc, &due_brief_member), "started");
         for _ in 0..100 {
@@ -6458,6 +6784,8 @@ mod task_tests {
             timezone: "UTC".to_owned(),
             channel: None,
             channel_id: None,
+            due_at_ms: 0,
+            slot: String::new(),
         };
         assert_eq!(start_scheduled(&svc, &due_brief_admin), "started");
         for _ in 0..100 {
@@ -6575,6 +6903,769 @@ mod task_tests {
             "unregistered effort_cap must fail closed to low on briefings"
         );
     }
+    #[tokio::test]
+    async fn scheduled_runs_due_while_busy_retry_until_started_and_expire_past_catch_up_3970() {
+        use agent_schedule::Kind;
+        use crate::agent_schedules::{self, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
+            })
+            .unwrap();
+        // Engine completes cleanly when called; we control busy state via an explicit active run.
+        let (eng, _captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                "choices": [{ "message": { "content": "Scheduled report done." } }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                "choices": [{ "message": { "content": "Second scheduled report done." } }]
+            }),
+        ]);
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+
+        // Both qa-a's brief and qa-a's task are scheduled for 08:00 UTC on 2026-12-18.
+        let slot_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        agent_schedules::create(
+            dir.path(),
+            "qa-a",
+            &Input {
+                kind: Kind::Brief,
+                title: None,
+                prompt: None,
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 600_000,
+        )
+        .unwrap();
+        let task_sched = agent_schedules::create(
+            dir.path(),
+            "qa-a",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Morning check".to_owned()),
+                prompt: Some("Check synthetic status".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 600_000,
+        )
+        .unwrap();
+
+        // Hold the single deployment run slot with an already-running run so BOTH scheduled items
+        // hit "busy" on the 08:00:10 tick.
+        let blocker_id = store
+            .create_run("qa-b", "task", "manual", "tasks", "Blocker", slot_ms - 10_000)
+            .unwrap()
+            .unwrap();
+        assert!(store
+            .set_state("qa-b", &blocker_id, "running", None, slot_ms - 5_000)
+            .unwrap());
+
+        let mut state = crate::agents_routes::SchedulerState {
+            last_tick_ms: Some(slot_ms - 30_000),
+            ..Default::default()
+        };
+        let mut failing = false;
+
+        // Tick 1 at 08:00:10 -> both come due, both hit "busy", both record lastResult="busy" and enter pending.
+        let t1 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 10_000, &mut failing);
+        assert_eq!(t1.len(), 2, "both schedules should be attempted: {t1:?}");
+        assert!(t1.iter().all(|(_, _, r)| *r == "busy"), "expected busy: {t1:?}");
+        assert_eq!(state.pending.len(), 2, "both busy slots must remain pending");
+        assert_eq!(
+            agent_schedules::get(dir.path(), "qa-a", "brief", slot_ms + 10_000)
+                .unwrap()
+                .last_result
+                .as_deref(),
+            Some("busy")
+        );
+        assert_eq!(
+            agent_schedules::get(dir.path(), "qa-a", &task_sched.id, slot_ms + 10_000)
+                .unwrap()
+                .last_result
+                .as_deref(),
+            Some("busy")
+        );
+
+        // Simulate restart: reload SchedulerState from disk and verify pending queue persisted.
+        let mut state = crate::agents_routes::load_scheduler_state(dir.path());
+        assert_eq!(state.pending.len(), 2, "pending busy retries must survive restart");
+
+        // Tick 2 at 08:00:40 while blocker is STILL running -> both retry, still busy, original due_at_ms preserved.
+        let t2 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 40_000, &mut failing);
+        assert_eq!(t2.len(), 2);
+        assert!(t2.iter().all(|(_, _, r)| *r == "busy"));
+        assert!(state.pending.iter().all(|p| p.due_at_ms == slot_ms));
+
+        // Finish blocker -> Tick 3 at 08:01:10 starts the FIRST pending slot; the second hits busy again.
+        assert!(store
+            .finish("qa-b", &blocker_id, "done", None, slot_ms + 60_000)
+            .unwrap());
+        let t3 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 70_000, &mut failing);
+        assert_eq!(t3.len(), 2, "tick 3 should attempt both pending slots: {t3:?}");
+        assert_eq!(t3[0].2, "started", "first pending slot must start once engine is free");
+        assert_eq!(t3[1].2, "busy", "second pending slot waits while first runs");
+        assert_eq!(state.pending.len(), 1, "only second slot stays pending");
+        let first_id = t3[0].1.clone();
+        let second_id = t3[1].1.clone();
+        assert_eq!(
+            agent_schedules::get(dir.path(), "qa-a", &first_id, slot_ms + 70_000)
+                .unwrap()
+                .last_result
+                .as_deref(),
+            Some("started")
+        );
+        assert_eq!(
+            agent_schedules::get(dir.path(), "qa-a", &second_id, slot_ms + 70_000)
+                .unwrap()
+                .last_result
+                .as_deref(),
+            Some("busy")
+        );
+
+        // Wait for the first scheduled run to complete, then Tick 4 starts the second pending slot!
+        let runs_a = store.runs("qa-a", None, None, 10).unwrap();
+        assert_eq!(runs_a.len(), 1);
+        wait_run_state(&svc, "qa-a", &runs_a[0].id, "done").await;
+
+        let t4 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 100_000, &mut failing);
+        assert_eq!(t4.len(), 1, "tick 4 should retry the remaining pending slot: {t4:?}");
+        assert_eq!(t4[0].1, second_id);
+        assert_eq!(t4[0].2, "started");
+        assert!(state.pending.is_empty(), "pending queue must drain once started");
+        assert_eq!(
+            agent_schedules::get(dir.path(), "qa-a", &second_id, slot_ms + 100_000)
+                .unwrap()
+                .last_result
+                .as_deref(),
+            Some("started")
+        );
+
+        // Wait for second run to finish, then Tick 5 must NOT double-fire either schedule!
+        let runs_a2 = store.runs("qa-a", None, None, 10).unwrap();
+        assert_eq!(runs_a2.len(), 2);
+        let second_run = runs_a2.iter().find(|r| r.id != runs_a[0].id).unwrap();
+        wait_run_state(&svc, "qa-a", &second_run.id, "done").await;
+
+        let t5 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 130_000, &mut failing);
+        assert!(t5.is_empty(), "already-started slots must not fire twice: {t5:?}");
+
+        // Expiry check: a pending slot older than CATCH_UP_MS (6h) is dropped without firing.
+        state.pending.push(crate::agents_routes::PendingSlot {
+            user: "qa-a".to_owned(),
+            id: task_sched.id.clone(),
+            due_at_ms: slot_ms,
+            slot: "2026-12-18:08:00".to_owned(),
+        });
+        let expired_now = slot_ms + crate::agents_routes::CATCH_UP_MS + 1_000;
+        let mut drop_logs: Vec<(String, String)> = Vec::new();
+        let t6 = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            expired_now,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |id: &str, reason: &str| drop_logs.push((id.to_owned(), reason.to_owned())),
+            },
+        );
+        assert!(t6.is_empty(), "slot past 6h catch-up window must expire without firing: {t6:?}");
+        assert!(state.pending.is_empty(), "expired slot must be removed from pending");
+        assert!(
+            crate::agents_routes::load_scheduler_state(dir.path()).pending.is_empty(),
+            "expiry removal must be persisted to disk"
+        );
+        assert!(
+            drop_logs.iter().any(|(id, r)| id == &task_sched.id && r == "expired_catch_up"),
+            "expiry drop must log schedule id and reason: {drop_logs:?}"
+        );
+        let expired_view = agent_schedules::list(dir.path(), "qa-a", expired_now).unwrap();
+        let expired_task = expired_view.iter().find(|s| s.id == task_sched.id).unwrap();
+        assert_eq!(
+            expired_task.last_result.as_deref(),
+            Some("missed"),
+            "expired slot must record lastResult=missed rather than leaving stale busy"
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_save_failure_refuses_start_and_post_start_crash_never_double_fires_3970() {
+        use agent_schedule::Kind;
+        use crate::agent_schedules::{self, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+
+        let slot_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let task_a = agent_schedules::create(
+            dir.path(),
+            "qa-a",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Task A".to_owned()),
+                prompt: Some("Run task A".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+        let task_b = agent_schedules::create(
+            dir.path(),
+            "qa-b",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Task B".to_owned()),
+                prompt: Some("Run task B".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+
+        let mut state = crate::agents_routes::SchedulerState {
+            fired: std::collections::HashMap::new(),
+            last_tick_ms: Some(slot_ms - 30_000),
+            pending: Vec::new(),
+        };
+        let mut failing = false;
+
+        // 1. If the claim save fails before start_scheduled, DO NOT start anything.
+        let blocked = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 10_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: |_dir: &std::path::Path, _st: &crate::agents_routes::SchedulerState| Err(std::io::Error::other("simulated disk full")),
+                log_drop: |_: &str, _: &str| {},
+            },
+        );
+        assert!(blocked.is_empty(), "claim save failure must refuse start: {blocked:?}");
+        assert!(store.runs("qa-a", None, None, 10).unwrap().is_empty());
+        assert!(store.runs("qa-b", None, None, 10).unwrap().is_empty());
+        assert_eq!(state.last_tick_ms, Some(slot_ms - 30_000), "failed initial claim must not advance last_tick_ms");
+
+        // 2. Claim save #1 succeeds (for Task A, persisting pending=[Task B]), then save #2 fails
+        //    right after Task A starts (simulating crash / save error after start).
+        let mut save_calls = 0usize;
+        let partial = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 10_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: |d: &std::path::Path, st: &crate::agents_routes::SchedulerState| {
+                    save_calls += 1;
+                    if save_calls == 1 {
+                        crate::agents_routes::save_scheduler_state(d, st)
+                    } else {
+                        Err(std::io::Error::other("simulated post-start crash/save failure"))
+                    }
+                },
+                log_drop: |_: &str, _: &str| {},
+            },
+        );
+        assert_eq!(partial, vec![("qa-a".to_owned(), task_a.id.clone(), "started")]);
+        assert_eq!(store.runs("qa-a", None, None, 10).unwrap().len(), 1);
+        assert!(store.runs("qa-b", None, None, 10).unwrap().is_empty(), "Task B must not start when its claim save fails");
+
+        // 3. Simulate crash & restart by discarding in-memory state and reloading from disk.
+        //    Free the run slot so any double-fire would immediately succeed.
+        for r in store.runs("qa-a", None, None, 10).unwrap() {
+            if r.active() {
+                let _ = store.set_state("qa-a", &r.id, "done", None, slot_ms + 15_000);
+            }
+        }
+        let mut reloaded = crate::agents_routes::load_scheduler_state(dir.path());
+        assert_eq!(
+            reloaded.pending.len(),
+            1,
+            "disk must hold only unclaimed Task B, never claimed Task A: {:?}",
+            reloaded.pending
+        );
+        assert_eq!(reloaded.pending[0].id, task_b.id);
+
+        let after_restart = run_schedule_tick(&svc, dir.path(), &mut reloaded, slot_ms + 40_000, &mut failing);
+        assert_eq!(
+            after_restart,
+            vec![("qa-b".to_owned(), task_b.id.clone(), "started")],
+            "after crash/restart, Task A must NOT re-fire and Task B must fire once"
+        );
+        assert_eq!(store.runs("qa-a", None, None, 10).unwrap().len(), 1, "Task A fired exactly once");
+        assert_eq!(store.runs("qa-b", None, None, 10).unwrap().len(), 1, "Task B fired exactly once");
+    }
+
+    #[tokio::test]
+    async fn resolve_pending_failure_does_not_lose_newly_due_slots_3970() {
+        use agent_schedule::Kind;
+        use crate::agent_schedules::{self, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+
+        let slot_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let task_a = agent_schedules::create(
+            dir.path(),
+            "qa-a",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Pending A".to_owned()),
+                prompt: Some("Pending task A".to_owned()),
+                rule: "0 7 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 7_200_000,
+        )
+        .unwrap();
+        let task_b = agent_schedules::create(
+            dir.path(),
+            "qa-b",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Newly due B".to_owned()),
+                prompt: Some("Newly due task B".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+
+        let mut state = crate::agents_routes::SchedulerState {
+            fired: std::collections::HashMap::new(),
+            last_tick_ms: Some(slot_ms - 30_000),
+            pending: vec![crate::agents_routes::PendingSlot {
+                user: "qa-a".to_owned(),
+                id: task_a.id.clone(),
+                due_at_ms: slot_ms - 3_600_000,
+                slot: "2026-12-18:07:00".to_owned(),
+            }],
+        };
+        let mut failing = false;
+
+        // Tick 1: resolve_pending fails while Task B is newly due at 08:00 UTC.
+        let t1 = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 10_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: |_dir: &std::path::Path, _now: i64, _pending: &[(String, String, i64, String)]| Err(crate::agent_schedules::Problem::Store),
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |_: &str, _: &str| {},
+            },
+        );
+        assert!(t1.is_empty());
+        assert!(failing);
+        assert_eq!(state.last_tick_ms, Some(slot_ms - 30_000), "last_tick_ms must NOT advance on resolve_pending error");
+        assert!(state.fired.is_empty(), "fired must NOT commit newly_due on resolve_pending error");
+
+        // Tick 2: store recovers -> BOTH pending Task A and newly due Task B must be queued (nothing lost).
+        let t2 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 40_000, &mut failing);
+        assert!(!failing);
+        assert_eq!(t2.len(), 2, "both pending A and newly due B must be attempted: {t2:?}");
+        assert_eq!(t2[0], ("qa-a".to_owned(), task_a.id.clone(), "started"));
+        assert_eq!(t2[1], ("qa-b".to_owned(), task_b.id.clone(), "busy"));
+
+        // Free slot -> Task B retries and starts.
+        for r in store.runs("qa-a", None, None, 10).unwrap() {
+            if r.active() {
+                let _ = store.set_state("qa-a", &r.id, "done", None, slot_ms + 50_000);
+            }
+        }
+        let t3 = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 70_000, &mut failing);
+        assert_eq!(t3, vec![("qa-b".to_owned(), task_b.id.clone(), "started")]);
+        assert_eq!(store.runs("qa-a", None, None, 10).unwrap().len(), 1);
+        assert_eq!(store.runs("qa-b", None, None, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn small_backward_clock_step_keeps_pending_and_large_skew_drops_3970() {
+        use agent_schedule::Kind;
+        use crate::agent_schedules::{self, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-a".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+
+        let slot_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let task = agent_schedules::create(
+            dir.path(),
+            "qa-a",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Clock skew task".to_owned()),
+                prompt: Some("Survive NTP step".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+
+        // Record busy first so lastResult="busy" and slot is pending with due_at_ms=slot_ms.
+        agent_schedules::record_fire(dir.path(), "qa-a", &task.id, slot_ms + 5_000, "busy");
+        let mut state = crate::agents_routes::SchedulerState {
+            fired: std::collections::HashMap::from([(
+                format!("qa-a#{}", task.id),
+                "2026-12-18:08:00".to_owned(),
+            )]),
+            last_tick_ms: Some(slot_ms + 5_000),
+            pending: vec![crate::agents_routes::PendingSlot {
+                user: "qa-a".to_owned(),
+                id: task.id.clone(),
+                due_at_ms: slot_ms,
+                slot: "2026-12-18:08:00".to_owned(),
+            }],
+        };
+        let mut failing = false;
+
+        // 1. Small backward NTP clock step (2 min < 5 min): keep pending, do NOT drop or mark missed.
+        let mut drop_logs: Vec<(String, String)> = Vec::new();
+        let t_back = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms - 120_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |id: &str, reason: &str| drop_logs.push((id.to_owned(), reason.to_owned())),
+            },
+        );
+        assert!(t_back.is_empty(), "backward clock step defers firing until clock catches up");
+        assert!(drop_logs.is_empty(), "small backward step must not log a drop: {drop_logs:?}");
+        assert_eq!(state.pending.len(), 1, "small backward clock step must keep slot pending");
+        let reloaded = crate::agents_routes::load_scheduler_state(dir.path());
+        assert_eq!(reloaded.pending.len(), 1, "deferred slot must remain persisted");
+        let list_mid = agent_schedules::list(dir.path(), "qa-a", slot_ms).unwrap();
+        assert_eq!(
+            list_mid.iter().find(|s| s.id == task.id).unwrap().last_result.as_deref(),
+            Some("busy"),
+            "small backward step must not overwrite lastResult with missed"
+        );
+
+        // 2. Clock moves forward past due_at_ms -> pending slot fires cleanly.
+        let t_fwd = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 30_000, &mut failing);
+        assert_eq!(t_fwd, vec![("qa-a".to_owned(), task.id.clone(), "started")]);
+        assert!(state.pending.is_empty());
+
+        // 3. Large future skew (> 5 min ahead) IS dropped with clock_skew_future + lastResult=missed.
+        state.pending.push(crate::agents_routes::PendingSlot {
+            user: "qa-a".to_owned(),
+            id: task.id.clone(),
+            due_at_ms: slot_ms + 600_000,
+            slot: "2026-12-18:08:10".to_owned(),
+        });
+        let mut big_drops: Vec<(String, String)> = Vec::new();
+        let t_big = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 40_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |id: &str, reason: &str| big_drops.push((id.to_owned(), reason.to_owned())),
+            },
+        );
+        assert!(t_big.is_empty());
+        assert!(state.pending.is_empty());
+        assert!(
+            big_drops.iter().any(|(id, r)| id == &task.id && r == "clock_skew_future"),
+            "large future skew must log clock_skew_future: {big_drops:?}"
+        );
+        let list_end = agent_schedules::list(dir.path(), "qa-a", slot_ms + 40_000).unwrap();
+        assert_eq!(
+            list_end.iter().find(|s| s.id == task.id).unwrap().last_result.as_deref(),
+            Some("missed")
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_corrupt_cap256_and_effort_cap_on_retried_run_3970() {
+        use agent_schedule::Kind;
+        use crate::agent_schedules::{self, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-member".to_owned(), "qa-blocker".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_effort_cap(Arc::new(|u| {
+            if u == "qa-member" {
+                Some("low".to_owned())
+            } else {
+                None
+            }
+        }));
+
+        let slot_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let member_task = agent_schedules::create(
+            dir.path(),
+            "qa-member",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Member capped retry".to_owned()),
+                prompt: Some("Check cap on retry".to_owned()),
+                rule: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+        let overflow_task = agent_schedules::create(
+            dir.path(),
+            "qa-member",
+            &Input {
+                kind: Kind::Task,
+                title: Some("Overflow task".to_owned()),
+                prompt: Some("Should be capped past 256".to_owned()),
+                rule: "0 9 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                enabled: true,
+                origin: "api",
+            },
+            slot_ms - 120_000,
+        )
+        .unwrap();
+
+        // 1. Corrupt state file goes through load_scheduler_state + run_schedule_tick safely.
+        std::fs::write(dir.path().join("agents-briefing-fired.json"), b"{corrupt-json").unwrap();
+        let mut state = crate::agents_routes::load_scheduler_state(dir.path());
+        assert_eq!(state, crate::agents_routes::SchedulerState::default());
+
+        // Hold the deployment run slot with qa-blocker so qa-member's due task becomes busy.
+        let blocker_id = store
+            .create_run("qa-blocker", "task", "manual", "tasks", "Blocker", slot_ms - 10_000)
+            .unwrap()
+            .unwrap();
+        assert!(store
+            .set_state("qa-blocker", &blocker_id, "running", None, slot_ms - 5_000)
+            .unwrap());
+        let mut failing = false;
+        let t_busy = run_schedule_tick(&svc, dir.path(), &mut state, slot_ms + 10_000, &mut failing);
+        assert_eq!(t_busy, vec![("qa-member".to_owned(), member_task.id.clone(), "busy")]);
+        assert_eq!(state.pending.len(), 1);
+
+        // 2. Duplicate pending entries in memory (and on disk) fire ONCE and honour member effort_cap.
+        state.pending.push(state.pending[0].clone());
+        state.pending.push(state.pending[0].clone());
+        let _ = store.set_state("qa-blocker", &blocker_id, "done", None, slot_ms + 20_000);
+        let mut dup_logs: Vec<(String, String)> = Vec::new();
+        let t_retry = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 40_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |id: &str, reason: &str| dup_logs.push((id.to_owned(), reason.to_owned())),
+            },
+        );
+        assert_eq!(t_retry, vec![("qa-member".to_owned(), member_task.id.clone(), "started")]);
+        assert_eq!(
+            dup_logs.iter().filter(|(id, r)| id == &member_task.id && r == "duplicate").count(),
+            2,
+            "duplicate entries in kept_pending must be deduped and logged: {dup_logs:?}"
+        );
+        let member_runs = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(member_runs.len(), 1, "duplicate pending entries must fire exactly once");
+        assert_eq!(
+            svc.load_task_spec(&member_runs[0].id).expect("saved spec").effort,
+            "low",
+            "retried scheduled task must honour member effort_cap"
+        );
+
+        // 3. In-memory pending list with >256 entries caps to MAX_PENDING_SLOTS, logs drops,
+        //    and sets lastResult=missed on dropped overflow schedules.
+        agent_schedules::record_fire(dir.path(), "qa-member", &overflow_task.id, slot_ms + 45_000, "busy");
+        state.pending.clear();
+        for i in 0..crate::agents_routes::MAX_PENDING_SLOTS {
+            state.pending.push(crate::agents_routes::PendingSlot {
+                user: "qa-ghost".to_owned(),
+                id: format!("ghost-{i:03}"),
+                due_at_ms: slot_ms + 50_000,
+                slot: "2026-12-18:08:00".to_owned(),
+            });
+        }
+        state.pending.push(crate::agents_routes::PendingSlot {
+            user: "qa-member".to_owned(),
+            id: overflow_task.id.clone(),
+            due_at_ms: slot_ms + 50_000,
+            slot: "2026-12-18:09:00".to_owned(),
+        });
+        let mut cap_logs: Vec<(String, String)> = Vec::new();
+        let _ = run_schedule_tick_inner(
+            &svc,
+            dir.path(),
+            &mut state,
+            slot_ms + 70_000,
+            &mut failing,
+            ScheduleTickHooks {
+                resolve: crate::agent_schedules::resolve_pending,
+                save: crate::agents_routes::save_scheduler_state,
+                log_drop: |id: &str, reason: &str| cap_logs.push((id.to_owned(), reason.to_owned())),
+            },
+        );
+        assert!(
+            cap_logs.iter().any(|(id, r)| id == &overflow_task.id && r == "pending_cap"),
+            "256-cap drop must log schedule id and pending_cap reason: {cap_logs:?}"
+        );
+        let list_after_cap = agent_schedules::list(dir.path(), "qa-member", slot_ms + 70_000).unwrap();
+        assert_eq!(
+            list_after_cap.iter().find(|s| s.id == overflow_task.id).unwrap().last_result.as_deref(),
+            Some("missed"),
+            "256-cap overflow schedule must record lastResult=missed instead of stale busy"
+        );
+    }
+
     #[tokio::test]
     async fn task_on_demand_find_tools_starts_core_only_enforces_load_and_runs_policy_and_approval() {
         let (eng, captured) = ScriptedEngine::new(vec![
