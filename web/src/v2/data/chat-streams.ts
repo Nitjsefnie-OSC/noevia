@@ -721,7 +721,7 @@ export async function startChatStream(opts: {
       } else if (ev.type === 'error') {
         // #4160: when the server cuts a repetition loop, switch the live streamed reply to the
         // trimmed text so live view and saved/reloaded history match.
-        if (ev.code === 'repetition_loop' && typeof ev.trimmedContent === 'string') {
+        if (ev.code === 'repetition_loop' && ev.repetitionSource !== 'reasoning' && typeof ev.trimmedContent === 'string') {
           acc = ev.trimmedContent;
           patchEntryReply(entry, replyId, { content: acc });
         }

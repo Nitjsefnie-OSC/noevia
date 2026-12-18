@@ -929,6 +929,7 @@ export async function* streamChat(
   code?: string;
   /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
   trimmedContent?: string;
+  repetitionSource?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */

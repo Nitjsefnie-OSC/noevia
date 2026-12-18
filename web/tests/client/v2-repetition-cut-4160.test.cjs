@@ -117,19 +117,25 @@ test('#4160 kept web chat: live view switches to trimmed text + note and matches
     });
     await d.waitFor(() => countOccurrences(h.reply(), UNIT.trim()) >= 35, { what: 'looped deltas streamed live' });
 
-    // Server cuts the loop, trims, emits repetition_loop with trimmedContent, and saves trimmed entry.
+    // Server cuts the loop and emits repetition_loop BEFORE the server-side save lands.
+    // Assert the live trimmed view BEFORE serverAppend so reload cannot mask a missing live switch.
     await d.act(async () => {
-      world.serverAppend({ role: 'assistant', content: TRIMMED, error: true, failure: NOTE });
-      s.push({ type: 'error', code: 'repetition_loop', text: NOTE, trimmedContent: TRIMMED });
+      s.push({ type: 'error', code: 'repetition_loop', repetitionSource: 'content', text: NOTE, trimmedContent: TRIMMED });
       s.close();
     });
-    await d.waitFor(() => !h.chat.streaming, { what: 'turn settled' });
+    await d.waitFor(() => h.reply() === TRIMMED && h.failure() === NOTE, { what: 'live view switched to trimmed text' });
+    assert.equal(world.store.history.length, 1, 'server has not appended the assistant reply yet');
+    assert.equal(h.reply(), TRIMMED, 'live view must switch to trimmed text BEFORE serverAppend');
+    assert.equal(h.failure(), NOTE, 'live view must show the stopped-repeating note BEFORE serverAppend');
+    assert.ok(countOccurrences(h.reply(), UNIT.trim()) <= 2, 'live view has <= 2 copies');
 
-    const liveContent = h.reply();
-    const liveFailure = h.failure();
-    assert.equal(liveContent, TRIMMED, 'live view must switch to trimmed text at turn end');
-    assert.equal(liveFailure, NOTE, 'live view must show the stopped-repeating note');
-    assert.ok(countOccurrences(liveContent, UNIT.trim()) <= 2, 'live view has <= 2 copies');
+    // Now the server finishes persisting the trimmed entry and the kept turn settles.
+    await d.act(async () => {
+      world.serverAppend({ role: 'assistant', content: TRIMMED, error: true, failure: NOTE });
+    });
+    await d.waitFor(() => !h.chat.streaming, { what: 'turn settled' });
+    assert.equal(h.reply(), TRIMMED, 'live view stays trimmed after kept turn settles');
+    assert.equal(h.failure(), NOTE, 'live view keeps stopped-repeating note after settling');
   });
 
   // Simulated reload in a fresh DOM reading from the same store: reload === live.
@@ -198,5 +204,43 @@ test('#4160: 300-row CSV saves and reloads in full', async () => {
   await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
     const h = await setup(d, world);
     assert.equal(h.reply(), fullCsv);
+  });
+});
+
+test('#4160 (HIGH #1a): 300-row CSV followed by a reasoning-loop cut keeps all 300 rows live and on reload', async () => {
+  const world = createWorld();
+  const header = 'date,item,qty,price,status,warehouse\n';
+  const row = '2026-01-01,widget,0,0.00,pending,warehouse-a\n';
+  const fullCsv = header + row.repeat(300);
+
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await setup(d, world);
+    await d.act(async () => { void h.chat.send('QA synthetic: output a 300-row CSV fixture.'); });
+    await d.waitFor(() => world.streams.length === 1, { what: 'stream started' });
+    const s = world.streams[0];
+    await d.act(async () => {
+      s.push({ type: 'detach', kept: true });
+      s.push({ type: 'delta', text: fullCsv });
+      s.push({ type: 'reasoning', text: 'Wait, let me double check. '.repeat(40) });
+      // Reasoning-guard cut omits trimmedContent and sets repetitionSource: 'reasoning'.
+      s.push({ type: 'error', code: 'repetition_loop', repetitionSource: 'reasoning', text: NOTE });
+      s.close();
+    });
+    await d.waitFor(() => h.failure() === NOTE, { what: 'live view shows reasoning-loop stop note' });
+    assert.equal(countOccurrences(h.reply(), row), 300, 'live view keeps all 300 CSV rows BEFORE serverAppend');
+    assert.equal(h.reply(), fullCsv);
+
+    await d.act(async () => {
+      world.serverAppend({ role: 'assistant', content: fullCsv, error: true, failure: NOTE });
+    });
+    await d.waitFor(() => !h.chat.streaming, { what: 'turn settled' });
+    assert.equal(countOccurrences(h.reply(), row), 300, 'live view keeps all 300 CSV rows after settling');
+  });
+
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await setup(d, world);
+    assert.equal(countOccurrences(h.reply(), row), 300, 'reloaded message keeps all 300 CSV rows');
+    assert.equal(h.reply(), fullCsv);
+    assert.equal(h.failure(), NOTE);
   });
 });

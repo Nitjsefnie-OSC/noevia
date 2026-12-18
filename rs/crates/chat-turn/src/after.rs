@@ -75,8 +75,10 @@ impl Saving {
     pub fn observe(&mut self, event: &JValue, left: bool) {
         let is_error = event.get("type").as_str() == Some("error");
         if is_error && event.get("code").as_str() == Some("repetition_loop") {
-            self.record
-                .trim_repeated_content(event.get("trimmedContent").as_str());
+            if event.get("repetitionSource").as_str() != Some("reasoning") {
+                self.record
+                    .trim_repeated_content(event.get("trimmedContent").as_str());
+            }
             self.repetition_cut = true;
             let text = event.get("text");
             self.failure = Some(if text.truthy() {
@@ -133,17 +135,20 @@ impl Saving {
         let mut kept = None;
         if client != Client::Stayed {
             let entry = match client {
+                // #4160: a repetition-cut turn always stores the (trimmed-if-content) reply plus
+                // the "stopped repeating" failure note, even if Client::Stopped raced the cut.
+                Client::Detached { done: false } | Client::Left | Client::Stopped
+                    if self.repetition_cut =>
+                {
+                    self.failure
+                        .as_ref()
+                        .map(|f| self.record.repetition_entry(f))
+                }
                 Client::Detached { done: true } => self.record.assistant_entry(),
                 Client::Stopped => self
                     .record
                     .stopped_entry()
                     .or_else(|| self.record.assistant_entry()),
-                // #4160: a repetition-cut turn always stores the trimmed reply plus the
-                // "stopped repeating" failure note (matching live view and reload).
-                Client::Detached { done: false } | Client::Left if self.repetition_cut => self
-                    .failure
-                    .as_ref()
-                    .map(|f| self.record.repetition_entry(f)),
                 // #3603: a kept turn that failed with nothing to show is saved as that failure, not as an empty
                 // reply, which the client reads back over the error it had shown.
                 Client::Detached { done: false } => self
@@ -378,5 +383,98 @@ mod tests {
             );
             assert_eq!(entry.get("interrupted"), &JValue::Undefined);
         }
+    }
+
+    /// #4160 (LOW #3): when `Client::Stopped` races a repetition cut, the saved entry keeps
+    /// `error: true` and the "stopped repeating" failure note (with trimmed content).
+    #[test]
+    fn client_stopped_racing_repetition_cut_keeps_error_and_failure_note_4160() {
+        let unit = "The quick brown fox jumps over the lazy dog. ";
+        let looped = format!("Summary:\n{}", unit.repeat(96));
+        let expected = format!("Summary:\n{}", unit.trim_end());
+        let mut saving = Saving::new(TurnRecord::at(1));
+        saving.observe(
+            &JValue::obj([
+                ("type", JValue::from("delta")),
+                ("text", JValue::from(looped.as_str())),
+            ]),
+            false,
+        );
+        let err = JValue::obj([
+            ("type", JValue::from("error")),
+            ("code", JValue::from("repetition_loop")),
+            ("repetitionSource", JValue::from("content")),
+            (
+                "text",
+                JValue::from(crate::native::text::REPETITION_STOP_WARNING),
+            ),
+            ("trimmedContent", JValue::from(expected.as_str())),
+        ]);
+        saving.observe(&err, true);
+        saving.note_error(&err);
+        let store = Store::default();
+        saving.finish(
+            &store,
+            Some("qa-4160-race"),
+            true,
+            "QA prompt",
+            Client::Stopped,
+            2,
+        );
+        let appended = store.appended.borrow();
+        assert_eq!(appended.len(), 1);
+        let entry = &appended[0];
+        assert_eq!(entry.get("content").as_str(), Some(expected.as_str()));
+        assert_eq!(entry.get("error"), &JValue::Bool(true));
+        assert_eq!(
+            entry.get("failure").as_str(),
+            Some(crate::native::text::REPETITION_STOP_WARNING)
+        );
+        assert_eq!(entry.get("stopped"), &JValue::Undefined);
+    }
+
+    /// #4160 (HIGH #1): a reasoning-loop cut after a 300-row CSV keeps all 300 rows untouched.
+    #[test]
+    fn reasoning_loop_cut_preserves_300_row_csv_content_4160() {
+        let header = "date,item,qty,price,status,warehouse\n";
+        let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+        let csv = format!("{header}{}", row.repeat(300));
+        let mut saving = Saving::new(TurnRecord::at(1));
+        saving.observe(
+            &JValue::obj([
+                ("type", JValue::from("delta")),
+                ("text", JValue::from(csv.as_str())),
+            ]),
+            false,
+        );
+        let err = JValue::obj([
+            ("type", JValue::from("error")),
+            ("code", JValue::from("repetition_loop")),
+            ("repetitionSource", JValue::from("reasoning")),
+            (
+                "text",
+                JValue::from(crate::native::text::REPETITION_STOP_WARNING),
+            ),
+        ]);
+        saving.observe(&err, true);
+        saving.note_error(&err);
+        let store = Store::default();
+        saving.finish(
+            &store,
+            Some("qa-4160-csv-reasoning"),
+            true,
+            "QA prompt",
+            Client::Detached { done: false },
+            2,
+        );
+        let appended = store.appended.borrow();
+        assert_eq!(appended.len(), 1);
+        let entry = &appended[0];
+        assert_eq!(entry.get("content").as_str(), Some(csv.as_str()));
+        assert_eq!(entry.get("error"), &JValue::Bool(true));
+        assert_eq!(
+            entry.get("failure").as_str(),
+            Some(crate::native::text::REPETITION_STOP_WARNING)
+        );
     }
 }

@@ -4989,3 +4989,224 @@ async fn web_chat_300_row_csv_saves_in_full_4160() {
         "reloaded 300-row CSV must match full saved text"
     );
 }
+
+/// #4160 (HIGH #1a): a 300-row CSV in answer content followed by a reasoning-channel loop cuts
+/// on the reasoning guard (`repetitionSource: "reasoning"`, no `trimmedContent`) and preserves
+/// all 300 CSV rows both in the streamed/saved transcript and on reload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_300_row_csv_plus_reasoning_loop_keeps_all_300_rows_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let header = "date,item,qty,price,status,warehouse\n";
+    let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+    let expected_csv = format!("{header}{}", row.repeat(300));
+    let loop_thought = "Wait, let me double check the row checksum again. ";
+    let mut sse_chunks = String::new();
+    let content_chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-csv-r",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    let reasoning_chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-csv-r",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "reasoning_content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&content_chunk(header));
+    for _ in 0..300 {
+        sse_chunks.push_str(&content_chunk(row));
+    }
+    // 30 copies (~1,500 chars > 768-char reasoning bar) trip ONLY the reasoning guard.
+    for _ in 0..30 {
+        sse_chunks.push_str(&reasoning_chunk(loop_thought));
+    }
+    sse_chunks.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "qa-4160-csv-r",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "good",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+        })
+    ));
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: output a 300-row CSV fixture.";
+    let history = f.user_dir.join("history-qa-4160-csv-r.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-csv-r",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    let err = evs
+        .iter()
+        .find(|e| e["type"] == "error" && e["code"] == "repetition_loop")
+        .expect("reasoning loop must trigger repetition_loop cut");
+    assert_eq!(
+        err["repetitionSource"].as_str(),
+        Some("reasoning"),
+        "must identify reasoning guard: {err}"
+    );
+    assert!(
+        err.get("trimmedContent").is_none(),
+        "reasoning-loop cut must NOT emit trimmedContent: {err}"
+    );
+
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2);
+    let stored = entries[1]["content"].as_str().unwrap_or("");
+    assert_eq!(
+        stored.matches(row).count(),
+        300,
+        "reasoning-loop cut must keep all 300 CSV rows stored"
+    );
+    assert_eq!(stored, expected_csv);
+    assert_eq!(entries[1]["error"].as_bool(), Some(true));
+    assert_eq!(
+        entries[1]["failure"].as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING)
+    );
+
+    let (get_st, reloaded) = http_json(&f, "GET", "/api/chats/qa-4160-csv-r/history", None).await;
+    assert_eq!(get_st, 200, "{reloaded}");
+    assert_eq!(
+        reloaded["history"][1]["content"].as_str(),
+        Some(expected_csv.as_str()),
+        "reloaded message must keep all 300 CSV rows"
+    );
+}
+
+/// #4160 (HIGH #1b): a compound loop — 1,200-char unit x4 whose tail has 20x a 40-char line —
+/// must trim to 1-2 copies of the LONG unit (never under-trim only the 40-char tail).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_compound_1200_char_loop_trims_to_single_long_unit_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let short_line = "Status check ok for sector alpha-0001.\n";
+    let head = format!(
+        "Section report: {} ",
+        "detailed narrative sentence describing the full harbour dispatch summary. ".repeat(5)
+    );
+    let long_unit = format!("{head}\n{}", short_line.repeat(20));
+    assert!(
+        long_unit.len() >= 1150 && long_unit.len() <= 1300,
+        "long_unit len={}",
+        long_unit.len()
+    );
+
+    let mut sse_chunks = String::new();
+    let chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-compound",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&chunk("Intro:\n"));
+    for _ in 0..5 {
+        sse_chunks.push_str(&chunk(&format!("{head}\n")));
+        for _ in 0..20 {
+            sse_chunks.push_str(&chunk(short_line));
+        }
+    }
+    sse_chunks.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "qa-4160-compound",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "good",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+        })
+    ));
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: summarize the sector report.";
+    let history = f.user_dir.join("history-qa-4160-compound.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-compound",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    let err = evs
+        .iter()
+        .find(|e| e["type"] == "error" && e["code"] == "repetition_loop")
+        .expect("compound 1200-char loop must trigger repetition_loop cut");
+    assert_eq!(err["repetitionSource"].as_str(), Some("content"));
+    let trimmed = err["trimmedContent"]
+        .as_str()
+        .expect("content loop must emit trimmedContent");
+    let live_copies = trimmed.matches(head.as_str()).count();
+    assert!(
+        (1..=2).contains(&live_copies),
+        "trimmedContent must keep 1..=2 copies of the 1,200-char unit, got {live_copies}"
+    );
+
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2);
+    let stored = entries[1]["content"].as_str().unwrap_or("");
+    let stored_copies = stored.matches(head.as_str()).count();
+    assert!(
+        (1..=2).contains(&stored_copies),
+        "stored message must keep 1..=2 copies of the 1,200-char unit, got {stored_copies}"
+    );
+    assert_eq!(stored, trimmed);
+}

@@ -40,7 +40,15 @@ pub(crate) enum StreamEnd {
     Revoked,
     /// Runaway repetition loop detected (#4031): the stream was cancelled; any partial/streamed
     /// tool calls must be settled as notRun and no further rounds or retries may run.
-    Repetition,
+    Repetition(RepetitionSource),
+}
+
+/// Which repetition guard tripped (#4160): only content-guard cuts trim `current.content` and
+/// emit `trimmedContent`; reasoning-guard cuts leave streamed answer content intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepetitionSource {
+    Content,
+    Reasoning,
 }
 
 enum FeedOutcome {
@@ -335,7 +343,7 @@ impl<H: Host> Turn<'_, H> {
                     FeedOutcome::EndTurn => return StreamEnd::EndTurn,
                     FeedOutcome::RepetitionContent => {
                         drop(current.take());
-                        return StreamEnd::Repetition;
+                        return StreamEnd::Repetition(RepetitionSource::Content);
                     }
                     FeedOutcome::RepetitionReasoning => {
                         if !round.has_content && round.tool_calls.is_empty() && !forced_used {
@@ -343,7 +351,7 @@ impl<H: Host> Turn<'_, H> {
                             Some((REPETITION_REASONING_WARNING, None))
                         } else {
                             drop(current.take());
-                            return StreamEnd::Repetition;
+                            return StreamEnd::Repetition(RepetitionSource::Reasoning);
                         }
                     }
                 }

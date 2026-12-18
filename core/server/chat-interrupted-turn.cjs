@@ -135,7 +135,7 @@ function createTurnRecord({ now = Date.now } = {}) {
         break;
       case 'error':
         if (ev.code === 'repetition_loop') {
-          if (typeof ev.trimmedContent === 'string') content = ev.trimmedContent;
+          if (ev.repetitionSource !== 'reasoning' && typeof ev.trimmedContent === 'string') content = ev.trimmedContent;
           repetitionFailure = str(ev.text) || 'Stopped early because the model started repeating itself. Try again or choose another model.';
         }
         failed = true;
