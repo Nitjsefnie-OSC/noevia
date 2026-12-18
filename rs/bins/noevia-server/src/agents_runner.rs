@@ -348,14 +348,48 @@ impl Default for Timing {
 type EffortCapResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// An admitted, unspawned `rhythm_tick` run row holding its optional run lock between Phase (a)
-/// admission and Phase (b) `apply_verified_tick_state_cas` (R7-1).
+/// admission and Phase (b) `apply_verified_tick_state_cas` (R7-1 / R8-2).
+///
+/// Armed on creation: if dropped before [`Service::activate_staged_tick_task`] or
+/// [`Service::abort_staged_tick_task`] disarms it (e.g. due to a panic or early return), `Drop`
+/// finishes the SQLite row as `cancelled: staged_dropped` **before** dropping the run lock so
+/// subsequent `check_run_admission` calls are never wedged in `Busy`.
 pub(crate) struct StagedTickTask {
     pub(crate) run_id: String,
     user: String,
     spec: TaskSpec,
     family: autorouter::tick::TickActionFamily,
     created_at: i64,
+    store: Arc<Store>,
+    armed: bool,
     lock: Option<std::fs::File>,
+}
+
+impl StagedTickTask {
+    #[cfg(test)]
+    pub(crate) fn disarm_for_crash_sim(mut self) -> String {
+        self.armed = false;
+        let _ = self.lock.take();
+        self.run_id.clone()
+    }
+}
+
+impl Drop for StagedTickTask {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let _ = self.store.finish(
+                &self.user,
+                &self.run_id,
+                "cancelled",
+                Some("staged_dropped"),
+                crate::identity::now_ms(),
+            );
+        }
+        // Release the run lock strictly AFTER updating SQLite so another caller cannot observe an
+        // uncancelled queued row after acquiring the lock.
+        let _ = self.lock.take();
+    }
 }
 
 pub struct Service {
@@ -869,20 +903,60 @@ impl Service {
         let _ = self.tick_harness.set(harness);
     }
 
-    fn is_tick_run(&self, run: &str) -> bool {
-        self.tick_families
-            .lock()
-            .ok()
-            .is_some_and(|m| m.contains_key(run))
-    }
-
-    fn record_tick_approval_rejected(&self, run: &str, now_ms: i64) {
-        let family = self
+    /// Returns true if `run` is a `rhythm_tick` run, checking both the in-memory `tick_families`
+    /// map AND the persisted SQLite `runs.trig == 'rhythm_tick'` column so safety halts and
+    /// setbacks still apply even if the in-memory map was cleared by a restart (R8-1).
+    pub(crate) fn is_tick_run(&self, user: &str, run: &str) -> bool {
+        if self
             .tick_families
             .lock()
             .ok()
-            .and_then(|m| m.get(run).cloned());
-        let Some(fam) = family else {
+            .is_some_and(|m| m.contains_key(run))
+        {
+            return true;
+        }
+        self.store
+            .run(user, run)
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.trigger == crate::agents_tick::RHYTHM_TICK_TRIGGER)
+    }
+
+    fn resolve_tick_family(
+        &self,
+        user: &str,
+        run: &str,
+        remove: bool,
+    ) -> Option<autorouter::tick::TickActionFamily> {
+        let in_mem = self.tick_families.lock().ok().and_then(|mut m| {
+            if remove {
+                m.remove(run)
+            } else {
+                m.get(run).cloned()
+            }
+        });
+        if in_mem.is_some() {
+            return in_mem;
+        }
+        let is_db_tick = self
+            .store
+            .run(user, run)
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.trigger == crate::agents_tick::RHYTHM_TICK_TRIGGER);
+        if !is_db_tick {
+            return None;
+        }
+        self.store
+            .tick_dispatch_family(user, run)
+            .ok()
+            .flatten()
+            .and_then(|wire| autorouter::tick::TickActionFamily::parse_wire(&wire).ok())
+            .or(Some(autorouter::tick::TickActionFamily::HealthCheck))
+    }
+
+    pub(crate) fn record_tick_approval_rejected(&self, user: &str, run: &str, now_ms: i64) {
+        let Some(fam) = self.resolve_tick_family(user, run, false) else {
             return;
         };
         let already = self
@@ -905,12 +979,8 @@ impl Service {
         }
     }
 
-    fn finalize_tick_outcome(&self, run: &str, ok: bool, now_ms: i64) {
-        let family = self
-            .tick_families
-            .lock()
-            .ok()
-            .and_then(|mut m| m.remove(run));
+    fn finalize_tick_outcome(&self, user: &str, run: &str, ok: bool, now_ms: i64) {
+        let family = self.resolve_tick_family(user, run, true);
         let was_rejected = self
             .tick_rejected
             .lock()
@@ -1028,6 +1098,14 @@ impl Service {
     pub fn resume_waiting(self: &Arc<Self>) {
         let kept = self.resume.lock().ok().and_then(|mut r| r.take());
         if let Some((user, run)) = kept {
+            // R8-1 defense-in-depth: never resume a `rhythm_tick` run across a restart.
+            if self.is_tick_run(&user, &run) {
+                let now = crate::identity::now_ms();
+                let _ = self
+                    .store
+                    .finish(&user, &run, "cancelled", Some("restart"), now);
+                return;
+            }
             eprintln!("[agents] queued run {run} resumes after the restart");
             self.audit(&user, Some(&run), "system", "run.resume", "ok", Some("restart"));
             self.spawn_with(user, run, None);
@@ -1339,7 +1417,7 @@ impl Service {
                     }
                 }
             }
-            svc.finalize_tick_outcome(&run, outcome.is_ok(), now);
+            svc.finalize_tick_outcome(&user, &run, outcome.is_ok(), now);
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
@@ -1905,6 +1983,8 @@ impl Service {
             spec,
             family,
             created_at: now,
+            store: Arc::clone(&self.store),
+            armed: true,
             lock: lock_opt,
         }))
     }
@@ -1914,14 +1994,16 @@ impl Service {
     /// `tick_families`, writes `task.create` + `tick.dispatch` audits, and spawns the run task.
     pub(crate) fn activate_staged_tick_task(
         self: &Arc<Self>,
-        staged: StagedTickTask,
+        mut staged: StagedTickTask,
         family_key: &str,
         now_ms: i64,
     ) -> String {
         let trigger = crate::agents_tick::RHYTHM_TICK_TRIGGER;
+        // Verify Tokio runtime exists BEFORE disarming `staged` so any panic still runs Drop cleanup.
+        let _rt = tokio::runtime::Handle::current();
         self.save_task_spec(&staged.run_id, &staged.spec);
         if let Ok(mut fam_map) = self.tick_families.lock() {
-            fam_map.insert(staged.run_id.clone(), staged.family);
+            fam_map.insert(staged.run_id.clone(), staged.family.clone());
         }
         let _ = self.store.audit(
             &staged.user,
@@ -1947,21 +2029,25 @@ impl Service {
                 detail_code: Some("ask"),
             },
         );
+        staged.armed = false;
         let run_id = staged.run_id.clone();
-        self.spawn_with(staged.user, staged.run_id, staged.lock);
+        let user = staged.user.clone();
+        let lock = staged.lock.take();
+        self.spawn_with(user, run_id.clone(), lock);
         run_id
     }
 
-    /// Phase (d) of two-phase `rhythm_tick` dispatch (R7-1): cancels an unspawned staged row
-    /// (`state = "cancelled"`, `error_code = Some(reason)`) and drops the run lock without ever
-    /// spawning a task or opening an approval card.
+    /// Phase (d) of two-phase `rhythm_tick` dispatch (R7-1 / R8-2): disarms the Drop guard,
+    /// cancels the unspawned staged row (`state = "cancelled"`, `error_code = Some(reason)`),
+    /// writes the cancelled audit row, and drops the run lock strictly after SQLite update.
     pub(crate) fn abort_staged_tick_task(
         &self,
-        staged: StagedTickTask,
+        mut staged: StagedTickTask,
         family_key: &str,
         reason: &str,
         now_ms: i64,
     ) {
+        staged.armed = false;
         let _ = self
             .store
             .finish(&staged.user, &staged.run_id, "cancelled", Some(reason), now_ms);
@@ -1977,7 +2063,7 @@ impl Service {
                 detail_code: Some(reason),
             },
         );
-        drop(staged.lock);
+        let _ = staged.lock.take();
     }
 
     /// Single-step convenience wrapper for direct `dispatch_tick_proposal` callers.
@@ -3083,7 +3169,7 @@ impl Service {
                         "denied",
                         Some("flag-off"),
                     );
-                    if self.is_tick_run(run) {
+                    if self.is_tick_run(user, run) {
                         // Wave 4 N2/M6: never continue a rhythm_tick into a toolless completion or false win.
                         return Err(Stop::Failed("task_tools_disabled"));
                     }
@@ -3434,7 +3520,7 @@ impl Service {
                                         "denied",
                                         Some("flag-off"),
                                     );
-                                    if self.is_tick_run(run) {
+                                    if self.is_tick_run(user, run) {
                                         // R3-3: post-approval task_tools_enabled=false MUST halt, never continue to a false win.
                                         return Err(Stop::Failed("task_tools_disabled"));
                                     }
@@ -3476,7 +3562,7 @@ impl Service {
                                         "denied",
                                         Some(if is_diary { "diary" } else { "policy-changed" }),
                                     );
-                                    if self.is_tick_run(run) {
+                                    if self.is_tick_run(user, run) {
                                         return Err(Stop::Failed(if is_diary {
                                             "diary_denied"
                                         } else {
@@ -3540,7 +3626,7 @@ impl Service {
                             }
                             Some(Ok(crate::approval_registry::Outcome::Deny)) => {
                                 let _ = self.store.set_feed_approval_state(user, &approval_id, "rejected");
-                                self.record_tick_approval_rejected(run, crate::identity::now_ms());
+                                self.record_tick_approval_rejected(user, run, crate::identity::now_ms());
                                 self.audit_tool(
                                     user,
                                     run,
@@ -3567,7 +3653,7 @@ impl Service {
                             }
                             _ => {
                                 let _ = self.store.set_feed_approval_state(user, &approval_id, "expired");
-                                self.record_tick_approval_rejected(run, crate::identity::now_ms());
+                                self.record_tick_approval_rejected(user, run, crate::identity::now_ms());
                                 self.audit_tool(
                                     user,
                                     run,
@@ -9999,6 +10085,396 @@ mod task_tests {
                 }
             ),
             "busy admission lease must defer tick with GpuBusy, got {decision:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_restart_recovery_cancels_staged_and_queued_preserves_manual_and_persists_db_tickness(
+    ) {
+        let t0 = 1_766_000_000_000_i64;
+
+        // Case A: Pre-CAS staged rhythm_tick row left queued by simulated SIGKILL (no task.json).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(dir.path()).unwrap());
+            store
+                .update_admin(|a| {
+                    a.enabled = true;
+                    a.task_tools_enabled = true;
+                    a.allowed_users = vec!["qa-member".to_owned()];
+                })
+                .unwrap();
+            let (eng1, _) = ScriptedEngine::new(vec![]);
+            let svc1 = Service::new(
+                Arc::clone(&store),
+                Some(eng1),
+                Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            let staged = svc1
+                .create_tick_task_unspawned(
+                    "qa-member",
+                    "pre-cas staged tick",
+                    TaskSpec {
+                        prompt: "staged prompt".to_owned(),
+                        harness: "auto".to_owned(),
+                        effort: "low".to_owned(),
+                        approval: "ask".to_owned(),
+                        client_sent_at: None,
+                        time_zone: None,
+                        channel: None,
+                        channel_context: None,
+                        reply_scope: None,
+                    },
+                    autorouter::tick::TickActionFamily::PassionExplore,
+                )
+                .unwrap()
+                .unwrap();
+            let pre_cas_id = staged.disarm_for_crash_sim();
+
+            // Restart: fresh Service::new runs recover_resuming, then resume_waiting.
+            let (eng2, captured2) = ScriptedEngine::new(vec![]);
+            let svc2 = Service::new(
+                Arc::clone(&store),
+                Some(eng2),
+                Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            svc2.resume_waiting();
+            tokio::task::yield_now().await;
+
+            let row = store.run("qa-member", &pre_cas_id).unwrap().unwrap();
+            assert_eq!(row.state, "cancelled");
+            assert_eq!(row.error_code.as_deref(), Some("restart"));
+            assert!(
+                captured2.lock().unwrap().is_empty(),
+                "pre-CAS staged rhythm_tick row must never be spawned after restart"
+            );
+            assert!(
+                store.feed("qa-member", None, None, 20).unwrap().is_empty(),
+                "restart recovery must post zero phantom error cards for staged rhythm_tick rows"
+            );
+        }
+
+        // Case B: Post-CAS queued rhythm_tick row (with task.json + tick.dispatch audit) left
+        // queued at restart, plus verification that DB-backed `is_tick_run` and rejection setback
+        // still apply on a fresh Service with an empty in-memory `tick_families` map!
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(dir.path()).unwrap());
+            store
+                .update_admin(|a| {
+                    a.enabled = true;
+                    a.task_tools_enabled = true;
+                    a.allowed_users = vec!["qa-member".to_owned()];
+                })
+                .unwrap();
+            let (eng1, _) = ScriptedEngine::new(vec![]);
+            let svc1 = Service::new(
+                Arc::clone(&store),
+                Some(eng1),
+                Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            let spec = TaskSpec {
+                prompt: "post cas prompt".to_owned(),
+                harness: "auto".to_owned(),
+                effort: "low".to_owned(),
+                approval: "ask".to_owned(),
+                client_sent_at: None,
+                time_zone: None,
+                channel: None,
+                channel_context: None,
+                reply_scope: None,
+            };
+            let post_staged = svc1
+                .create_tick_task_unspawned(
+                    "qa-member",
+                    "post-cas queued tick",
+                    spec.clone(),
+                    autorouter::tick::TickActionFamily::PassionExplore,
+                )
+                .unwrap()
+                .unwrap();
+            svc1.save_task_spec(&post_staged.run_id, &spec);
+            let post_cas_id = post_staged.disarm_for_crash_sim();
+            store
+                .audit(
+                    "qa-member",
+                    t0 + 4,
+                    &server_agents::Audit {
+                        run_id: Some(&post_cas_id),
+                        actor: crate::agents_tick::RHYTHM_TICK_TRIGGER,
+                        action: "tick.dispatch",
+                        target: Some("passion_explore"),
+                        outcome: "accepted",
+                        detail_code: Some("ask"),
+                    },
+                )
+                .unwrap();
+
+            let (eng2, captured2) = ScriptedEngine::new(vec![]);
+            let svc2 = Service::new(
+                Arc::clone(&store),
+                Some(eng2),
+                Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            let harness2 = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+            svc2.set_tick_harness(Arc::clone(&harness2));
+            svc2.resume_waiting();
+            tokio::task::yield_now().await;
+
+            let post_row = store.run("qa-member", &post_cas_id).unwrap().unwrap();
+            assert_eq!(post_row.state, "cancelled");
+            assert_eq!(post_row.error_code.as_deref(), Some("restart"));
+            assert!(captured2.lock().unwrap().is_empty());
+            assert!(store.feed("qa-member", None, None, 20).unwrap().is_empty());
+
+            // Fresh svc2 has EMPTY in-memory `tick_families`, yet DB-backed `is_tick_run` returns
+            // true and `record_tick_approval_rejected` still applies the 7.5x mood setback + backoff.
+            assert!(
+                svc2.is_tick_run("qa-member", &post_cas_id),
+                "is_tick_run must read persisted r.trig == 'rhythm_tick' from SQLite after restart"
+            );
+            let (manual_id, _) = store
+                .create_run_with(
+                    "qa-member",
+                    "task",
+                    "manual",
+                    "tasks",
+                    "manual run",
+                    t0 + 5,
+                    false,
+                    false,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(
+                !svc2.is_tick_run("qa-member", &manual_id),
+                "manual run must not be treated as a rhythm_tick run"
+            );
+            let mood_before = harness2
+                .readout_tick_now(u64::try_from(t0).unwrap())
+                .unwrap()
+                .feeling
+                .mood;
+            svc2.record_tick_approval_rejected("qa-member", &post_cas_id, t0 + 10_000);
+            let st_after = harness2.snapshot_tick_state().unwrap();
+            assert!(
+                st_after.feeling.mood < mood_before,
+                "DB-backed rejection after restart must still record 7.5x mood setback"
+            );
+            assert!(
+                st_after.family_failure_backoff.contains_key("passion_explore"),
+                "DB-backed rejection must recover persisted family from audit table"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_staged_drop_on_panic_cancels_row_releases_lock_and_unblocks_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let lock_path = dir.path().join("agents.lock");
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing::default(),
+            Arc::new(|| 0),
+            Some(lock_path),
+        );
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let t0 = 1_766_000_000_000_u64;
+        let now_i64 = i64::try_from(t0).unwrap();
+        let (base_state, snap_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        let sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 9,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 3,
+            oldest_thread_hours: 48,
+            passion_count: 1,
+            active_plan_count: 2,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+        let mut engine = autorouter::tick::TickEngine::try_from_state(base_state).unwrap();
+        let decision = engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &sig)
+            .unwrap();
+        let bundle = autorouter::tick::TickRunnerOutput {
+            v: autorouter::tick::TICK_SCHEMA_VERSION,
+            constants_digest: autorouter::tick::constants_digest().unwrap().to_owned(),
+            now: engine.telemetry_now(t0),
+            decision,
+            state: engine.state().clone(),
+        };
+
+        // Simulate a panic RIGHT AFTER Phase (a) staging (before CAS or activate/abort).
+        let svc_p = Arc::clone(&svc);
+        let harness_p = Arc::clone(&harness);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _ = crate::agents_tick::commit_validated_bundle_with_stage_hook(
+                &svc_p,
+                &harness_p,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                snap_gen,
+                bundle,
+                now_i64,
+                || std::panic::resume_unwind(Box::new("simulated panic between stage and CAS")),
+            );
+        }));
+        assert!(caught.is_err(), "panic must have unwound through StagedTickTask::drop");
+
+        // R8-2: Drop guard MUST have finished the staged row as `cancelled: staged_dropped`
+        // AND released the run lock so subsequent admission is NOT wedged in Busy!
+        let runs = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "cancelled");
+        assert_eq!(runs[0].error_code.as_deref(), Some("staged_dropped"));
+
+        assert_eq!(
+            store
+                .check_run_admission("qa-member", now_i64 + 100, true, true)
+                .unwrap(),
+            Ok(()),
+            "check_run_admission must immediately succeed after drop-on-panic cleanup"
+        );
+        let next = svc
+            .create_tick_task_unspawned(
+                "qa-member",
+                "post-panic-ok",
+                TaskSpec {
+                    prompt: "lock released".to_owned(),
+                    harness: "auto".to_owned(),
+                    effort: "low".to_owned(),
+                    approval: "ask".to_owned(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+                autorouter::tick::TickActionFamily::BriefNudge,
+            )
+            .unwrap()
+            .expect("run lock must be free after StagedTickTask drop on panic");
+        drop(next);
+        // Even plain early drop cancels cleanly too!
+        let runs2 = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(runs2.len(), 2);
+        assert!(runs2
+            .iter()
+            .all(|r| r.state == "cancelled" && r.error_code.as_deref() == Some("staged_dropped")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_cas_err_aborts_staged_row_and_releases_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, captured) = ScriptedEngine::new(vec![]);
+        let lock_path = dir.path().join("agents.lock");
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing::default(),
+            Arc::new(|| 0),
+            Some(lock_path),
+        );
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let t0 = 1_766_000_000_000_u64;
+        let now_i64 = i64::try_from(t0).unwrap();
+        let (base_state, snap_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        let sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 9,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 3,
+            oldest_thread_hours: 48,
+            passion_count: 1,
+            active_plan_count: 2,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+        let mut engine = autorouter::tick::TickEngine::try_from_state(base_state).unwrap();
+        let decision = engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &sig)
+            .unwrap();
+        // Poison bundle.state so `apply_verified_tick_state_cas` returns `Err(DiaryMarkerDetected)`
+        // AFTER Phase (a) staging has inserted the queued row and taken the lock!
+        let mut bad_state = engine.state().clone();
+        bad_state.last_habituation_note = Some("var/lib/noevia-diary".to_owned());
+        let bundle = autorouter::tick::TickRunnerOutput {
+            v: autorouter::tick::TICK_SCHEMA_VERSION,
+            constants_digest: autorouter::tick::constants_digest().unwrap().to_owned(),
+            now: engine.telemetry_now(t0),
+            decision,
+            state: bad_state,
+        };
+
+        let err = crate::agents_tick::commit_validated_bundle_with_admission(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle,
+            now_i64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            crate::agents_tick::TickDispatchError::InvalidProposal("state_apply_failed")
+        );
+
+        tokio::task::yield_now().await;
+        assert!(captured.lock().unwrap().is_empty());
+
+        let runs = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "cancelled");
+        assert_eq!(runs[0].error_code.as_deref(), Some("state_apply_failed"));
+
+        let feed = store.feed("qa-member", None, None, 10).unwrap();
+        assert!(feed.is_empty());
+
+        assert_eq!(
+            store
+                .check_run_admission("qa-member", now_i64 + 100, true, true)
+                .unwrap(),
+            Ok(())
         );
     }
 }

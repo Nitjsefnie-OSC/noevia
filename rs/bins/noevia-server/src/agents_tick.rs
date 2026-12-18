@@ -1320,7 +1320,7 @@ pub(crate) fn commit_validated_bundle_with_stage_hook<F: FnOnce()>(
                 }
                 Err(e) => {
                     // Phase (d): CAS error — cancel unspawned row & drop lock before returning Err.
-                    svc.abort_staged_tick_task(staged, &family_key, "state_moved", now_ms);
+                    svc.abort_staged_tick_task(staged, &family_key, "state_apply_failed", now_ms);
                     Err(match e {
                         TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
                         _ => TickDispatchError::InvalidProposal("state_apply_failed"),
