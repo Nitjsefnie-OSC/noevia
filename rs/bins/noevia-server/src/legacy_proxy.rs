@@ -36,42 +36,216 @@ use std::task::{Context, Poll};
 pub const BODY_CAP: u64 = 33 * 1024 * 1024;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// API path prefixes forwarded to Node that are known to initiate external outbound egress (R6-2).
-/// Local-only routes (such as local-model `/api/chat`, `/api/ready`, `/api/health`, `/api/auth/*`,
-/// `/api/workspace`, `/api/projects/*`) MUST NOT be listed here so tainted owners and signed-out /
-/// legacy callers keep full local availability.
-pub(crate) fn is_legacy_external_egress_path(path: &str) -> bool {
-    const EXTERNAL_PREFIXES: &[&str] = &[
-        "/api/web/",
-        "/api/web-search",
-        "/api/providers",
-        "/api/mcp",
-        "/api/connectors",
-        "/api/integrations",
-        "/api/offsite-backup",
-        "/api/admin/offsite-backup",
-        "/api/admin/mcp-directory",
-        "/api/admin/decision-settings/test",
-        "/api/admin/embeddings",
-        "/api/plugins",
-        "/api/research",
-        "/api/workflows",
-        "/api/flows",
-        "/api/cli-providers",
-        "/api/chatgpt",
-        "/api/agents",
-        "/api/specialists",
-        "/api/code",
-        "/api/missions",
-        "/api/models/pull",
-        "/api/chat-framing/suggest",
-    ];
-    EXTERNAL_PREFIXES.iter().any(|prefix| {
-        path == *prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'))
-    })
+/// Explicit local-only allowlist of Node-forwarded paths permitted while Diary-tainted (R7-1).
+///
+/// DENY-BY-DEFAULT: every Node-forwarded path NOT matched here (including `/api/projects/*/browser`,
+/// `/api/models/mtp-artifact`, `/api/models/machines`, `/api/model-manager/*`, `/api/web-search`,
+/// `/api/providers`, `/api/mcp`, and any newly added Node route) is refused with
+/// `403 diary_tainted_external_refused` whenever the caller (or any tenant for unbound callers) is
+/// Diary-tainted. Each entry MUST carry a one-line justification explaining why it cannot egress.
+const LEGACY_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
+    // Local-model /api/chat: Node enforces Diary taint on cloud providers and serves local inference over loopback only.
+    (
+        "/api/chat",
+        "Local chat route; cloud providers are Diary-taint-gated and local models stay on loopback",
+    ),
+    // Auth/session/passkey/CSRF status: reads/writes local SQLite auth tables only; zero outbound network calls.
+    (
+        "/api/auth",
+        "Local SQLite session/WebAuthn/CSRF auth endpoints; never initiates outbound requests",
+    ),
+    // Process liveness/readiness/version/config/feature probes: answered purely from local in-memory state.
+    (
+        "/api/health",
+        "In-memory process health probe; zero outbound network I/O",
+    ),
+    (
+        "/api/ready",
+        "In-memory process readiness probe; zero outbound network I/O",
+    ),
+    (
+        "/api/version",
+        "Static local build version metadata; zero outbound network I/O",
+    ),
+    (
+        "/api/config",
+        "Local client-visible config flags from in-memory env; zero outbound network I/O",
+    ),
+    (
+        "/api/features",
+        "Local feature-flag read from in-memory config/SQLite; zero outbound network I/O",
+    ),
+    // Workspace metadata and local user/UI settings: SQLite/filesystem state only; zero external egress.
+    (
+        "/api/workspace",
+        "Local SQLite/filesystem workspace metadata; never performs external egress",
+    ),
+    (
+        "/api/account",
+        "Local SQLite user account profile/preferences; zero outbound network calls",
+    ),
+    (
+        "/api/preferences",
+        "Local SQLite UI preference reads/writes; zero outbound network calls",
+    ),
+    (
+        "/api/settings/ui",
+        "Local SQLite UI appearance settings; zero outbound network calls",
+    ),
+    // Local chat history CRUD, audit log, and usage/stats: local SQLite queries only; zero external egress.
+    (
+        "/api/chats",
+        "Local SQLite chat transcript CRUD; zero outbound network calls",
+    ),
+    (
+        "/api/conversations",
+        "Local SQLite conversation list CRUD; zero outbound network calls",
+    ),
+    (
+        "/api/audit",
+        "Local SQLite audit log queries; zero outbound network calls",
+    ),
+    (
+        "/api/usage",
+        "Local SQLite token/tool usage queries; zero outbound network calls",
+    ),
+    (
+        "/api/stats",
+        "Local SQLite/engine telemetry reads; zero outbound network calls",
+    ),
+    // Local Diary reader UI proxy: loopback-only isolated Diary reader service, never external.
+    (
+        "/api/diary",
+        "Isolated loopback Diary reader routes; strictly local loopback only",
+    ),
+    // Static SPA shell & bundled frontend assets served from local dist/; zero outbound network I/O.
+    (
+        "/",
+        "Static SPA index from local dist/; zero outbound network I/O",
+    ),
+    (
+        "/index.html",
+        "Static SPA index HTML from local dist/; zero outbound network I/O",
+    ),
+    (
+        "/assets/",
+        "Static compiled JS/CSS/font assets from local dist/; zero outbound network I/O",
+    ),
+    (
+        "/favicon.ico",
+        "Static favicon from local dist/; zero outbound network I/O",
+    ),
+    (
+        "/manifest.webmanifest",
+        "Static web manifest from local dist/; zero outbound network I/O",
+    ),
+    (
+        "/sw.js",
+        "Static service worker script from local dist/; zero outbound network I/O",
+    ),
+];
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Canonicalizes a request path for deny-by-default allowlist matching (R7-1):
+/// 1. Percent-decodes `%XX` escapes (failing closed on malformed escapes, NUL/control bytes, or
+///    backslashes).
+/// 2. Collapses repeated slashes (`//` -> `/`).
+/// 3. Resolves `.` and `..` dot segments (failing closed if `..` climbs above root).
+/// 4. Lowercases ASCII to match Express's default case-insensitive routing.
+///
+/// Returns `None` on any malformed or non-canonicalisable input (caller MUST treat `None` as denied).
+pub(crate) fn normalize_legacy_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || !raw.starts_with('/') {
+        return None;
+    }
+    // Percent-decode once; reject malformed escapes, NUL/control bytes, and backslashes.
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            let ch = (hi << 4) | lo;
+            if ch < 0x20 || ch == 0x7f || ch == b'\\' {
+                return None;
+            }
+            decoded.push(ch);
+            i += 3;
+        } else {
+            if b < 0x20 || b == 0x7f || b == b'\\' {
+                return None;
+            }
+            decoded.push(b);
+            i += 1;
+        }
+    }
+    let decoded_str = String::from_utf8(decoded).ok()?;
+    // Reject double-encoded percent sequences (e.g. %252f) to prevent downstream re-decoding tricks.
+    if decoded_str.contains('%') {
+        return None;
+    }
+    let trailing_slash = decoded_str.len() > 1 && decoded_str.ends_with('/');
+    let mut segments: Vec<String> = Vec::new();
+    for seg in decoded_str.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if segments.pop().is_none() {
+                return None;
+            }
+            continue;
+        }
+        segments.push(seg.to_ascii_lowercase());
+    }
+    if segments.is_empty() {
+        return Some("/".to_owned());
+    }
+    let mut out = format!("/{}", segments.join("/"));
+    if trailing_slash {
+        out.push('/');
+    }
+    Some(out)
+}
+
+/// Returns `true` ONLY when `raw_path` normalizes cleanly to an explicitly allowlisted local-only
+/// Node route that cannot initiate external egress (R7-1 deny-by-default).
+pub(crate) fn is_legacy_local_only_path(raw_path: &str) -> bool {
+    let Some(norm) = normalize_legacy_path(raw_path) else {
+        return false;
+    };
+    let trimmed = if norm.len() > 1 {
+        norm.trim_end_matches('/')
+    } else {
+        norm.as_str()
+    };
+    LEGACY_LOCAL_ONLY_ALLOWLIST
+        .iter()
+        .any(|(allowed, _reason)| {
+            if *allowed == "/" {
+                norm == "/"
+            } else if allowed.ends_with('/') {
+                norm.starts_with(allowed)
+            } else {
+                trimmed == *allowed
+                    || trimmed
+                        .strip_prefix(allowed)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }
+        })
 }
 
 const HOP_BY_HOP: &[&str] = &[
@@ -307,9 +481,9 @@ impl LegacyProxy {
         }
         let req_path = req.uri().path();
         let api = req_path.starts_with("/api/");
-        // R6-2(a): Only refuse Node-forwarded routes known to perform external egress; never
-        // blanket-refuse local-only /api/* (e.g., local /api/chat, auth, workspace, projects).
-        if is_legacy_external_egress_path(req_path)
+        // R7-1: Deny-by-default on Node-forwarded paths while Diary-tainted; only explicitly
+        // justified local-only routes on the normalized path are allowed through.
+        if !is_legacy_local_only_path(req_path)
             && crate::egress::check_external_egress_allowed_async()
                 .await
                 .is_err()
@@ -641,5 +815,63 @@ mod tests {
         strip_hop_by_hop(&mut h);
         assert_eq!(h.len(), 2);
         assert_eq!(h.get_all("set-cookie").iter().count(), 2);
+    }
+
+    #[test]
+    fn r7_legacy_proxy_deny_by_default_and_path_normalization() {
+        // Every allowlist entry must carry a non-empty justification.
+        for (path, reason) in LEGACY_LOCAL_ONLY_ALLOWLIST {
+            assert!(!reason.trim().is_empty(), "missing reason for {path}");
+        }
+
+        // Explicitly allowlisted local-only routes pass, including normalized variants.
+        for ok_path in [
+            "/api/chat",
+            "/api/chat/history",
+            "/api/./chat",
+            "//api/chat",
+            "/API/Chat",
+            "/api/auth/status",
+            "/api/workspace",
+            "/api/health",
+            "/api/ready",
+            "/api/diary/today",
+            "/",
+            "/assets/app.js",
+        ] {
+            assert!(
+                is_legacy_local_only_path(ok_path),
+                "expected local-only path to be allowed: {ok_path}"
+            );
+        }
+
+        // Deny-by-default: external-egress & unknown Node routes (including R7-1 missed routes
+        // and path-normalization / percent-encoding bypass tricks) MUST be refused.
+        for denied_path in [
+            "/api/projects/p1/browser",
+            "/api/projects/p1/browser/t1/act",
+            "/api/models/mtp-artifact",
+            "/api/models/machines",
+            "/api/model-manager/status",
+            "/api/web-search",
+            "/api/providers",
+            "/api/mcp/servers",
+            "/api/unported-future-route",
+            "/api/./models/mtp-artifact",
+            "//api/models/mtp-artifact",
+            "/api/chat/../models/mtp-artifact",
+            "/api/chat/%2e%2e/models/mtp-artifact",
+            "/api/chat%2F..%2Fmodels%2Fmtp-artifact",
+            "/API/MODELS/MTP-ARTIFACT",
+            "/api/chat/%252e%252e/models/mtp-artifact",
+            "/api/chat%00/evil",
+            r"/api/chat\..\models",
+            "/api/chat/%ZZ",
+        ] {
+            assert!(
+                !is_legacy_local_only_path(denied_path),
+                "expected non-allowlisted or trick path to be DENIED by default: {denied_path}"
+            );
+        }
     }
 }

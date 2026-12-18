@@ -137,16 +137,19 @@ pub(crate) fn with_storage<T>(
     authn: &server_auth::Identity,
     f: impl FnOnce(&server_projects::source_storage::Storage<'_>) -> T,
 ) -> T {
-    #[cfg(feature = "rust-storage-browse")]
-    {
-        let opened = crate::source_storage_io::open(app, authn);
-        f(&opened.storage())
-    }
-    #[cfg(not(feature = "rust-storage-browse"))]
-    {
-        let _ = (app, authn);
-        f(&server_projects::source_storage::Storage::None)
-    }
+    let ctx = crate::egress::EgressContext::for_tenant(app, &authn.user.id);
+    crate::extraction::with_blocking_egress_context(Some(ctx), || {
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            let opened = crate::source_storage_io::open(app, authn);
+            f(&opened.storage())
+        }
+        #[cfg(not(feature = "rust-storage-browse"))]
+        {
+            let _ = (app, authn);
+            f(&server_projects::source_storage::Storage::None)
+        }
+    })
 }
 
 /// The hold of an automatic sync (before a job exists), or none.

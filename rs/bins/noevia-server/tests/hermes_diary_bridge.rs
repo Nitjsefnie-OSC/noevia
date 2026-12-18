@@ -4039,29 +4039,71 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
     let hits_before_blocked = legacy_hits.load(Ordering::SeqCst);
     assert_eq!(hits_before_blocked, 3);
 
-    // External-egress legacy route MUST be refused for tainted OWNER_A with 0 upstream hits.
-    let ext_req = axum::http::Request::builder()
-        .method("POST")
-        .uri("/api/web-search")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let ext_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
-        b.app
-            .proxy
-            .forward(SocketAddr::from(([127, 0, 0, 1], 12347)), ext_req)
+    // R7-1: Normalized local-only variants (/api/./chat, //api/chat) MUST still work for tainted OWNER_A.
+    for local_norm in ["/api/./chat", "//api/chat"] {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(local_norm)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+            b.app
+                .proxy
+                .forward(SocketAddr::from(([127, 0, 0, 1], 12346)), req)
+                .await
+        })
+        .await;
+        assert_eq!(
+            res.status().as_u16(),
+            200,
+            "R7-1: normalized local route {local_norm} must remain allowed for tainted OWNER_A"
+        );
+    }
+    let hits_before_blocked = legacy_hits.load(Ordering::SeqCst);
+
+    // R7-1: Deny-by-default — external-egress & unknown Node routes (including mtp-artifact,
+    // browser/*, models/machines, model-manager/*, and dot/slash/percent-encoding bypass tricks)
+    // MUST ALL be refused with 403 diary_tainted_external_refused and 0 upstream hits.
+    for (method, blocked_uri) in [
+        ("POST", "/api/web-search"),
+        ("GET", "/api/models/mtp-artifact?repo=secret/repo"),
+        ("POST", "/api/projects/p1/browser"),
+        ("POST", "/api/projects/p1/browser/t1/act"),
+        ("GET", "/api/models/machines"),
+        ("POST", "/api/model-manager/status"),
+        ("GET", "/api/./models/mtp-artifact"),
+        ("GET", "//api/models/mtp-artifact"),
+        ("GET", "/api/chat/%2e%2e/models/mtp-artifact"),
+        ("GET", "/api/chat%2F..%2Fmodels%2Fmtp-artifact"),
+        ("POST", "/api/unported-future-route"),
+    ] {
+        let ext_req = axum::http::Request::builder()
+            .method(method)
+            .uri(blocked_uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let ext_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+            b.app
+                .proxy
+                .forward(SocketAddr::from(([127, 0, 0, 1], 12347)), ext_req)
+                .await
+        })
+        .await;
+        assert_eq!(
+            ext_res.status().as_u16(),
+            403,
+            "R7-1: tainted {method} {blocked_uri} must be refused by deny-by-default legacy_proxy"
+        );
+        let ext_bytes = axum::body::to_bytes(ext_res.into_body(), 16 * 1024)
             .await
-    })
-    .await;
-    assert_eq!(ext_res.status().as_u16(), 403);
-    let ext_bytes = axum::body::to_bytes(ext_res.into_body(), 16 * 1024)
-        .await
-        .unwrap();
-    let ext_json: Value = serde_json::from_slice(&ext_bytes).unwrap();
-    assert_eq!(ext_json["code"], "diary_tainted_external_refused");
+            .unwrap();
+        let ext_json: Value = serde_json::from_slice(&ext_bytes).unwrap();
+        assert_eq!(ext_json["code"], "diary_tainted_external_refused");
+    }
     assert_eq!(
         legacy_hits.load(Ordering::SeqCst),
         hits_before_blocked,
-        "R6-2(a): tainted /api/web-search must not reach legacy upstream"
+        "R7-1: none of the denied legacy_proxy routes/tricks may reach legacy upstream"
     );
 
     // -----------------------------------------------------------------------

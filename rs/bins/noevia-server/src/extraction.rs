@@ -109,6 +109,37 @@ fn stalled(health: &[u8], stall: Duration) -> bool {
             .is_some_and(|ms| ms >= stall.as_millis() as f64)
 }
 
+std::thread_local! {
+    static BLOCKING_EGRESS_CTX: std::cell::RefCell<Option<crate::egress::EgressContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct BlockingEgressGuard(Option<crate::egress::EgressContext>);
+
+impl Drop for BlockingEgressGuard {
+    fn drop(&mut self) {
+        BLOCKING_EGRESS_CTX.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Propagates an [`crate::egress::EgressContext`] across `tokio::task::spawn_blocking` into
+/// [`HttpEngine`]'s `rt.block_on(...)` calls so untainted members keep per-tenant egress context
+/// while another tenant is Diary-tainted (R7-3).
+pub fn with_blocking_egress_context<R>(
+    ctx: Option<crate::egress::EgressContext>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let prev = BLOCKING_EGRESS_CTX.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), ctx));
+    let _guard = BlockingEgressGuard(prev);
+    f()
+}
+
+fn current_blocking_egress_context() -> Option<crate::egress::EgressContext> {
+    BLOCKING_EGRESS_CTX.with(|cell| cell.borrow().clone())
+}
+
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
         let client = crate::egress::Client::builder()
@@ -202,6 +233,16 @@ impl HttpEngine {
         !matches!(self.route(kind), Ok(None))
     }
 
+    fn run_in_egress_context<F: std::future::Future>(&self, fut: F) -> F::Output {
+        let ctx = crate::egress::current_context().or_else(current_blocking_egress_context);
+        self.rt.block_on(async move {
+            match ctx {
+                Some(c) => crate::egress::scope_context(c, fut).await,
+                None => fut.await,
+            }
+        })
+    }
+
     fn send(
         &self,
         url: &str,
@@ -210,13 +251,13 @@ impl HttpEngine {
         cap: usize,
         body: Option<&[u8]>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !self.rt.block_on(on_this_network_async(url)) {
+        if machine && !self.run_in_egress_context(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         if self.cancelled() {
             return Err(EngineError::new("background extraction cancelled"));
         }
-        self.rt.block_on(async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}})
+        self.run_in_egress_context(async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}})
     }
 
     /// [`Self::send`] for a request that may legitimately wait for minutes: while it waits, the
@@ -246,7 +287,7 @@ impl HttpEngine {
         body: Option<&[u8]>,
         health_auth: Option<String>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !self.rt.block_on(on_this_network_async(url)) {
+        if machine && !self.run_in_egress_context(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         let (every, limit) = self.liveness;
@@ -256,7 +297,7 @@ impl HttpEngine {
         if self.cancelled() {
             return Err(EngineError::new("background extraction cancelled"));
         }
-        self.rt.block_on(async move {
+        self.run_in_egress_context(async move {
             let work = async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}};
             tokio::pin!(work);
             let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
@@ -1040,5 +1081,98 @@ mod tests {
             ctx.was_taint_refused(),
             "tainted hostname probe must record taint refusal in EgressContext"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used)]
+    async fn r8_untainted_member_machine_extraction_succeeds_across_spawn_blocking_while_owner_a_tainted(
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_s = std::sync::Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = std::sync::Arc::clone(&hits_s);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = std::sync::Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            dir.path(),
+            "owner-a-tainted",
+            now_ms,
+            now_ms + 3_600_000,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            bridge,
+            Some(dir.path().to_path_buf()),
+            "local".to_owned(),
+            None,
+            Vec::new(),
+        );
+        let url = format!("http://ip6-localhost:{port}/v1/convert");
+        let engine = HttpEngine::new(tokio::runtime::Handle::current(), None).unwrap();
+
+        // Tainted owner-a across spawn_blocking MUST be refused (0 hits).
+        let owner_ctx = crate::egress::EgressContext::for_source(
+            std::sync::Arc::clone(&src),
+            Some("owner-a-tainted".to_owned()),
+        );
+        let eng1 = std::sync::Arc::clone(&engine);
+        let url1 = url.clone();
+        let owner_ctx_clone = owner_ctx.clone();
+        let res_a = tokio::task::spawn_blocking(move || {
+            with_blocking_egress_context(Some(owner_ctx_clone), || {
+                eng1.send(&url1, true, eng1.client.get(&url1), 1024, None)
+            })
+        })
+        .await
+        .unwrap();
+        assert!(
+            res_a.is_err(),
+            "tainted owner-a machine extraction must be refused"
+        );
+        assert!(owner_ctx.was_taint_refused());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Untainted member across spawn_blocking MUST succeed even while owner-a is tainted!
+        let member_ctx =
+            crate::egress::EgressContext::for_source(src, Some("member-untainted".to_owned()));
+        let eng2 = std::sync::Arc::clone(&engine);
+        let url2 = url.clone();
+        let res_m = tokio::task::spawn_blocking(move || {
+            with_blocking_egress_context(Some(member_ctx), || {
+                eng2.send(&url2, true, eng2.client.get(&url2), 1024, None)
+            })
+        })
+        .await
+        .unwrap();
+        let (status, body) =
+            res_m.expect("untainted member machine extraction must succeed across spawn_blocking");
+        assert_eq!(status, 200);
+        assert_eq!(body.as_deref(), Some(b"ok".as_slice()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        srv.abort();
     }
 }

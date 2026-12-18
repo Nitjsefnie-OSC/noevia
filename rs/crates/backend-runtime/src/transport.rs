@@ -1,8 +1,14 @@
 //! Bounded native HTTP exchanges. Destinations come from operator-owned configurations.
 use crate::{Control, Fault, Result};
+#[cfg(all(not(target_os = "linux"), not(test)))]
+compile_error!(
+    "backend-runtime production builds require Linux so outbound HTTP routes through \
+     noevia_server::egress::Client (Diary egress chokepoint, R7-3). Non-Linux builds are \
+     permitted only under #[cfg(test)]."
+);
 #[cfg(target_os = "linux")]
 use noevia_server::egress::Client;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), test))]
 use reqwest::Client;
 use reqwest::{
     header::{HeaderMap, HeaderValue, CONTENT_TYPE},
@@ -59,7 +65,7 @@ impl Transport {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Fault::Transport)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(not(target_os = "linux"), test))]
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()

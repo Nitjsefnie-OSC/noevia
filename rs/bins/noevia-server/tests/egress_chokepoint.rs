@@ -393,6 +393,9 @@ const WATCHED_ALIAS_TARGETS: &[(&str, &str)] = &[
     ("reqwest", "renamed reqwest import"),
     ("socket2", "renamed socket2 import"),
     ("h2", "renamed h2 import"),
+    ("hyper", "renamed hyper import"),
+    ("hyper_util", "renamed hyper_util import"),
+    ("libc", "renamed libc import"),
 ];
 
 /// Inspects a `use reqwest ... ;` statement starting at `start` (where `tokens[start]` is `"use"`).
@@ -735,18 +738,207 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             });
         }
 
-        // 10. Optional R5-6 + R6-2(b) bare `tokio::spawn(` check across ALL of `src/`
-        if check_bare_spawn
-            && t.kind == TokKind::Ident
-            && t.text == "tokio"
-            && next1 == "::"
-            && next2 == "spawn"
-            && next3 == "("
-        {
+        // 10. Optional R5-6 + R6-2(b) + R7-2 bare `tokio::spawn` / `tokio::task::spawn` /
+        //     `use tokio::spawn` / `use tokio::task::spawn` check across ALL of `src/`
+        if check_bare_spawn && t.kind == TokKind::Ident {
+            if t.text == "tokio" && next1 == "::" && next2 == "spawn" && next3 == "(" {
+                out.push(Finding {
+                    line: t.line,
+                    rule: "bare tokio::spawn",
+                });
+            }
+            let next4 = tokens.get(i + 4).map(|x| x.text.as_str()).unwrap_or("");
+            let next5 = tokens.get(i + 5).map(|x| x.text.as_str()).unwrap_or("");
+            if t.text == "tokio"
+                && next1 == "::"
+                && next2 == "task"
+                && next3 == "::"
+                && next4 == "spawn"
+                && next5 == "("
+            {
+                out.push(Finding {
+                    line: t.line,
+                    rule: "bare tokio::task::spawn",
+                });
+            }
+            if t.text == "use" {
+                let mut end = i + 1;
+                while end < n && tokens[end].text != ";" {
+                    end += 1;
+                }
+                let slice = &tokens[i + 1..end];
+                let starts_tokio = slice.first().is_some_and(|x| x.text == "tokio")
+                    || (slice.first().is_some_and(|x| x.text == "::")
+                        && slice.get(1).is_some_and(|x| x.text == "tokio"));
+                if starts_tokio
+                    && slice
+                        .iter()
+                        .any(|x| x.kind == TokKind::Ident && x.text == "spawn")
+                {
+                    out.push(Finding {
+                        line: t.line,
+                        rule: "use tokio::spawn",
+                    });
+                }
+            }
+        }
+
+        // 11. R7-2: `include!(...)` and `#[path = "..."]` bypasses (files outside scanned src/)
+        if t.kind == TokKind::Ident && t.text == "include" && next1 == "!" {
             out.push(Finding {
                 line: t.line,
-                rule: "bare tokio::spawn",
+                rule: "include!",
             });
+        }
+        if t.text == "#" && next1 == "[" && next2 == "path" && next3 == "=" {
+            out.push(Finding {
+                line: t.line,
+                rule: "#[path = ...]",
+            });
+        }
+
+        // 12. R7-2: `macro_rules!` bodies mentioning watched network primitives & macro
+        //     invocations passing watched network crate/type tokens (e.g. `mk!(reqwest, Client)`)
+        if t.kind == TokKind::Ident && t.text == "macro_rules" && next1 == "!" {
+            // Find the opening delimiter `{`/`(`/ `[` of the macro_rules! definition.
+            let mut k = i + 2;
+            if k < n && tokens[k].kind == TokKind::Ident {
+                k += 1;
+            }
+            if k < n && matches!(tokens[k].text.as_str(), "{" | "(" | "[") {
+                let open = tokens[k].text.as_str();
+                let close = match open {
+                    "{" => "}",
+                    "(" => ")",
+                    _ => "]",
+                };
+                let mut depth = 0usize;
+                let mut m = k;
+                let mut flagged = false;
+                while m < n {
+                    if tokens[m].text == open {
+                        depth += 1;
+                    } else if tokens[m].text == close {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    } else if !flagged
+                        && tokens[m].kind == TokKind::Ident
+                        && matches!(
+                            tokens[m].text.as_str(),
+                            "reqwest"
+                                | "hyper"
+                                | "hyper_util"
+                                | "TcpStream"
+                                | "TcpSocket"
+                                | "UdpSocket"
+                                | "UnixStream"
+                                | "socket2"
+                                | "libc"
+                                | "to_socket_addrs"
+                                | "lookup_host"
+                                | "connect_timeout"
+                                | "Command"
+                                | "ClientBuilder"
+                        )
+                    {
+                        flagged = true;
+                        out.push(Finding {
+                            line: tokens[m].line,
+                            rule: "macro_rules! network primitive",
+                        });
+                    }
+                    m += 1;
+                }
+            }
+        } else if t.kind == TokKind::Ident
+            && next1 == "!"
+            && matches!(next2, "(" | "{" | "[")
+            && !matches!(
+                t.text.as_str(),
+                "macro_rules"
+                    | "format"
+                    | "format_args"
+                    | "println"
+                    | "print"
+                    | "eprintln"
+                    | "eprint"
+                    | "panic"
+                    | "unreachable"
+                    | "unimplemented"
+                    | "todo"
+                    | "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+                    | "write"
+                    | "writeln"
+                    | "cfg"
+                    | "stringify"
+                    | "concat"
+                    | "env"
+                    | "option_env"
+                    | "include_str"
+                    | "include_bytes"
+                    | "vec"
+                    | "matches"
+                    | "json"
+                    | "select"
+                    | "pin"
+                    | "bail"
+                    | "anyhow"
+                    | "error"
+                    | "warn"
+                    | "info"
+                    | "debug"
+                    | "trace"
+                    | "compile_error"
+                    | "thread_local"
+            )
+        {
+            let open = next2;
+            let close = match open {
+                "{" => "}",
+                "(" => ")",
+                _ => "]",
+            };
+            let mut depth = 0usize;
+            let mut m = i + 2;
+            let mut flagged = false;
+            while m < n {
+                if tokens[m].text == open {
+                    depth += 1;
+                } else if tokens[m].text == close {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                } else if !flagged
+                    && tokens[m].kind == TokKind::Ident
+                    && matches!(
+                        tokens[m].text.as_str(),
+                        "reqwest"
+                            | "hyper"
+                            | "hyper_util"
+                            | "socket2"
+                            | "libc"
+                            | "TcpStream"
+                            | "TcpSocket"
+                            | "UdpSocket"
+                            | "UnixStream"
+                    )
+                {
+                    flagged = true;
+                    out.push(Finding {
+                        line: tokens[m].line,
+                        rule: "macro-assembled network primitive",
+                    });
+                }
+                m += 1;
+            }
         }
     }
 
@@ -883,13 +1075,6 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
         ),
         // Audited workspace crates (guarded or strictly local-only)
         (
-            "crates/backend-runtime/src/transport.rs",
-            (
-                &["use reqwest::<forbidden client item>"][..],
-                "Linux production builds route through noevia_server::egress::Client; reqwest::Client is #[cfg(not(target_os = \"linux\"))] fallback only (R6-3)",
-            ),
-        ),
-        (
             "crates/server-storage-reads/src/transport.rs",
             (
                 &["ChildTransport", "Command::new"][..],
@@ -897,10 +1082,45 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/routes.rs",
+            (
+                &["include!"][..],
+                "Includes build.rs-generated route dispatch table from OUT_DIR (routes_gen.rs)",
+            ),
+        ),
+        (
+            "crates/llamacpp-autoconfig/src/evaluator.rs",
+            (
+                &["include!"][..],
+                "Includes sibling src/evaluator_program.rs (scanned in-tree)",
+            ),
+        ),
+        (
+            "crates/server-features/src/lib.rs",
+            (
+                &["include!"][..],
+                "Includes sibling src/catalog_generated.rs (scanned in-tree)",
+            ),
+        ),
+        (
             "crates/server-storage-reads/src/child_http.rs",
             (
-                &["TcpStream::connect", "to_socket_addrs"][..],
-                "Storage child DNS+TCP connect; enforces fail-closed local-only pre/post-DNS check unless --allow-external CLI arg is passed (R5-1/R6-1)",
+                &["TcpStream::connect", "to_socket_addrs", "#[path = ...]"][..],
+                "Storage child DNS+TCP connect + sibling #[path = response_codecs.rs]; enforces fail-closed local-only pre/post-DNS check unless --allow-external CLI arg is passed (R5-1/R6-1)",
+            ),
+        ),
+        (
+            "crates/server-storage-reads/src/bin/private-dns-fixture.rs",
+            (
+                &["#[path = ...]"][..],
+                "Offline DNS test fixture binary (not linked into noevia-server)",
+            ),
+        ),
+        (
+            "crates/server-storage-reads/src/bin/private-tls-fixture.rs",
+            (
+                &["#[path = ...]"][..],
+                "Offline TLS test fixture binary (not linked into noevia-server)",
             ),
         ),
         (
@@ -1033,7 +1253,7 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                     "reqwest::Client",
                     "use reqwest::<forbidden client item>",
                 ][..],
-                "Linux production builds route through noevia_server::egress::Client; reqwest::Client is #[cfg(not(target_os = \"linux\"))] dev fallback only (R6-3)",
+                "Linux production builds route through noevia_server::egress::Client; non-Linux not(test) is compile_error!-gated out and reqwest::Client is #[cfg(all(not(target_os = \"linux\"), test))] only (R7-3)",
             ),
         ),
         (
@@ -1277,18 +1497,14 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
     let rs_root = manifest_dir.parent().and_then(Path::parent).unwrap();
     let allowlist = workspace_allowlist();
 
-    let mut dirs = vec![
-        rs_root.join("bins/noevia-server/src"),
-        rs_root.join("bins/noevia-browser-sidecar/src"),
-        rs_root.join("bins/cli-runner/src"),
-        rs_root.join("bins/noevia-inference-gate/src"),
-        rs_root.join("bins/sandbox-model-proxy/src"),
-    ];
-    if let Ok(entries) = fs::read_dir(rs_root.join("crates")) {
-        for entry in entries.flatten() {
-            let src_dir = entry.path().join("src");
-            if src_dir.is_dir() {
-                dirs.push(src_dir);
+    let mut dirs = Vec::new();
+    for base in [rs_root.join("bins"), rs_root.join("crates")] {
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let src_dir = entry.path().join("src");
+                if src_dir.is_dir() {
+                    dirs.push(src_dir);
+                }
             }
         }
     }
@@ -1326,6 +1542,26 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
+        // Standalone separate-process binaries under `rs/bins/` that are NOT linked into
+        // `noevia-server` (each runs in its own container/process and is gated upfront by
+        // `noevia-server` or operates strictly on local/isolated infrastructure, R7-2).
+        // Any NEW binary added under `rs/bins/` is NOT in this list and will be scanned!
+        const STANDALONE_BIN_PREFIXES: &[(&str, &str)] = &[
+            ("bins/code-sandbox-supervisor/", "Standalone code-sandbox supervisor process; gated upfront by code_routes"),
+            ("bins/code-verify-native/", "Standalone code-verify native runner; gated upfront by code_routes"),
+            ("bins/egress-proxy/", "Standalone sandbox egress-proxy binary (policy-enforcing proxy container)"),
+            ("bins/noevia-diary/", "Standalone isolated Diary reader service (loopback-only container)"),
+            ("bins/noevia-model-manager/", "Standalone model-manager admin service (separate container; legacy_proxy denies when tainted)"),
+            ("bins/noevia-ocr/", "Standalone local OCR worker binary (loopback-only service)"),
+            ("bins/sandbox-keeper/", "Standalone sandbox lifecycle keeper daemon"),
+            ("bins/web-supervisor/", "Standalone web process supervisor launcher"),
+        ];
+        if STANDALONE_BIN_PREFIXES
+            .iter()
+            .any(|(prefix, _reason)| rel.starts_with(prefix))
+        {
+            continue;
+        }
         let findings = scan_source(&content, false);
         let allowed_rules = allowlist.get(rel.as_str()).map(|(r, _)| *r).unwrap_or(&[]);
         for f in findings {
@@ -1368,10 +1604,13 @@ fn request_handlers_use_egress_spawn_in_context_not_bare_tokio_spawn() {
         }
         let content = fs::read_to_string(&path).unwrap();
         for f in scan_source(&content, true) {
-            if f.rule == "bare tokio::spawn" {
+            if matches!(
+                f.rule,
+                "bare tokio::spawn" | "bare tokio::task::spawn" | "use tokio::spawn"
+            ) {
                 violations.push(format!(
-                    "bins/noevia-server/src/{rel}:{}: bare `tokio::spawn(` drops EGRESS_CTX; use `crate::egress::spawn_in_context` or `spawn_for_tenant`",
-                    f.line
+                    "bins/noevia-server/src/{rel}:{}: {} drops EGRESS_CTX; use `crate::egress::spawn_in_context` or `spawn_for_tenant`",
+                    f.line, f.rule
                 ));
             }
         }
@@ -1572,4 +1811,45 @@ fn sneaked_after_test() {
         .is_empty(),
         "egress::spawn_in_context must pass"
     );
+
+    // 9. R7-2 bypass patterns: include!, #[path = ...], macro_rules! body & macro-assembled paths,
+    //    `use hyper/hyper_util/libc as`, `tokio::task::spawn(`, and `use tokio::spawn`.
+    for (snippet, expected_rule) in [
+        (r#"include!("../raw_egress.inc");"#, "include!"),
+        (r#"#[path = "../raw_egress.rs"] mod raw;"#, "#[path = ...]"),
+        (
+            r#"macro_rules! bad { () => { reqwest::Client::new() }; }"#,
+            "macro_rules! network primitive",
+        ),
+        (
+            r#"fn f() { mk!(reqwest, Client); }"#,
+            "macro-assembled network primitive",
+        ),
+        (r#"use libc as l;"#, "renamed libc import"),
+        (r#"use hyper as h;"#, "renamed hyper import"),
+        (r#"use hyper_util as hu;"#, "renamed hyper_util import"),
+    ] {
+        let hits = scan_source(snippet, false);
+        assert!(
+            hits.iter().any(|f| f.rule == expected_rule),
+            "R7-2 expected `{expected_rule}` for `{snippet}`, got {hits:?}"
+        );
+    }
+    for (snippet, expected_rule) in [
+        (
+            "fn h() { tokio::task::spawn(async {}); }",
+            "bare tokio::task::spawn",
+        ),
+        (
+            "use tokio::spawn; fn h() { spawn(async {}); }",
+            "use tokio::spawn",
+        ),
+        ("use tokio::task::{spawn, yield_now};", "use tokio::spawn"),
+    ] {
+        let hits = scan_source(snippet, true);
+        assert!(
+            hits.iter().any(|f| f.rule == expected_rule),
+            "R7-2 expected `{expected_rule}` for `{snippet}`, got {hits:?}"
+        );
+    }
 }
