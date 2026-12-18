@@ -121,7 +121,11 @@
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
+@media (max-width: 767px) {
+  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
+  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
+  .chat-home:has(textarea:focus) .greet { display: none }
+}
 
 /* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
 .appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }

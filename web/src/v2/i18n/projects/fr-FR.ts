@@ -424,6 +424,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.technical": "Nom technique :",
   "projects.code.repository": "Dépôt",
   "projects.code.noHarness": "Aucun n’est configuré sur ce serveur",
+  "projects.code.noHarnessSetup": "Configurez un assistant de programmation dans Réglages → Fournisseurs.",
   "projects.code.prepares": "Comment elle se prépare",
   "projects.code.readPlan": "Me laisser lire le plan avant son exécution",
   "projects.code.sandboxNet": "Elle s’exécute dans un bac à sable : ni mots de passe ni clés, et aucun réseau sauf les sites listés ci-dessous.",

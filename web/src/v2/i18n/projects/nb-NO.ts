@@ -424,6 +424,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.technical": "Teknisk navn:",
   "projects.code.repository": "Repo",
   "projects.code.noHarness": "Ingen er satt opp på denne serveren",
+  "projects.code.noHarnessSetup": "Sett opp en kodeassistent i Innstillinger → Leverandører.",
   "projects.code.prepares": "Hvordan den forbereder seg",
   "projects.code.readPlan": "La meg lese planen før den kjøres",
   "projects.code.sandboxNet": "Den kjører i en sandkasse: ingen passord eller nøkler, og ingen nettverkstilgang bortsett fra nettstedene som er oppført nedenfor.",

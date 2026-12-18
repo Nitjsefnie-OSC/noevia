@@ -1007,7 +1007,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modellverwaltung",
   "engine.caps.yes": "Unterstützt",
   "engine.caps.no": "Nicht verfügbar",
-  "engine.drawer.title": "Engine",
+  "engine.drawer.title": "Modelle",
   "engine.drawer.desc": "Live-Engine-Telemetrie und schnelle Modellsteuerung.",
   "engine.drawer.engineCpu": "Engine-CPU",
   "engine.drawer.modelsList": "Installierte Modelle",
