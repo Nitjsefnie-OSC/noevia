@@ -18,22 +18,41 @@ pub(crate) fn json(status: u16, value: &serde_json::Value) -> Response {
 
 /// A refusal in the chat-completions error shape clients already read, with a stable code.
 pub(crate) fn refusal(refusal: Refusal) -> Response {
+    let retry_after = if refusal == Refusal::AutomatedLoadDenied {
+        Some(30)
+    } else if refusal.retryable() {
+        Some(2)
+    } else {
+        None
+    };
+    refusal_with(refusal, refusal.message(), refusal.retryable(), retry_after)
+}
+
+/// A refusal with a context-specific message, retryability, and `Retry-After` duration.
+pub(crate) fn refusal_with(
+    refusal: Refusal,
+    message: &str,
+    retryable: bool,
+    retry_after_secs: Option<u64>,
+) -> Response {
     let body = serde_json::json!({
         "error": {
             "code": refusal.code(),
-            "message": refusal.message(),
+            "message": message,
             "type": "gate_error",
-            "retryable": refusal.retryable(),
+            "retryable": retryable,
         }
     });
     let mut response = json(refusal.http_status(), &body);
     if let Ok(code) = HeaderValue::from_str(refusal.code()) {
         response.headers_mut().insert("x-noevia-gate-refusal", code);
     }
-    if refusal.retryable() {
-        response
-            .headers_mut()
-            .insert("retry-after", HeaderValue::from_static("2"));
+    if retryable {
+        if let Some(secs) = retry_after_secs {
+            if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert("retry-after", val);
+            }
+        }
     }
     response
 }

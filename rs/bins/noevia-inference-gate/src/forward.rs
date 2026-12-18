@@ -153,7 +153,25 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             };
             let lane = crate::queue::lane_of_request(&gate, &parts.headers);
             let explicit_class = crate::queue::explicit_class_of(&parts.headers);
-            let lease_class = lease.and_then(|l| gate.lock().sched.lease_class(l));
+            // R2-H3: Validate any supplied X-Noevia-Lease BEFORE automated_no_load so an expired
+            // interactive user lease returns 409 `lease_unknown` (allowing renewal) instead of
+            // being misclassified as `Lane::Unproven` / `automated_load_denied`.
+            let lease_class = if let Some(l) = lease {
+                let check = gate.with(|inner, _| {
+                    let canon_req = inner.sched.canon(&model);
+                    match inner.sched.lease_model(l) {
+                        None => Err(Refusal::LeaseUnknown),
+                        Some(lm) if lm != canon_req => Err(Refusal::LeaseModelMismatch),
+                        Some(_) => Ok(inner.sched.lease_class(l)),
+                    }
+                });
+                match check {
+                    Ok(cls) => cls,
+                    Err(refusal) => return refuse(&gate, refusal),
+                }
+            } else {
+                None
+            };
             let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
             if lane == crate::queue::Lane::HermesAgent {
                 gate.emit_log(
@@ -216,31 +234,36 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                                     ("reason", "non_chat_path".into()),
                                 ],
                             );
-                            return refuse(&gate, Refusal::AutomatedLoadDenied);
+                            gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            return respond::refusal_with(
+                                Refusal::AutomatedLoadDenied,
+                                "Automated callers cannot reroute non-chat requests onto a different GPU model.",
+                                false,
+                                None,
+                            );
                         }
-                        // H3: verify active model supports requested chat capabilities (vision, tools, ctx).
+                        // R2-H1: fail-closed capability verification (vision, tools, context size).
                         let req_needs = inspect_chat_request_needs(&outgoing);
-                        if req_needs.needs_vision
-                            || req_needs.needs_tools
-                            || req_needs.est_tokens > 0
+                        let active_caps = gate.ensure_runtime_props(&active).await;
+                        if let Some(mismatch) = check_capability_mismatch(&req_needs, &active_caps)
                         {
-                            let _ = gate.fetch_effort_caps(&active).await;
-                            let active_caps = gate.model_runtime_caps(&active);
-                            if let Some(mismatch) =
-                                check_capability_mismatch(&req_needs, &active_caps)
-                            {
-                                gate.emit_log(
-                                    "gate.automated_load_denied",
-                                    &[
-                                        ("requested", model.as_str().into()),
-                                        ("active", active.as_str().into()),
-                                        ("lane", lane.label().into()),
-                                        ("class", meta.class.as_str().into()),
-                                        ("reason", mismatch.into()),
-                                    ],
-                                );
-                                return refuse(&gate, Refusal::AutomatedLoadDenied);
-                            }
+                            gate.emit_log(
+                                "gate.automated_load_denied",
+                                &[
+                                    ("requested", model.as_str().into()),
+                                    ("active", active.as_str().into()),
+                                    ("lane", lane.label().into()),
+                                    ("class", meta.class.as_str().into()),
+                                    ("reason", mismatch.into()),
+                                ],
+                            );
+                            gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            return respond::refusal_with(
+                                Refusal::AutomatedLoadDenied,
+                                "The active GPU model does not support the capabilities required by this request, and automated callers cannot switch models.",
+                                false,
+                                None,
+                            );
                         }
                         let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
                             return refuse(&gate, Refusal::AutomatedLoadDenied);
@@ -699,7 +722,12 @@ async fn send_model_request(
         None
     };
 
-    if need_hermes_no_preserve && gate.model_runtime_caps(&canon).supports_preserve_reasoning {
+    if need_hermes_no_preserve
+        && gate
+            .ensure_runtime_props(&canon)
+            .await
+            .supports_preserve_reasoning
+    {
         if let Some(obj) = body_val.as_object_mut() {
             let has_kw = obj
                 .get("chat_template_kwargs")
@@ -826,7 +854,11 @@ async fn send_model_request(
 
     let mut final_resp = if upstream.status().as_u16() == 400 && can_retry_400 {
         use http_body_util::BodyExt as _;
-        let sniff_timeout = Duration::from_secs(2);
+        let sniff_timeout = max_wait_from_headers(gate, &parts.headers)
+            .ok()
+            .map_or(Duration::from_secs(5), |ms| {
+                Duration::from_millis(ms).min(Duration::from_secs(5))
+            });
         let (up_parts, mut up_body) = upstream.into_parts();
         let mut sniff_buf = Vec::new();
         let _ = tokio::time::timeout(sniff_timeout, async {
@@ -1179,7 +1211,7 @@ fn inspect_chat_request_needs(outgoing: &Outgoing) -> ChatRequestNeeds {
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0);
     // Conservative token estimate (~3 chars/token) + requested output budget.
-    let est_prompt = u32::try_from(total_chars / 3).unwrap_or(u32::MAX);
+    let est_prompt = u32::try_from(total_chars.div_ceil(3)).unwrap_or(u32::MAX);
     let est_tokens = est_prompt.saturating_add(max_out);
     ChatRequestNeeds {
         needs_vision,
@@ -1192,16 +1224,19 @@ fn check_capability_mismatch(
     needs: &ChatRequestNeeds,
     caps: &crate::ModelRuntimeCaps,
 ) -> Option<&'static str> {
-    if needs.needs_vision && caps.has_vision != Some(true) {
+    if needs.needs_vision && caps.effective_has_vision() != Some(true) {
         return Some("vision_unsupported");
     }
-    if needs.needs_tools && caps.supports_tools == Some(false) {
+    // R2-H1: fail closed whenever tool support is unknown or false.
+    if needs.needs_tools && caps.supports_tools != Some(true) {
         return Some("tools_unsupported");
     }
-    if let Some(ctx) = caps.ctx_size {
-        if needs.est_tokens > ctx {
-            return Some("context_exceeded");
-        }
+    // R2-H1: fail closed whenever effective ctx_size is unknown or exceeded.
+    if caps
+        .effective_ctx_size()
+        .is_none_or(|ctx| needs.est_tokens > ctx)
+    {
+        return Some("context_exceeded");
     }
     None
 }

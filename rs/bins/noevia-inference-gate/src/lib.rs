@@ -291,16 +291,33 @@ struct Inner {
     /// Per-model runtime capabilities learned from `/models` `status.args` and `/props` JSON
     /// (vision/mmproj, tool support, preserve_reasoning, effective context size).
     model_caps: HashMap<String, ModelRuntimeCaps>,
+    /// 60s negative cache for failed/timed-out/oversized `/props` runtime-cap probes.
+    props_neg_until: HashMap<String, Instant>,
 }
 
 /// Cached per-model runtime capabilities used for H3 capability checks and H6 per-request
-/// `preserve_reasoning` handling.
+/// `preserve_reasoning` handling. Authoritative `/props` values are stored separately from
+/// heuristic `/models` `status.args` parses so periodic `/models` polls can never overwrite
+/// `/props` facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ModelRuntimeCaps {
-    pub(crate) has_vision: Option<bool>,
+    pub(crate) props_observed: bool,
+    pub(crate) props_has_vision: Option<bool>,
+    pub(crate) props_ctx_size: Option<u32>,
+    pub(crate) listing_has_vision: Option<bool>,
+    pub(crate) listing_ctx_size: Option<u32>,
     pub(crate) supports_tools: Option<bool>,
     pub(crate) supports_preserve_reasoning: bool,
-    pub(crate) ctx_size: Option<u32>,
+}
+
+impl ModelRuntimeCaps {
+    pub(crate) fn effective_has_vision(&self) -> Option<bool> {
+        self.props_has_vision.or(self.listing_has_vision)
+    }
+
+    pub(crate) fn effective_ctx_size(&self) -> Option<u32> {
+        self.props_ctx_size.or(self.listing_ctx_size)
+    }
 }
 
 /// Most conversation ids remembered.
@@ -391,6 +408,7 @@ impl Gate {
                 prefill: HashSet::new(),
                 uw_windows: [(0, 0); 3],
                 model_caps: HashMap::new(),
+                props_neg_until: HashMap::new(),
             }),
             cfg,
             start: Instant::now(),
@@ -565,11 +583,35 @@ impl Gate {
             .unwrap_or_default()
     }
 
-    pub(crate) fn merge_runtime_caps(&self, canon: &str, update: ModelRuntimeCaps) {
+    /// Merge heuristic `/models` `status.args` capabilities without ever overwriting
+    /// authoritative `/props` values.
+    pub(crate) fn merge_listing_caps(
+        &self,
+        canon: &str,
+        has_vision: Option<bool>,
+        ctx_size: Option<u32>,
+    ) {
         let mut inner = self.lock();
         let entry = inner.model_caps.entry(canon.to_owned()).or_default();
-        if update.has_vision.is_some() {
-            entry.has_vision = update.has_vision;
+        if has_vision.is_some() {
+            entry.listing_has_vision = has_vision;
+        }
+        if ctx_size.is_some() {
+            entry.listing_ctx_size = ctx_size;
+        }
+    }
+
+    /// Merge authoritative `/props` capabilities (always takes precedence over `/models` heuristics).
+    pub(crate) fn merge_props_caps(&self, canon: &str, update: ModelRuntimeCaps) {
+        let mut inner = self.lock();
+        inner.props_neg_until.remove(canon);
+        let entry = inner.model_caps.entry(canon.to_owned()).or_default();
+        entry.props_observed = true;
+        if update.props_has_vision.is_some() {
+            entry.props_has_vision = update.props_has_vision;
+        }
+        if update.props_ctx_size.is_some() {
+            entry.props_ctx_size = update.props_ctx_size;
         }
         if update.supports_tools.is_some() {
             entry.supports_tools = update.supports_tools;
@@ -577,19 +619,83 @@ impl Gate {
         if update.supports_preserve_reasoning {
             entry.supports_preserve_reasoning = true;
         }
-        if update.ctx_size.is_some() {
-            entry.ctx_size = update.ctx_size;
-        }
     }
 
     pub(crate) fn invalidate_model_caps(&self, canon: &str) {
         self.effort_caps.invalidate(canon);
-        self.lock().model_caps.remove(canon);
+        let mut inner = self.lock();
+        inner.model_caps.remove(canon);
+        inner.props_neg_until.remove(canon);
     }
 
     pub(crate) fn clear_model_caps(&self) {
         self.effort_caps.clear();
-        self.lock().model_caps.clear();
+        let mut inner = self.lock();
+        inner.model_caps.clear();
+        inner.props_neg_until.clear();
+    }
+
+    /// Probe `GET /props?model=<canon>&autoload=false` if `/props` runtime caps have not yet been
+    /// observed for `canon` (even when `effort_caps` holds a partial 400-retry entry). Bounded by
+    /// 1 s timeout, 256 KiB cap, and 60 s negative cache; never triggers a load.
+    pub(crate) async fn ensure_runtime_props(&self, model: &str) -> ModelRuntimeCaps {
+        use chat_template_caps::reasoning_effort::{encode_query_component, EffortCaps};
+        use http_body_util::BodyExt as _;
+
+        let canon = self.canon_model(model);
+        {
+            let inner = self.lock();
+            if let Some(mc) = inner.model_caps.get(&canon) {
+                if mc.props_observed {
+                    return mc.clone();
+                }
+            }
+            if inner
+                .props_neg_until
+                .get(&canon)
+                .is_some_and(|until| Instant::now() < *until)
+            {
+                return inner.model_caps.get(&canon).cloned().unwrap_or_default();
+            }
+        }
+        if !self.is_model_loaded(&canon) {
+            return self.model_runtime_caps(&canon);
+        }
+        let encoded = encode_query_component(&canon);
+        let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
+        let probe = async {
+            let req = axum::http::Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .ok()?;
+            let resp = self.client.request(req).await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let collected = http_body_util::Limited::new(resp.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
+            let effort = EffortCaps::from_props_json(&val);
+            let runtime = parse_props_runtime_caps(&val);
+            Some((effort, runtime))
+        };
+        match tokio::time::timeout(Duration::from_secs(1), probe).await {
+            Ok(Some((maybe_caps, runtime))) => {
+                self.merge_props_caps(&canon, runtime);
+                if let Some(caps) = maybe_caps {
+                    self.effort_caps.insert(canon.clone(), caps);
+                }
+            }
+            _ => {
+                self.lock()
+                    .props_neg_until
+                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+            }
+        }
+        self.model_runtime_caps(&canon)
     }
 
     /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
@@ -635,7 +741,7 @@ impl Gate {
         };
         match tokio::time::timeout(Duration::from_secs(1), probe).await {
             Ok(Some((maybe_caps, runtime))) => {
-                self.merge_runtime_caps(&canon, runtime);
+                self.merge_props_caps(&canon, runtime);
                 if let Some(caps) = maybe_caps {
                     self.effort_caps.insert(canon, caps.clone());
                     Some(caps)
@@ -645,6 +751,9 @@ impl Gate {
                 }
             }
             _ => {
+                self.lock()
+                    .props_neg_until
+                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
                 self.effort_caps.insert_negative(canon);
                 None
             }
@@ -821,8 +930,8 @@ impl Gate {
                                 match inference_admission::parse_listing(&raw) {
                                     Some(listing) => {
                                         let parsed_caps = parse_listing_runtime_caps(&raw);
-                                        for (id, mc) in parsed_caps {
-                                            self.merge_runtime_caps(&id, mc);
+                                        for (id, has_vision, ctx_size) in parsed_caps {
+                                            self.merge_listing_caps(&id, has_vision, ctx_size);
                                         }
                                         Read::Listing(listing)
                                     }
@@ -1588,7 +1697,7 @@ pub(crate) fn client_label(headers: &HeaderMap) -> String {
 }
 
 fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
-    let has_vision = v
+    let props_has_vision = v
         .get("modalities")
         .and_then(|m| m.get("vision"))
         .and_then(serde_json::Value::as_bool);
@@ -1602,21 +1711,24 @@ fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
         .and_then(|c| c.get("supports_preserve_reasoning"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let ctx_size = v
+    let props_ctx_size = v
         .get("default_generation_settings")
         .and_then(|d| d.get("n_ctx"))
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n > 0);
     ModelRuntimeCaps {
-        has_vision,
+        props_observed: true,
+        props_has_vision,
+        props_ctx_size,
+        listing_has_vision: None,
+        listing_ctx_size: None,
         supports_tools,
         supports_preserve_reasoning,
-        ctx_size,
     }
 }
 
-fn parse_listing_runtime_caps(body: &[u8]) -> Vec<(String, ModelRuntimeCaps)> {
+fn parse_listing_runtime_caps(body: &[u8]) -> Vec<(String, Option<bool>, Option<u32>)> {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
         return Vec::new();
     };
@@ -1662,15 +1774,7 @@ fn parse_listing_runtime_caps(body: &[u8]) -> Vec<(String, ModelRuntimeCaps)> {
             ctx_size = ctx.map(|c| if unified { c } else { (c / parallel).max(1) });
         }
         if has_vision.is_some() || ctx_size.is_some() {
-            out.push((
-                id.to_owned(),
-                ModelRuntimeCaps {
-                    has_vision,
-                    supports_tools: None,
-                    supports_preserve_reasoning: false,
-                    ctx_size,
-                },
-            ));
+            out.push((id.to_owned(), has_vision, ctx_size));
         }
     }
     out

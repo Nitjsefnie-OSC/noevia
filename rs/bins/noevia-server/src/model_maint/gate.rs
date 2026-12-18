@@ -178,6 +178,21 @@ impl Gate {
         &self.base
     }
 
+    /// True iff `url` parses as HTTP(S) and has the exact same origin (scheme, host, port) as this
+    /// gate's `base` URL. Used to guarantee `INFERENCE_GATE_USER_TOKEN` is never sent externally.
+    pub fn same_origin(&self, url: &str) -> bool {
+        let (Ok(a), Ok(b)) = (reqwest::Url::parse(&self.base), reqwest::Url::parse(url)) else {
+            return false;
+        };
+        matches!(b.scheme(), "http" | "https") && a.origin() == b.origin()
+    }
+
+    /// User-lane headers (`x-noevia-class: user`, `x-noevia-class-token`, `x-noevia-ticket`) for
+    /// local-gate calls that authenticate on the interactive user lane (e.g. native auto-router).
+    pub fn user_lane_headers(&self, ticket: &str) -> Vec<(&'static str, HeaderValue)> {
+        self.lane_headers(crate::inference_queue::Lane::User, ticket)
+    }
+
     /// Whether the user lane's own secret is set and valid as an HTTP header value.
     pub fn has_user_token(&self) -> bool {
         self.user_token

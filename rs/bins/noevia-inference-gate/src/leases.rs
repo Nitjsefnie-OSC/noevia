@@ -174,21 +174,18 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let lane = crate::queue::lane_of_request(&gate, &headers);
     let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
-    if gate.cfg.automated_no_load
+    let automated_no_load = gate.cfg.automated_no_load
         && by_hold.is_none()
-        && crate::queue::is_automated_no_load_caller(lane, explicit_class, None)
-    {
-        let decision = gate.with(|inner, _| {
-            let canon = inner.sched.canon(&model);
-            if inner.sched.exempt(&canon) || inner.sched.is_strictly_loaded(&canon) {
-                Ok(())
-            } else if inner.sched.is_transitioning() {
-                Err(Refusal::EngineBusy)
-            } else {
-                Err(Refusal::AutomatedLoadDenied)
-            }
+        && crate::queue::is_automated_no_load_caller(lane, explicit_class, None);
+    if automated_no_load {
+        // R2-H2: Atomic single-lock check + admission (never queues behind owner_hold, waiting
+        // users, switches, or maintenance holds; never enters lease_after_hold).
+        let arrival = gate.with(|inner, now| {
+            inner
+                .sched
+                .arrive_lease_no_load(now, &model, by_hold, meta.clone())
         });
-        if let Err(refusal) = decision {
+        if let Arrival::Refused(refusal) = arrival {
             gate.emit_log(
                 "gate.automated_load_denied",
                 &[
@@ -200,8 +197,17 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                 ],
             );
             gate.count_refusal(refusal);
+            if refusal == Refusal::AutomatedLoadDenied {
+                return respond::refusal_with(
+                    refusal,
+                    "Automated callers cannot lease an unloaded GPU model or evict the active GPU model.",
+                    true,
+                    Some(30),
+                );
+            }
             return respond::refusal(refusal);
         }
+        return answer_lease(gate, arrival, None, model, holder, meta.class, max_wait);
     }
     let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone());
     match arrival {

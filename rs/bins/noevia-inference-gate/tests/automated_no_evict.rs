@@ -305,7 +305,7 @@ async fn h1_leases_enforce_automated_no_load_and_preserve_interactive_switching(
         r_agent.headers().get("x-noevia-gate-refusal").unwrap(),
         "automated_load_denied"
     );
-    assert!(r_agent.headers().get("retry-after").is_some());
+    assert_eq!(r_agent.headers().get("retry-after").unwrap(), "30");
     assert_eq!(loaded_set(&router), before);
     assert!(unloads_seen(&router).is_empty());
 
@@ -559,6 +559,16 @@ async fn h3_h5_m3_non_chat_and_capability_mismatch_refused_and_upstream_gets_aut
         .await
         .unwrap();
     assert_eq!(r_emb.status().as_u16(), 409);
+    assert!(
+        r_emb.headers().get("retry-after").is_none(),
+        "R2-L1: non-chat refusal must not send Retry-After"
+    );
+    let emb_err: Value = serde_json::from_str(&r_emb.text().await.unwrap()).unwrap();
+    assert_eq!(emb_err["error"]["retryable"], false);
+    assert!(emb_err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("non-chat"));
 
     // 2. /tokenize for NEMOCHONK while HELPER_4B loaded -> 409 (NEVER rewritten!)
     let r_tok = client()
@@ -607,6 +617,16 @@ async fn h3_h5_m3_non_chat_and_capability_mismatch_refused_and_upstream_gets_aut
         .await
         .unwrap();
     assert_eq!(r_vis.status().as_u16(), 409);
+    assert!(
+        r_vis.headers().get("retry-after").is_none(),
+        "R2-L1: capability refusal must not send Retry-After"
+    );
+    let vis_err: Value = serde_json::from_str(&r_vis.text().await.unwrap()).unwrap();
+    assert_eq!(vis_err["error"]["retryable"], false);
+    assert!(vis_err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("capabilities"));
 
     // 5. Tool-calling chat request while supports_tools=false HELPER_4B loaded -> 409
     let r_tools = client()
@@ -1049,4 +1069,298 @@ async fn h4_m5_qwen4_enable_thinking_and_cold_start_match_prior_behavior() {
     assert_eq!(cold_reqs.len(), 1);
     assert_eq!(cold_reqs[0].1["reasoning_effort"], "none");
     assert!(cold_reqs[0].1.get("reasoning_budget_tokens").is_none());
+}
+
+// ============================================================================
+// R2-H1: Fail-closed tools & ctx_size when /props fails/omits, and /props wins
+//        over periodic /models status.args heuristic polls
+// ============================================================================
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r2_h1_capability_check_fails_closed_and_props_win_over_models_polls() {
+    let (url_no_props, cap_a) = start_capture_router(MockRouterSpec {
+        models: json!({
+            "object": "list",
+            "data": [
+                {"id": HELPER_4B, "status": {"value": "loaded", "args": ["--ctx-size", "32768"]}},
+                {"id": NEMOCHONK, "status": {"value": "unloaded"}}
+            ]
+        }),
+        props_by_model: HashMap::new(),
+        props_fail_503: true,
+    })
+    .await;
+    let gate_a = start_gate(full_auth_cfg(url_no_props)).await;
+    let r_tools = client()
+        .post(gate_a.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(
+            json!({
+                "model": NEMOCHONK,
+                "messages": [{"role": "user", "content": "call ping"}],
+                "tools": [{"type": "function", "function": {"name": "ping"}}]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_tools.status().as_u16(), 409);
+    assert!(r_tools.headers().get("retry-after").is_none());
+    assert!(cap_a.lock().unwrap().requests.is_empty());
+
+    let (url_no_ctx, cap_b) = start_capture_router(MockRouterSpec {
+        models: json!({
+            "object": "list",
+            "data": [
+                {"id": HELPER_4B, "status": {"value": "loaded"}},
+                {"id": NEMOCHONK, "status": {"value": "unloaded"}}
+            ]
+        }),
+        props_by_model: HashMap::new(),
+        props_fail_503: true,
+    })
+    .await;
+    let gate_b = start_gate(full_auth_cfg(url_no_ctx)).await;
+    let r_ctx = client()
+        .post(gate_b.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(
+            json!({
+                "model": NEMOCHONK,
+                "messages": [{"role": "user", "content": "hello world"}]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ctx.status().as_u16(), 409);
+    assert!(cap_b.lock().unwrap().requests.is_empty());
+
+    let mut props = HashMap::new();
+    props.insert(NEMOCHONK.to_owned(), nemochonk_props());
+    let (url_props_win, cap_c) = start_capture_router(MockRouterSpec {
+        models: json!({
+            "object": "list",
+            "data": [
+                {"id": NEMOCHONK, "status": {"value": "loaded", "args": ["--ctx-size", "4096"]}},
+                {"id": HELPER_4B, "status": {"value": "unloaded"}}
+            ]
+        }),
+        props_by_model: props,
+        props_fail_503: false,
+    })
+    .await;
+    let mut cfg_c = full_auth_cfg(url_props_win);
+    cfg_c.listing_idle_interval = std::time::Duration::from_millis(50);
+    let gate_c = start_gate(cfg_c).await;
+
+    let big_vision_tools_req = json!({
+        "model": HELPER_4B,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "word ".repeat(4000)},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+            ]
+        }],
+        "tools": [{"type": "function", "function": {"name": "ping"}}]
+    })
+    .to_string();
+
+    let r1 = client()
+        .post(gate_c.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(big_vision_tools_req.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    assert_eq!(r1.headers().get("x-noevia-rerouted").unwrap(), "true");
+
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    let r2 = client()
+        .post(gate_c.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(big_vision_tools_req)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status().as_u16(), 200);
+    assert_eq!(r2.headers().get("x-noevia-rerouted").unwrap(), "true");
+    assert_eq!(cap_c.lock().unwrap().requests.len(), 2);
+}
+
+// ============================================================================
+// R2-H2: Automated leases NEVER queue behind owner_hold or maintenance holds
+// ============================================================================
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r2_h2_automated_lease_never_queues_behind_owner_hold_or_maintenance_hold() {
+    let router = FakeRouter::start(
+        &[(NEMOCHONK, St::Loaded, false), (QWEN4, St::Unloaded, false)],
+        FakeConfig::default(),
+    )
+    .await;
+    let mut cfg = full_auth_cfg(router.url());
+    cfg.admission.owner_hold_ms = 60_000;
+    let gate = start_gate(cfg).await;
+
+    let r_user = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(chat_body(NEMOCHONK, 1, 5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_user.status().as_u16(), 200);
+    let _ = r_user.text().await;
+
+    let r_lease_oh = client()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(json!({"model": NEMOCHONK, "holder": "auto-oh"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_lease_oh.status().as_u16(), 409);
+    assert_eq!(
+        r_lease_oh.headers().get("x-noevia-gate-refusal").unwrap(),
+        "engine_busy"
+    );
+
+    let r_hold = client()
+        .post(gate.url("/gate/v1/maintenance"))
+        .header("content-type", "application/json")
+        .header("x-noevia-gate-admin", ADMIN_SECRET)
+        .body(json!({"reason": "r2-h2-test"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_hold.status().as_u16(), 201);
+    let hold_token = serde_json::from_str::<Value>(&r_hold.text().await.unwrap()).unwrap()["hold"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let r_lease_mh = client()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(json!({"model": NEMOCHONK, "holder": "auto-mh"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_lease_mh.status().as_u16(), 409);
+    assert_eq!(
+        r_lease_mh.headers().get("x-noevia-gate-refusal").unwrap(),
+        "engine_busy"
+    );
+
+    let _ = client()
+        .delete(gate.url(&format!("/gate/v1/maintenance/{hold_token}")))
+        .header("x-noevia-gate-admin", ADMIN_SECRET)
+        .send()
+        .await;
+}
+
+// ============================================================================
+// R2-H3: Expired chat_native user lease returns 409 lease_unknown (for renewal),
+//        NOT automated_load_denied
+// ============================================================================
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r2_h3_expired_user_lease_returns_lease_unknown_not_automated_load_denied() {
+    // Case A: All GPU models are Unloaded (idle) and a client presents a stale/expired
+    // X-Noevia-Lease without X-Noevia-Class-Token (matching native chat_native lease path).
+    // Must return 409 `lease_unknown` so the client renews, NOT `automated_load_denied`.
+    let router = FakeRouter::start(
+        &[
+            (NEMOCHONK, St::Unloaded, false),
+            (QWEN4, St::Unloaded, false),
+        ],
+        FakeConfig::default(),
+    )
+    .await;
+    let gate = start_gate(full_auth_cfg(router.url())).await;
+
+    let r_idle_expired = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-lease", "0123456789abcdef0123456789abcdef")
+        .body(chat_body(NEMOCHONK, 1, 5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_idle_expired.status().as_u16(), 409);
+    assert_eq!(
+        r_idle_expired
+            .headers()
+            .get("x-noevia-gate-refusal")
+            .unwrap(),
+        "lease_unknown"
+    );
+
+    // Case B: A different model (QWEN4) is loaded while the lease for NEMOCHONK expired.
+    // Must return 409 `lease_unknown`, NOT silently reroute onto QWEN4 or return `automated_load_denied`.
+    let r_qwen = client()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(json!({"model": QWEN4, "holder": "web-turn"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_qwen.status().as_u16(), 200);
+    let qwen_lease = parse_granted_lease(&r_qwen.text().await.unwrap()).unwrap();
+
+    // Case C: While the QWEN4 lease is still active, requesting NEMOCHONK with it must
+    // return 400 `lease_model_mismatch` BEFORE automated_no_load (never silently reroute to QWEN4).
+    let r_mismatch = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-lease", &qwen_lease)
+        .body(chat_body(NEMOCHONK, 1, 5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_mismatch.status().as_u16(), 400);
+    assert_eq!(
+        r_mismatch.headers().get("x-noevia-gate-refusal").unwrap(),
+        "lease_model_mismatch"
+    );
+
+    let _ = client()
+        .delete(gate.url(&format!("/gate/v1/leases/{qwen_lease}")))
+        .send()
+        .await;
+
+    let r_other_expired = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-lease", &qwen_lease)
+        .body(chat_body(NEMOCHONK, 1, 5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_other_expired.status().as_u16(), 409);
+    assert_eq!(
+        r_other_expired
+            .headers()
+            .get("x-noevia-gate-refusal")
+            .unwrap(),
+        "lease_unknown"
+    );
 }

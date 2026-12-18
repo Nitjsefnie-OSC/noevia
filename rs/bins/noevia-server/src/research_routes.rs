@@ -730,11 +730,13 @@ impl Account {
         else {
             return Err(Failure(PICK_MODEL.to_owned()));
         };
-        let lease = research
-            .admission
-            .enter(Ask::Engine { model: &model }, cancel)
-            .await
-            .map_err(|r| Failure(r.message))?;
+        let lease = scope_user_lane(
+            research
+                .admission
+                .enter(Ask::Engine { model: &model }, cancel),
+        )
+        .await
+        .map_err(|r| Failure(r.message))?;
         let base = research.settings.engine_base.trim_end_matches('/');
         let base = base.strip_suffix("/v1").unwrap_or(base);
         let url = format!("{base}/v1/chat/completions");
@@ -2034,6 +2036,16 @@ async fn read_json(body: Body) -> Result<JValue, Fail> {
     wtf16::parse(&text).map_err(|_| fail(400, "invalid JSON"))
 }
 
+/// R2-H3: Run Deep Research engine admission inside `QUEUED.scope(Lane::User, ...)` so the gate
+/// lease carries the user lane credential instead of falling back to `Lane::Unproven`.
+async fn scope_user_lane<F: std::future::Future>(fut: F) -> F::Output {
+    let queued = crate::inference_queue::Queued {
+        lane: crate::inference_queue::Lane::User,
+        ticket: crate::inference_queue::new_ticket(),
+    };
+    crate::inference_queue::QUEUED.scope(queued, fut).await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -2146,5 +2158,20 @@ mod tests {
             );
             assert!(read_rx.await.unwrap() > 0, "the request reached core");
         }
+    }
+
+    #[tokio::test]
+    async fn deep_research_admission_runs_in_user_lane_scope() {
+        let observed = scope_user_lane(async {
+            crate::inference_queue::QUEUED
+                .try_with(|q| (q.lane, q.ticket.clone()))
+                .ok()
+        })
+        .await;
+        assert_eq!(
+            observed.map(|(lane, ticket)| (lane, !ticket.is_empty())),
+            Some((crate::inference_queue::Lane::User, true)),
+            "QUEUED task-local must carry Lane::User and a non-empty ticket"
+        );
     }
 }

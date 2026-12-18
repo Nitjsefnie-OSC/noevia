@@ -35,28 +35,47 @@ test('H2: createGateClient sends X-Noevia-Class: user and X-Noevia-Class-Token o
   await lease.release();
 });
 
-test('H2: providerHeaders attaches user lane token ONLY to local DEFAULT_PROVIDER_ID, never external or remote machine', () => {
-  const prev = process.env.INFERENCE_GATE_USER_TOKEN;
+test('H2 / R2-M1: providerHeaders attaches user lane token ONLY to local llamacpp DEFAULT_PROVIDER_ID matching INFERENCE_BASE_URL', () => {
+  const prevTok = process.env.INFERENCE_GATE_USER_TOKEN;
+  const prevKind = process.env.MODEL_MANAGER_KIND;
+  const prevBase = process.env.INFERENCE_BASE_URL;
   process.env.INFERENCE_GATE_USER_TOKEN = 'synthetic-provider-user-token-02';
+  process.env.MODEL_MANAGER_KIND = 'llamacpp';
+  process.env.INFERENCE_BASE_URL = 'http://127.0.0.1:18000';
   try {
     const local = { id: 'default', baseUrl: 'http://127.0.0.1:18000/v1', apiKey: 'local' };
-    const ext = { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-ext' };
+    const extId = { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-ext' };
+    const defaultExternalFlag = { id: 'default', baseUrl: 'http://127.0.0.1:18000/v1', apiKey: 'local', external: true };
+    const defaultExternalHost = { id: 'default', baseUrl: 'https://api.example.invalid/v1', apiKey: 'sk-ext' };
     const machine = { id: 'default', baseUrl: 'http://192.0.2.2:18000/v1', apiKey: 'local', machine: { id: 'm1' } };
-    const { providerHeaders } = createProviderRegistry({ PROVIDERS: [local, ext], DEFAULT_PROVIDER_ID: 'default' });
+    const { providerHeaders } = createProviderRegistry({ PROVIDERS: [local, extId], DEFAULT_PROVIDER_ID: 'default' });
 
+    // Local llamacpp gate matching INFERENCE_BASE_URL -> sends user token
     const hLocal = providerHeaders(local);
     assert.equal(hLocal['X-Noevia-Class'], 'user');
     assert.equal(hLocal['X-Noevia-Class-Token'], 'synthetic-provider-user-token-02');
 
-    const hExt = providerHeaders(ext);
-    assert.equal(hExt['X-Noevia-Class-Token'], undefined);
-    assert.equal(hExt['X-Noevia-Class'], undefined);
+    // Non-default, external flag, external URL, or remote machine -> NEVER sends user token
+    assert.equal(providerHeaders(extId)['X-Noevia-Class-Token'], undefined);
+    assert.equal(providerHeaders(defaultExternalFlag)['X-Noevia-Class-Token'], undefined);
+    assert.equal(providerHeaders(defaultExternalHost)['X-Noevia-Class-Token'], undefined);
+    assert.equal(providerHeaders(machine)['X-Noevia-Class-Token'], undefined);
 
-    const hMachine = providerHeaders(machine);
-    assert.equal(hMachine['X-Noevia-Class-Token'], undefined);
+    // Non-llamacpp MODEL_MANAGER_KIND -> NEVER sends user token
+    process.env.MODEL_MANAGER_KIND = 'openai';
+    assert.equal(providerHeaders(local)['X-Noevia-Class-Token'], undefined);
+
+    // Unset INFERENCE_BASE_URL -> NEVER sends user token
+    process.env.MODEL_MANAGER_KIND = 'llamacpp';
+    delete process.env.INFERENCE_BASE_URL;
+    assert.equal(providerHeaders(local)['X-Noevia-Class-Token'], undefined);
   } finally {
-    if (prev === undefined) delete process.env.INFERENCE_GATE_USER_TOKEN;
-    else process.env.INFERENCE_GATE_USER_TOKEN = prev;
+    if (prevTok === undefined) delete process.env.INFERENCE_GATE_USER_TOKEN;
+    else process.env.INFERENCE_GATE_USER_TOKEN = prevTok;
+    if (prevKind === undefined) delete process.env.MODEL_MANAGER_KIND;
+    else process.env.MODEL_MANAGER_KIND = prevKind;
+    if (prevBase === undefined) delete process.env.INFERENCE_BASE_URL;
+    else process.env.INFERENCE_BASE_URL = prevBase;
   }
 });
 

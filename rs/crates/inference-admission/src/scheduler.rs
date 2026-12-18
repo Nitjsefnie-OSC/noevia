@@ -618,10 +618,9 @@ impl Scheduler {
             return None;
         }
         let holder = self.holder.as_deref()?;
-        if let Some(ref listing) = self.listing {
-            if listing.status_of(holder) != Some(crate::RowStatus::Loaded) {
-                return None;
-            }
+        let listing = self.listing.as_ref()?;
+        if listing.status_of(holder) != Some(crate::RowStatus::Loaded) {
+            return None;
         }
         Some(holder)
     }
@@ -1241,6 +1240,58 @@ impl Scheduler {
             hold_key,
             &ArrivalMeta::default(),
         )
+    }
+
+    /// R2-H2: Atomic non-queueing lease admission for restricted automated callers.
+    ///
+    /// - Exempt models (resident NPU / small sidecars) use normal lease admission.
+    /// - Non-exempt models NEVER queue behind `owner_hold`, waiting `User`s, pending switches, or
+    ///   maintenance holds, and NEVER return `Arrival::Queued` or `Refusal::MaintenanceHeld`
+    ///   (so they cannot trigger `lease_after_hold` or a deferred eviction later).
+    /// - Grants immediately ONLY when `model` is `strictly_loaded_holder()` with nothing pending;
+    ///   otherwise refuses with `EngineUnavailable`, `EngineBusy`, `QueueFull`, or
+    ///   `AutomatedLoadDenied`.
+    pub fn arrive_lease_no_load(
+        &mut self,
+        now: u64,
+        model: &str,
+        hold_key: Option<HoldKey>,
+        meta: ArrivalMeta,
+    ) -> Arrival {
+        let id = self.canon(model);
+        if self.exempt(&id) {
+            return self.arrive_meta(
+                now,
+                &id,
+                WaitKind::Lease,
+                None,
+                self.cfg.max_wait_ms,
+                hold_key,
+                meta,
+            );
+        }
+        self.counters.arrivals += 1;
+        if self.router_down() {
+            return self.refuse(Refusal::EngineUnavailable);
+        }
+        if self.hold.is_some() || self.in_maintenance() || self.is_transitioning() {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        if self.strictly_loaded_holder() != Some(id.as_str()) {
+            return self.refuse(Refusal::AutomatedLoadDenied);
+        }
+        if self.user_waiting() > 0
+            || self.owner_hold_active(now)
+            || !self.queue.is_empty()
+            || !self.may_admit_now(now, &id, meta.class)
+        {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        if !self.lease_capacity_left() {
+            return self.refuse(Refusal::QueueFull);
+        }
+        let ticket = self.claimable(meta.ticket.as_deref(), None);
+        self.admit_lease(now, &id, meta.class, ticket)
     }
 
     /// [`Scheduler::arrive_without_autoload_by`] for a request with a class: a background one gives
@@ -2668,5 +2719,73 @@ mod arrive_lease_check_tests {
         let _ = s_ok.admin_unload(30, "m-ok", false);
         assert_eq!(s_ok.strictly_loaded_holder(), None);
         assert!(s_ok.is_transitioning());
+
+        // R2-H2: unobserved listing (None) must fail closed even when holder is set
+        let mut s_unobs = Scheduler::new(Config::default());
+        let _ = s_unobs.arrive(0, "m-unobs", WaitKind::Request, None, 1000);
+        assert_eq!(s_unobs.holder(), Some("m-unobs"));
+        assert_eq!(s_unobs.strictly_loaded_holder(), None);
+        assert!(!s_unobs.is_strictly_loaded("m-unobs"));
+    }
+
+    #[test]
+    fn arrive_lease_no_load_never_queues_behind_owner_hold_waiter_or_maintenance() {
+        let cfg = Config {
+            owner_hold_ms: 60_000,
+            ..Config::default()
+        };
+        let mut s = Scheduler::new(cfg);
+        s.observe(listing(&[
+            ("nemo", crate::RowStatus::Loaded),
+            ("qwen", crate::RowStatus::Unloaded),
+        ]));
+        // 1. User request activates owner_hold on nemo
+        let u_meta = ArrivalMeta {
+            class: Priority::User,
+            ticket: None,
+        };
+        let a_meta = ArrivalMeta {
+            class: Priority::Agent,
+            ticket: None,
+        };
+        let Arrival::Admitted(Admission::Request(req_key)) = s.arrive_meta(
+            100,
+            "nemo",
+            WaitKind::Request,
+            None,
+            1000,
+            None,
+            u_meta.clone(),
+        ) else {
+            panic!("user request should admit");
+        };
+        s.finish(110, &req_key);
+        assert!(s.owner_hold_active(120));
+        // Automated lease while owner_hold is active MUST refuse EngineBusy (never queue!)
+        assert_eq!(
+            s.arrive_lease_no_load(120, "nemo", None, a_meta.clone()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+        assert_eq!(s.waiters.len(), 0);
+
+        // 2. Maintenance hold active -> EngineBusy (never MaintenanceHeld / lease_after_hold!)
+        let hold = s.begin_hold(70_000, 60_000, "test").unwrap();
+        assert_eq!(
+            s.arrive_lease_no_load(70_010, "nemo", None, a_meta.clone()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+        assert!(s.end_hold(hold));
+
+        // 3. Unloaded side model -> AutomatedLoadDenied (never evicts!)
+        assert_eq!(
+            s.arrive_lease_no_load(70_030, "qwen", None, a_meta.clone()),
+            Arrival::Refused(Refusal::AutomatedLoadDenied)
+        );
+
+        // 4. Clean idle loaded model -> admitted immediately!
+        assert!(matches!(
+            s.arrive_lease_no_load(70_040, "nemo", None, a_meta),
+            Arrival::Admitted(Admission::Lease(_))
+        ));
     }
 }
