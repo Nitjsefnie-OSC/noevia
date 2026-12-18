@@ -1631,6 +1631,7 @@ async fn execute_mcp_read(
         write_fence: None,
         // Always non-local so `brain_path_deny::brain_path_refusal` enforces Diary/Brain guards.
         local_turn: Some(false),
+        time_zone: None,
     };
     match crate::mcp_call::call_native(app, mcp, &req, None, stopped).await {
         crate::mcp_call::NativeCall::Answer(ans) => {

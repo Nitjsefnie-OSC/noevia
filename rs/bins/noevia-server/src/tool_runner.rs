@@ -328,6 +328,8 @@ pub struct Call {
     /// noevia#4159: the turn is in a Diary space, or a Diary tool already ran in it (its chat is only marked and saved
     /// once core has run that tool).
     pub diary_turn: bool,
+    /// #3601: the person's turn time zone, forwarded into internal MCP capability tokens.
+    pub time_zone: Option<String>,
 }
 
 /// The Diary-touched mark core writes before a Diary tool runs (`diary-scope.cjs` `markDiaryTouched`): an empty file
@@ -656,6 +658,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         local_turn,
         stopped,
         diary_turn: _,
+        time_zone,
     } = call;
     // core's asUser and getProject, before anything is taken out or run.
     {
@@ -855,7 +858,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
                 } => {
                     mcp_execute(
                         &app, &user, &run, server, args, write, composed, stopped, mcp_ctx,
-                        local_turn,
+                        local_turn, time_zone,
                     )
                     .await
                 }
@@ -904,6 +907,7 @@ async fn mcp_execute(
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     mcp_ctx: McpContext,
     local_turn: Option<bool>,
+    time_zone: Option<String>,
 ) -> Executed {
     let Some((handle, snap)) = mcp_ctx else {
         return Executed::Text(format!(
@@ -955,6 +959,7 @@ async fn mcp_execute(
         nextcloud,
         write_fence: None,
         local_turn,
+        time_zone,
     };
     match crate::mcp_call::call_native(app, &mcp, &request, fence, stopped).await {
         crate::mcp_call::NativeCall::Fenced => Executed::Fenced,
@@ -988,6 +993,7 @@ async fn mcp_execute(
     _stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     _mcp_ctx: McpContext,
     _local_turn: Option<bool>,
+    _time_zone: Option<String>,
 ) -> Executed {
     Executed::Text(format!(
         "ERROR calling {}: MCP tools are unavailable right now. Try again in a moment.",

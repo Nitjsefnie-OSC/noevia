@@ -1106,6 +1106,7 @@ async fn drive_prepared(
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
         diary_turn: AtomicBool::new(diary_space(p.space_id.as_deref())),
+        time_zone: p.time_zone.clone(),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
@@ -1623,6 +1624,8 @@ pub(crate) struct FrontHost {
     local_turn: bool,
     /// noevia#4159: the turn is in a `diary…` space, or a Diary tool has been asked for in it already.
     diary_turn: AtomicBool,
+    /// #3601: the person's turn time zone (same zone as `Today is …`), forwarded to Diary tools.
+    time_zone: Option<String>,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
     /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
@@ -3536,6 +3539,7 @@ impl FrontHost {
                 local_turn: Some(self.local_turn),
                 stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
                 diary_turn: self.diary_turn.load(Ordering::SeqCst),
+                time_zone: self.time_zone.clone(),
             })
             .await;
             match native {
@@ -3683,6 +3687,9 @@ impl FrontHost {
                     ("binding", g.binding.clone()),
                 ]),
             ));
+        }
+        if let Some(tz) = self.time_zone.as_deref().filter(|z| !z.is_empty()) {
+            body.push(("timeZone", js::s(tz.to_owned())));
         }
         let body = js::obj(body);
         // Node's tool gets the turn's abort signal when the client leaves and the turn still takes its
@@ -4638,6 +4645,7 @@ mod tests {
             egress: false,
             local_turn: false,
             diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -5092,6 +5100,7 @@ mod tests {
             egress,
             local_turn: false,
             diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -5611,6 +5620,7 @@ mod tests {
                 egress: false,
                 local_turn: true,
                 diary_turn: AtomicBool::new(false),
+                time_zone: None,
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
@@ -6063,6 +6073,7 @@ mod tests {
             egress: false,
             local_turn: true,
             diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -6235,6 +6246,7 @@ mod tests {
                 egress: false,
                 local_turn: true,
                 diary_turn: AtomicBool::new(false),
+                time_zone: None,
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
