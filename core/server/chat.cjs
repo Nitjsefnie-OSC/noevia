@@ -232,6 +232,15 @@ function withoutSystemNote(messages, note) {
 // limited before the first output (a long prefill is not a stall), and `ms` of 0 limits nothing.
 const { isCutMark } = require('./thinking-budget.cjs');
 const announcedAction = require('./announced-action.cjs');
+const promptEcho = require('./prompt-echo.cjs');
+function withUserNote(messages, note) {
+  const last = messages.at(-1);
+  if (last?.role === 'user') {
+    if (typeof last.content === 'string') return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }];
+    if (Array.isArray(last.content)) return [...messages.slice(0, -1), { ...last, content: [...last.content, { type: 'text', text: note }] }];
+  }
+  return [...messages, { role: 'user', content: note }];
+}
 const finalAnswer = require('./final-answer.cjs');
 class StreamIdleError extends Error {
   constructor(ms) { super(`no output for ${ms} ms`); this.name = 'StreamIdleError'; this.ms = ms; }
@@ -2459,8 +2468,9 @@ function createChatHandler({
       if (routeNoteText) roundMessages = withSystemNote(roundMessages, routeNoteText);
     }
     const requestTools = () => (!templateToolsOff && activeTools.length ? { tools: activeTools } : {});
+    let echoRetried = false; // #3567: one retry per reply when the model echoes the user's message verbatim
     // tool_choice for the gate's required tool: the first model turn (and its one retry) only.
-    const forceChoice = (round) => (!templateToolsOff && forcedTool && round === 0 && activeTools.some((t) => t.function?.name === forcedTool)
+    const forceChoice = (round) => (!templateToolsOff && !echoRetried && forcedTool && round === 0 && activeTools.some((t) => t.function?.name === forcedTool)
       ? { tool_choice: { type: 'function', function: { name: forcedTool } } } : {});
     // The gate's enforcement. prefetch: run the read now and hand the model its result as an
     // ordinary tool exchange; if it cannot run, fall through to require. require: force that
@@ -2764,18 +2774,27 @@ function createChatHandler({
         }
       }
 
-      // The gate required a tool and the model answered without one: one forced retry of this
-      // turn (what it streamed becomes narration), then accept whatever the second try gives.
-      if (forceChoice(round).tool_choice && toolCalls.size === 0 && sawAnything && !chatSignal.signal.aborted) {
-        if (!gateRetried) {
-          gateRetried = true;
-          toolGate.record('gate.retry', { tool: forcedTool });
-          if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
-          roundHasContent = false; roundContent = '';
-          round--;
-          continue;
+      // The gate required a tool and the model did not call it (no calls, or only other tools):
+      // settle streamed wrong-tool chips as notRun so wrong tools never execute, retry round 0
+      // once (what it streamed becomes narration), and log gate.miss if the retry misses too (#3567).
+      if (forceChoice(round).tool_choice && sawAnything && !chatSignal.signal.aborted) {
+        const calledRequired = [...toolCalls.values()].some((tc) => tc.name === forcedTool && !tc.tooLarge);
+        if (!calledRequired) {
+          if (toolCalls.size > 0) {
+            for (const [toolIndex, tc] of toolCalls) send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: `Not run: ${forcedTool} must be called first.`, notRun: true });
+            toolOffset += Math.max(...toolCalls.keys()) + 1;
+            toolCalls.clear();
+          }
+          if (!gateRetried) {
+            gateRetried = true;
+            toolGate.record('gate.retry', { tool: forcedTool });
+            if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
+            roundHasContent = false; roundContent = '';
+            round--;
+            continue;
+          }
+          toolGate.record('gate.miss', { tool: forcedTool });
         }
-        toolGate.record('gate.miss', { tool: forcedTool });
       }
 
       // #1552: tools were offered and the reply ended on a promise ("I will read the full file...") with no
@@ -2795,6 +2814,24 @@ function createChatHandler({
         for (const [toolIndex, tc] of toolCalls) send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: 'Not run: this step only writes the final answer.', notRun: true });
         toolOffset += Math.max(...toolCalls.keys()) + 1;
         toolCalls.clear();
+      }
+
+      // #3567: never deliver a reply that repeats the user's message word for word (seen on Auto
+      // after a decision-model timeout). Clear the echoed stream into narration, ask once to answer
+      // directly, and if the retry echoes too, replace the reply with a plain retry notice.
+      if (toolCalls.size === 0 && sawAnything && !chatSignal.signal.aborted && promptEcho.isUserMessageEcho(roundContent, message)) {
+        send({ type: 'preamble', text: roundContent });
+        if (!echoRetried) {
+          echoRetried = true;
+          roundMessages = withUserNote(roundMessages, promptEcho.ECHO_RETRY_NOTE);
+          roundHasContent = false; roundContent = ''; roundReasoning = '';
+          round--;
+          continue;
+        }
+        roundContent = promptEcho.ECHO_FALLBACK_NOTE;
+        roundHasContent = true;
+        send({ type: 'delta', text: promptEcho.ECHO_FALLBACK_NOTE });
+        break;
       }
 
       // Execute each requested tool and append assistant tool_calls + results.
