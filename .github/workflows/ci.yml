@@ -437,6 +437,7 @@ jobs:
       - name: Tree matches the lock; sidecar contexts and the model-manager and ocr pins
         if: env.RUN_JOB == 'true'
         env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
           WEB_REF: ${{ steps.assemble.outputs.web_ref }}
@@ -548,14 +549,15 @@ jobs:
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
       # The image's Rust stages (the front, the planner, dav-parse) compile for about 6 minutes from scratch on every run.
-      # #3936/#3937: install: true aliases `docker build` (used by build-web-release.sh) to `docker buildx build`,
-      # so the build uses this docker-container builder — the exact builder buildkit-cache-dance injects into and
-      # extracts from (without install: true, `docker build` used the default docker driver and cache-dance saved
-      # empty ~492 B entries).
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      # #3936/#3937: pass BUILDX_BUILDER (steps.buildx.outputs.name) to the web image build so `docker build`
+      # in build-web-release.sh uses this docker-container builder — the exact builder buildkit-cache-dance injects
+      # into and extracts from (without it, `docker build` used the default docker driver and cache-dance saved
+      # empty ~492 B entries; scoping BUILDX_BUILDER keeps later `docker build` steps like code-sandbox loading
+      # into the local daemon).
+      - id: buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         if: env.RUN_JOB == 'true'
         with:
-          install: true
           # The builder container does not use the daemon's registry mirror (the step above): same mirror for its pulls.
           buildkitd-config-inline: |
             [registry."docker.io"]
@@ -597,7 +599,7 @@ jobs:
               "cache-web-supervisor-target": {"target": "/src/target", "id": "noevia-web-supervisor-target"},
               "cache-planner-target": {"target": "/src/vendor/ae-plan/target", "id": "noevia-planner-target"}
             }
-          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit }}
+          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit == 'true' || steps.layercache.outputs.cache-hit == 'true' }}
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
