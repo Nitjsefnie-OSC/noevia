@@ -48,7 +48,7 @@ fn ensure_memory_identity_schema_in(conn: &Connection) -> rusqlite::Result<()> {
             recall_days_json TEXT NOT NULL,
             since_ms INTEGER NOT NULL,
             last_recalled_ms INTEGER NOT NULL,
-            provenance TEXT NOT NULL,
+            provenance TEXT NOT NULL CHECK (provenance IN ('local', 'owner', 'synthetic')),
             PRIMARY KEY (user_id, tier, id)
         );
         CREATE INDEX IF NOT EXISTS idx_agent_memory_tiers_user_tier
@@ -64,7 +64,7 @@ fn ensure_memory_identity_schema_in(conn: &Connection) -> rusqlite::Result<()> {
             distilled_at_ms INTEGER NOT NULL,
             resurfaced_count INTEGER NOT NULL DEFAULT 0,
             last_resurfaced_ms INTEGER,
-            provenance TEXT NOT NULL,
+            provenance TEXT NOT NULL CHECK (provenance IN ('local', 'owner', 'synthetic')),
             PRIMARY KEY (user_id, id)
         );
         CREATE INDEX IF NOT EXISTS idx_agent_liminal_user
@@ -78,7 +78,7 @@ fn ensure_memory_identity_schema_in(conn: &Connection) -> rusqlite::Result<()> {
             failure_evidence INTEGER NOT NULL,
             wilson_lower REAL NOT NULL,
             distinct_nights INTEGER NOT NULL,
-            provenance TEXT NOT NULL,
+            provenance TEXT NOT NULL CHECK (provenance IN ('local', 'owner', 'synthetic')),
             updated_at_ms INTEGER NOT NULL,
             PRIMARY KEY (user_id, id)
         );
@@ -91,7 +91,7 @@ fn ensure_memory_identity_schema_in(conn: &Connection) -> rusqlite::Result<()> {
             text TEXT NOT NULL,
             evidence_nights INTEGER NOT NULL,
             source_dates_json TEXT NOT NULL,
-            provenance TEXT NOT NULL,
+            provenance TEXT NOT NULL CHECK (provenance IN ('local', 'owner', 'synthetic')),
             status TEXT NOT NULL,
             added_at_ms INTEGER NOT NULL,
             decided_at_ms INTEGER,
@@ -256,6 +256,7 @@ pub enum TraitDecisionOutcome {
     NotFound,
     AlreadyDecided(String),
     CapReached,
+    LockedCoreTampered,
 }
 
 impl Store {
@@ -572,7 +573,20 @@ impl Store {
                 )?;
             }
 
+            // MED-1: Purge any non-ToS-clean legacy rows on re-commit.
+            tx.execute(
+                "DELETE FROM agent_learned_traits
+                 WHERE user_id = ?1 AND provenance NOT IN ('local', 'owner', 'synthetic')",
+                params![user],
+            )?;
+            tx.execute(
+                "DELETE FROM agent_liminal_memories
+                 WHERE user_id = ?1 AND provenance NOT IN ('local', 'owner', 'synthetic')",
+                params![user],
+            )?;
+
             // 5. Insert AT MOST ONE new pending learned-trait proposal if absent.
+            //    MED-1: Hardcode 'pending', NULL, NULL so consolidation can NEVER self-approve!
             if let Some(ref prop) = commit.new_trait_proposal {
                 let dates_json =
                     serde_json::to_string(&prop.source_dates).unwrap_or_else(|_| "[]".to_owned());
@@ -580,7 +594,7 @@ impl Store {
                     "INSERT OR IGNORE INTO agent_learned_traits (
                         user_id, id, text, evidence_nights, source_dates_json, provenance,
                         status, added_at_ms, decided_at_ms, approved_by
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, NULL, NULL)",
                     params![
                         user,
                         prop.id,
@@ -588,10 +602,7 @@ impl Store {
                         i64::from(prop.evidence_nights),
                         dates_json,
                         prop.provenance,
-                        prop.status,
                         prop.added_at_ms,
-                        prop.decided_at_ms,
-                        prop.approved_by,
                     ],
                 )?;
             }
@@ -725,6 +736,18 @@ impl Store {
                 return Ok(TraitDecisionOutcome::NotFound);
             }
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if table_exists(&tx, "agent_memory_meta")? {
+                let active_alert: Option<Option<String>> = tx
+                    .query_row(
+                        "SELECT integrity_alert_text FROM agent_memory_meta WHERE user_id = ?1",
+                        params![user],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if active_alert.flatten().is_some() {
+                    return Ok(TraitDecisionOutcome::LockedCoreTampered);
+                }
+            }
             let row_opt: Option<StoredLearnedTraitRow> = tx
                 .query_row(
                     "SELECT id, text, evidence_nights, source_dates_json, provenance,

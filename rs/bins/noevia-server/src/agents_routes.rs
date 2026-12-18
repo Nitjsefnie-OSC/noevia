@@ -395,10 +395,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["memory"]) => memory_identity_get(svc, user).await,
         (Method::GET, ["identity"]) => identity_sheet_get(svc, user).await,
         (Method::POST, ["identity", "traits", id, "approve"]) => {
-            identity_trait_decide(svc, user, (*id).to_owned(), true).await
+            identity_trait_decide(svc, user, (*id).to_owned(), true, trigger).await
         }
         (Method::POST, ["identity", "traits", id, "reject"]) => {
-            identity_trait_decide(svc, user, (*id).to_owned(), false).await
+            identity_trait_decide(svc, user, (*id).to_owned(), false, trigger).await
         }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
@@ -2689,8 +2689,25 @@ async fn identity_trait_decide(
     user: String,
     id: String,
     approve: bool,
+    trigger: &'static str,
 ) -> Answer {
     if !svc.memory_identity_v1() {
+        return Err(Box::new(not_found()));
+    }
+    // HIGH-3 (M4=B): Only an interactive human owner session (`trigger == "manual"`) may approve
+    // or reject learned traits; service and device tokens are refused with 403 Forbidden.
+    if trigger != "manual" {
+        return Err(Box::new(reply::json(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "Interactive owner session required to decide trait proposals.",
+                "code": "interactive_owner_required",
+            }),
+            true,
+        )));
+    }
+    // LOW-1: Reject malformed/oversized trait IDs BEFORE spawning blocking SQLite work.
+    if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
     let now = identity::now_ms();
@@ -2720,6 +2737,16 @@ async fn identity_trait_decide(
             &json!({"error": "Learned traits cap reached.", "code": "trait_cap_reached"}),
             true,
         ))),
+        Err(crate::agents_memory::MemoryPipelineError::LockedCoreTampered) => {
+            Err(Box::new(reply::json(
+                StatusCode::CONFLICT,
+                &json!({
+                    "error": "Locked core integrity alert is active; trait decisions are blocked.",
+                    "code": "locked_core_tampered",
+                }),
+                true,
+            )))
+        }
         Err(crate::agents_memory::MemoryPipelineError::DiaryForbidden) => Err(Box::new(bad(
             "Trait proposal rejected by Diary policy.",
             "diary_forbidden",
@@ -7958,6 +7985,7 @@ mod browser_sidecar_tests {
         store
             .update_admin(|a| {
                 a.enabled = true;
+                a.task_tools_enabled = true;
                 a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
             })
             .unwrap();
@@ -7970,6 +7998,9 @@ mod browser_sidecar_tests {
         );
         let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(true));
         svc.set_tick_harness(Arc::clone(&harness));
+
+        let tid1 = "00000000000000000000000000000001".to_owned();
+        let tid2 = "00000000000000000000000000000002".to_owned();
 
         // 1. Flag OFF: /memory, /identity, approve, reject all return 404 with ZERO DDL!
         assert_eq!(
@@ -7987,7 +8018,7 @@ mod browser_sidecar_tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), "tr-1".to_owned(), true)
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid1.clone(), true, "manual")
                 .await
                 .unwrap_err()
                 .status(),
@@ -7995,19 +8026,73 @@ mod browser_sidecar_tests {
         );
         assert!(!store.has_memory_identity_tables().unwrap());
 
-        // 2. Flag ON: GET /memory & /identity return 200; cross-user approve returns 404;
-        //    owner approve returns 200; duplicate approve returns 409!
+        // 2. Flag ON: GET /memory & /identity return 200; HIGH-3 service/device tokens get 403;
+        //    LOW-1 malformed IDs get 404 before SQLite!
         svc.set_memory_identity_v1(true);
-        let mem_ok = memory_identity_get(Arc::clone(&svc), "qa-a".to_owned())
-            .await
-            .unwrap();
-        assert_eq!(mem_ok.status(), StatusCode::OK);
-        let id_ok = identity_sheet_get(Arc::clone(&svc), "qa-a".to_owned())
-            .await
-            .unwrap();
-        assert_eq!(id_ok.status(), StatusCode::OK);
+        assert_eq!(
+            memory_identity_get(Arc::clone(&svc), "qa-a".to_owned())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            identity_sheet_get(Arc::clone(&svc), "qa-a".to_owned())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
 
         let t0 = 1_766_500_000_000_i64;
+        for (tid, text) in [(&tid1, "Prefer crisp morning summaries."), (&tid2, "Batch routine notes.")] {
+            store
+                .commit_night_consolidation_tx(
+                    "qa-a",
+                    &server_agents::NightConsolidationCommit {
+                        short: vec![],
+                        long: vec![],
+                        liminal: vec![],
+                        beliefs: vec![],
+                        new_trait_proposal: Some(server_agents::StoredLearnedTraitRow {
+                            id: tid.clone(),
+                            text: text.to_owned(),
+                            evidence_nights: 4,
+                            source_dates: vec!["2026-12-16".to_owned()],
+                            provenance: "local".to_owned(),
+                            status: "pending".to_owned(),
+                            added_at_ms: t0,
+                            decided_at_ms: None,
+                            approved_by: None,
+                        }),
+                        cursor_journal_date: Some("2026-12-18".to_owned()),
+                        evicted_total: 0,
+                        tos_provenance_blocked: 0,
+                        diff_md: "## Night Consolidation\n".to_owned(),
+                        locked_core_sha256: "c".repeat(64),
+                        now_ms: t0,
+                    },
+                )
+                .unwrap();
+        }
+
+        // HIGH-3: service & device triggers MUST return 403 Forbidden!
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid1.clone(), true, "service")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid1.clone(), false, "device")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // LOW-1: Seed a non-32-hex ID directly into SQLite to prove `id_shaped` rejects it with 404 BEFORE DB lookup!
         store
             .commit_night_consolidation_tx(
                 "qa-a",
@@ -8017,10 +8102,10 @@ mod browser_sidecar_tests {
                     liminal: vec![],
                     beliefs: vec![],
                     new_trait_proposal: Some(server_agents::StoredLearnedTraitRow {
-                        id: "tr-route-1".to_owned(),
-                        text: "Prefer crisp morning summaries.".to_owned(),
+                        id: "not-a-valid-32-hex-id".to_owned(),
+                        text: "Malformed ID seeded directly in DB.".to_owned(),
                         evidence_nights: 4,
-                        source_dates: vec!["2026-12-16".to_owned()],
+                        source_dates: vec!["2026-12-18".to_owned()],
                         provenance: "local".to_owned(),
                         status: "pending".to_owned(),
                         added_at_ms: t0,
@@ -8030,45 +8115,117 @@ mod browser_sidecar_tests {
                     cursor_journal_date: Some("2026-12-18".to_owned()),
                     evicted_total: 0,
                     tos_provenance_blocked: 0,
-                    diff_md: "## Night Consolidation
-".to_owned(),
+                    diff_md: String::new(),
                     locked_core_sha256: "c".repeat(64),
                     now_ms: t0,
                 },
             )
             .unwrap();
-
         assert_eq!(
             identity_trait_decide(
                 Arc::clone(&svc),
-                "qa-b".to_owned(),
-                "tr-route-1".to_owned(),
-                true
+                "qa-a".to_owned(),
+                "not-a-valid-32-hex-id".to_owned(),
+                true,
+                "manual"
             )
             .await
             .unwrap_err()
             .status(),
             StatusCode::NOT_FOUND
         );
-        let approve_ok = identity_trait_decide(
-            Arc::clone(&svc),
-            "qa-a".to_owned(),
-            "tr-route-1".to_owned(),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(approve_ok.status(), StatusCode::OK);
+
+        // LOW-1: non-32-hex IDs rejected with 404 BEFORE SQLite!
         assert_eq!(
-            identity_trait_decide(
-                Arc::clone(&svc),
-                "qa-a".to_owned(),
-                "tr-route-1".to_owned(),
-                true
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), "tr-1".to_owned(), true, "manual")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), "x".repeat(256), true, "manual")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Cross-user gets 404; manual owner approve gets 200; duplicate approve gets 409; manual reject gets 200!
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-b".to_owned(), tid1.clone(), true, "manual")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid1.clone(), true, "manual")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid1, true, "manual")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid2.clone(), false, "manual")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid2, false, "manual")
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        // HIGH-2: Active locked-core integrity alert blocks trait decision with 409 Conflict!
+        let tid3 = "00000000000000000000000000000003".to_owned();
+        store
+            .commit_night_consolidation_tx(
+                "qa-a",
+                &server_agents::NightConsolidationCommit {
+                    short: vec![],
+                    long: vec![],
+                    liminal: vec![],
+                    beliefs: vec![],
+                    new_trait_proposal: Some(server_agents::StoredLearnedTraitRow {
+                        id: tid3.clone(),
+                        text: "Third trait blocked by tamper alert.".to_owned(),
+                        evidence_nights: 4,
+                        source_dates: vec!["2026-12-18".to_owned()],
+                        provenance: "local".to_owned(),
+                        status: "pending".to_owned(),
+                        added_at_ms: t0,
+                        decided_at_ms: None,
+                        approved_by: None,
+                    }),
+                    cursor_journal_date: Some("2026-12-18".to_owned()),
+                    evicted_total: 0,
+                    tos_provenance_blocked: 0,
+                    diff_md: String::new(),
+                    locked_core_sha256: "c".repeat(64),
+                    now_ms: t0,
+                },
             )
-            .await
-            .unwrap_err()
-            .status(),
+            .unwrap();
+        store
+            .record_locked_core_integrity_alert("qa-a", "Tampered locked core", t0 + 5_000)
+            .unwrap();
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), tid3, true, "manual")
+                .await
+                .unwrap_err()
+                .status(),
             StatusCode::CONFLICT
         );
     }

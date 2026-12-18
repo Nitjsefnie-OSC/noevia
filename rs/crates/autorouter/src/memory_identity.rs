@@ -438,6 +438,212 @@ pub fn verify_text_non_diary(text: &str) -> Result<(), MemoryIdentityError> {
     Ok(())
 }
 
+const KNOWN_SECRET_PREFIXES: &[&str] = &[
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "pk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "aiza",
+    "akia",
+    "asia",
+    "eyj",
+    "npm_",
+    "hf_",
+    "nvapi-",
+    "ngr1.",
+];
+
+const KV_SECRET_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "access-token",
+    "auth_token",
+    "auth-token",
+    "private_key",
+    "private-key",
+    "client_secret",
+    "client-secret",
+    "token",
+];
+
+fn is_opaque_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'/' | b'=' | b'-' | b'.')
+}
+
+fn is_high_entropy_blob(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    if bytes.len() < 24 {
+        return false;
+    }
+    let has_upper = bytes.iter().any(u8::is_ascii_uppercase);
+    let has_lower = bytes.iter().any(u8::is_ascii_lowercase);
+    let has_digit = bytes.iter().any(u8::is_ascii_digit);
+    let classes = u8::from(has_upper) + u8::from(has_lower) + u8::from(has_digit);
+    let is_hex32 = bytes.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit);
+    if !(is_hex32 || classes >= 2) {
+        return false;
+    }
+    let mut counts = [0_u32; 128];
+    for &b in bytes {
+        if let Some(slot) = counts.get_mut(usize::from(b)) {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    let n = bytes.len() as f64;
+    let mut ent = 0.0_f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = f64::from(c) / n;
+            ent -= p * p.log2();
+        }
+    }
+    ent >= 3.3
+}
+
+fn contains_pem_header(text: &str) -> bool {
+    let up = text.to_ascii_uppercase();
+    up.contains("-----BEGIN ")
+        && (up.contains("PRIVATE KEY-----") || up.contains("CERTIFICATE-----"))
+}
+
+fn is_kv_secret_word(word: &str) -> bool {
+    let trimmed = word.trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+        )
+    });
+    let low = trimmed.to_ascii_lowercase();
+    for sep in ['=', ':'] {
+        if let Some((k, v)) = low.split_once(sep) {
+            if KV_SECRET_KEYS.contains(&k) && !v.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_known_secret_prefix(word: &str) -> bool {
+    let trimmed = word.trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+        )
+    });
+    if trimmed.len() < 10 {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    KNOWN_SECRET_PREFIXES
+        .iter()
+        .any(|pref| low.starts_with(pref))
+}
+
+fn scrub_opaque_runs_in_word(word: &str) -> String {
+    let bytes = word.as_bytes();
+    let mut out = String::with_capacity(word.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes.get(i).is_some_and(|&b| is_opaque_token_byte(b)) {
+            let mut j = i;
+            while j < bytes.len() && bytes.get(j).is_some_and(|&b| is_opaque_token_byte(b)) {
+                j += 1;
+            }
+            if let Some(seg) = word.get(i..j) {
+                if is_high_entropy_blob(seg) {
+                    out.push_str("[redacted]");
+                } else {
+                    out.push_str(seg);
+                }
+            }
+            i = j;
+        } else if let Some(ch) = word.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Detect and redact credentials, Bearer/Basic headers, API keys, passwords, PEM headers, and
+/// high-entropy opaque token blobs (`HIGH-4`). Never lets a secret persist to SQLite or API views.
+#[must_use]
+pub fn scrub_secrets(text: &str) -> String {
+    if contains_pem_header(text) {
+        return "[redacted]".to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut after_auth_scheme = false;
+    let mut after_kv_key = false;
+    let mut first = true;
+    for raw_word in text.split(' ') {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        if raw_word.is_empty() {
+            continue;
+        }
+        if after_auth_scheme {
+            after_auth_scheme = false;
+            out.push_str("[redacted]");
+            continue;
+        }
+        if after_kv_key {
+            after_kv_key = false;
+            out.push_str("[redacted]");
+            continue;
+        }
+        let low = raw_word
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'))
+            .to_ascii_lowercase();
+        if matches!(low.as_str(), "bearer" | "basic") {
+            after_auth_scheme = true;
+            out.push_str("[redacted]");
+            continue;
+        }
+        if let Some(stripped_colon) = low.strip_suffix(':') {
+            if KV_SECRET_KEYS.contains(&stripped_colon) || stripped_colon == "authorization" {
+                after_kv_key = true;
+                out.push_str("[redacted]");
+                continue;
+            }
+        }
+        if is_kv_secret_word(raw_word) || has_known_secret_prefix(raw_word) {
+            out.push_str("[redacted]");
+            continue;
+        }
+        out.push_str(&scrub_opaque_runs_in_word(raw_word));
+    }
+    out
+}
+
+/// Returns `true` if `text` contains any detected secret or high-entropy credential blob (`HIGH-4`).
+#[must_use]
+pub fn contains_secret(text: &str) -> bool {
+    scrub_secrets(text) != text
+}
+
 /// Hard ToS-clean provenance wall (`M6`): blocks `CloudDiagnostic`.
 pub fn check_provenance(provenance: MemoryProvenance) -> Result<(), MemoryIdentityError> {
     if provenance.is_tos_clean() {
@@ -662,7 +868,8 @@ fn strip_volatile_tokens(text: &str) -> String {
 pub fn distill_liminal_deterministic(text: &str) -> Result<(String, String), MemoryIdentityError> {
     verify_text_non_diary(text)?;
     let stripped = strip_volatile_tokens(text);
-    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scrubbed = scrub_secrets(&stripped);
+    let collapsed: String = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut cleaned = collapsed
         .trim_matches(|c: char| matches!(c, ' ' | '-' | ':' | ';' | ',' | '.' | '\t' | '\r' | '\n'))
         .to_owned();
@@ -697,7 +904,8 @@ pub fn distill_liminal_deterministic(text: &str) -> Result<(String, String), Mem
 /// its `sentence_sha256`. Rejects Diary markers, control chars, or `> 160` chars.
 pub fn seal_liminal_sentence(raw: &str) -> Result<(String, String), MemoryIdentityError> {
     verify_text_non_diary(raw)?;
-    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scrubbed = scrub_secrets(raw);
+    let cleaned = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
     let count = cleaned.chars().count();
     if count == 0 || count > LIMINAL_MAX_CHARS {
         return Err(MemoryIdentityError::InvalidInput("liminal_sentence_bounds"));
@@ -794,6 +1002,9 @@ pub fn cue_similarity_milli(query: &str, sentence: &str) -> u32 {
 /// Validate a learned trait string against bounds, Diary seal, and locked-core conflict phrases.
 pub fn validate_learned_trait(text: &str) -> Result<String, MemoryIdentityError> {
     verify_text_non_diary(text)?;
+    if contains_secret(text) {
+        return Err(MemoryIdentityError::TraitLimitOrForbidden);
+    }
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let count = clean.chars().count();
     if count == 0 || count > TRAIT_MAX_CHARS {
@@ -855,13 +1066,19 @@ pub fn select_night_trait_proposal(
             continue;
         }
         let mut clean_dates = Vec::new();
+        let mut date_tainted = false;
         for d in cand.source_dates.iter().take(16) {
-            if verify_text_non_diary(d).is_ok() {
-                clean_dates.push(d.clone());
+            if verify_text_non_diary(d).is_err() || contains_secret(d) {
+                date_tainted = true;
+                break;
             }
+            clean_dates.push(d.clone());
+        }
+        if date_tainted {
+            continue;
         }
         let cid = if cand.id.trim().is_empty() {
-            sha256_hex(clean.as_bytes()).chars().take(16).collect()
+            sha256_hex(clean.as_bytes()).chars().take(32).collect()
         } else {
             cand.id.clone()
         };
@@ -896,7 +1113,7 @@ fn competitive_insert_pool(
     pool: &mut Vec<TierMemoryEntry>,
     cap: usize,
     decay_per_day_milli: u32,
-    candidate: TierMemoryEntry,
+    mut candidate: TierMemoryEntry,
     now_ms: i64,
 ) -> Result<Option<TierMemoryEntry>, MemoryIdentityError> {
     if !candidate.provenance.is_tos_clean() {
@@ -904,6 +1121,16 @@ fn competitive_insert_pool(
     }
     verify_text_non_diary(&candidate.id)?;
     verify_text_non_diary(&candidate.text)?;
+    for day in &candidate.recall_days {
+        verify_text_non_diary(day)?;
+        if contains_secret(day) {
+            return Err(MemoryIdentityError::InvalidInput("secret_in_recall_days"));
+        }
+    }
+    if contains_secret(&candidate.id) {
+        return Err(MemoryIdentityError::InvalidInput("secret_in_id"));
+    }
+    candidate.text = scrub_secrets(&candidate.text);
     if candidate.id.trim().is_empty() || candidate.text.trim().is_empty() {
         return Err(MemoryIdentityError::InvalidInput("empty_memory_entry"));
     }
@@ -1075,6 +1302,122 @@ impl MemoryTiersState {
         Ok(Some(lim))
     }
 
+    /// Idempotently promote qualifying Short-term entries to Long-term WITHOUT running distillation
+    /// yet, returning `(promoted_count, actually_evicted_worthy_entries)` so callers invoke optional
+    /// local-model Liminal phrasing ONLY for entries that were actually evicted (`MED-3`).
+    pub fn promote_short_to_long_collect_evictions(
+        &mut self,
+        privacy: SessionPrivacy,
+        now_ms: i64,
+    ) -> Result<(u32, Vec<TierMemoryEntry>), MemoryIdentityError> {
+        check_privacy(privacy)?;
+        let mut to_promote: Vec<TierMemoryEntry> = Vec::new();
+        for item in &self.short {
+            if can_promote_short_to_long(item.strength, item.recalled, item.distinct_recall_days)
+                && !self.long.iter().any(|l| l.id == item.id)
+            {
+                to_promote.push(item.clone());
+            }
+        }
+        to_promote.sort_by(|a, b| {
+            let sa = retention_score_f64(
+                a.strength,
+                a.recalled,
+                a.last_recalled_ms,
+                now_ms,
+                LONG_DECAY_PER_DAY_MILLI,
+            );
+            let sb = retention_score_f64(
+                b.strength,
+                b.recalled,
+                b.last_recalled_ms,
+                now_ms,
+                LONG_DECAY_PER_DAY_MILLI,
+            );
+            sb.total_cmp(&sa).then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut promoted = 0_u32;
+        let mut worthy_evicted = Vec::new();
+        for cand in to_promote {
+            let cid = cand.id.clone();
+            match competitive_insert_pool(
+                &mut self.long,
+                LONG_TERM_CAP,
+                LONG_DECAY_PER_DAY_MILLI,
+                cand,
+                now_ms,
+            ) {
+                Ok(maybe_ev) => {
+                    promoted = promoted.saturating_add(1);
+                    self.short.retain(|s| s.id != cid);
+                    if let Some(ev) = maybe_ev {
+                        self.evicted_total = self.evicted_total.saturating_add(1);
+                        if qualifies_for_liminal(ev.strength, ev.recalled)
+                            && !self.liminal.iter().any(|l| l.id == ev.id)
+                        {
+                            worthy_evicted.push(ev);
+                        }
+                    }
+                }
+                Err(MemoryIdentityError::PoolRejectedWeakerEntry) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((promoted, worthy_evicted))
+    }
+
+    /// Seal one already-distilled Liminal one-liner for an actually evicted worthy Long entry.
+    pub fn seal_evicted_to_liminal(
+        &mut self,
+        privacy: SessionPrivacy,
+        ev: TierMemoryEntry,
+        sentence: String,
+        sentence_sha256: String,
+        now_ms: i64,
+    ) -> Result<Option<LiminalEntry>, MemoryIdentityError> {
+        check_privacy(privacy)?;
+        check_provenance(ev.provenance)?;
+        if self.liminal.iter().any(|l| l.id == ev.id) {
+            return Ok(None);
+        }
+        verify_text_non_diary(&sentence)?;
+        if contains_secret(&sentence) {
+            return Err(MemoryIdentityError::InvalidInput("secret_in_liminal"));
+        }
+        let count = sentence.chars().count();
+        if count == 0 || count > LIMINAL_MAX_CHARS {
+            return Err(MemoryIdentityError::InvalidInput("liminal_sentence_bounds"));
+        }
+        let actual = sha256_hex(sentence.as_bytes());
+        if !ct_eq_hex(&actual, &sentence_sha256) {
+            return Err(MemoryIdentityError::LiminalImmutableViolation);
+        }
+        let lim = LiminalEntry {
+            id: ev.id,
+            sentence,
+            sentence_sha256,
+            kind: ev.kind,
+            origin_since_ms: ev.since_ms,
+            distilled_at_ms: now_ms,
+            resurfaced_count: 0,
+            last_resurfaced_ms: None,
+            provenance: ev.provenance,
+        };
+        if self.liminal.len() >= LIMINAL_CAP {
+            if let Some((retire_idx, _)) = self
+                .liminal
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, l)| (l.resurfaced_count, l.distilled_at_ms, l.id.clone()))
+            {
+                self.liminal.remove(retire_idx);
+            }
+        }
+        self.liminal.push(lim.clone());
+        Ok(Some(lim))
+    }
+
     /// Idempotently promote qualifying Short-term entries to Long-term (`(distinct_recall_days >= 2
     /// && recalled >= 3) || strength >= 7.0`), distilling any worthy evicted Long-term entries to
     /// write-once Liminal one-liners.
@@ -1192,7 +1535,11 @@ impl MemoryTiersState {
         }
         verify_text_non_diary(id)?;
         verify_text_non_diary(text)?;
-        if id.trim().is_empty() || text.trim().is_empty() {
+        if contains_secret(id) {
+            return Err(MemoryIdentityError::InvalidInput("secret_in_belief_id"));
+        }
+        let scrubbed_text = scrub_secrets(text);
+        if id.trim().is_empty() || scrubbed_text.trim().is_empty() {
             return Err(MemoryIdentityError::InvalidInput("empty_belief"));
         }
         if let Some(existing) = self.beliefs.iter_mut().find(|b| b.id == id) {
@@ -1212,7 +1559,7 @@ impl MemoryTiersState {
         let f = u32::from(!succeeded);
         let belief = SelfBelief {
             id: id.to_owned(),
-            text: text.trim().chars().take(TRAIT_MAX_CHARS).collect(),
+            text: scrubbed_text.trim().chars().take(TRAIT_MAX_CHARS).collect(),
             success_evidence: s,
             failure_evidence: f,
             wilson_lower: wilson_lower_bound(s, f),
@@ -1731,5 +2078,78 @@ mod tests {
                 .unwrap();
         assert_eq!(blocked, 1);
         assert_eq!(picked.unwrap().id, "t-1");
+    }
+
+    #[test]
+    fn test_r2_high4_secrets_and_med1_recall_days_diary_guard() {
+        // HIGH-4: Bearer, API keys, passwords, PEM, and high-entropy blobs must be scrubbed/rejected.
+        for raw in [
+            "Use Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig for sync",
+            "Key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 worked",
+            "Token ghp_1234567890abcdefABCDEF1234567890abcd leaked",
+            "Login password=SuperSecretPassword99! failed",
+            "-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEA",
+            "Opaque token aB9kL2mN5pQ8rS1tU4vW7xY0zC3dE6fG worked",
+        ] {
+            let scrubbed = scrub_secrets(raw);
+            assert!(scrubbed.contains("[redacted]"), "must scrub: {raw}");
+            assert!(!scrubbed.contains("SuperSecretPassword99"));
+            assert!(!scrubbed.contains("ghp_123456"));
+            assert!(!scrubbed.contains("sk-proj-"));
+            assert!(!scrubbed.contains("eyJhbGci"));
+            assert!(!scrubbed.contains("BEGIN RSA PRIVATE KEY"));
+            assert!(
+                matches!(
+                    validate_learned_trait(raw),
+                    Err(MemoryIdentityError::TraitLimitOrForbidden
+                        | MemoryIdentityError::DiaryForbidden)
+                ),
+                "secret must be rejected from learned traits: {raw}"
+            );
+            if !raw.contains("BEGIN RSA PRIVATE KEY") {
+                let (lim_sent, _) = distill_liminal_deterministic(raw).unwrap();
+                assert!(!lim_sent.contains("SuperSecretPassword99"));
+                assert!(!lim_sent.contains("ghp_123456"));
+                assert!(!lim_sent.contains("sk-proj-"));
+                assert!(!lim_sent.contains("eyJhbGci"));
+            }
+        }
+
+        // MED-1: Diary marker in recall_days MUST fail closed in insert_short!
+        let mut state = MemoryTiersState::default();
+        let now_ms = 1_766_500_000_000_i64;
+        assert_eq!(
+            state.insert_short(
+                SessionPrivacy::StandardLocal,
+                TierMemoryEntry {
+                    id: "bad-day".to_owned(),
+                    text: "Clean text".to_owned(),
+                    kind: MemoryKind::Fact,
+                    strength: 3.0,
+                    recalled: 1,
+                    distinct_recall_days: 1,
+                    recall_days: vec!["/var/lib/noevia-diary".to_owned()],
+                    since_ms: now_ms,
+                    last_recalled_ms: now_ms,
+                    provenance: MemoryProvenance::Local,
+                },
+                now_ms,
+            ),
+            Err(MemoryIdentityError::DiaryForbidden)
+        );
+        // Secret in belief text is redacted before storing!
+        let b = state
+            .update_belief(
+                SessionPrivacy::StandardLocal,
+                "b-sec",
+                "Auth password=VerySecretValue123 failed",
+                false,
+                true,
+                MemoryProvenance::Local,
+            )
+            .unwrap();
+        assert!(!b.text.contains("VerySecretValue123"));
+        assert!(b.text.contains("[redacted]"));
     }
 }

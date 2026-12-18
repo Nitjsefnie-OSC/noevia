@@ -301,6 +301,18 @@ impl BrainHarnessState {
         self.memory_gen.load(Ordering::SeqCst)
     }
 
+    /// Compare-and-swap the Memory & Identity generation before committing night consolidation (`MED-2`).
+    pub fn cas_memory_gen(&self, expected: u64) -> bool {
+        self.memory_gen
+            .compare_exchange(
+                expected,
+                expected.saturating_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
     /// Advance the monotonic Memory & Identity state generation after commit or trait approval.
     pub fn bump_memory_gen(&self) -> u64 {
         self.memory_gen.fetch_add(1, Ordering::SeqCst) + 1

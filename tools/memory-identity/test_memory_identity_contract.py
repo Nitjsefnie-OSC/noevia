@@ -173,5 +173,39 @@ class MemoryIdentityContractTests(unittest.TestCase):
         self.assertEqual(out["constants_digest"], mic.constants_digest())
 
 
+    def test_r2_secret_redaction_and_source_dates_diary_guard(self) -> None:
+        # HIGH-4: Bearer, API keys, password=, PEM, and high-entropy blobs must never persist verbatim!
+        for raw in (
+            "Use Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig for sync",
+            "Key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 worked",
+            "Token ghp_1234567890abcdefABCDEF1234567890abcd leaked",
+            "Login password=SuperSecretPassword99! failed",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+            "Opaque token aB9kL2mN5pQ8rS1tU4vW7xY0zC3dE6fG worked",
+        ):
+            scrubbed = mic.scrub_secrets(raw)
+            self.assertIn("[redacted]", scrubbed, msg=raw)
+            self.assertNotIn("SuperSecretPassword99", scrubbed)
+            self.assertNotIn("ghp_123456", scrubbed)
+            self.assertNotIn("sk-proj-", scrubbed)
+            self.assertNotIn("eyJhbGci", scrubbed)
+            self.assertNotIn("BEGIN RSA PRIVATE KEY", scrubbed)
+            with self.assertRaises(mic.ContractError):
+                mic.validate_learned_trait(raw)
+
+        # MED-1: Diary marker in source_dates blocks candidate cleanly!
+        cands = [
+            {
+                "id": "bad-date",
+                "text": "Keep morning briefs crisp.",
+                "evidence_nights": 5,
+                "source_dates": ["/var/lib/noevia-diary"],
+                "provenance": "local",
+            }
+        ]
+        picked, _ = mic.select_night_trait_proposal([], cands)
+        self.assertIsNone(picked)
+
+
 if __name__ == "__main__":
     unittest.main()

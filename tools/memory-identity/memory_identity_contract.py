@@ -103,6 +103,63 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 
+
+_PEM_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----")
+_BEARER_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+[^\s,;]+")
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|token)\s*[:=]\s*[^\s,;]+"
+)
+_KNOWN_SECRET_PREFIXES: tuple[str, ...] = (
+    "sk-", "sk_live_", "sk_test_", "pk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+    "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "aiza", "akia", "asia",
+    "eyj", "npm_", "hf_", "nvapi-", "ngr1.",
+)
+_OPAQUE_RUN_RE = re.compile(r"[A-Za-z0-9_+/=-]{24,}")
+
+
+def _is_high_entropy_blob(tok: str) -> bool:
+    if len(tok) < 24:
+        return False
+    has_upper = any(c.isupper() for c in tok)
+    has_lower = any(c.islower() for c in tok)
+    has_digit = any(c.isdigit() for c in tok)
+    classes = int(has_upper) + int(has_lower) + int(has_digit)
+    is_hex32 = len(tok) >= 32 and all(c in "0123456789abcdefABCDEF" for c in tok)
+    if not (is_hex32 or classes >= 2):
+        return False
+    freq: dict[str, int] = {}
+    for ch in tok:
+        freq[ch] = freq.get(ch, 0) + 1
+    n = float(len(tok))
+    ent = -sum((c / n) * math.log2(c / n) for c in freq.values())
+    return ent >= 3.3
+
+
+def scrub_secrets(text: str) -> str:
+    if not isinstance(text, str):
+        return ""
+    if _PEM_RE.search(text):
+        return "[redacted]"
+    out = _BEARER_RE.sub("[redacted]", text)
+    out = _KV_SECRET_RE.sub("[redacted]", out)
+    parts: list[str] = []
+    for word in out.split(" "):
+        trimmed = word.strip("\"\'()[]{},;")
+        low = trimmed.lower()
+        if any(low.startswith(pref) for pref in _KNOWN_SECRET_PREFIXES) and len(trimmed) >= 10:
+            parts.append("[redacted]")
+            continue
+        def _repl(m: re.Match[str]) -> str:
+            s = m.group(0)
+            return "[redacted]" if _is_high_entropy_blob(s) else s
+        parts.append(_OPAQUE_RUN_RE.sub(_repl, word))
+    return " ".join(parts)
+
+
+def contains_secret(text: str) -> bool:
+    return scrub_secrets(text) != text
+
+
 class ContractError(ValueError):
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
@@ -226,6 +283,7 @@ def distill_liminal_deterministic(text: str) -> tuple[str, str]:
     cleaned = _VOLATILE_UUID_RE.sub("", text)
     cleaned = _VOLATILE_ISO_DATE_RE.sub("", cleaned)
     cleaned = _VOLATILE_HEX_ID_RE.sub("", cleaned)
+    cleaned = scrub_secrets(cleaned)
     cleaned = " ".join(cleaned.split()).strip(" -:;,.\t\r\n")
     if not cleaned:
         cleaned = "A quiet pattern remembered from earlier work"
@@ -334,6 +392,8 @@ def wilson_lower_bound(successes: int, failures: int) -> float:
 
 def validate_learned_trait(text: str) -> str:
     verify_text_non_diary(text)
+    if contains_secret(text):
+        raise ContractError("trait_limit_or_forbidden", "secret detected in learned trait")
     clean = " ".join(text.split()).strip()
     if not clean or len(clean) > CONSTANTS["trait_max_chars"]:
         raise ContractError("trait_limit_or_forbidden", "empty or >240 chars")
@@ -382,12 +442,27 @@ def select_night_trait_proposal(
             continue
         if clean.lower() in existing_texts:
             continue
-        cid = str(cand.get("id") or hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16])
+        clean_dates: list[str] = []
+        date_tainted = False
+        for d in cand.get("source_dates", [])[:16]:
+            ds = str(d)
+            try:
+                verify_text_non_diary(ds)
+            except ContractError:
+                date_tainted = True
+                break
+            if contains_secret(ds):
+                date_tainted = True
+                break
+            clean_dates.append(ds)
+        if date_tainted:
+            continue
+        cid = str(cand.get("id") or hashlib.sha256(clean.encode("utf-8")).hexdigest()[:32])
         qualifying.append((ev, cid, {
             "id": cid,
             "text": clean,
             "evidence_nights": ev,
-            "source_dates": [str(d) for d in cand.get("source_dates", [])[:16]],
+            "source_dates": clean_dates,
             "provenance": prov,
             "status": "pending",
         }))
@@ -413,6 +488,8 @@ def insert_competitive(
     """
     check_provenance(candidate.get("provenance"))
     verify_text_non_diary(str(candidate.get("text", "")))
+    candidate = dict(candidate)
+    candidate["text"] = scrub_secrets(str(candidate.get("text", "")))
     cid = str(candidate["id"])
     for idx, existing in enumerate(pool):
         if existing["id"] == cid:
