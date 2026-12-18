@@ -170,6 +170,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             let automated_no_load = gate.cfg.automated_no_load
                 && by_hold.is_none()
                 && autoload
+                && !matches!(
+                    lane,
+                    crate::queue::Lane::User | crate::queue::Lane::HermesAgent
+                )
                 && (matches!(
                     lane,
                     crate::queue::Lane::Agent | crate::queue::Lane::Unproven

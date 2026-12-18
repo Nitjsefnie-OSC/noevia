@@ -173,7 +173,8 @@ async fn automated_call_when_idle_refuses_409_and_never_loads() {
     );
     assert!(chat_models_seen(&router).is_empty());
 
-    // Hermes interactive lane CAN still load NemoChonk normally
+    // Hermes interactive lane CAN still load NemoChonk normally (even though its scheduler
+    // priority is Background so Noevia interactive User stays ahead of it).
     let r_hermes = client()
         .post(gate.url("/v1/chat/completions"))
         .header("content-type", "application/json")
