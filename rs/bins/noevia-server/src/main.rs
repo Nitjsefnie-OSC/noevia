@@ -310,7 +310,11 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         let rlimit_core = {
             let lim = rustix::process::getrlimit(rustix::process::Resource::Core);
-            format!("{}/{}", lim.current.unwrap_or(u64::MAX), lim.maximum.unwrap_or(u64::MAX))
+            format!(
+                "{}/{}",
+                lim.current.unwrap_or(u64::MAX),
+                lim.maximum.unwrap_or(u64::MAX)
+            )
         };
         #[cfg(not(unix))]
         let rlimit_core = "n/a".to_owned();
@@ -322,12 +326,15 @@ fn main() -> ExitCode {
         };
         #[cfg(not(target_os = "linux"))]
         let dumpable = "n/a";
-        let env_store_scrubbed = std::env::var_os(noevia_server::store_token::STORE_TOKEN_FD_ENV).is_none()
+        let env_store_scrubbed = std::env::var_os(noevia_server::store_token::STORE_TOKEN_FD_ENV)
+            .is_none()
             && std::env::var_os(noevia_server::store_token::STORE_TOKEN_ENV).is_none()
             && std::env::var_os(noevia_server::store_token::STORE_TOKEN_FILE_ENV).is_none();
-        let env_loop_scrubbed = std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).is_none()
-            && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV).is_none()
-            && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV).is_none();
+        let env_loop_scrubbed =
+            std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).is_none()
+                && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV).is_none()
+                && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV)
+                    .is_none();
         let mut stdout = io::stdout().lock();
         let res = writeln!(
             stdout,
@@ -340,7 +347,11 @@ fn main() -> ExitCode {
             u8::from(env_loop_scrubbed),
         )
         .and_then(|()| stdout.flush());
-        return if res.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        return if res.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

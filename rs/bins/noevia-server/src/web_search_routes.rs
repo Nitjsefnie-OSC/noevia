@@ -371,12 +371,21 @@ async fn validate_fetch_url(url: &str, qa_loopback: bool) -> Result<(), &'static
         }
         let lookup = tokio::time::timeout(
             DNS_TIMEOUT,
-            tokio::net::lookup_host((accepted.host.as_str(), 80)),
+            crate::egress::lookup_host(accepted.host.as_str(), 80),
         )
         .await
         .map_err(|_| "URL host resolution timed out.")?
-        .map_err(|_| "URL host could not be resolved.")?;
-        let ips: Vec<String> = lookup.map(|addr| addr.ip().to_string()).collect();
+        .map_err(|e| {
+            if crate::egress::is_diary_tainted_error(&e) {
+                "diary_tainted_external_refused"
+            } else {
+                "URL host could not be resolved."
+            }
+        })?;
+        let ips: Vec<String> = lookup
+            .into_iter()
+            .map(|addr| addr.ip().to_string())
+            .collect();
         if !ssrf_policy::addresses_public(&ips) {
             return Err("URL resolves to a private or non-public address.");
         }
@@ -613,7 +622,6 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     };
 
     // R3-1: Refuse external web search/fetch while this tenant is Diary-tainted (or corrupt store).
-    crate::egress::set_current_tenant(&info.user_id);
     crate::egress::set_current_tenant(&info.user_id);
     if crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();

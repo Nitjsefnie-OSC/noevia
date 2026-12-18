@@ -100,11 +100,8 @@ async fn exchange(
     upstream: &Upstream,
     connection: &mut ConnectionTask,
 ) -> Option<(bool, Option<String>)> {
-    let stream = tokio::net::TcpStream::connect((upstream.ip, upstream.port))
-        .await
-        .ok()?;
     let (mut send, conn) =
-        crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream))
+        crate::egress::http1_connect_and_handshake(&upstream.ip.to_string(), upstream.port, false)
             .await
             .ok()?;
     connection.0 = Some(spawn_connection(conn));

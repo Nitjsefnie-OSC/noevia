@@ -79,11 +79,12 @@ impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let answers: Vec<SocketAddr> =
-                tokio::time::timeout(LOOKUP_DEADLINE, tokio::net::lookup_host((host.as_str(), 0)))
-                    .await
-                    .map_err(|_| std::io::Error::other("lookup timed out"))??
-                    .collect();
+            let answers: Vec<SocketAddr> = tokio::time::timeout(
+                LOOKUP_DEADLINE,
+                crate::egress::lookup_host(host.as_str(), 0),
+            )
+            .await
+            .map_err(|_| std::io::Error::other("lookup timed out"))??;
             let ips: Vec<String> = answers.iter().map(|a| a.ip().to_string()).collect();
             if !ssrf_policy::addresses_public(&ips) {
                 return Err(Box::new(std::io::Error::other(
@@ -144,7 +145,7 @@ impl Egress {
     pub fn new(qa_loopback: bool) -> Option<Arc<Egress>> {
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .dns_resolver(Arc::new(PublicOnly))
             .user_agent("noevia")
             .build()
@@ -180,7 +181,7 @@ impl Egress {
     fn new_inner(qa_loopback: bool, unrestricted: bool, guarded: bool) -> Option<Egress> {
         let mut builder = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent("noevia");
         if guarded {
             builder = builder.dns_resolver(Arc::new(PublicOnly));
@@ -234,14 +235,11 @@ impl Egress {
         match accepted.kind {
             ssrf_policy::Kind::Ip => true,
             ssrf_policy::Kind::Name => {
-                if crate::egress::check_outbound_url(url, &[]).is_err() {
-                    return false;
-                }
-                let lookup = tokio::net::lookup_host((accepted.host.as_str(), 0));
+                let lookup = crate::egress::lookup_host(accepted.host.as_str(), 0);
                 let Ok(Ok(found)) = tokio::time::timeout(LOOKUP_DEADLINE, lookup).await else {
                     return false;
                 };
-                let ips: Vec<String> = found.map(|a| a.ip().to_string()).collect();
+                let ips: Vec<String> = found.into_iter().map(|a| a.ip().to_string()).collect();
                 ssrf_policy::addresses_public(&ips)
             }
         }
@@ -1254,7 +1252,7 @@ mod tests {
         Egress {
             client: crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .unwrap(),
             qa_loopback: true,

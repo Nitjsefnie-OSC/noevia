@@ -391,7 +391,7 @@ impl S3Store {
         let root = root.trim_matches('/').to_owned();
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
             .map_err(|_| Fail::new("The backup destination could not be reached.", 502))?;
         Ok(S3Store {

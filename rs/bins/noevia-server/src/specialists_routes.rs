@@ -1050,7 +1050,7 @@ async fn start_run(
             let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
             match reservation.commit(cancel_tx) {
                 crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
-                    tokio::spawn(crate::specialist_runs::drive_run(
+                    crate::egress::spawn_in_context(crate::specialist_runs::drive_run(
                         handle,
                         res.into_body(),
                         cancel_rx,

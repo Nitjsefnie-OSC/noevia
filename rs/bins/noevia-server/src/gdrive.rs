@@ -527,7 +527,7 @@ impl Drive {
         let data_dir = config.data_dir.clone()?;
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent("noevia")
             .build()
             .ok();
@@ -1053,7 +1053,11 @@ impl Drive {
         on_connected: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<DriveState, Fail> {
         let me = Arc::clone(self);
-        match tokio::spawn(async move { me.connect_task(slot, owner, on_connected).await }).await {
+        match crate::egress::spawn_in_context(async move {
+            me.connect_task(slot, owner, on_connected).await
+        })
+        .await
+        {
             Ok(r) => r,
             Err(_) => Err(Fail::new("Google Drive could not be reached.", 502)),
         }
@@ -1140,7 +1144,7 @@ impl Drive {
         self.publish();
         let me = Arc::clone(self);
         let poll_slot = slot.clone();
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             me.poll(
                 poll_slot,
                 mine,
@@ -1310,7 +1314,11 @@ impl Drive {
     ) -> Result<DriveState, Fail> {
         let me = Arc::clone(self);
         let by = by.map(str::to_owned);
-        match tokio::spawn(async move { me.disconnect_task(slot, by.as_deref()).await }).await {
+        match crate::egress::spawn_in_context(async move {
+            me.disconnect_task(slot, by.as_deref()).await
+        })
+        .await
+        {
             Ok(r) => Ok(r),
             Err(_) => Err(Fail::new("Google Drive could not be reached.", 502)),
         }
@@ -1536,7 +1544,7 @@ impl Drive {
     /// minute check.
     pub fn spawn_background(self: &Arc<Self>, app: &Arc<App>) {
         let (me, app) = (Arc::clone(self), Arc::clone(app));
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let swept = me.sweep_orphans(&app).await;
             if swept > 0 {
                 eprintln!(
@@ -1590,7 +1598,7 @@ impl Drive {
             rejected.map(str::to_owned),
             owner.map(str::to_owned),
         );
-        match tokio::spawn(async move {
+        match crate::egress::spawn_in_context(async move {
             me.token_task(&slot, rejected.as_deref(), owner.as_deref())
                 .await
         })

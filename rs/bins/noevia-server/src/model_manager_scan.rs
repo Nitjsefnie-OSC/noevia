@@ -292,7 +292,7 @@ impl Loader {
                 .map(|v| v.trim_end_matches('/').to_owned()),
             token: get("MODEL_LOADER_TOKEN").filter(|v| !v.is_empty()),
             client: crate::egress::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .no_proxy()
                 .build()
                 .map_err(|_| "model scan client unavailable".to_owned())?,

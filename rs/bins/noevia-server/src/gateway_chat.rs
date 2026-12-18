@@ -911,7 +911,7 @@ fn stream(
     let total = Duration::from_secs(app.config.gateway_total_s);
     let app_clone = Arc::clone(app);
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _slot = slot;
         let end = tokio::time::Instant::now() + total;
         let wait_end = tokio::time::Instant::now() + max_wait.min(total);

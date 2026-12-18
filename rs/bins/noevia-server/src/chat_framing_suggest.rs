@@ -121,7 +121,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .or_else(|| app.config.maint.gate.as_ref().map(|g| g.base()))
             .or_else(|| app.config.default_provider_row.1.get("baseUrl").as_str())
             .unwrap_or("");
-        if crate::egress::check_outbound_url(resolved_url, &[]).is_err() {
+        if crate::egress::check_outbound_url_async(resolved_url, &[])
+            .await
+            .is_err()
+        {
             return crate::hermes_diary_bridge::diary_tainted_refused_response();
         }
     }

@@ -160,7 +160,7 @@ impl Endpoint {
             });
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             // Node's service fetch uses `agent: false`: a new connection for every request.
             .pool_max_idle_per_host(0)
             .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {

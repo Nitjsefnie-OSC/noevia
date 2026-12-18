@@ -132,7 +132,7 @@ pub enum SkillFetch {
 impl Directory {
     pub fn new(sources: Sources) -> Self {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .timeout(DEADLINE)
             .build()
@@ -209,16 +209,11 @@ impl Directory {
             .ok_or(SkillFetch::Unreachable)?
             .to_string();
         let mut builder = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .timeout(DEADLINE);
         let pinned = vet_skill_target(&parsed, qa, |name, port| async move {
-            if crate::egress::check_outbound_url(&format!("https://{name}:{port}/"), &[]).is_err() {
-                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::egress::DiaryTaintedExternalRefused));
-            }
-            Ok(tokio::net::lookup_host((name.as_str(), port))
-                .await?
-                .collect())
+            crate::egress::lookup_host(name.as_str(), port).await
         })
         .await?;
         if let Some(found) = pinned {

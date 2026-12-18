@@ -106,7 +106,7 @@ async fn call_n8n(
     let url = format!("http://{}:{}{}", target.host, target.port, upstream_path);
     let client = crate::egress::Client::builder()
         .timeout(UPSTREAM_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .build()
         .map_err(|_| berr(StatusCode::BAD_GATEWAY, "n8n is unreachable"))?;
 

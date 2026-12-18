@@ -7,6 +7,7 @@
 use js_json::JValue;
 use rand_core::{OsRng, RngCore};
 use server_auth::secrets::SecretKeys;
+use std::net::IpAddr;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -49,9 +50,44 @@ pub(crate) fn deployment_from(lookup: impl Fn(&str) -> Option<String>) -> Deploy
     }
 }
 
+/// Shared IP locality predicate used by both [`base_url_is_external`] and [`crate::egress`] (R5-5).
+///
+/// Allows ONLY loopback, RFC 1918 private LAN, and RFC 4193 IPv6 ULA **excluding** the AWS
+/// IPv6 IMDS prefix. Explicitly classifies IPv4 link-local / IMDS, CGNAT, unspecified,
+/// multicast/reserved, IPv6 link-local, and all public IPs as external (`false`).
+pub(crate) fn ip_is_local(ip: IpAddr) -> bool {
+    let normalized = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    match normalized {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 127
+                || o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            let s = v6.segments();
+            // AWS IPv6 IMDS / metadata prefix is EXTERNAL.
+            if s[0] == 0xfd00 && s[1] == 0x0ec2 {
+                return false;
+            }
+            (s[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
 /// Whether a provider `baseUrl` points outside the local host / private LAN / Docker service
 /// network. Fails closed (`true`): empty/unparseable URLs, non-http(s) schemes, `provider_egress`
-/// op 1 trial-terms / IDN hosts, link-local / cloud metadata addresses, and public IPs or domains
+/// op 1 trial-terms / IDN hosts, IPv4/IPv6 IMDS, CGNAT, and public IPs or domains
 /// are all classified as external.
 pub(crate) fn base_url_is_external(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -74,15 +110,8 @@ pub(crate) fn base_url_is_external(raw: &str) -> bool {
         return true;
     }
     match url.host() {
-        Some(url::Host::Ipv4(v4)) => !(v4.is_loopback() || v4.is_private()),
-        Some(url::Host::Ipv6(v6)) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                !(mapped.is_loopback() || mapped.is_private())
-            } else {
-                let ula = (v6.segments()[0] & 0xfe00) == 0xfc00;
-                !(v6.is_loopback() || ula)
-            }
-        }
+        Some(url::Host::Ipv4(v4)) => !ip_is_local(IpAddr::V4(v4)),
+        Some(url::Host::Ipv6(v6)) => !ip_is_local(IpAddr::V6(v6)),
         Some(url::Host::Domain(d)) => {
             let host = d.trim_end_matches('.').to_ascii_lowercase();
             if host.is_empty()
@@ -187,6 +216,8 @@ mod tests {
             "https://integrate.api.nvidia.com/v1",
             "https://1.1.1.1/v1",
             "http://169.254.169.254/latest", // host-hygiene: allow link-local-ula -- standard cloud IMDS SSRF test vector
+            "http://[fd00:ec2::254]/latest/meta-data", // host-hygiene: allow link-local-ula -- R5-5 AWS IPv6 IMDS SSRF test vector
+            "http://100.64.0.5:8080/v1", // host-hygiene: allow cgnat-tailnet -- R5-5 CGNAT external test vector
             "http://metadata.google.internal/computeMetadata/v1", // host-hygiene: allow local-hostname -- GCP metadata SSRF test vector
             "https://xn--qa-host.example/v1",
             "ftp://127.0.0.1:8080",

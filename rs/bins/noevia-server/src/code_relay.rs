@@ -144,7 +144,7 @@ impl FrontMachines {
             client,
             local: crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .connect_timeout(LOCAL_CONNECT)
                 .build()
                 .ok(),
@@ -546,10 +546,11 @@ pub fn local_v6(listing: &str) -> Vec<String> {
 }
 
 async fn lookup(host: &str) -> Result<String, String> {
-    let found = tokio::net::lookup_host((host, 0))
+    let found = crate::egress::lookup_host(host, 0)
         .await
         .map_err(|e| e.to_string())?;
     found
+        .into_iter()
         .map(|a| a.ip().to_string())
         .next()
         .ok_or_else(|| format!("getaddrinfo ENOTFOUND {host}"))

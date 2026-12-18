@@ -41,7 +41,7 @@ impl Revoker {
             });
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .timeout(Duration::from_secs(2))
             .build()
             .ok();

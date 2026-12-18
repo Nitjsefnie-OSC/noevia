@@ -415,7 +415,7 @@ pub(crate) async fn fetch_reply(request: &Fetch) -> Option<Reply> {
     }
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).ok()?;
     let client = crate::egress::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .no_proxy()
         .timeout(Duration::from_millis(request.timeout_ms))
         .build()

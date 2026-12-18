@@ -257,6 +257,16 @@ impl LegacyProxy {
                 );
             }
         }
+        let req_path = req.uri().path();
+        if req_path.starts_with("/api/")
+            && req_path != "/api/ready"
+            && req_path != "/api/health"
+            && crate::egress::check_external_egress_allowed_async()
+                .await
+                .is_err()
+        {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
         if let Some(native) = &self.native {
             crate::owner_loop::strip_owner_loop_headers(req.headers_mut());
             for (name, value) in extra {
@@ -342,14 +352,15 @@ impl LegacyProxy {
     where
         B: HttpBody<Data = Bytes, Error = BoxError> + Send + 'static,
     {
-        let Ok(stream) =
-            tokio::net::TcpStream::connect((self.upstream.ip, self.upstream.port)).await
-        else {
+        if !self.upstream.ip.is_loopback() {
             return Err(());
-        };
-        let _ = stream.set_nodelay(true);
-        let Ok((mut sender, conn)) =
-            crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream)).await
+        }
+        let Ok((mut sender, conn)) = crate::egress::http1_connect_and_handshake(
+            &self.upstream.ip.to_string(),
+            self.upstream.port,
+            false,
+        )
+        .await
         else {
             return Err(());
         };

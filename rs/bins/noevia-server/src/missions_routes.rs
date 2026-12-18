@@ -105,7 +105,7 @@ impl Keeper {
             .and_then(address)
             .zip(token_file.map(PathBuf::from).filter(|p| p.is_absolute()));
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .timeout(TIMEOUT)
             .build()

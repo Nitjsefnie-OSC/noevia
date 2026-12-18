@@ -346,7 +346,7 @@ pub async fn run_sync(
     work: Work,
 ) -> Response<Body> {
     let app = Arc::clone(app);
-    tokio::spawn(run_sync_task(app, authn, account, work))
+    crate::egress::spawn_in_context(run_sync_task(app, authn, account, work))
         .await
         .unwrap_or_else(|_| reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true))
 }
@@ -414,7 +414,7 @@ pub async fn start(
 ) -> Response<Body> {
     let (reply, answer) = tokio::sync::oneshot::channel();
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         operate(app, authn, account, work, regate, reply).await;
     });
     answer

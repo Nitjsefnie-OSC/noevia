@@ -136,7 +136,7 @@ impl LoaderWriter {
     /// `MODEL_LOADER_URL` and `MODEL_LOADER_TOKEN` (never printed).
     pub fn new(url: &str, token: Option<&str>) -> Result<LoaderWriter, String> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model-loader client: {e}"))?;

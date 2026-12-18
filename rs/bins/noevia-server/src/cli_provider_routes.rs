@@ -590,7 +590,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
-    if matches!(target, Target::Turn(_)) {
+    if matches!(
+        target,
+        Target::Turn(_) | Target::Login(_) | Target::Input(..) | Target::Refresh(_)
+    ) {
         if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
             return refused;
         }
@@ -1086,9 +1089,6 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
     }
-    let Some(paths) = app.config.cli_runner.clone() else {
-        return unavailable();
-    };
     if raw.len() > TURN_BODY_LIMIT {
         return too_large();
     }
@@ -1098,6 +1098,17 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
         return refused(Refusal::BadRequest);
     }
+    // R5-2: Refuse CLI subscription turns for Diary-tainted tenants before touching the runner.
+    if app
+        .egress_source
+        .is_tainted_async(Some(b.user_id.clone()))
+        .await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
     // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
     // only when that is a browser session of exactly this account. A device or service token's turn carries none.
     let Some(role) = browser_session_of(app, headers, &b.user_id).await else {

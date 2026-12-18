@@ -86,7 +86,7 @@ impl NodeLeases {
     /// `base`: Node's loopback address (`NOEVIA_LEGACY_UPSTREAM`, already validated by the config).
     pub fn new(base: Option<&str>, token: Option<&str>) -> Result<NodeLeases, String> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model maintenance lease client: {e}"))?;
@@ -172,7 +172,11 @@ impl NodeLeases {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> Option<crate::egress::RequestBuilder> {
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Option<crate::egress::RequestBuilder> {
         if self.base.is_empty() {
             return None;
         }

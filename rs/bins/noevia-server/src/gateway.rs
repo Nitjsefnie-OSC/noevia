@@ -609,7 +609,6 @@ pub async fn serve(
     // R3-1: Tenant-wide Diary taint check (shared `diary_egress_tainted(user_id)` across EVERY
     // credential of `info.user_id`, zero reliance on voluntary client headers).
     crate::egress::set_current_tenant(&info.user_id);
-    crate::egress::set_current_tenant(&info.user_id);
     let diary_tainted = crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await;
     let default_upstream_local =
         crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_ok();

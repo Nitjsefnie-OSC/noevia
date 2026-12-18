@@ -102,7 +102,7 @@ fn client() -> Option<&'static crate::egress::Client> {
     static C: OnceLock<Option<crate::egress::Client>> = OnceLock::new();
     C.get_or_init(|| {
         crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .ok()

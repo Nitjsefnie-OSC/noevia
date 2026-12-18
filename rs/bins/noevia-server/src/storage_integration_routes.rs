@@ -408,7 +408,7 @@ impl Reply {
 fn build_client(qa_root: Option<&[u8]>) -> Option<crate::egress::Client> {
     let mut builder = crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .user_agent(NODE_AGENT);
     if let Some(der) = qa_root {
         builder = builder.add_root_certificate(reqwest::Certificate::from_der(der).ok()?);

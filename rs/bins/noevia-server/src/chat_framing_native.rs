@@ -730,7 +730,9 @@ impl Deployment {
 /// body never reach a second origin), no proxy.
 pub fn client() -> Option<crate::egress::Client> {
     static CLIENT: std::sync::OnceLock<Option<crate::egress::Client>> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| crate::egress::Client::model_default().ok()).clone()
+    CLIENT
+        .get_or_init(|| crate::egress::Client::model_default().ok())
+        .clone()
 }
 
 /// The default engine row (`getProvider(DEFAULT_PROVIDER_ID)`) and the front's HTTP client (no redirect,

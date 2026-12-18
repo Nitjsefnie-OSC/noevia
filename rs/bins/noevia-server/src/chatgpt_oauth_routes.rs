@@ -806,7 +806,7 @@ impl Broker {
         }
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent(settings.user_agent.clone())
             .build()
             .ok();

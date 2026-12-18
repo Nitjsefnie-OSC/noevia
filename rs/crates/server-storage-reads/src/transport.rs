@@ -25,22 +25,43 @@ use std::{
 /// The fixed child mode argument of `noevia-server`.
 pub const CHILD_ARG: &str = "--storage-request-child";
 
+pub use crate::child_http::ALLOW_EXTERNAL_ENV;
+
 pub struct ChildTransport<'a> {
     program: PathBuf,
     args: &'static [&'static str],
     start: Instant,
     cancelled: &'a AtomicBool,
+    allow_external: bool,
 }
 
 impl<'a> ChildTransport<'a> {
     /// `program` + `args` must name the fixed child mode. Admission (four operations, one per
     /// account) belongs to the caller, which holds a permit for the whole operation.
+    ///
+    /// Defaults `allow_external` to `false` (fail closed to local-only addresses) until the caller
+    /// explicitly certifies via [`Self::with_external_egress`] that the active tenant is untainted.
     pub fn new(program: PathBuf, args: &'static [&'static str], cancelled: &'a AtomicBool) -> Self {
         Self {
             program,
             args,
             start: Instant::now(),
             cancelled,
+            allow_external: false,
+        }
+    }
+
+    /// Explicitly sets whether this child process may contact external (non-local) storage hosts.
+    pub fn with_external_egress(mut self, allow_external: bool) -> Self {
+        self.allow_external = allow_external;
+        self
+    }
+
+    fn apply_egress_env(&self, command: &mut Command) {
+        if self.allow_external {
+            command.env(ALLOW_EXTERNAL_ENV, "1");
+        } else {
+            command.env_remove(ALLOW_EXTERNAL_ENV);
         }
     }
 }
@@ -66,6 +87,7 @@ impl Transport for ChildTransport<'_> {
         let budget = request.attempt_timeout;
         let mut command = Command::new(&self.program);
         command.args(self.args);
+        self.apply_egress_env(&mut command);
         let reply = isolated::attempt_dns(command, request, budget, self.cancelled, None).map_err(
             |error| match error {
                 isolated::Error::Deadline => TransportFailure::Timeout,
@@ -128,6 +150,7 @@ impl Transport for ChildTransport<'_> {
         // this transport, and the caller's permit (one per account, four overall) covers them all.
         let mut command = Command::new(&self.program);
         command.args(self.args);
+        self.apply_egress_env(&mut command);
         let reply = isolated::attempt_dns(command, request, budget, self.cancelled, None).map_err(
             |error| match error {
                 isolated::Error::Deadline => TransportFailure::Timeout,

@@ -40,6 +40,8 @@ struct ToolOpRequest {
     arguments: Value,
     #[serde(default)]
     cap: Option<usize>,
+    #[serde(default, alias = "userId")]
+    user_id: Option<String>,
 }
 
 fn json_reply(status: StatusCode, body: Value) -> Response<Body> {
@@ -127,6 +129,14 @@ pub async fn run_with_provider(provider: &LocalSearchProvider, raw: &[u8]) -> (S
                         }),
                     )
                 }
+                Err(::local_search::SearchError::EgressRefused) => (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": crate::egress::TAINTED_ERR_CODE,
+                        "code": crate::egress::TAINTED_ERR_CODE,
+                        "fallback": false,
+                    }),
+                ),
                 Err(err) => (
                     StatusCode::OK,
                     json!({
@@ -171,6 +181,14 @@ pub async fn run_with_provider(provider: &LocalSearchProvider, raw: &[u8]) -> (S
                         }),
                     )
                 }
+                Err(::local_search::SearchError::EgressRefused) => (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": crate::egress::TAINTED_ERR_CODE,
+                        "code": crate::egress::TAINTED_ERR_CODE,
+                        "fallback": false,
+                    }),
+                ),
                 Err(err) => (
                     StatusCode::OK,
                     json!({
@@ -187,6 +205,10 @@ pub async fn run_with_provider(provider: &LocalSearchProvider, raw: &[u8]) -> (S
 
 /// Internal store-authenticated entry point for `POST /v1/local-search/tool`.
 /// Reuses one `LocalSearchProvider` (and its `reqwest::Client`) cached in `app.local_search`.
+///
+/// R5-2: Refuses Diary-tainted tenants (and fails closed when `userId` is absent while any tenant
+/// is tainted) BEFORE invoking SearXNG/Crawl4AI, and installs an [`::local_search::EgressGuard`]
+/// on the shared provider.
 pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
     let Some(app) = app else {
         return json_reply(
@@ -201,9 +223,27 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
             json!({ "error": "local search is disabled" }),
         );
     }
-    let provider = app
-        .local_search
-        .get_or_init(|| LocalSearchProvider::new(config.clone()).ok().map(Arc::new));
+    let req_uid = serde_json::from_slice::<ToolOpRequest>(raw)
+        .ok()
+        .and_then(|r| r.user_id)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if app.egress_source.is_tainted_async(req_uid.clone()).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let egress_source = Arc::clone(&app.egress_source);
+    let provider = app.local_search.get_or_init(|| {
+        let guard: ::local_search::EgressGuard = Arc::new(move |_url: &str| {
+            if let Some(ctx) = crate::egress::current_context() {
+                !egress_source.is_tainted_ram_only(ctx.tenant().as_deref())
+            } else {
+                !egress_source.is_tainted_ram_only(None)
+            }
+        });
+        LocalSearchProvider::new(config.clone())
+            .ok()
+            .map(|p| Arc::new(p.with_egress_guard(guard)))
+    });
     let Some(provider) = provider.as_ref() else {
         return json_reply(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -213,7 +253,12 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
             }),
         );
     };
-    let (status, body) = run_with_provider(provider, raw).await;
+    let (status, body) = crate::egress::scope_source(
+        Arc::clone(&app.egress_source),
+        req_uid,
+        run_with_provider(provider, raw),
+    )
+    .await;
     json_reply(status, body)
 }
 

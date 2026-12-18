@@ -147,7 +147,7 @@ pub(crate) async fn manager(
     let settings = &app.config.model_manager;
     let base = settings.loader_url.as_deref().filter(|u| !u.is_empty())?;
     let client = crate::egress::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .no_proxy()
         .timeout(deadline)
         .build()

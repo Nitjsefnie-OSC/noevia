@@ -91,7 +91,7 @@ pub async fn serve(
     let body = crate::account_routes::read_body(body, BODY_LIMIT)
         .await
         .ok();
-    match tokio::spawn(work.run(body)).await {
+    match crate::egress::spawn_in_context(work.run(body)).await {
         Ok(response) => response,
         Err(_) => reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true),
     }

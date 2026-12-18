@@ -351,7 +351,7 @@ impl Service {
             svc.run(user, id, workflow, inputs, today, cancel).await;
         };
         if let Some(src) = self.egress_source.get().cloned() {
-            tokio::spawn(crate::egress::scope_source(src, Some(owner_for_ctx), fut));
+            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
         } else {
             crate::egress::spawn_in_context(fut);
         }

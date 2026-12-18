@@ -819,7 +819,7 @@ impl HttpRelay {
     pub fn new(base: &str, token: Option<String>) -> Self {
         let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .timeout(RELAY_TIMEOUT)
             .build()
             .ok();

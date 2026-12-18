@@ -74,7 +74,7 @@ fn client() -> Option<&'static crate::egress::Client> {
         .get_or_init(|| {
             crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })
@@ -181,7 +181,7 @@ async fn egress_up(target: String) -> bool {
     matches!(
         tokio::time::timeout(
             Duration::from_secs(2),
-            tokio::net::TcpStream::connect(target)
+            crate::egress::tcp_connect_host_port_checked(&target)
         )
         .await,
         Ok(Ok(_))
@@ -281,7 +281,11 @@ pub async fn serve(
         (None, Some(alone)) => alone.await.unwrap_or((false, "unavailable")),
         (None, None) => (false, "unavailable"),
     };
-    reply::json_text(StatusCode::OK, body(inference, diary, rag, retrieval, egress), true)
+    reply::json_text(
+        StatusCode::OK,
+        body(inference, diary, rag, retrieval, egress),
+        true,
+    )
 }
 
 #[cfg(test)]

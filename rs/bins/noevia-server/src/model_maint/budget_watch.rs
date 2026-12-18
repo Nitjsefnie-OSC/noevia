@@ -720,7 +720,7 @@ impl std::fmt::Debug for NodeBridge {
 impl NodeBridge {
     pub fn new(base: Option<&str>, token: Option<&str>) -> Result<NodeBridge, String> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("budget watch bridge client: {e}"))?;

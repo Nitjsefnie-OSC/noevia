@@ -2266,7 +2266,9 @@ pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
         server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
         server_agents::Refusal::NotAllowed => "not found",
         server_agents::Refusal::ChannelGone => "That channel no longer exists.",
-        server_agents::Refusal::TaskToolsDisabled => "Task tools are disabled by the administrator.",
+        server_agents::Refusal::TaskToolsDisabled => {
+            "Task tools are disabled by the administrator."
+        }
     }
 }
 

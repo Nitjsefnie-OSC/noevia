@@ -848,7 +848,7 @@ pub fn provider_client() -> Option<crate::egress::Client> {
         .get_or_init(|| {
             crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })

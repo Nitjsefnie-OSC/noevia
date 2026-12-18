@@ -385,7 +385,7 @@ impl Maint {
             .map(|u| u.trim_end_matches('/').to_owned())
             .unwrap_or_else(|| "https://huggingface.co".into());
         let source_client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model card client: {e}"))?;

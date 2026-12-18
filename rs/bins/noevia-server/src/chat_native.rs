@@ -427,7 +427,7 @@ where
     parts.headers.remove(header::CONTENT_LENGTH);
     let (tx, rx) = mpsc::unbounded_channel();
     let queued = Arc::new(Queued::default());
-    tokio::spawn(drive(
+    crate::egress::spawn_in_context(drive(
         Arc::clone(app),
         identity,
         core,
@@ -514,7 +514,7 @@ impl Staged {
                 let _ = push(&self.tx, &self.queued, crate::chat_detach::event(true));
             }
         }
-        tokio::spawn(drive_prepared(
+        crate::egress::spawn_in_context(drive_prepared(
             self.app,
             self.identity,
             self.user,
@@ -861,12 +861,12 @@ async fn run_with_turn_tasks<Fut>(
 where
     Fut: std::future::Future,
 {
-    let ticks = tokio::spawn(ticks(Arc::clone(&host), chat));
+    let ticks = crate::egress::spawn_in_context(ticks(Arc::clone(&host), chat));
     // Node's `close` handler gives the lease back the moment the client leaves, before the turn's
     // own end (the audit, the tool-use count and the save come after it).
     let watcher = {
         let host = Arc::clone(&host);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             closed(&host.tx).await;
             host.release_lease();
         })
@@ -1403,7 +1403,7 @@ struct Journal {
 impl Journal {
     fn start(app: Arc<App>, user: String, handle: String) -> Journal {
         let (tx, mut rx) = mpsc::unbounded_channel::<JournalItem>();
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let mut live = true;
             while let Some(first) = rx.recv().await {
                 let mut events = Vec::new();
@@ -1476,7 +1476,7 @@ impl Journal {
             ("finish", JValue::Bool(true)),
         ]);
         let app = Arc::clone(app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
@@ -1901,7 +1901,7 @@ impl FrontHost {
         let counter = Arc::clone(&self.queued);
         let first_token = Arc::clone(&self.first_token);
         let (lane, ticket, model) = (queued.lane, queued.ticket.clone(), model.to_owned());
-        tokio::spawn(prefill_loop(
+        crate::egress::spawn_in_context(prefill_loop(
             tx,
             counter,
             first_token,
@@ -2251,7 +2251,7 @@ impl FrontHost {
 
     fn core_later_handle(&self, path: &'static str, body: JValue) -> tokio::task::JoinHandle<()> {
         let app = Arc::clone(&self.app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
@@ -2522,7 +2522,7 @@ impl Host for FrontHost {
         self.clear_pending_slot();
         let lease = self.lease.lock().ok().and_then(|mut l| l.take());
         if let Some(l) = lease {
-            tokio::spawn(l.release());
+            crate::egress::spawn_in_context(l.release());
         }
     }
 

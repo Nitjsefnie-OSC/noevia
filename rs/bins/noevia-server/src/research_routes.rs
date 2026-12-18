@@ -791,20 +791,21 @@ async fn model_step(
     let follow_cancel = stop.follow(cancel);
     let follow_lost = stop.follow(lost);
     let body = stream::chat_body(model, max_tokens, messages, &[]);
-    let got = client.model_stream_run(
-        stream::Request {
-            url,
-            headers: &headers,
-            body: &body,
-            limits: stream::Limits {
-                deadline: STEP_DEADLINE,
-                idle: None,
+    let got = client
+        .model_stream_run(
+            stream::Request {
+                url,
+                headers: &headers,
+                body: &body,
+                limits: stream::Limits {
+                    deadline: STEP_DEADLINE,
+                    idle: None,
+                },
             },
-        },
-        &stop,
-        &mut |_| {},
-    )
-    .await;
+            &stop,
+            &mut |_| {},
+        )
+        .await;
     follow_cancel.abort();
     follow_lost.abort();
     match got {
@@ -1051,13 +1052,12 @@ impl runner::Tools for JobTools {
                     question.to_owned(),
                     cancel.clone(),
                 );
-                let native =
-                    tokio::spawn(
-                        async move { native_bounded(&account, &project, &q, &stop).await },
-                    );
+                let native = crate::egress::spawn_in_context(async move {
+                    native_bounded(&account, &project, &q, &stop).await
+                });
                 let node = self.bridge_retrieve(question, cancel).await;
                 let pairs = node.as_ref().ok().map(|h| hit_pairs(h));
-                tokio::spawn(async move {
+                crate::egress::spawn_in_context(async move {
                     let line = match (pairs, native.await.ok().flatten()) {
                         (Some(node), Some(Outcome::Hits(hits))) => {
                             compare(&node, &hit_pairs(&research_hits(hits)))
@@ -1504,7 +1504,7 @@ impl Account {
     /// the job had finished is journalled with it (noevia#2222).
     fn watch(&self, task: tokio::task::JoinHandle<()>, id: String, request: String) {
         let account = self.clone();
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             if task.await.is_err() {
                 let abandon = account.research().died(&id, account.user.clone(), request);
                 account.queue_abandon(abandon);
@@ -1521,7 +1521,7 @@ impl Account {
         };
         if start {
             let account = self.clone();
-            tokio::spawn(async move {
+            crate::egress::spawn_in_context(async move {
                 loop {
                     account.drain_abandons().await;
                     {
@@ -1585,7 +1585,7 @@ impl Account {
         waiting_documents: usize,
     ) -> Result<JValue, Fail> {
         let (acc, project, body) = (self.clone(), project.to_owned(), body.clone());
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             acc.start_job(&project, project_model, &body, waiting_documents)
                 .await
         })
@@ -1665,7 +1665,7 @@ impl Account {
             },
         );
         // Everything from here on is the job's own task: a client that leaves cannot strand it.
-        let task = tokio::spawn(self.clone().run_job(
+        let task = crate::egress::spawn_in_context(self.clone().run_job(
             project.to_owned(),
             project_model,
             id.clone(),
@@ -1916,7 +1916,7 @@ pub async fn serve(
                 let cancel = Cancel::new();
                 let _departure = CancelOnDrop(cancel.clone());
                 let (acc, c) = (account.clone(), cancel.clone());
-                let planned = tokio::spawn(async move {
+                let planned = crate::egress::spawn_in_context(async move {
                     acc.complete(model.as_deref(), &messages, planning::REPLY_TOKENS, &c)
                         .await
                 })
@@ -1997,17 +1997,19 @@ pub async fn serve(
                 account.recovered().await?;
                 // Spawned: once asked, a cancel completes whether or not the client is still there.
                 let (acc, p) = (account.clone(), project_id.clone());
-                let view = tokio::spawn(async move { acc.cancel(&p, &id).await })
-                    .await
-                    .map_err(|_| fail(500, "Research request failed"))??;
+                let view =
+                    crate::egress::spawn_in_context(async move { acc.cancel(&p, &id).await })
+                        .await
+                        .map_err(|_| fail(500, "Research request failed"))??;
                 Ok(answer(200, &view))
             }
             Shape::Save(id) => {
                 account.recovered().await?;
                 let (acc, p) = (account.clone(), project_id.clone());
-                let view = tokio::spawn(async move { acc.save_partial(&p, &id).await })
-                    .await
-                    .map_err(|_| fail(500, "Research request failed"))??;
+                let view =
+                    crate::egress::spawn_in_context(async move { acc.save_partial(&p, &id).await })
+                        .await
+                        .map_err(|_| fail(500, "Research request failed"))??;
                 Ok(answer(200, &view))
             }
         }

@@ -11,7 +11,7 @@ pub mod rerank;
 pub mod sanitize;
 
 pub use client::{
-    validate_public_url_with_dns, DnsResolver, LocalSearchProvider, SystemDnsResolver,
+    validate_public_url_with_dns, DnsResolver, EgressGuard, LocalSearchProvider, SystemDnsResolver,
 };
 pub use rerank::{lexical_rerank_scores, tei_rerank, RerankError};
 pub use sanitize::{frame_untrusted_text, strip_html, strip_html_async, truncate_chars};
@@ -315,6 +315,7 @@ pub enum SearchError {
     BodyTooLarge,
     MalformedResponse,
     Transport,
+    EgressRefused,
 }
 
 impl SearchError {
@@ -330,6 +331,7 @@ impl SearchError {
             Self::BodyTooLarge => "body_too_large",
             Self::MalformedResponse => "malformed_response",
             Self::Transport => "transport",
+            Self::EgressRefused => "diary_tainted_external_refused",
         }
     }
 }
@@ -346,6 +348,7 @@ impl fmt::Display for SearchError {
             Self::BodyTooLarge => f.write_str("local search upstream response exceeded size cap"),
             Self::MalformedResponse => f.write_str("local search upstream returned malformed JSON"),
             Self::Transport => f.write_str("local search upstream could not be reached"),
+            Self::EgressRefused => f.write_str("diary_tainted_external_refused"),
         }
     }
 }

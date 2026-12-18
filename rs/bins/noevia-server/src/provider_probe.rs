@@ -253,8 +253,8 @@ async fn lookup(data_dir: Option<&Path>, name: &str) -> Vec<IpAddr> {
         }
     }
     let _ = data_dir;
-    match tokio::net::lookup_host((name, 0u16)).await {
-        Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+    match crate::egress::lookup_host(name, 0u16).await {
+        Ok(addrs) => addrs.into_iter().map(|a| a.ip()).collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -357,6 +357,12 @@ pub(crate) async fn check_target(
     scope: Scope,
     deadline: Instant,
 ) -> Result<Target, Refusal> {
+    if crate::egress::check_outbound_url_async(url.as_str(), &[])
+        .await
+        .is_err()
+    {
+        return Err(Refusal::NotAllowed);
+    }
     check_with(
         app.config.data_dir.as_deref(),
         Some(app),
@@ -461,7 +467,7 @@ impl reqwest::dns::Resolve for Pinned {
 fn pinned_builder(target: &Target) -> crate::egress::ClientBuilder {
     crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(Pinned {
             name: target.name.clone(),
             addrs: target.addrs.clone(),
@@ -570,7 +576,10 @@ pub(crate) async fn probe_models(
 ) -> Result<Probe, Refusal> {
     let deadline = Instant::now() + timeout;
     let url = models_url(base).ok_or(Refusal::Invalid)?;
-    if crate::egress::check_outbound_url(url.as_str(), &[]).is_err() {
+    if crate::egress::check_outbound_url_async(url.as_str(), &[])
+        .await
+        .is_err()
+    {
         return Err(Refusal::NotAllowed);
     }
     let target = check_target(app, url, scope, deadline).await?;

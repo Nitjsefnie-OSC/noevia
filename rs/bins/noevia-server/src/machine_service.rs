@@ -169,7 +169,7 @@ fn random_id() -> String {
 fn client() -> Result<crate::egress::Client, registry::Refusal> {
     crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {
             link_local: false,
         }))
@@ -325,12 +325,11 @@ async fn validate_address(address: &str) -> Result<bool, registry::Refusal> {
     };
     let lookup = tokio::time::timeout(
         Duration::from_secs(5),
-        async { if crate::egress::check_outbound_url(&format!("https://{name}/"), &[]).is_err() { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::egress::DiaryTaintedExternalRefused)); } tokio::net::lookup_host((name.as_str(), 0)).await },
+        crate::egress::lookup_host(name.as_str(), 0),
     )
     .await;
     match lookup {
         Ok(Ok(addresses)) => {
-            let addresses: Vec<_> = addresses.collect();
             if addresses.is_empty() {
                 return Ok(true);
             }

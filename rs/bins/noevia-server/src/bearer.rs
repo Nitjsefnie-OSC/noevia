@@ -7,8 +7,8 @@
 //! until the request is sent and dropped; no public API lets this code wipe them, so the key's
 //! lifetime in memory ends with the request, not with this call.
 
-use reqwest::header::{HeaderValue, AUTHORIZATION};
 use crate::egress::RequestBuilder;
+use reqwest::header::{HeaderValue, AUTHORIZATION};
 use zeroize::Zeroizing;
 
 const BEARER: &str = "Bearer ";

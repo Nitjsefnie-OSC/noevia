@@ -32,6 +32,7 @@ pub struct RemoteStorage {
     projected: owner_secret::ProjectedConnection,
     program: PathBuf,
     cancelled: AtomicBool,
+    allow_external: bool,
     _permit: Permit,
 }
 
@@ -87,6 +88,17 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: project storage write skipped: the storage endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
+    // R5-1: Diary-tainted tenant cannot write/read external connected storage via ChildTransport.
+    let diary_tainted = app
+        .egress_source
+        .is_tainted_blocking(Some(authn.user.id.as_str()));
+    if !crate::egress::url_allowed_for_source(
+        &app.egress_source,
+        Some(authn.user.id.as_str()),
+        &connection.base_url,
+    ) {
+        return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
+    }
     let Some(program) = app.storage_child.clone() else {
         return Opened::Refused(503, BUSY);
     };
@@ -105,6 +117,7 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         projected,
         program,
         cancelled: AtomicBool::new(false),
+        allow_external: !diary_tainted,
         _permit: permit,
     }))
 }
@@ -115,6 +128,7 @@ impl RemoteStorage {
     }
     fn transport(&self) -> ChildTransport<'_> {
         ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
+            .with_external_egress(self.allow_external)
     }
 }
 

@@ -259,7 +259,7 @@ pub async fn serve(
                 },
             };
             // The whole operation is one task the client cannot abandon half-way.
-            let task = tokio::spawn(async move {
+            let task = crate::egress::spawn_in_context(async move {
                 match op {
                     Op::Add => add_registry(&ctx, &body).await,
                     Op::Custom { preview } => custom(&ctx, &body, preview).await,

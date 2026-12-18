@@ -178,7 +178,7 @@ async fn reaches(url: &url::Url, instance_id: &str) -> Option<String> {
     let host = host_of(url);
     let client = crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .timeout(Duration::from_secs(8))
         .build();
     let Ok(client) = client else {

@@ -48,6 +48,7 @@ pub struct Session {
     app: Arc<App>,
     user: String,
     cancelled: AtomicBool,
+    allow_external: bool,
 }
 
 /// What the account's storage is for a source operation.
@@ -100,6 +101,17 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: a source operation skipped storage: the endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
+    // R5-1: Diary-tainted tenant cannot access external connected storage via ChildTransport.
+    let diary_tainted = app
+        .egress_source
+        .is_tainted_blocking(Some(authn.user.id.as_str()));
+    if !crate::egress::url_allowed_for_source(
+        &app.egress_source,
+        Some(authn.user.id.as_str()),
+        &connection.base_url,
+    ) {
+        return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
+    }
     let Some(program) = app.storage_child.clone() else {
         return Opened::Refused(503, BUSY);
     };
@@ -109,6 +121,7 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         app: Arc::clone(app),
         user: authn.user.id.as_str().to_owned(),
         cancelled: AtomicBool::new(false),
+        allow_external: !diary_tainted,
     }))
 }
 
@@ -219,6 +232,7 @@ impl Session {
     }
     fn transport(&self) -> ChildTransport<'_> {
         ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
+            .with_external_egress(self.allow_external)
     }
 
     /// One in-app storage tool call (noevia#2858, storage_tools_call.rs) over this session, with the

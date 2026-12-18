@@ -809,6 +809,9 @@ struct InnerState {
     /// Per-tenant persistent taint cache: `user_id -> TenantTaintRecord` (O(1) per tenant,
     /// mirrored atomically on disk before RAM commit).
     tainted_tenants: HashMap<String, TenantTaintRecord>,
+    /// Set to `true` if startup preload or any disk check observes a corrupt/legacy/unreadable
+    /// taint file so lock-only RAM checks fail closed.
+    corrupt_on_disk: bool,
     /// Per-tenant bounded audit buffers so unauthenticated/other-tenant calls can NEVER evict an owner's entries.
     audit_by_user: HashMap<String, VecDeque<AuditEntry>>,
     unknown_audit: VecDeque<AuditEntry>,
@@ -874,6 +877,86 @@ impl BridgeState {
         false
     }
 
+    /// Preloads persisted tenant taint files from disk into RAM at startup so synchronous
+    /// redirect callbacks can check taint with a lock-only RAM read (R5-7).
+    pub fn preload_from_disk(&self, data_dir: &Path) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if data_dir.join("hermes-diary-tainted.json").exists() {
+            guard.corrupt_on_disk = true;
+        }
+        let users_dir = data_dir.join("users");
+        let entries = match std::fs::read_dir(&users_dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                guard.corrupt_on_disk = true;
+                return;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                guard.corrupt_on_disk = true;
+                continue;
+            };
+            let path = entry.path().join("hermes-diary-tainted.json");
+            if !path.exists() {
+                continue;
+            }
+            let Some(uid) = entry.file_name().to_str().map(str::to_owned) else {
+                guard.corrupt_on_disk = true;
+                continue;
+            };
+            match load_persisted_taint_file(data_dir, &uid) {
+                Ok(Some(rec)) => {
+                    guard.tainted_tenants.insert(uid, rec);
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    guard.corrupt_on_disk = true;
+                }
+            }
+        }
+    }
+
+    /// Lock-only RAM tenant taint check (zero disk I/O — safe for sync callbacks on async workers).
+    pub fn is_tenant_tainted_ram_only(&self, user_id: &str) -> bool {
+        if !is_safe_ascii_id(user_id) {
+            return true;
+        }
+        match self.inner.lock() {
+            Ok(guard) => {
+                guard.corrupt_on_disk
+                    || guard
+                        .tainted_tenants
+                        .get(user_id)
+                        .is_some_and(|rec| rec.tainted)
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Lock-only RAM instance-wide taint check (zero disk I/O — fail closed on poisoned/corrupt).
+    pub fn is_any_tenant_tainted_ram_only(&self) -> bool {
+        match self.inner.lock() {
+            Ok(guard) => {
+                guard.corrupt_on_disk || guard.tainted_tenants.values().any(|rec| rec.tainted)
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Async wrapper for [`Self::is_any_tenant_tainted_blocking`] via `spawn_blocking` (R5-7).
+    pub async fn is_any_tenant_tainted_async(self: &Arc<Self>, data_dir: Option<PathBuf>) -> bool {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            state.is_any_tenant_tainted_blocking(data_dir.as_deref())
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// Async wrapper for [`Self::is_tenant_tainted_blocking`] that runs disk I/O off the async
     /// worker thread via `spawn_blocking`. Fails closed (`true`) on join error.
     pub async fn diary_egress_tainted(
@@ -904,6 +987,9 @@ impl BridgeState {
         let Some(dir) = data_dir else {
             return false;
         };
+        if dir.join("hermes-diary-tainted.json").exists() {
+            return true;
+        }
         let users_dir = dir.join("users");
         let entries = match std::fs::read_dir(&users_dir) {
             Ok(rd) => rd,

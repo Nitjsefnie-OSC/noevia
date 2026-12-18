@@ -59,7 +59,7 @@ impl Router {
     /// `base` as the engine adapter holds it (no trailing slash, no `/v1`), the key as configured.
     pub fn new(base: &str, key: Option<&str>) -> Result<Router, String> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model router client: {e}"))?;

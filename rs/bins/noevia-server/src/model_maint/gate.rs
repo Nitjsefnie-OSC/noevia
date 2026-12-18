@@ -139,7 +139,7 @@ pub(super) async fn read_capped(res: &mut reqwest::Response, cap: usize) -> Opti
 impl Gate {
     pub fn new(base: &str, admin_token: Option<&str>) -> Result<Gate, String> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("inference gate client: {e}"))?;

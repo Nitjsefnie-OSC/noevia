@@ -574,7 +574,11 @@ impl Service {
         pace: Pace,
     ) -> Result<JValue, Fail> {
         let (me, app) = (Arc::clone(self), Arc::clone(app));
-        match crate::egress::spawn_in_context(async move { me.exclusive_task(&app, job, pace).await }).await {
+        match crate::egress::spawn_in_context(
+            async move { me.exclusive_task(&app, job, pace).await },
+        )
+        .await
+        {
             Ok(r) => r,
             Err(_) => Err(Fail::new(
                 "The backup destination could not be reached.",
@@ -855,7 +859,9 @@ impl Service {
             return Err(Fail::new(format!("A {busy} is already running."), 409));
         }
         let me = Arc::clone(self);
-        match crate::egress::spawn_in_context(async move { me.copy_to_drive(&Pace::none()).await }).await {
+        match crate::egress::spawn_in_context(async move { me.copy_to_drive(&Pace::none()).await })
+            .await
+        {
             Ok(Ok(Some(r))) => Ok(r),
             Ok(Ok(None)) => Ok(JValue::Null),
             Ok(Err(e)) => Err(e),

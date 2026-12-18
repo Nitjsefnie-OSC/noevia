@@ -1065,11 +1065,36 @@ impl App {
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
         let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new());
+        let mut allowed_local_hosts: Vec<String> = Vec::new();
+        let def_id = config.default_provider_row.0.as_str();
+        if let Some(u) = config.default_provider_row.1.get("baseUrl").as_str() {
+            if let Some(h) = egress::extract_local_host_from_url(u, def_id) {
+                allowed_local_hosts.push(h);
+            }
+        }
+        if let Some(gate) = config.maint.gate.as_ref() {
+            if let Some(h) = egress::extract_local_host_from_url(gate.base(), def_id) {
+                allowed_local_hosts.push(h);
+            }
+        }
+        if let Some(h) = egress::extract_local_host_from_url(&config.diary.base, def_id) {
+            allowed_local_hosts.push(h);
+        }
+        if let Some(h) = std::env::var("CODE_ENGINE_RELAY_HOST")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
+            if let Some(host) = egress::extract_local_host_from_url(&format!("http://{h}/"), def_id)
+            {
+                allowed_local_hosts.push(host);
+            }
+        }
         let egress_source = egress::TaintSource::from_bridge(
             Arc::clone(&hermes_diary_bridge),
             config.data_dir.clone(),
             config.default_provider_row.0.clone(),
             config.maint.gate.as_ref().map(|g| g.base().to_owned()),
+            allowed_local_hosts,
         );
         let app = Arc::new(App {
             approvals,
@@ -1351,7 +1376,9 @@ async fn handle_request(
     // untainted owners stay unaffected; legacy / anonymous stay None -> fail closed if any tenant
     // is tainted).
     let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
-        || req.headers().contains_key(axum::http::header::AUTHORIZATION);
+        || req
+            .headers()
+            .contains_key(axum::http::header::AUTHORIZATION);
     if has_auth_hdr {
         let peek_creds = server_auth::Creds {
             cookie: req

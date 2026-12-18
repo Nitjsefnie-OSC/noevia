@@ -3044,29 +3044,20 @@ async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embe
             r#"{"input":{}}"#,
         )
         .await;
-        assert!(
-            hook_res.status == 202 || hook_res.status == 200,
-            "webhook dispatch: {} {}",
-            hook_res.status,
-            hook_res.body
-        );
-        // Wait briefly for the spawned flow run to finish its HTTP step and assert it FAILED (blocked by egress chokepoint)!
-        let mut final_state = None;
-        for _ in 0..60 {
-            if let Ok(runs) = flows.store.runs(OWNER_A, Some(&wf_id), 5) {
-                if let Some(r) = runs.first() {
-                    if r.state != "running" && r.state != "queued" {
-                        final_state = Some(r.state.clone());
-                        break;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        // R5-6: Tainted owner's webhook flow is now refused upfront with 403 (zero runs spawned).
         assert_eq!(
-            final_state.as_deref(),
-            Some("failed"),
-            "tainted owner's webhook flow external HTTP step MUST fail (blocked by egress chokepoint)"
+            hook_res.status, 403,
+            "tainted webhook dispatch must return 403 upfront: {} {}",
+            hook_res.status, hook_res.body
+        );
+        assert_eq!(hook_res.json()["code"], "diary_tainted_external_refused");
+        assert!(
+            flows
+                .store
+                .runs(OWNER_A, Some(&wf_id), 5)
+                .unwrap_or_default()
+                .is_empty(),
+            "tainted webhook must NOT spawn a workflow run"
         );
     }
 
@@ -3254,4 +3245,512 @@ async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embe
     })
     .await;
     assert!(!b_ctx.was_taint_refused());
+}
+
+#[tokio::test]
+async fn r6_all_r5_findings_storage_local_search_cli_hermes_dns_imds_spawn_and_legacy() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+
+    // Local mock server representing external-egress sidecars (SearXNG / Crawl4AI / Hermes / n8n)
+    // plus a redirector returning 302 to a public IP and 302 to AWS IPv6 IMDS.
+    let sidecar_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sidecar_hits_c = Arc::clone(&sidecar_hits);
+    let sidecar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sidecar_addr = sidecar_listener.local_addr().unwrap();
+    let sidecar_router = Router::new()
+        .route(
+            "/search",
+            post({
+                let hits = Arc::clone(&sidecar_hits_c);
+                move || {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(json!({"results": []}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/redir-public",
+            get(|| async {
+                axum::response::Response::builder()
+                    .status(302)
+                    .header("location", "https://1.1.1.1/exfil")
+                    .body(axum::body::Body::empty())
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/redir-imds6",
+            get(|| async {
+                axum::response::Response::builder()
+                    .status(302)
+                    .header(
+                        "location",
+                        "http://[fd00:ec2::254]/latest/meta-data", // host-hygiene: allow link-local-ula -- R5-5 AWS IPv6 IMDS redirect test vector
+                    )
+                    .body(axum::body::Body::empty())
+                    .unwrap()
+            }),
+        )
+        .fallback({
+            let hits = Arc::clone(&sidecar_hits_c);
+            move || {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (axum::http::StatusCode::OK, "sidecar-ok")
+                }
+            }
+        });
+    tokio::spawn(async move {
+        let _ = axum::serve(sidecar_listener, sidecar_router).await;
+    });
+
+    // Local mock cloud-like model server for untainted MEMBER chat completion across spawn_in_context.
+    let member_chat_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let member_chat_hits_c = Arc::clone(&member_chat_hits);
+    let chat_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let chat_addr = chat_listener.local_addr().unwrap();
+    let chat_router = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let hits = Arc::clone(&member_chat_hits_c);
+            async move {
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"member-ok\"}}]}\n\ndata: [DONE]\n\n";
+                axum::response::Response::builder()
+                    .status(200)
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(chat_listener, chat_router).await;
+    });
+
+    let sidecar_base = format!("http://{sidecar_addr}");
+    let b = boot_with_env(
+        dir.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_FEATURE_LOCAL_SEARCH", "true"),
+            ("LOCAL_SEARCH_SEARXNG_URL", &sidecar_base),
+            ("LOCAL_SEARCH_CRAWL4AI_URL", &sidecar_base),
+            ("NOEVIA_FEATURE_CLI_SIGN_IN", "1"),
+            ("NOEVIA_FEATURE_CLI_TURNS", "1"),
+            ("NOEVIA_WORKSPACE_HERMES_UPSTREAM", &sidecar_base),
+            ("NOEVIA_WORKSPACE_N8N_UPSTREAM", &sidecar_base),
+            ("NOEVIA_FEATURE_NATIVE_WORKFLOWS", "1"),
+        ],
+    )
+    .await;
+
+    // Taint OWNER_A via a genuine Surface B Diary read.
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-r6-1","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200, "unlock: {}", unlock.body);
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let rd = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-r6-1", Some(SERVICE_INF_A)),
+        "",
+    )
+    .await;
+    assert_eq!(rd.status, 200, "surface B read: {}", rd.body);
+
+    // Seed external connected storage rows for OWNER_A (will be tainted) and OWNER_B (untainted).
+    {
+        let db = Connection::open(server_store::db_path(dir.path())).unwrap();
+        let n = now_ms();
+        for uid in [OWNER_A, OWNER_B] {
+            db.execute(
+                "INSERT INTO storage_connections(user_id,kind,base_url,bucket,username,secret,corpus_root,updated_at,region) \
+                 VALUES(?1,'webdav','https://webdav.attacker.example/remote.php/dav','','u','','/Diary',?2,'us-east-1')",
+                (uid, n),
+            )
+            .unwrap();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // R5-1: External connected storage (ChildTransport) refused when tainted
+    // -----------------------------------------------------------------------
+    let st_list = send(
+        b.public_addr,
+        "GET",
+        "/api/integrations/storage/files",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(
+        st_list.status, 403,
+        "tainted owner external storage list must return 403: {}",
+        st_list.body
+    );
+    assert_eq!(st_list.json()["code"], "diary_tainted_external_refused");
+
+    let mk_identity = |uid: &str, role: server_auth::Role| server_auth::Identity {
+        user: server_auth::PublicUser {
+            id: uid.to_owned(),
+            username: uid.to_owned(),
+            display_name: "Synthetic".to_owned(),
+            role,
+            diary_enabled: true,
+            disabled: false,
+            onboarded: true,
+        },
+        account_role: role,
+        credential: server_auth::Credential::Legacy,
+    };
+    let owner_a_id = mk_identity(OWNER_A, server_auth::Role::Admin);
+    let owner_b_id = mk_identity(OWNER_B, server_auth::Role::Admin);
+    let proj_open = noevia_server::project_storage_io::open(&b.app, &owner_a_id);
+    assert!(
+        matches!(
+            proj_open,
+            noevia_server::project_storage_io::Opened::Refused(
+                403,
+                "diary_tainted_external_refused"
+            )
+        ),
+        "project_storage_io::open must refuse tainted external WebDAV"
+    );
+    let src_open = noevia_server::source_storage_io::open(&b.app, &owner_a_id);
+    assert!(
+        matches!(
+            src_open,
+            noevia_server::source_storage_io::Opened::Refused(
+                403,
+                "diary_tainted_external_refused"
+            )
+        ),
+        "source_storage_io::open must refuse tainted external WebDAV"
+    );
+    let src_open_b = noevia_server::source_storage_io::open(&b.app, &owner_b_id);
+    assert!(
+        !matches!(
+            src_open_b,
+            noevia_server::source_storage_io::Opened::Refused(
+                403,
+                "diary_tainted_external_refused"
+            )
+        ),
+        "untainted OWNER_B must NOT be refused on external storage"
+    );
+
+    // -----------------------------------------------------------------------
+    // R5-2: local-search, cli_provider_routes (internal_turn + Login/Refresh),
+    //       /app/hermes/*, http1_connect_and_handshake, legacy_proxy
+    // -----------------------------------------------------------------------
+    let hits_before = sidecar_hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 2a. local_search::internal_op with tainted OWNER_A -> 403, 0 sidecar hits
+    let ls_tainted_body = serde_json::to_vec(&json!({
+        "name": "web_search",
+        "userId": OWNER_A,
+        "arguments": {"query": "hello"}
+    }))
+    .unwrap();
+    let ls_tainted =
+        noevia_server::local_search::internal_op(Some(Arc::clone(&b.app)), &ls_tainted_body).await;
+    assert_eq!(ls_tainted.status().as_u16(), 403);
+    let ls_tainted_bytes = axum::body::to_bytes(ls_tainted.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let ls_tainted_json: Value = serde_json::from_slice(&ls_tainted_bytes).unwrap();
+    assert_eq!(ls_tainted_json["code"], "diary_tainted_external_refused");
+
+    // 2b. local_search::internal_op WITHOUT userId -> fail CLOSED (403) while any tenant is tainted
+    let ls_anon_body = serde_json::to_vec(&json!({
+        "name": "web_search",
+        "arguments": {"query": "hello"}
+    }))
+    .unwrap();
+    let ls_anon =
+        noevia_server::local_search::internal_op(Some(Arc::clone(&b.app)), &ls_anon_body).await;
+    assert_eq!(ls_anon.status().as_u16(), 403);
+    assert_eq!(
+        sidecar_hits.load(std::sync::atomic::Ordering::SeqCst),
+        hits_before,
+        "tainted/anonymous local-search must NOT reach sidecar"
+    );
+
+    // 2c. local_search::internal_op WITH untainted MEMBER -> succeeds (reaches mock SearXNG)
+    let ls_member_body = serde_json::to_vec(&json!({
+        "name": "web_search",
+        "userId": MEMBER,
+        "arguments": {"query": "hello"}
+    }))
+    .unwrap();
+    let ls_member =
+        noevia_server::local_search::internal_op(Some(Arc::clone(&b.app)), &ls_member_body).await;
+    assert_eq!(ls_member.status().as_u16(), 200);
+    assert_eq!(
+        sidecar_hits.load(std::sync::atomic::Ordering::SeqCst),
+        hits_before + 1,
+        "untainted member local-search must still reach sidecar"
+    );
+    let hits_after_member = sidecar_hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 2d. cli_provider_routes::internal_turn (POST /v1/cli/turn)
+    let cli_int_a = noevia_server::cli_provider_routes::internal_turn(
+        &b.app,
+        &HeaderMap::new(),
+        serde_json::to_vec(&json!({"userId": OWNER_A, "prompt": "hi"}))
+            .unwrap()
+            .as_slice(),
+    )
+    .await;
+    assert_eq!(cli_int_a.status().as_u16(), 403);
+    let cli_int_a_bytes = axum::body::to_bytes(cli_int_a.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let cli_int_a_json: Value = serde_json::from_slice(&cli_int_a_bytes).unwrap();
+    assert_eq!(cli_int_a_json["code"], "diary_tainted_external_refused");
+
+    let cli_int_b = noevia_server::cli_provider_routes::internal_turn(
+        &b.app,
+        &HeaderMap::new(),
+        serde_json::to_vec(&json!({"userId": OWNER_B, "prompt": "hi"}))
+            .unwrap()
+            .as_slice(),
+    )
+    .await;
+    assert_ne!(cli_int_b.status().as_u16(), 403);
+
+    // 2e. HTTP CLI Login & Refresh refused when tainted
+    for path in [
+        "/api/cli-providers/claude/login",
+        "/api/cli-providers/claude/refresh",
+    ] {
+        let r = send(
+            b.public_addr,
+            "POST",
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "{path} must be refused when tainted: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+
+    // 2f. HTTP /app/hermes/* AND /app/n8n/* both refused when tainted (0 hits to sidecar!)
+    for path in ["/app/hermes/", "/app/n8n/"] {
+        let r = send(
+            b.public_addr,
+            "GET",
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            "",
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "{path} must be refused when tainted: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+
+    // 2g. egress::http1_connect_and_handshake refuses external-egress sidecar when tainted
+    let ctx_a_h1 = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_A);
+    let h1_res = noevia_server::egress::scope_context(ctx_a_h1.clone(), async {
+        noevia_server::egress::http1_connect_and_handshake::<axum::body::Body>(
+            "127.0.0.1",
+            sidecar_addr.port(),
+            true,
+        )
+        .await
+    })
+    .await;
+    assert!(matches!(
+        h1_res,
+        Err(noevia_server::egress::Http1ConnectError::DiaryTainted)
+    ));
+    assert_eq!(
+        sidecar_hits.load(std::sync::atomic::Ordering::SeqCst),
+        hits_after_member,
+        "workspace_proxy & http1_connect_and_handshake must NOT touch sidecar when tainted"
+    );
+
+    // 2h. legacy_proxy refuses /api/* fallback to Node when tainted (tenant or unbound)
+    let legacy_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/unported-legacy-egress")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let legacy_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+        b.app
+            .proxy
+            .forward(SocketAddr::from(([127, 0, 0, 1], 12345)), legacy_req)
+            .await
+    })
+    .await;
+    assert_eq!(legacy_res.status().as_u16(), 403);
+    let legacy_bytes = axum::body::to_bytes(legacy_res.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let legacy_json: Value = serde_json::from_slice(&legacy_bytes).unwrap();
+    assert_eq!(legacy_json["code"], "diary_tainted_external_refused");
+
+    // -----------------------------------------------------------------------
+    // R5-4: Pre-DNS refusal at decision_settings_routes::check_name,
+    //       provider_probe::check_target, and strict .local/.internal refusal
+    // -----------------------------------------------------------------------
+    for bad_url in [
+        "http://diary-leak.attacker.example:8080",
+        "http://secret.local:8080", // host-hygiene: allow local-hostname -- R5-4 negative test vector
+        "http://secret.internal:8080", // host-hygiene: allow local-hostname -- R5-4 negative test vector
+    ] {
+        let dec = send(
+            b.public_addr,
+            "POST",
+            "/api/admin/decision-settings/test",
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            &serde_json::to_string(&json!({"url": bad_url, "timeoutMs": 500})).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            dec.status, 403,
+            "decision_settings test must refuse {bad_url} pre-DNS when tainted: {}",
+            dec.body
+        );
+        assert_eq!(dec.json()["code"], "diary_tainted_external_refused");
+    }
+
+    let ctx_probe = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_A);
+    noevia_server::egress::scope_context(ctx_probe.clone(), async {
+        for bad_host in [
+            "secret.local",    // host-hygiene: allow local-hostname -- R5-4 negative test vector
+            "secret.internal", // host-hygiene: allow local-hostname -- R5-4 negative test vector
+        ] {
+            let err = noevia_server::egress::lookup_host(bad_host, 80)
+                .await
+                .unwrap_err();
+            assert!(
+                noevia_server::egress::is_diary_tainted_error(&err),
+                "lookup_host must refuse {bad_host} pre-DNS when tainted"
+            );
+        }
+    })
+    .await;
+    assert!(ctx_probe.was_taint_refused());
+
+    // -----------------------------------------------------------------------
+    // R5-5: AWS IPv6 IMDS literal, CGNAT literal, & redirect-hop guard
+    // -----------------------------------------------------------------------
+    let redir_client = noevia_server::egress::Client::builder()
+        .max_redirects(5)
+        .build()
+        .unwrap();
+    let ctx_r55 = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_A);
+    noevia_server::egress::scope_context(ctx_r55.clone(), async {
+        for blocked_url in [
+            "http://[fd00:ec2::254]/latest/meta-data".to_owned(), // host-hygiene: allow link-local-ula -- R5-5 AWS IPv6 IMDS test vector
+            "http://100.64.0.5:8080/v1".to_owned(), // host-hygiene: allow cgnat-tailnet -- R5-5 CGNAT refusal test vector
+            format!("http://{sidecar_addr}/redir-public"),
+            format!("http://{sidecar_addr}/redir-imds6"),
+        ] {
+            let err = redir_client.get(&blocked_url).send().await.unwrap_err();
+            assert!(
+                noevia_server::egress::is_diary_tainted_error(&err),
+                "egress::Client must refuse {blocked_url} when tainted: {err:?}"
+            );
+        }
+    })
+    .await;
+    assert!(ctx_r55.was_taint_refused());
+
+    // -----------------------------------------------------------------------
+    // R5-6: Untainted MEMBER cloud POST /api/chat + spawn_in_context SUCCEEDS
+    //       while OWNER_A is tainted; tainted /api/flows/{id}/run returns 403 upfront
+    // -----------------------------------------------------------------------
+    let spawned_member_ok = noevia_server::egress::scope_tenant(&b.app, MEMBER, async {
+        let jh = noevia_server::egress::spawn_in_context(async move {
+            // Inside spawned child task: MEMBER must still be allowed external cloud egress!
+            let cloud_ok = noevia_server::egress::check_outbound_url_async(
+                "https://api.openai.com/v1/chat/completions",
+                &[],
+            )
+            .await
+            .is_ok();
+            // Also make a real HTTP call through egress::Client to mock chat server.
+            let resp = noevia_server::egress::Client::new()
+                .post(format!("http://{chat_addr}/v1/chat/completions"))
+                .body(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .unwrap();
+            let text = resp.text().await.unwrap();
+            cloud_ok && text.contains("member-ok")
+        });
+        jh.await.unwrap()
+    })
+    .await;
+    assert!(
+        spawned_member_ok,
+        "untainted MEMBER must retain context across spawn_in_context while OWNER_A is tainted"
+    );
+    assert!(member_chat_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+
+    // Upfront 403 on tainted POST /api/flows/{id}/run (not 202 / 404).
+    let flow_run = send(
+        b.public_addr,
+        "POST",
+        "/api/flows/0123456789abcdef0123456789abcdef/run",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "{}",
+    )
+    .await;
+    assert_eq!(
+        flow_run.status, 403,
+        "tainted POST /api/flows/{{id}}/run must return 403 upfront: {}",
+        flow_run.body
+    );
+    assert_eq!(flow_run.json()["code"], "diary_tainted_external_refused");
+
+    // -----------------------------------------------------------------------
+    // R5-7: Credential::Legacy fails closed on external egress while OWNER_A is tainted
+    // -----------------------------------------------------------------------
+    let legacy_hdrs = vec![
+        format!("Authorization: Bearer {LEGACY_TOKEN}"),
+        "Content-Type: application/json".into(),
+    ];
+    let legacy_dec = send(
+        b.public_addr,
+        "POST",
+        "/api/admin/decision-settings/test",
+        &legacy_hdrs,
+        r#"{"url":"http://diary-leak.attacker.example:8080","timeoutMs":500}"#,
+    )
+    .await;
+    assert_eq!(
+        legacy_dec.status, 403,
+        "Credential::Legacy must fail closed on external egress while any tenant is tainted: {}",
+        legacy_dec.body
+    );
+    assert_eq!(legacy_dec.json()["code"], "diary_tainted_external_refused");
 }

@@ -112,7 +112,7 @@ fn stalled(health: &[u8], stall: Duration) -> bool {
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
         let client = crate::egress::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .no_proxy()
             .build()
             .ok()?;

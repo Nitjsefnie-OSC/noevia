@@ -157,7 +157,7 @@ pub async fn run(base: &kiwix_tools::Base, raw: &[u8]) -> (u16, String) {
     };
     let args = body.get("arguments").clone();
     let Ok(client) = crate::egress::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         // Node's fetch ignores HTTP_PROXY and friends; so does this client.
         .no_proxy()
         .build()
