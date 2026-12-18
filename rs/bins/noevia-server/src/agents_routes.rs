@@ -2766,12 +2766,27 @@ async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> A
 /// What the scheduler remembers across a restart: the slot each user was last fired for (so a restart inside the
 /// fire minute does not fire it again) and when it last looked (so a slot that came due while the server was down is
 /// fired late, once, when it comes back).
+/// Bounded cap on due-but-busy scheduled slots waiting to retry (#3970).
+pub const MAX_PENDING_SLOTS: usize = 256;
+
+/// One scheduled slot that came due while the agent runner was busy and awaits retry (#3970).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSlot {
+    pub user: String,
+    pub id: String,
+    pub due_at_ms: i64,
+    pub slot: String,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SchedulerState {
     #[serde(default)]
     pub fired: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub last_tick_ms: Option<i64>,
+    #[serde(default)]
+    pub pending: Vec<PendingSlot>,
 }
 
 /// A slot missed while the server was down is still fired when it comes back within this long (a restart, not a day off).

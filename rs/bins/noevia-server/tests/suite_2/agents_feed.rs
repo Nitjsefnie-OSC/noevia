@@ -1880,3 +1880,74 @@ async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
     let _ = stop.send(());
     let _ = router_stop.send(());
 }
+
+#[tokio::test]
+async fn legacy_briefing_put_preserves_richer_rule_on_enabled_toggle_and_409_on_flatten() {
+    let d = tempfile::tempdir().unwrap();
+    let (addr, stop) = boot(d.path(), Some("1")).await;
+    let _ = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_A,
+        &format!(r#"{{"enabled":true,"allowedUsers":["{QA_A}"]}}"#),
+    )
+    .await;
+
+    // Create a richer brief via the schedules API (`0 8,18 * * *`).
+    let (s, created) = call(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        COOKIE_A,
+        r#"{"kind":"brief","rule":"0 8,18 * * *","timezone":"UTC","enabled":true}"#,
+    )
+    .await;
+    assert_eq!(s, 201, "create richer brief failed: {created}");
+
+    // Old PUT toggling only `enabled` -> 200 and keeps `0 8,18 * * *` intact.
+    let (s, toggled) = call(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        COOKIE_A,
+        r#"{"enabled":false}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "enabled-only legacy PUT must succeed: {toggled}");
+    let (s, listed) = call(addr, "GET", "/api/agents/schedules", COOKIE_A, "").await;
+    assert_eq!(s, 200);
+    let brief = listed["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "brief")
+        .unwrap();
+    assert_eq!(brief["rule"], "0 8,18 * * *");
+    assert_eq!(brief["enabled"], false);
+
+    // Old PUT attempting to change hour/days -> 409 Conflict, stored rule preserved.
+    let (s, conflict) = call(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        COOKIE_A,
+        r#"{"hour":9,"minute":0,"days":[1,2,3,4,5]}"#,
+    )
+    .await;
+    assert_eq!(s, 409, "flattening richer brief via legacy PUT must return 409: {conflict}");
+    assert_eq!(conflict["code"], "schedule_not_legacy");
+
+    let (s, listed2) = call(addr, "GET", "/api/agents/schedules", COOKIE_A, "").await;
+    assert_eq!(s, 200);
+    let brief2 = listed2["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "brief")
+        .unwrap();
+    assert_eq!(brief2["rule"], "0 8,18 * * *");
+    assert_eq!(brief2["enabled"], false);
+
+    let _ = stop.send(());
+}

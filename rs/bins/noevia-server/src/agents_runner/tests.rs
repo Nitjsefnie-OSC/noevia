@@ -972,6 +972,8 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
         timezone: "America/New_York".to_owned(),
         channel: None,
         channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
     };
     let svc2 = Arc::clone(&svc);
     let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due)).await.unwrap();
@@ -1230,6 +1232,8 @@ async fn a_scheduled_brief_never_loads_a_model() {
         timezone: "UTC".into(),
         channel: None,
         channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
     };
     assert_eq!(start_scheduled(&svc, &due), "started");
     let run = svc.store.runs(A, None, None, 10).unwrap().remove(0);

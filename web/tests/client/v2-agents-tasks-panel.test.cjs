@@ -384,3 +384,25 @@ test('backend-off Agents surface does not mount Tasks panel or probe schedules',
     assert.equal(calls.scheduleGets, 0, 'no schedules request when backend is off');
   });
 });
+
+test('Scheduled tab displays lastResult including busy retry state (#3970)', async () => {
+  const schedules = [
+    { ...SAMPLE_SCHEDULES[0], lastRunAt: now - 60_000, lastResult: 'started' },
+    { ...SAMPLE_SCHEDULES[1], lastRunAt: now - 30_000, lastResult: 'busy' },
+  ];
+  const { handler } = makeServer({ schedules });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountAgentsWithInspector(d);
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
+    await d.click(panel.querySelector('[data-tasks-tab="scheduled"]'));
+    await d.waitFor(() => panel.querySelector('[data-schedule-row="brief"]'), { what: 'brief schedule row' });
+
+    const briefRes = panel.querySelector('[data-schedule-row="brief"] [data-schedule-last-result="started"]');
+    assert.ok(briefRes, 'started lastResult should render on brief row');
+    assert.match(briefRes.textContent, /Last: Started/);
+
+    const busyRes = panel.querySelector('[data-schedule-row="sched-custom"] [data-schedule-last-result="busy"]');
+    assert.ok(busyRes, 'busy lastResult should render on custom schedule row');
+    assert.match(busyRes.textContent, /Busy \(will retry\)/);
+  });
+});

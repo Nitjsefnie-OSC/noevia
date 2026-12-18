@@ -481,6 +481,19 @@ export function TasksPanel({
     return s.nextRun;
   };
 
+  const formatScheduleLastResult = (result: string): string => {
+    switch (result) {
+      case 'started': return t('agents.tasksPanel.scheduleResult.started');
+      case 'busy': return t('agents.tasksPanel.scheduleResult.busy');
+      case 'paused': return t('agents.tasksPanel.scheduleResult.paused');
+      case 'cap': return t('agents.tasksPanel.scheduleResult.cap');
+      case 'not_allowed': return t('agents.tasksPanel.scheduleResult.notAllowed');
+      case 'channel_missing': return t('agents.tasksPanel.scheduleResult.channelMissing');
+      case 'error': return t('agents.tasksPanel.scheduleResult.error');
+      default: return result;
+    }
+  };
+
   const hasFilterOrQuery = query.trim().length > 0 || filter !== 'all';
 
   return (
@@ -862,6 +875,17 @@ export function TasksPanel({
                           ? t('agents.tasksPanel.scheduleNext', { when: nextWhen })
                           : t('agents.tasksPanel.schedulePaused')}
                       </p>
+                      {s.lastResult && (
+                        <p
+                          data-schedule-last-result={s.lastResult}
+                          className={cn(
+                            'mt-0.5 text-xs',
+                            s.lastResult === 'started' ? 'text-fg-subtle' : 'text-warning',
+                          )}
+                        >
+                          {t('agents.tasksPanel.scheduleLastResult', { result: formatScheduleLastResult(s.lastResult) })}
+                        </p>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       <Button
