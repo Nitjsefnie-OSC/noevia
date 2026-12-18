@@ -76,3 +76,15 @@ test('#4105 turn-1 edit replaces server-generated auto title and preserves manua
   'My Custom Budget Chat'
  );
 });
+
+// #3546: server-created project chats carry placeholder "New task" (matching Rust chat_saves.rs and Node projects.cjs).
+// Project chats replace "New task" on first send and on generated title; free chats keep a user title of "New task".
+test('#3546 project chat New task placeholder is replaced (matching chat_saves.rs/projects.cjs) while custom project titles and free chat New task are preserved',()=>{
+ const first='Explain how sourdough starters work.';
+ assert.equal(result.titleAfterSend('New task',[],undefined,first,null,true),first);
+ assert.equal(result.titleAfterSend('Sprint Planning',[],undefined,first,null,true),'Sprint Planning');
+ assert.equal(result.titleAfterSend('New task',[],undefined,first,null,false),'New task');
+ assert.equal(result.adoptGeneratedTitle('New task',first,'Sourdough Starter Basics',true),'Sourdough Starter Basics');
+ assert.equal(result.adoptGeneratedTitle('Sprint Planning',first,'Sourdough Starter Basics',true),null);
+ assert.equal(result.adoptGeneratedTitle('New task',first,'Sourdough Starter Basics',false),null);
+});
