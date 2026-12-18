@@ -579,7 +579,7 @@ async fn stalled_final_output_resets_instead_of_clean_eof() {
     // pipe busy. A client that never reads must get a reset on the bounded
     // post-exit write stall, not a successful EOF on a partial ACP stream.
     let h = Harness::with_options(
-        "(trap '' TERM; head -c 67108864 /dev/zero) & exit 0",
+        "trap '' TERM; (head -c 67108864 /dev/zero) & exit 0",
         1,
         Duration::from_secs(10),
         Duration::from_millis(600),
@@ -1360,5 +1360,156 @@ time.sleep(600)
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     assert_eq!(count_relay(), 0, "fork relay survived task stop");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_kills_more_than_batch_size_setsid_children() {
+    // Spawns 75 setsid sleep children (exceeding PIDFD_BATCH_SIZE=64) and proves
+    // batched pidfd_open kills and reaps every single one with zero zombies.
+    let files = tempfile::tempdir().unwrap();
+    let pids_file = files.path().join("batch75.pids");
+    let py_path = files.path().join("spawn75.py");
+    std::fs::write(
+        &py_path,
+        r#"import os, pathlib, sys, time
+pids = []
+for _ in range(75):
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        if devnull > 2:
+            os.close(devnull)
+        os.execv("/bin/sleep", ["/bin/sleep", "600"])
+    pids.append(str(pid))
+pathlib.Path(sys.argv[1]).write_text("\n".join(pids) + "\n")
+print("ready", flush=True)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!(
+        "exec /usr/bin/python3 '{}' '{}'",
+        py_path.display(),
+        pids_file.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        1,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        false,
+    )
+    .await;
+    let mut socket = h.connect().await;
+    socket.write_all(h.start("{}").as_bytes()).await.unwrap();
+    let mut ready = [0u8; 6];
+    tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&ready, b"ready\n");
+
+    let pids: Vec<i32> = std::fs::read_to_string(&pids_file)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.trim().parse::<i32>().ok())
+        .collect();
+    assert_eq!(pids.len(), 75, "expected 75 spawned setsid PIDs");
+
+    drop(socket);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline && pids.iter().any(|&p| pid_is_alive(p)) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let survivors: Vec<i32> = pids.into_iter().filter(|&p| pid_is_alive(p)).collect();
+    for &p in &survivors {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(p),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    assert!(
+        survivors.is_empty(),
+        "batched pidfd teardown leaked setsid children: {survivors:?}"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_hostile_reaper_kills_both_swept_cleanly() {
+    let _orphan_guard = orphan_test_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let p1_file = files.path().join("hostile1.pid");
+    let p2_file = files.path().join("hostile2.pid");
+    let py_path = files.path().join("hostile-pair.py");
+    let _c1 = EscapedChildCleanup {
+        pid_file: p1_file.clone(),
+    };
+    let _c2 = EscapedChildCleanup {
+        pid_file: p2_file.clone(),
+    };
+    std::fs::write(
+        &py_path,
+        r#"import os, pathlib, signal, sys, time
+out = sys.argv[1] if sys.stdin.readline().strip() == "1" else sys.argv[2]
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        if devnull > 2:
+            os.close(devnull)
+        pathlib.Path(out).write_text(f"{os.getpid()}\n")
+        os.execv("/bin/sleep", ["/bin/sleep", "600"])
+    os._exit(0)
+while not pathlib.Path(out).exists():
+    time.sleep(0.01)
+print("ok", flush=True)
+os.kill(os.getppid(), signal.SIGKILL)
+time.sleep(600)
+"#,
+    )
+    .unwrap();
+    let script = format!(
+        "exec /usr/bin/python3 '{}' '{}' '{}'",
+        py_path.display(),
+        p1_file.display(),
+        p2_file.display()
+    );
+    let h = Harness::with_options(
+        &script,
+        2,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        false,
+    )
+    .await;
+    let mut s1 = h.connect().await;
+    let mut s2 = h.connect().await;
+    s1.write_all(format!("{}1\n", h.start("{}")).as_bytes())
+        .await
+        .unwrap();
+    s2.write_all(format!("{}2\n", h.start("{}")).as_bytes())
+        .await
+        .unwrap();
+
+    let pid1 = read_pid_file(&p1_file).await;
+    let pid2 = read_pid_file(&p2_file).await;
+    assert!(
+        wait_pid_dead(pid1, Duration::from_secs(4)).await,
+        "hostile task 1 orphan (pid {pid1}) survived coalesced sweep"
+    );
+    assert!(
+        wait_pid_dead(pid2, Duration::from_secs(4)).await,
+        "hostile task 2 orphan (pid {pid2}) survived coalesced sweep"
+    );
+    drop(s1);
+    drop(s2);
     h.close().await;
 }

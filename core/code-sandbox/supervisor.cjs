@@ -24,7 +24,7 @@
 // deployment that lets anything but noevia reach this port has already lost, and a shared
 // secret in an env var would suggest otherwise. The compose override is the control.
 const net = require('node:net'), fs = require('node:fs'), path = require('node:path');
-const { spawn, execFile, execFileSync } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 
 const MAX_START_LINE = 64 * 1024;
 const DEFAULT_MAX_CONNECTIONS = 4;
@@ -80,6 +80,7 @@ function parseStartJs(line) {
  *          log?: (line: string) => void, graceMs?: number}} deps
  */
 const DEFAULT_REAPER_PATH = path.join(__dirname, 'session-reaper.py');
+const DEFAULT_NONDUMPABLE_ADDON = path.join(__dirname, 'nondumpable.node');
 const DEFAULT_PYTHON_BIN = '/usr/bin/python3';
 
 function validateReaper(reaperPath, pythonBin) {
@@ -100,9 +101,26 @@ const MODULE_ACTIVE_REAPERS = new Set();
  * Multi-pass pidfd + starttime-verified orphan sweep via `python3 -I -S session-reaper.py --sweep`.
  * Never uses raw numeric `process.kill` (eliminating PID-reuse TOCTOU against sibling tasks).
  */
+function enableNonDumpable(addonPath = DEFAULT_NONDUMPABLE_ADDON) {
+  if (process.platform !== 'linux') return false;
+  if (!addonPath || !path.isAbsolute(addonPath)) {
+    throw new Error('nondumpable addon path must be absolute');
+  }
+  const st = fs.lstatSync(addonPath);
+  if (!st.isFile() || st.isSymbolicLink()) {
+    throw new Error('nondumpable addon must be a regular non-symlink file');
+  }
+  if ((st.mode & 0o002) !== 0) {
+    throw new Error('nondumpable addon must not be world-writable');
+  }
+  require(addonPath);
+  return true;
+}
+
 function sweepOrphans(supervisorPid, activeReapers = MODULE_ACTIVE_REAPERS, {
   reaperPath = DEFAULT_REAPER_PATH,
   pythonBin = DEFAULT_PYTHON_BIN,
+  log = () => {},
 } = {}) {
   if (process.platform !== 'linux') return [];
   if (!validateReaper(reaperPath, pythonBin)) return [];
@@ -112,29 +130,54 @@ function sweepOrphans(supervisorPid, activeReapers = MODULE_ACTIVE_REAPERS, {
       '-I', '-S', reaperPath, '--sweep',
       '--root-pid', String(supervisorPid),
       '--exclude', exclude,
-    ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
     const parsed = JSON.parse(String(out || '[]').trim() || '[]');
     return Array.isArray(parsed) ? parsed : [];
-  } catch {
+  } catch (err) {
+    log(`orphan sweep failed closed: ${err && err.message ? err.message : String(err)}`);
     return [];
   }
 }
 
-function triggerGuardianOrSweep(reaperPath, pythonBin) {
-  if (process.platform !== 'linux') return;
+function notifyGuardianOrSweep({
+  env = process.env,
+  ppid = process.ppid,
+  killFn = process.kill.bind(process),
+  sweepFn = () => [],
+  log = () => {},
+} = {}) {
   // When launched under `session-reaper.py --supervise-node`, the guardian parent holds
-  // PR_SET_CHILD_SUBREAPER=1 and owns all adopted orphans (and reaps their zombies).
-  if (process.env.NOEVIA_SUPERVISOR_GUARDIAN === '1' && process.ppid > 1) {
-    try { process.kill(process.ppid, 'SIGUSR1'); return; } catch { /* fall through */ }
+  // PR_SET_CHILD_SUBREAPER=1 (and is PID 1 in production containers). Signal it by its
+  // explicit PID and NEVER fall back to an unsynchronized sweep against Node's own PID.
+  if (env.NOEVIA_SUPERVISOR_GUARDIAN === '1') {
+    const guardianPid = Number(env.NOEVIA_SUPERVISOR_GUARDIAN_PID);
+    if (Number.isInteger(guardianPid) && guardianPid >= 1 && ppid === guardianPid) {
+      try {
+        killFn(guardianPid, 'SIGUSR1');
+        return 'guardian';
+      } catch (err) {
+        log(`failed to signal guardian ${guardianPid}: ${err && err.message ? err.message : String(err)}`);
+        return 'guardian-error';
+      }
+    }
+    log(`guardian PID mismatch (ppid=${ppid}, expected=${env.NOEVIA_SUPERVISOR_GUARDIAN_PID}); skipping fallback sweep`);
+    return 'mismatch';
   }
-  if (!validateReaper(reaperPath, pythonBin)) return;
-  const exclude = Array.from(MODULE_ACTIVE_REAPERS).filter((n) => Number.isInteger(n) && n > 1).join(',');
-  const child = execFile(pythonBin, [
-    '-I', '-S', reaperPath, '--sweep',
-    '--root-pid', String(process.pid),
-    '--exclude', exclude,
-  ], { timeout: 5000, windowsHide: true }, () => {});
-  child.unref?.();
+  // Outside guardian mode (standalone tests): run synchronously so spawnFn cannot
+  // interleave with `--sweep` and `--exclude` matches MODULE_ACTIVE_REAPERS exactly.
+  sweepFn();
+  return 'sync-sweep';
+}
+
+function triggerGuardianOrSweep(reaperPath, pythonBin, log = () => {}) {
+  if (process.platform !== 'linux') return;
+  notifyGuardianOrSweep({
+    env: process.env,
+    ppid: process.ppid,
+    killFn: process.kill.bind(process),
+    sweepFn: () => sweepOrphans(process.pid, MODULE_ACTIVE_REAPERS, { reaperPath, pythonBin, log }),
+    log,
+  });
 }
 
 function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () => {}, graceMs = 5000,
@@ -270,7 +313,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           MODULE_ACTIVE_REAPERS.delete(pid);
           // If the reaper died from a signal (e.g. SIGKILL by a hostile child or SIGABRT
           // on teardown cap), trigger the supervisor/guardian orphan sweep immediately.
-          if (sig) triggerGuardianOrSweep(reaperPath, pythonBin);
+          if (sig) triggerGuardianOrSweep(reaperPath, pythonBin, log);
           release();
         }
         log(`agent exited (${sig || code})`);
@@ -293,9 +336,20 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
     close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }) };
 }
 
-module.exports = { createSupervisor, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS, sweepOrphans, validateReaper };
+module.exports = { createSupervisor, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS, sweepOrphans, validateReaper, notifyGuardianOrSweep, enableNonDumpable };
 
 if (require.main === module) {
+  let nonDumpableAddon = DEFAULT_NONDUMPABLE_ADDON;
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--nondumpable-addon' && i + 1 < argv.length) {
+      nonDumpableAddon = argv[i + 1];
+      i++;
+    } else {
+      console.error(`code-sandbox: unexpected argument: ${argv[i]}`);
+      process.exit(2);
+    }
+  }
   const command = process.env.CODE_HARNESS_COMMAND;
   const root = process.env.WORKSPACE_ROOT;
   if (!command || !root) {
@@ -318,6 +372,14 @@ if (require.main === module) {
         console.error('code-sandbox: SANDBOX_BRIDGE_IMPL=rust but sandbox-bridge.wasm is unavailable (missing, or not the pinned module)');
         process.exit(2);
       }
+    }
+  }
+  if (process.platform === 'linux') {
+    try {
+      enableNonDumpable(nonDumpableAddon);
+    } catch (err) {
+      console.error(`code-sandbox: failed to set PR_SET_DUMPABLE=0: ${err && err.message ? err.message : String(err)}`);
+      process.exit(2);
     }
   }
   const { listen } = createSupervisor({ command, args: String(process.env.CODE_HARNESS_ARGS || '').split(' ').filter(Boolean),

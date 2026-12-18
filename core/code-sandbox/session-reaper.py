@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I -S
+#!/usr/bin/python3 -IS
 """Per-task Linux subreaper and supervisor orphan guardian (#4195).
 
 Always launched with `python3 -I -S` (isolated mode, no site/usercustomize/.pth,
@@ -36,6 +36,7 @@ import sys
 # existing absolute, non-writable system stdlib paths.
 def _sanitize_sys_path() -> None:
     safe = []
+    euid = os.geteuid()
     for entry in sys.path:
         if not entry or not os.path.isabs(entry):
             continue
@@ -43,7 +44,14 @@ def _sanitize_sys_path() -> None:
             st = os.stat(entry)
         except OSError:
             continue
-        if os.access(entry, os.W_OK) or (st.st_mode & 0o022):
+        if st.st_mode & 0o022:
+            continue
+        if euid == 0:
+            # Under uid 0 (e.g. userns/root test harness), os.access(W_OK) is True
+            # even on 0755 root:root stdlib dirs; reject any non-root-owned path.
+            if st.st_uid != 0:
+                continue
+        elif os.access(entry, os.W_OK):
             continue
         safe.append(entry)
     sys.path[:] = safe
@@ -263,44 +271,18 @@ def _read_lineage_subset(pids, snap_out: dict, root_pid: int, exclude_roots: set
             stack.append(ppid)
 
 
-def _signal_wave_safe(
-    target_pids,
-    root_pid: int,
-    root_starttime: int,
-    exclude_roots: set,
-    sig: int,
-):
-    """Pin each target with pidfd_open, re-verify O(N) starttime-monotonic lineage, then signal.
+PIDFD_BATCH_SIZE = 64
 
-    Returns (signaled_pids, pidfd_error). Any non-ESRCH pidfd failure sets pidfd_error=True
-    so callers fail closed instead of silently ignoring blocked pidfd syscalls.
-    """
-    if not target_pids:
-        return ([], False)
-    opened = []
+
+def _flush_opened_wave(opened, root_pid: int, root_starttime: int, exclude_roots: set, sig: int):
+    signaled = []
     pidfd_error = False
     try:
-        for pid in target_pids:
-            try:
-                fd = os.pidfd_open(pid, 0)
-                opened.append((pid, fd))
-            except ProcessLookupError:
-                continue
-            except OSError as exc:
-                if exc.errno == errno.ESRCH:
-                    continue
-                sys.stderr.write(f"code-sandbox-reaper: pidfd_open({pid}) failed: {exc}\n")
-                sys.stderr.flush()
-                pidfd_error = True
-
         if not opened:
-            return ([], pidfd_error)
-
+            return (signaled, pidfd_error)
         verify_snap = {}
         _read_lineage_subset([p for p, _ in opened], verify_snap, root_pid, exclude_roots)
         verified = set(_compute_descendants(verify_snap, root_pid, root_starttime, exclude_roots))
-
-        signaled = []
         for pid, fd in opened:
             if pid not in verified:
                 continue
@@ -322,6 +304,71 @@ def _signal_wave_safe(
                 os.close(fd)
             except OSError:
                 pass
+        opened.clear()
+
+
+def _signal_wave_safe(
+    target_pids,
+    root_pid: int,
+    root_starttime: int,
+    exclude_roots: set,
+    sig: int,
+):
+    """Open pidfds in bounded batches (<=64 FDs), verify lineage with starttime monotonicity, signal, close.
+
+    Handles EMFILE/ENFILE by flushing the active batch and degrading to 1-by-1 signalling
+    so large process trees under tight RLIMIT_NOFILE still fail closed and complete cleanly.
+    Returns (signaled_pids, pidfd_error).
+    """
+    if not target_pids:
+        return ([], False)
+    ordered = sorted(set(target_pids))
+    all_signaled = []
+    pidfd_error = False
+    batch_limit = PIDFD_BATCH_SIZE
+
+    i = 0
+    while i < len(ordered):
+        chunk = ordered[i : i + batch_limit]
+        opened = []
+        hit_emfile_idx = None
+        try:
+            for idx, pid in enumerate(chunk):
+                try:
+                    fd = os.pidfd_open(pid, 0)
+                    opened.append((pid, fd))
+                except ProcessLookupError:
+                    continue
+                except OSError as exc:
+                    if exc.errno == errno.ESRCH:
+                        continue
+                    if exc.errno in (errno.EMFILE, errno.ENFILE) and opened:
+                        # Release current batch FDs immediately, then retry from this PID 1-by-1.
+                        hit_emfile_idx = idx
+                        batch_limit = 1
+                        break
+                    sys.stderr.write(f"code-sandbox-reaper: pidfd_open({pid}) failed: {exc}\n")
+                    sys.stderr.flush()
+                    pidfd_error = True
+
+            sig_pids, flush_err = _flush_opened_wave(
+                opened, root_pid, root_starttime, exclude_roots, sig
+            )
+            all_signaled.extend(sig_pids)
+            if flush_err:
+                pidfd_error = True
+        finally:
+            for _pid, fd in opened:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if hit_emfile_idx is not None:
+            i += hit_emfile_idx
+        else:
+            i += len(chunk)
+
+    return (all_signaled, pidfd_error)
 
 
 def _reap_all(harness_pid: int, state: dict) -> bool:
@@ -452,24 +499,46 @@ def _teardown_subtree(
     return _reap_all(harness_pid, state) and not pidfd_error
 
 
+def _has_non_excluded_direct_children(root_pid: int, exclude_roots: set) -> bool:
+    children = _direct_children_fast(root_pid)
+    if children is None:
+        return False
+    for child in children:
+        if child > 1 and child != root_pid and child not in exclude_roots:
+            return True
+    return False
+
+
 def _sweep_orphans(
     root_pid: int,
     root_starttime: int,
     exclude_roots: set,
     reap_direct: bool,
+    stop_check=None,
 ):
-    """Multi-pass pidfd + starttime-verified orphan sweep, optionally reaping direct zombies."""
+    """Multi-pass pidfd + starttime-verified orphan sweep, optionally reaping direct zombies.
+
+    Returns (sorted_targeted_pids, pidfd_error). Logs and propagates any unexpected
+    non-ESRCH pidfd failure so callers fail closed.
+    """
     targeted = set()
+    pidfd_error = False
     for _ in range(200):
-        seen, _q_err = _quiesce_subtree(root_pid, root_starttime, exclude_roots)
+        if stop_check is not None and stop_check():
+            break
+        seen, q_err = _quiesce_subtree(root_pid, root_starttime, exclude_roots)
+        if q_err:
+            pidfd_error = True
         snap = _snapshot_for_root(root_pid, root_starttime, exclude_roots)
         desc = _compute_descendants(snap, root_pid, root_starttime, exclude_roots)
         if not desc and not seen:
             break
         targets = seen | set(desc)
-        sig_pids, _k_err = _signal_wave_safe(
+        sig_pids, k_err = _signal_wave_safe(
             targets, root_pid, root_starttime, exclude_roots, signal.SIGKILL
         )
+        if k_err:
+            pidfd_error = True
         targeted.update(sig_pids)
         if reap_direct:
             for pid in list(targets):
@@ -489,8 +558,13 @@ def _sweep_orphans(
             live_remaining = [p for p in remaining if after_snap[p][2] not in ("Z", "X")]
             if not live_remaining:
                 break
+        if stop_check is not None and stop_check():
+            break
         time.sleep(0.005)
-    return sorted(targeted)
+    if pidfd_error:
+        sys.stderr.write("code-sandbox-reaper: supervisor orphan sweep encountered pidfd error\n")
+        sys.stderr.flush()
+    return (sorted(targeted), pidfd_error)
 
 
 def _abort_loud(msg: str) -> None:
@@ -560,6 +634,7 @@ def _run_supervise_node(args) -> None:
 
     env = dict(os.environ)
     env["NOEVIA_SUPERVISOR_GUARDIAN"] = "1"
+    env["NOEVIA_SUPERVISOR_GUARDIAN_PID"] = str(my_pid)
     try:
         proc = subprocess.Popen(args, env=env, close_fds=True)
     except OSError as exc:
@@ -569,6 +644,8 @@ def _run_supervise_node(args) -> None:
     exclude = {node_pid}
     node_status = None
     node_exited = False
+    last_usr1_sweep = 0.0
+    usr1_cooldown = 0.05
 
     while not node_exited:
         saw_orphan = False
@@ -601,9 +678,28 @@ def _run_supervise_node(args) -> None:
             except OSError:
                 pass
 
-        if flags["sweep"] or saw_orphan:
-            flags["sweep"] = False
-            _sweep_orphans(my_pid, my_starttime, exclude, reap_direct=True)
+        # Defense-in-depth: even if SIGUSR1 was never sent or was delayed, any direct
+        # child adopted by this subreaper other than node_pid triggers an immediate sweep.
+        has_adopted = saw_orphan or _has_non_excluded_direct_children(my_pid, exclude)
+        now = time.monotonic()
+        should_sweep = has_adopted
+        if not should_sweep and flags["sweep"]:
+            if now - last_usr1_sweep >= usr1_cooldown:
+                should_sweep = True
+                last_usr1_sweep = now
+        flags["sweep"] = False
+
+        if should_sweep:
+            _targeted, sweep_err = _sweep_orphans(
+                my_pid,
+                my_starttime,
+                exclude,
+                reap_direct=True,
+                stop_check=lambda: flags["forward_sig"] is not None,
+            )
+            if sweep_err:
+                # Re-arm for retry on the next tick instead of silently dropping errors.
+                flags["sweep"] = True
 
         try:
             select.select([wake_r], [], [], 0.25)
@@ -646,10 +742,12 @@ def _run_sweep(args) -> None:
         sys.stdout.write("[]\n")
         sys.stdout.flush()
         os._exit(0)
-    targeted = _sweep_orphans(root_pid, root_info[1], exclude_roots, reap_direct=False)
+    targeted, pidfd_error = _sweep_orphans(
+        root_pid, root_info[1], exclude_roots, reap_direct=False
+    )
     sys.stdout.write("[" + ",".join(str(p) for p in targeted) + "]\n")
     sys.stdout.flush()
-    os._exit(0)
+    os._exit(2 if pidfd_error else 0)
 
 
 def main() -> None:

@@ -227,8 +227,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "code-sandbox-session-exec: subtree teardown did not reach clean ECHILD; aborting for supervisor sweep"
             );
-            let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGABRT);
-            return ExitCode::from(134);
+            std::process::abort();
         }
         exit_code_from_status(harness_status)
     })

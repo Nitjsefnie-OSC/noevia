@@ -246,36 +246,21 @@ fn read_lineage_subset(
 /// Pin each target with `pidfd_open`, re-verify `O(N)` `starttime`-monotonic lineage, then signal.
 /// Returns `true` if any unexpected non-`ESRCH` pidfd error occurred (fail closed).
 #[cfg(target_os = "linux")]
-fn signal_wave_safe(
-    target_pids: &[i32],
+const PIDFD_BATCH_SIZE: usize = 64;
+
+#[cfg(target_os = "linux")]
+fn flush_opened_wave(
+    opened: &mut Vec<(i32, rustix::fd::OwnedFd)>,
     root_pid: i32,
     root_starttime: u64,
     exclude_roots: &HashSet<i32>,
     sig: rustix::process::Signal,
 ) -> bool {
     use rustix::io::Errno;
-    use rustix::process::{pidfd_open, pidfd_send_signal, Pid as RustixPid, PidfdFlags};
+    use rustix::process::pidfd_send_signal;
 
-    if target_pids.is_empty() {
-        return false;
-    }
-    let mut opened = Vec::with_capacity(target_pids.len());
-    let mut pidfd_error = false;
-    for &pid_raw in target_pids {
-        let Some(pid) = RustixPid::from_raw(pid_raw) else {
-            continue;
-        };
-        match pidfd_open(pid, PidfdFlags::empty()) {
-            Ok(fd) => opened.push((pid_raw, fd)),
-            Err(Errno::SRCH) => {}
-            Err(error) => {
-                eprintln!("code-sandbox: pidfd_open({pid_raw}) failed: {error}");
-                pidfd_error = true;
-            }
-        }
-    }
     if opened.is_empty() {
-        return pidfd_error;
+        return false;
     }
     let opened_pids: Vec<i32> = opened.iter().map(|(pid, _)| *pid).collect();
     let mut verify_snap = HashMap::with_capacity(opened_pids.len());
@@ -284,7 +269,8 @@ fn signal_wave_safe(
         compute_descendants(&verify_snap, root_pid, root_starttime, exclude_roots)
             .into_iter()
             .collect();
-    for (pid_raw, fd) in &opened {
+    let mut pidfd_error = false;
+    for (pid_raw, fd) in opened.iter() {
         if !verified.contains(pid_raw) {
             continue;
         }
@@ -294,6 +280,71 @@ fn signal_wave_safe(
                 eprintln!("code-sandbox: pidfd_send_signal({pid_raw}) failed: {error}");
                 pidfd_error = true;
             }
+        }
+    }
+    // Close all batch pidfds immediately before opening the next batch.
+    opened.clear();
+    pidfd_error
+}
+
+#[cfg(target_os = "linux")]
+fn signal_wave_safe(
+    target_pids: &[i32],
+    root_pid: i32,
+    root_starttime: u64,
+    exclude_roots: &HashSet<i32>,
+    sig: rustix::process::Signal,
+) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{pidfd_open, Pid as RustixPid, PidfdFlags};
+
+    if target_pids.is_empty() {
+        return false;
+    }
+    let mut ordered: Vec<i32> = target_pids.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+
+    let mut pidfd_error = false;
+    let mut batch_limit = PIDFD_BATCH_SIZE;
+    let mut idx = 0_usize;
+
+    while idx < ordered.len() {
+        let end = idx.saturating_add(batch_limit).min(ordered.len());
+        let Some(chunk) = ordered.get(idx..end) else {
+            break;
+        };
+        let mut opened = Vec::with_capacity(chunk.len());
+        let mut hit_emfile_offset: Option<usize> = None;
+
+        for (offset, &pid_raw) in chunk.iter().enumerate() {
+            let Some(pid) = RustixPid::from_raw(pid_raw) else {
+                continue;
+            };
+            match pidfd_open(pid, PidfdFlags::empty()) {
+                Ok(fd) => opened.push((pid_raw, fd)),
+                Err(Errno::SRCH) => {}
+                Err(Errno::MFILE | Errno::NFILE) if !opened.is_empty() => {
+                    // Release all currently opened pidfds in this batch and degrade to 1-by-1.
+                    hit_emfile_offset = Some(offset);
+                    batch_limit = 1;
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("code-sandbox: pidfd_open({pid_raw}) failed: {error}");
+                    pidfd_error = true;
+                }
+            }
+        }
+
+        if flush_opened_wave(&mut opened, root_pid, root_starttime, exclude_roots, sig) {
+            pidfd_error = true;
+        }
+
+        if let Some(offset) = hit_emfile_offset {
+            idx = idx.saturating_add(offset);
+        } else {
+            idx = end;
         }
     }
     pidfd_error
@@ -473,23 +524,38 @@ pub fn kill_subtree_until_echild(
     true
 }
 
+/// Outcome of a single non-sleeping supervisor orphan-sweep pass.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SweepPassOutcome {
+    pub has_more: bool,
+    pub pidfd_error: bool,
+}
+
 /// Run ONE non-sleeping pass of the supervisor-level orphan sweep: quiesce + `SIGKILL` every
 /// descendant of `supervisor_pid` outside `active_reapers`, and reap direct non-active zombies.
-/// Returns `true` if any orphans still remain (caller sleeps asynchronously outside any lock).
+/// Propagates `pidfd_error` fail-closed instead of silently discarding unexpected errors.
 #[cfg(target_os = "linux")]
 pub fn sweep_orphaned_pass(
     supervisor_pid: i32,
     supervisor_starttime: u64,
     active_reapers: &HashSet<i32>,
-) -> bool {
+) -> SweepPassOutcome {
     use nix::sys::wait::{waitpid, WaitPidFlag};
     use rustix::process::Signal;
 
-    let (seen, _q_err) = quiesce_subtree(supervisor_pid, supervisor_starttime, active_reapers);
+    let (seen, q_err) = quiesce_subtree(supervisor_pid, supervisor_starttime, active_reapers);
     let snap = snapshot_for_root(supervisor_pid, supervisor_starttime, active_reapers);
     let desc = compute_descendants(&snap, supervisor_pid, supervisor_starttime, active_reapers);
     if desc.is_empty() && seen.is_empty() {
-        return false;
+        if q_err {
+            eprintln!(
+                "code-sandbox: supervisor orphan sweep encountered pidfd error during quiesce"
+            );
+        }
+        return SweepPassOutcome {
+            has_more: q_err,
+            pidfd_error: q_err,
+        };
     }
     let mut targets: Vec<i32> = seen.into_iter().collect();
     for pid in desc {
@@ -497,13 +563,17 @@ pub fn sweep_orphaned_pass(
             targets.push(pid);
         }
     }
-    let _ = signal_wave_safe(
+    let k_err = signal_wave_safe(
         &targets,
         supervisor_pid,
         supervisor_starttime,
         active_reapers,
         Signal::KILL,
     );
+    let pidfd_error = q_err || k_err;
+    if pidfd_error {
+        eprintln!("code-sandbox: supervisor orphan sweep encountered pidfd error");
+    }
     // Reap ONLY direct orphans whose PPID is supervisor_pid, starttime >= supervisor_starttime,
     // and PID is NOT in active_reapers (never waitpid(-1) which would steal active Tokio children).
     for &pid in &targets {
@@ -518,7 +588,13 @@ pub fn sweep_orphaned_pass(
         }
     }
     let after = snapshot_for_root(supervisor_pid, supervisor_starttime, active_reapers);
-    !compute_descendants(&after, supervisor_pid, supervisor_starttime, active_reapers).is_empty()
+    let remaining =
+        !compute_descendants(&after, supervisor_pid, supervisor_starttime, active_reapers)
+            .is_empty();
+    SweepPassOutcome {
+        has_more: remaining || pidfd_error,
+        pidfd_error,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -526,8 +602,8 @@ pub fn sweep_orphaned_pass(
     _supervisor_pid: i32,
     _supervisor_starttime: u64,
     _active_reapers: &HashSet<i32>,
-) -> bool {
-    false
+) -> SweepPassOutcome {
+    SweepPassOutcome::default()
 }
 
 #[cfg(test)]

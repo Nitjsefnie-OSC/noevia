@@ -74,6 +74,12 @@ FROM native-verifier AS native-verifier-fixtures
 COPY tests/native-verifier-clone.c /native-verifier-clone.c
 RUN cc -O2 -Wall -Wextra -Werror /native-verifier-clone.c -o /native-verifier-clone
 
+# Tiny N-API addon compiled against the same Debian bookworm glibc so the Node
+# supervisor sets PR_SET_DUMPABLE=0 inside its own process after execve() (#4195).
+FROM native-verifier AS nondumpable-addon
+COPY nondumpable.c /nondumpable.c
+RUN cc -shared -fPIC -O2 -Wall -Wextra -Werror /nondumpable.c -o /nondumpable.node
+
 FROM node:22-bookworm-slim
 
 ARG HARNESS_PACKAGE=opencode-ai
@@ -100,6 +106,7 @@ WORKDIR /srv
 # is never installed as a production fallback.
 COPY supervisor.cjs pi-acp-bridge.cjs ./
 COPY --chmod=0555 session-reaper.py /srv/session-reaper.py
+COPY --from=nondumpable-addon --chmod=0555 /nondumpable.node /srv/nondumpable.node
 # SANDBOX_BRIDGE_IMPL=rust (#999; default js): the loader, its lock and the checked module. Read-only
 # like everything else here; the loader re-checks the module's sha256 against the lock at startup.
 COPY sandbox-bridge-wasm.cjs sandbox-bridge.lock ./

@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { createSupervisor, sweepOrphans, validateReaper } = require('./supervisor.cjs');
+const { spawn, spawnSync } = require('node:child_process');
+const { createSupervisor, sweepOrphans, validateReaper, notifyGuardianOrSweep, enableNonDumpable } = require('./supervisor.cjs');
 
 const isLinux = process.platform === 'linux';
 const temps = [];
@@ -252,7 +253,7 @@ test('#4195: missing or symlinked session-reaper fails closed', { skip: !isLinux
 });
 
 test('#4195: sweepOrphans spares active reapers and targets non-active direct children', { skip: !isLinux }, async () => {
-  const { spawn } = require('node:child_process');
+  const { spawn, spawnSync } = require('node:child_process');
   const orphan = spawn('/bin/sleep', ['600'], { stdio: 'ignore', detached: true });
   const active = spawn('/bin/sleep', ['600'], { stdio: 'ignore', detached: true });
   orphan.unref();
@@ -358,6 +359,50 @@ test('#4195: Python reaper runs isolated (-I -S) and ignores usercustomize.py an
   await sup.close();
 });
 
+function compileNonDumpableAddon(dir) {
+  const src = path.join(__dirname, 'nondumpable.c');
+  const out = path.join(dir, 'nondumpable.node');
+  const cc = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', src, '-o', out], {
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(cc.status, 0, `cc failed compiling nondumpable.c: ${cc.stderr}`);
+  fs.chmodSync(out, 0o555);
+  return out;
+}
+
+test('#4195: notifyGuardianOrSweep signals PID 1 guardian and refuses fallback sweep on mismatch', () => {
+  const signaled = [];
+  let swept = 0;
+  const r1 = notifyGuardianOrSweep({
+    env: { NOEVIA_SUPERVISOR_GUARDIAN: '1', NOEVIA_SUPERVISOR_GUARDIAN_PID: '1' },
+    ppid: 1,
+    killFn: (pid, sig) => signaled.push([pid, sig]),
+    sweepFn: () => { swept++; },
+  });
+  assert.equal(r1, 'guardian');
+  assert.deepEqual(signaled, [[1, 'SIGUSR1']]);
+  assert.equal(swept, 0);
+
+  const r2 = notifyGuardianOrSweep({
+    env: { NOEVIA_SUPERVISOR_GUARDIAN: '1', NOEVIA_SUPERVISOR_GUARDIAN_PID: '1' },
+    ppid: 99,
+    killFn: (pid, sig) => signaled.push([pid, sig]),
+    sweepFn: () => { swept++; },
+  });
+  assert.equal(r2, 'mismatch');
+  assert.equal(swept, 0, 'must never fall back to unsynchronized sweep when guardian PID mismatches');
+
+  const r3 = notifyGuardianOrSweep({
+    env: {},
+    ppid: 1,
+    killFn: () => { throw new Error('unexpected kill'); },
+    sweepFn: () => { swept++; },
+  });
+  assert.equal(r3, 'sync-sweep');
+  assert.equal(swept, 1);
+});
+
 test('#4195: hostile reaper SIGKILL under --supervise-node kills and reaps orphans (zero zombies) without harming sibling task', { skip: !isLinux }, async () => {
   const { spawn } = require('node:child_process');
   const dir = tempDir('noevia-guardian-4195-');
@@ -410,10 +455,12 @@ test('#4195: hostile reaper SIGKILL under --supervise-node kills and reaps orpha
     '    time.sleep(600)',
   ].join('\n') + '\n');
 
+  const addonPath = compileNonDumpableAddon(dir);
   const reaperScript = path.join(__dirname, 'session-reaper.py');
   const supervisorScript = path.join(__dirname, 'supervisor.cjs');
   const guardian = spawn('/usr/bin/python3', [
     '-I', '-S', reaperScript, '--supervise-node', process.execPath, supervisorScript,
+    '--nondumpable-addon', addonPath,
   ], {
     env: {
       PATH: '/usr/bin:/bin',
@@ -478,7 +525,7 @@ test('#4195: hostile reaper SIGKILL under --supervise-node kills and reaps orpha
   } finally {
     for (const c of conns) { try { c.socket.destroy(); } catch {} }
     try { guardian.kill('SIGTERM'); } catch { /* gone */ }
-    await new Promise((r) => guardian.once('close', r));
+    if (guardian.exitCode === null && guardian.signalCode === null) await new Promise((r) => guardian.once('close', r));
   }
 });
 
@@ -524,4 +571,368 @@ test('#4195: tight 2-process fork relay cannot escape SIGSTOP/SIGKILL teardown',
 
   assert.ok(await waitFor(() => countRelayProcs() === 0, 4000), 'zero fork-relay processes may survive teardown');
   await sup.close();
+});
+
+test('#4195: supervisor.cjs sets PR_SET_DUMPABLE=0 after execve (EACCES on /proc/<node>/fd and environ) and fails closed', { skip: !isLinux || (typeof process.geteuid === 'function' && process.geteuid() === 0) }, async () => {
+  const dir = tempDir('noevia-dumpable-4195-');
+  const root = path.join(dir, 'workspaces');
+  const work = path.join(root, 'task');
+  fs.mkdirSync(work, { recursive: true });
+  const supervisorScript = path.join(__dirname, 'supervisor.cjs');
+  const reaperScript = path.join(__dirname, 'session-reaper.py');
+
+  // 1. Fail closed when addon is missing
+  const missing = spawnSync(process.execPath, [supervisorScript, '--nondumpable-addon', path.join(dir, 'missing.node')], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: {
+      PATH: '/usr/bin:/bin',
+      PORT: '0',
+      WORKSPACE_ROOT: root,
+      CODE_HARNESS_COMMAND: '/bin/true',
+    },
+  });
+  assert.equal(missing.status, 2, `expected exit 2 on missing addon, got ${missing.status}`);
+  assert.match(missing.stderr, /PR_SET_DUMPABLE=0/);
+
+  // 2. With compiled addon, a same-UID task receives EACCES on /proc/<node>/fd and /proc/<node>/environ
+  const addonPath = compileNonDumpableAddon(dir);
+  const probePy = path.join(dir, 'probe-proc.py');
+  fs.writeFileSync(probePy, [
+    'import errno, json, os, sys',
+    'def find_node_supervisor():',
+    '    cur = os.getpid()',
+    '    for _ in range(8):',
+    '        with open(f"/proc/{cur}/stat", "rb") as f:',
+    '            data = f.read()',
+    '        ppid = int(data[data.rfind(b")") + 2:].split()[1])',
+    '        try:',
+    '            cmd = open(f"/proc/{ppid}/cmdline", "rb").read()',
+    '        except OSError:',
+    '            cmd = b""',
+    '        if b"supervisor.cjs" in cmd:',
+    '            return ppid',
+    '        if ppid <= 1:',
+    '            break',
+    '        cur = ppid',
+    '    return 0',
+    'node_pid = find_node_supervisor()',
+    'res = {"node_pid": node_pid, "fd_err": None, "env_err": None}',
+    'try:',
+    '    os.listdir(f"/proc/{node_pid}/fd")',
+    '    res["fd_err"] = "OPENED"',
+    'except OSError as e:',
+    '    res["fd_err"] = errno.errorcode.get(e.errno, str(e.errno))',
+    'try:',
+    '    with open(f"/proc/{node_pid}/environ", "rb") as f:',
+    '        f.read(16)',
+    '    res["env_err"] = "OPENED"',
+    'except OSError as e:',
+    '    res["env_err"] = errno.errorcode.get(e.errno, str(e.errno))',
+    'print(json.dumps(res), flush=True)',
+  ].join('\n') + '\n');
+
+  const guardian = spawn('/usr/bin/python3', [
+    '-I', '-S', reaperScript, '--supervise-node', process.execPath, supervisorScript,
+    '--nondumpable-addon', addonPath,
+  ], {
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      PORT: '0',
+      WORKSPACE_ROOT: root,
+      CODE_HARNESS_COMMAND: '/usr/bin/python3',
+      CODE_HARNESS_ARGS: probePy,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let listenOut = '';
+  let errOut = '';
+  guardian.stdout.setEncoding('utf8');
+  guardian.stdout.on('data', (c) => { listenOut += c; });
+  guardian.stderr.setEncoding('utf8');
+  guardian.stderr.on('data', (c) => { errOut += c; });
+
+  try {
+    assert.ok(await waitFor(() => /listening on [^:]+:\d+/.test(listenOut), 4000), `guardian started (${errOut})`);
+    const port = Number(listenOut.match(/listening on [^:]+:(\d+)/)[1]);
+    const out = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, '127.0.0.1');
+      let buf = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (c) => { buf += c; });
+      sock.on('error', reject);
+      sock.on('close', () => resolve(buf.trim()));
+      sock.on('connect', () => {
+        sock.write(JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin' } }) + '\n');
+      });
+    });
+    const parsed = JSON.parse(out);
+    assert.ok(parsed.node_pid > 1, `expected to locate node supervisor pid, got ${out}`);
+    assert.equal(parsed.fd_err, 'EACCES', `expected EACCES on /proc/<node>/fd, got ${out}`);
+    assert.equal(parsed.env_err, 'EACCES', `expected EACCES on /proc/<node>/environ, got ${out}`);
+  } finally {
+    try { guardian.kill('SIGTERM'); } catch {}
+    if (guardian.exitCode === null && guardian.signalCode === null) await new Promise((r) => guardian.once('close', r));
+  }
+});
+
+test('#4195: guardian as ACTUAL PID 1 in Linux PID namespace sweeps & reaps hostile orphans while sibling survives', { skip: !isLinux }, async (t) => {
+  const bwrapProbe = spawnSync('bwrap', [
+    '--as-pid-1', '--unshare-pid', '--proc', '/proc', '--dev', '/dev',
+    '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
+    '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
+    '--ro-bind', '/etc', '/etc', '--tmpfs', '/tmp',
+    '/usr/bin/python3', '-IS', '-c', 'import os; print(os.getpid())',
+  ], { encoding: 'utf8', timeout: 5000 });
+  const unshareProbe = bwrapProbe.status === 0 ? null : spawnSync('unshare', [
+    '--user', '--map-root-user', '--pid', '--fork', '--mount-proc',
+    '/usr/bin/python3', '-IS', '-c', 'import os; print(os.getpid())',
+  ], { encoding: 'utf8', timeout: 5000 });
+
+  const mode = (bwrapProbe.status === 0 && bwrapProbe.stdout.trim() === '1')
+    ? 'bwrap'
+    : (unshareProbe && unshareProbe.status === 0 && unshareProbe.stdout.trim() === '1')
+      ? 'unshare'
+      : null;
+  if (!mode) {
+    t.skip('neither bwrap --as-pid-1 nor unprivileged unshare --pid is available');
+    return;
+  }
+
+  const dir = tempDir('noevia-pid1-4195-');
+  const root = path.join(dir, 'workspaces');
+  const work = path.join(root, 'task');
+  fs.mkdirSync(work, { recursive: true });
+  const addonPath = compileNonDumpableAddon(dir);
+
+  const hostileSetsidFile = path.join(dir, 'hostile-setsid.pid');
+  const hostileDaemonFile = path.join(dir, 'hostile-daemon.pid');
+  const siblingSetsidFile = path.join(dir, 'sibling-setsid.pid');
+  const nsCheckFile = path.join(dir, 'ns-check.json');
+  const pyHelper = path.join(dir, 'pid1-helper.py');
+  fs.writeFileSync(pyHelper, [
+    'import json, os, pathlib, signal, sys, time',
+    'mode_line = sys.stdin.readline().strip()',
+    'if mode_line == "hostile":',
+    '    s_file, d_file = sys.argv[1], sys.argv[2]',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        devnull = os.open(os.devnull, os.O_RDWR)',
+    '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '        if devnull > 2: os.close(devnull)',
+    '        pathlib.Path(s_file).write_text(f"{os.getpid()}\\n")',
+    '        os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        if os.fork() == 0:',
+    '            devnull = os.open(os.devnull, os.O_RDWR)',
+    '            for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '            if devnull > 2: os.close(devnull)',
+    '            pathlib.Path(d_file).write_text(f"{os.getpid()}\\n")',
+    '            os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '        os._exit(0)',
+    '    while not (pathlib.Path(s_file).exists() and pathlib.Path(d_file).exists()):',
+    '        time.sleep(0.01)',
+    '    print("ok", flush=True)',
+    '    os.kill(os.getppid(), signal.SIGKILL)',
+    '    time.sleep(600)',
+    'else:',
+    '    sib_file, check_file = sys.argv[3], sys.argv[4]',
+    '    pid1_cmd = open("/proc/1/cmdline", "rb").read().decode("utf-8", "replace")',
+    '    cur = os.getpid()',
+    '    node_ppid = -1',
+    '    for _ in range(8):',
+    '        data = open(f"/proc/{cur}/stat", "rb").read()',
+    '        ppid = int(data[data.rfind(b")") + 2:].split()[1])',
+    '        cmd = open(f"/proc/{ppid}/cmdline", "rb").read() if os.path.exists(f"/proc/{ppid}/cmdline") else b""',
+    '        if b"supervisor.cjs" in cmd:',
+    '            ndata = open(f"/proc/{ppid}/stat", "rb").read()',
+    '            node_ppid = int(ndata[ndata.rfind(b")") + 2:].split()[1])',
+    '            break',
+    '        if ppid <= 1: break',
+    '        cur = ppid',
+    '    pathlib.Path(check_file).write_text(json.dumps({"pid1_cmd": pid1_cmd, "node_ppid": node_ppid}))',
+    '    if os.fork() == 0:',
+    '        os.setsid()',
+    '        devnull = os.open(os.devnull, os.O_RDWR)',
+    '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '        if devnull > 2: os.close(devnull)',
+    '        pathlib.Path(sib_file).write_text(f"{os.getpid()}\\n")',
+    '        os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '    while not pathlib.Path(sib_file).exists():',
+    '        time.sleep(0.01)',
+    '    print("ok", flush=True)',
+    '    for line in sys.stdin:',
+    '        parts = line.strip().split()',
+    '        if parts and parts[0] == "check":',
+    '            status = {p: os.path.exists(f"/proc/{p}") for p in parts[1:]}',
+    '            print("STATUS:" + json.dumps(status), flush=True)',
+  ].join('\n') + '\n');
+
+  const reaperScript = path.join(__dirname, 'session-reaper.py');
+  const supervisorScript = path.join(__dirname, 'supervisor.cjs');
+  const innerCmd = [
+    '/usr/bin/python3', '-I', '-S', reaperScript, '--supervise-node',
+    process.execPath, supervisorScript, '--nondumpable-addon', addonPath,
+  ];
+  const launchCmd = mode === 'bwrap'
+    ? [
+        'bwrap', '--as-pid-1', '--unshare-pid', '--die-with-parent', '--proc', '/proc', '--dev', '/dev',
+        '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
+        '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
+        '--ro-bind', '/etc', '/etc', '--ro-bind', '/home', '/home',
+        '--bind', dir, dir,
+        ...innerCmd,
+      ]
+    : ['unshare', '--user', '--map-root-user', '--pid', '--fork', '--mount-proc', ...innerCmd];
+
+  const guardian = spawn(launchCmd[0], launchCmd.slice(1), {
+    detached: true,
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      PORT: '0',
+      WORKSPACE_ROOT: root,
+      CODE_HARNESS_COMMAND: '/usr/bin/python3',
+      CODE_HARNESS_ARGS: `${pyHelper} ${hostileSetsidFile} ${hostileDaemonFile} ${siblingSetsidFile} ${nsCheckFile}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let listenOut = '';
+  let errOut = '';
+  guardian.stdout.setEncoding('utf8');
+  guardian.stdout.on('data', (c) => { listenOut += c; });
+  guardian.stderr.setEncoding('utf8');
+  guardian.stderr.on('data', (c) => { errOut += c; });
+
+  const dial = (port, line) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (c) => { data += c; });
+    socket.on('error', () => {});
+    const closed = new Promise((r) => socket.on('close', r));
+    socket.on('connect', () => {
+      socket.write(JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin' } }) + '\n' + line + '\n');
+    });
+    return { socket, closed, data: () => data };
+  };
+
+  const conns = [];
+  try {
+    assert.ok(await waitFor(() => /listening on [^:]+:\d+/.test(listenOut), 5000), `PID 1 guardian started (${errOut})`);
+    const port = Number(listenOut.match(/listening on [^:]+:(\d+)/)[1]);
+
+    const sibConn = dial(port, 'sibling');
+    conns.push(sibConn);
+    assert.ok(await waitFor(() => sibConn.data().includes('ok'), 4000), `sibling started (${errOut})`);
+    const nsInfo = JSON.parse(fs.readFileSync(nsCheckFile, 'utf8'));
+    assert.equal(nsInfo.node_ppid, 1, `Node supervisor must have ppid === 1 inside PID namespace, got ${JSON.stringify(nsInfo)}`);
+    assert.match(nsInfo.pid1_cmd, /--supervise-node/);
+
+    const readNsPid = async (file) => {
+      const ok = await waitFor(() => fs.existsSync(file) && /^\d+$/.test(fs.readFileSync(file, 'utf8').trim()), 3000);
+      assert.ok(ok, `namespace pid file ${file} was not written`);
+      return Number(fs.readFileSync(file, 'utf8').trim());
+    };
+    const sibPid = await readNsPid(siblingSetsidFile);
+    const hosConn = dial(port, 'hostile');
+    conns.push(hosConn);
+    const hosSetsidPid = await readNsPid(hostileSetsidFile);
+    const hosDaemonPid = await readNsPid(hostileDaemonFile);
+
+    const bothDeadAndReaped = await waitFor(() => {
+      sibConn.socket.write(`check ${hosSetsidPid} ${hosDaemonPid} ${sibPid}\n`);
+      const lines = sibConn.data().split('\n').filter((l) => l.startsWith('STATUS:'));
+      if (!lines.length) return false;
+      const last = JSON.parse(lines[lines.length - 1].slice('STATUS:'.length));
+      return last[String(hosSetsidPid)] === false
+        && last[String(hosDaemonPid)] === false
+        && last[String(sibPid)] === true;
+    }, 4000);
+    assert.ok(bothDeadAndReaped, `PID 1 guardian must kill AND reap hostile setsid (${hosSetsidPid}) and double-fork (${hosDaemonPid}) orphans while sibling (${sibPid}) stays alive; output=${sibConn.data()} err=${errOut}`);
+
+    hosConn.socket.destroy();
+    sibConn.socket.destroy();
+    await sibConn.closed;
+  } finally {
+    for (const c of conns) { try { c.socket.destroy(); } catch {} }
+    try { process.kill(-guardian.pid, 'SIGKILL'); } catch {}
+    try { guardian.kill('SIGKILL'); } catch {}
+    if (guardian.exitCode === null && guardian.signalCode === null) await new Promise((r) => guardian.once('close', r));
+  }
+});
+
+test('#4195: batched pidfd_open kills all 45 setsid children under RLIMIT_NOFILE=32 (EMFILE) and shebang -IS works', { skip: !isLinux }, async () => {
+  const dir = tempDir('noevia-emfile-4195-');
+  const pidsFile = path.join(dir, 'children.pids');
+  const reaperScript = path.join(__dirname, 'session-reaper.py');
+
+  // 1. Direct shebang invocation (`#!/usr/bin/python3 -IS`) must work without option error
+  const shebangCheck = spawnSync(reaperScript, ['--sweep', '--root-pid', '99999999'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(shebangCheck.status, 0, `direct shebang failed: ${shebangCheck.stderr}`);
+  assert.equal(shebangCheck.stdout.trim(), '[]');
+
+  // 2. Spawn 45 setsid children under a reaper constrained to RLIMIT_NOFILE=32
+  const spawnerPy = path.join(dir, 'spawn45.py');
+  fs.writeFileSync(spawnerPy, [
+    'import os, pathlib, sys, time',
+    'pids = []',
+    'for _ in range(45):',
+    '    pid = os.fork()',
+    '    if pid == 0:',
+    '        os.setsid()',
+    '        devnull = os.open(os.devnull, os.O_RDWR)',
+    '        for fd in (0, 1, 2): os.dup2(devnull, fd)',
+    '        if devnull > 2: os.close(devnull)',
+    '        os.execv("/bin/sleep", ["/bin/sleep", "600"])',
+    '    pids.append(str(pid))',
+    'pathlib.Path(sys.argv[1]).write_text("\\n".join(pids) + "\\n")',
+    'print("ready", flush=True)',
+    'time.sleep(600)',
+  ].join('\n') + '\n');
+
+  const wrapperPy = path.join(dir, 'rlimit-wrapper.py');
+  fs.writeFileSync(wrapperPy, [
+    'import os, resource, sys',
+    'resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))',
+    'os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-S"] + sys.argv[1:])',
+  ].join('\n') + '\n');
+
+  const reaper = spawn('/usr/bin/python3', [
+    '-I', '-S', wrapperPy, reaperScript, '--grace-ms', '40', '--', '/usr/bin/python3', spawnerPy, pidsFile,
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+  let out = '';
+  let err = '';
+  reaper.stdout.setEncoding('utf8');
+  reaper.stdout.on('data', (c) => { out += c; });
+  reaper.stderr.setEncoding('utf8');
+  reaper.stderr.on('data', (c) => { err += c; });
+
+  const childPids = [];
+  try {
+    assert.ok(await waitFor(() => out.includes('ready'), 4000), `spawner ready (${err})`);
+    for (const line of fs.readFileSync(pidsFile, 'utf8').trim().split('\n')) {
+      const n = Number(line.trim());
+      if (Number.isInteger(n) && n > 1) {
+        childPids.push(n);
+        leakedPids.add(n);
+      }
+    }
+    assert.equal(childPids.length, 45);
+    reaper.kill('SIGTERM');
+    const exitInfo = await new Promise((r) => reaper.once('close', (code, signal) => r({ code, signal })));
+    assert.equal(exitInfo.signal, null, `reaper must exit cleanly without SIGABRT under EMFILE batching: ${JSON.stringify(exitInfo)} stderr=${err}`);
+    assert.ok(await waitFor(() => childPids.every((pid) => !alive(pid)), 4000), `all 45 setsid children must be dead and reaped; stderr=${err}`);
+    for (const pid of childPids) leakedPids.delete(pid);
+  } finally {
+    try { reaper.kill('SIGKILL'); } catch {}
+  }
 });
