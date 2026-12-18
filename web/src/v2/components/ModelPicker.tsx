@@ -1275,7 +1275,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             </button>
           );
         })}
-        {showCapNote && <p id="model-picker-effort-cap-desktop" data-effort-cap-note className="mt-1 border-t border-border/50 px-2 pt-2 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
+        {showCapNote && <p id="model-picker-effort-cap-desktop" data-effort-cap-note className="mt-1.5 rounded-md bg-field/60 px-2 py-1.5 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
         {!project && effort && !effort.admin && !chatModel && <p className="px-2 pt-1 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
         {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
       </div>
