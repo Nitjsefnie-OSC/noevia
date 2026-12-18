@@ -542,10 +542,10 @@ pub fn search_allowlisted_tools(
     }
 
     let max_results = match args.get("max_results") {
-        JValue::Num(n) if n.is_finite() && *n >= 1.0 => {
-            usize::try_from((*n as i64).clamp(1, MAX_FIND_TOOLS_RESULTS as i64))
-                .unwrap_or(DEFAULT_FIND_TOOLS_RESULTS)
-        }
+        JValue::Num(n) if n.is_finite() && *n >= 1.0 => (1..=MAX_FIND_TOOLS_RESULTS)
+            .rev()
+            .find(|&k| *n >= f64::from(u8::try_from(k).unwrap_or(1)))
+            .unwrap_or(1),
         _ => DEFAULT_FIND_TOOLS_RESULTS,
     };
 
@@ -2418,6 +2418,41 @@ mod tests {
             assert!(!session.is_loaded("diary_search"));
             assert!(!session.is_loaded("diary_append"));
         }
+
+        // Defense-in-depth: even if a Diary tool were somehow present in ResolvedTaskTools,
+        // ToolSession and search_allowlisted_tools still refuse to load or return it.
+        let mut tampered = resolved.clone();
+        tampered.schemas.push(serde_json::json!({
+            "type": "function",
+            "function": { "name": "diary_search", "description": "Search diary entries", "parameters": { "type": "object" } }
+        }));
+        tampered.routes.insert(
+            "diary_search".to_owned(),
+            ToolRoute {
+                name: "diary_search".to_owned(),
+                box_id: "core".to_owned(),
+                exec: ToolExecKind::CurrentTime,
+                code_category: None,
+            },
+        );
+        let mut tampered_sess = ToolSession::new(&tampered);
+        assert!(!tampered_sess.is_loaded("diary_search"));
+        assert!(!tampered_sess.add("diary_search", &tampered));
+        let tampered_out = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("entries search"))]),
+            &tampered,
+            &live_with_storage,
+            &mut tampered_sess,
+        );
+        assert!(
+            !tampered_out
+                .matches
+                .iter()
+                .any(|sc| sc.pointer("/function/name").and_then(Value::as_str)
+                    == Some("diary_search")),
+            "defense-in-depth must never return diary_search"
+        );
+        assert!(!tampered_sess.is_loaded("diary_search"));
 
         let web_args = JValue::obj([("query", JValue::from("web search"))]);
         let web_out =
