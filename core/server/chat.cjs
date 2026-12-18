@@ -1425,7 +1425,11 @@ function createChatHandler({
       }
       if (!wanted.length && toolGate && carriedIds.some(toolModes.isPrivateDataBox)) {
         const everything = resolveTools({ ...project, toolsMode: 'manual', toolboxes: carriedIds }, model, (name) => policyMode(chatUser?.id, name) === 'block');
-        const wouldUse = await toolGate.evaluate(message, everything.tools, ...(chatFrame ? [steering.gateBias(chatFrame)] : []));
+        const wouldRanks = require('./tool-gate.cjs').connectorRanksFor({
+          boxes: allToolboxes(), selectedIds: carriedIds, turnToolboxes: body.turnToolboxes,
+          project, manualProject: tm.toolsModeOf(project) === 'manual', personalOn: toolPrefs.personal, isPersonalBox: tm.isPersonalBox,
+        });
+        const wouldUse = await toolGate.evaluate(message, everything.tools, ...(wouldRanks.size ? [chatFrame ? steering.gateBias(chatFrame) : null, { connectorRanks: wouldRanks }] : (chatFrame ? [steering.gateBias(chatFrame)] : [])));
         if (wouldUse && wouldUse.decision !== 'none' && isPrivateTool(wouldUse.decision.tool)) wanted = [wouldUse.decision.tool];
       }
       if (wanted.length) rerouteLocalForPrivateTools();
@@ -1543,7 +1547,11 @@ function createChatHandler({
     // Tool gate (features.toolGate, tool-gate.cjs): runs on the tools this request really offers
     // (after policy blocks and tool routing). Off, it returns 'none' without doing anything, and
     // the request below is exactly what it was without the gate. It never picks a write.
-    const gate = toolGate && !body.compactOnly ? await toolGate.evaluate(message, resolved.tools, ...(chatFrame ? [steering.gateBias(chatFrame)] : [])) : null;
+    const gateRanks = toolGate && !body.compactOnly ? require('./tool-gate.cjs').connectorRanksFor({
+      boxes: allToolboxes(), selectedIds: routing.routed ? routing.ids : selectedBoxes, turnToolboxes: body.turnToolboxes,
+      project, manualProject: tm.toolsModeOf(project) === 'manual', personalOn: toolPrefs.personal, isPersonalBox: tm.isPersonalBox,
+    }) : null;
+    const gate = toolGate && !body.compactOnly ? await toolGate.evaluate(message, resolved.tools, ...(gateRanks?.size ? [chatFrame ? steering.gateBias(chatFrame) : null, { connectorRanks: gateRanks }] : (chatFrame ? [steering.gateBias(chatFrame)] : []))) : null;
     // #1550: only a turn the gate says needs a tool moves. Chit-chat, a gate that says no tool, and an unavailable
     // gate (off, timed out, errored) keep the routed model; the template gate below then says the tools are off.
     // #1854: the routed role may be on an Inference machine, and the candidates may be: each is checked where it runs.
