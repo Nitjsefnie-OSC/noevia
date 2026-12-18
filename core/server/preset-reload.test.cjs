@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createReloadGuard, createBridgeReloadGuard, engineView } = require('./preset-reload.cjs');
+const { createReloadGuard, createBridgeReloadGuard, acquireLock, takeOverLock, sweepReleasedPath, engineView } = require('./preset-reload.cjs');
 const { createFakePresetBaseline } = require('./preset-baseline-fixture.cjs');
 const { createLlamaCppManager } = require('./llamacpp-manager.cjs');
 const davParseWasm = require('./dav-parse-wasm.cjs');
@@ -393,4 +393,158 @@ test('#2210: a writer does not remove a lock another writer has taken over', asy
   assert.equal(fs.readFileSync(stateFile, 'utf8'), '{}');
   await guard.record(BASE, rows([]), BASE);
   assert.equal(guard.known(), true);
+});
+
+function makeStaleLock(lock) {
+  fs.writeFileSync(lock, 'dead');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(lock, past, past);
+}
+
+test('#2216: stale takeover never deletes a live lock created just before rename', async (t) => {
+  const stateFile = path.join(tmp(t), 'state.json');
+  const lock = `${stateFile}.lock`;
+  makeStaleLock(lock);
+  let replaced = false;
+  await assert.rejects(
+    acquireLock(stateFile, {
+      waitMs: 60,
+      staleMs: LOCK_STALE_MS,
+      beforeTakeover: (p) => {
+        if (!replaced) {
+          replaced = true;
+          fs.unlinkSync(p);
+          fs.writeFileSync(p, 'live-writer');
+        }
+      },
+    }),
+    (e) => e?.code === 'EEXIST',
+  );
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'live-writer');
+});
+
+test('#3562: released lock in rename-to-check window is never resurrected and keeps baseline known', async (t) => {
+  const dir = tmp(t);
+  const stateFile = path.join(dir, 'state.json');
+  const lock = `${stateFile}.lock`;
+
+  // 1) Real acquireLock handle A releases inside takeOverLock's rename-to-check window.
+  let realA = await acquireLock(stateFile, { waitMs: 100 });
+  assert.equal(
+    takeOverLock(lock, LOCK_STALE_MS, {
+      afterRename: () => { realA.release(); realA = null; },
+    }),
+    true,
+  );
+  assert.equal(fs.existsSync(lock), false, 'released lock must never be linked back');
+
+  // 2) Full Guard write: writer B takes over stale L0, A holds L_A and releases inside afterRename ->
+  //    B saves immediately without a 5 s timeout and Guard baseline stays known.
+  makeStaleLock(lock);
+  let holderFd = null;
+  let tookOnce = false;
+  const guard = createReloadGuard({
+    stateFile,
+    check: fakeCheck,
+    lock: {
+      waitMs: 100,
+      staleMs: LOCK_STALE_MS,
+      beforeTakeover: () => {
+        if (!tookOnce) {
+          tookOnce = true;
+          fs.unlinkSync(lock);
+          holderFd = fs.openSync(lock, 'wx+', 0o600);
+          fs.writeSync(holderFd, `a:${process.pid}`, 0, 'utf8');
+        }
+      },
+      afterRename: () => {
+        if (holderFd !== null) {
+          fs.ftruncateSync(holderFd, 0);
+          fs.writeSync(holderFd, 'released', 0, 'utf8');
+          fs.closeSync(holderFd);
+          holderFd = null;
+        }
+      },
+    },
+  });
+  const saved = await guard.record(BASE, rows([]), BASE);
+  assert.equal(saved, true, 'B must save immediately after A released inside rename-to-check');
+  assert.equal(guard.known(), true, 'baseline must stay known');
+  assert.equal(fs.existsSync(lock), false, 'no orphan lock left behind');
+  const leftovers = fs.readdirSync(dir).filter((f) => f.includes('.stale.'));
+  assert.deepEqual(leftovers, [], 'no claimed lock leftovers');
+});
+
+test('#3562: released lock in check-to-link window is swept immediately and keeps baseline known', async (t) => {
+  const dir = tmp(t);
+  const stateFile = path.join(dir, 'state.json');
+  const lock = `${stateFile}.lock`;
+
+  // 1) Direct takeOverLock with real acquireLock handle A releasing right before hard_link.
+  let realA = await acquireLock(stateFile, { waitMs: 100 });
+  assert.equal(
+    takeOverLock(lock, LOCK_STALE_MS, {
+      beforeLink: () => { realA.release(); realA = null; },
+    }),
+    true,
+  );
+  assert.equal(fs.existsSync(lock), false, 'post-link sweep must remove resurrected lock immediately');
+
+  // 2) Full Guard write: A releases right before B's linkSync -> B saves immediately and stays known.
+  makeStaleLock(lock);
+  let holderFd = null;
+  let tookOnce = false;
+  const guard = createReloadGuard({
+    stateFile,
+    check: fakeCheck,
+    lock: {
+      waitMs: 100,
+      staleMs: LOCK_STALE_MS,
+      beforeTakeover: () => {
+        if (!tookOnce) {
+          tookOnce = true;
+          fs.unlinkSync(lock);
+          holderFd = fs.openSync(lock, 'wx+', 0o600);
+          fs.writeSync(holderFd, `a2:${process.pid}`, 0, 'utf8');
+        }
+      },
+      beforeLink: () => {
+        if (holderFd !== null) {
+          fs.ftruncateSync(holderFd, 0);
+          fs.writeSync(holderFd, 'released', 0, 'utf8');
+          fs.closeSync(holderFd);
+          holderFd = null;
+        }
+      },
+    },
+  });
+  const saved = await guard.record(BASE, rows([]), BASE);
+  assert.equal(saved, true, 'B must save immediately after A released inside check-to-link');
+  assert.equal(guard.known(), true, 'baseline must stay known');
+  assert.equal(fs.existsSync(lock), false, 'no orphan lock left behind');
+});
+
+test('#3562: live lock put-back still blocks B and cleans up when A releases; sweep spares newer lock C', async (t) => {
+  const dir = tmp(t);
+  const stateFile = path.join(dir, 'state.json');
+  const lock = `${stateFile}.lock`;
+
+  const holderA = await acquireLock(stateFile, { waitMs: 100 });
+  assert.equal(takeOverLock(lock, LOCK_STALE_MS), true);
+  assert.equal(fs.existsSync(lock), true, 'live lock A must be put back');
+
+  await assert.rejects(
+    acquireLock(stateFile, { waitMs: 60, staleMs: LOCK_STALE_MS }),
+    (e) => e?.code === 'EEXIST',
+  );
+
+  holderA.release();
+  assert.equal(fs.existsSync(lock), false, 'A release must remove the re-linked inode cleanly');
+
+  const holderC = await acquireLock(stateFile, { waitMs: 100 });
+  sweepReleasedPath(lock, LOCK_STALE_MS);
+  assert.equal(fs.existsSync(lock), true, 'sweep must spare live lock C');
+  assert.equal(fs.readFileSync(lock, 'utf8'), holderC.owner);
+  holderC.release();
+  assert.equal(fs.existsSync(lock), false);
 });

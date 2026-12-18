@@ -44,6 +44,11 @@ function engineView(rows) {
 // of them records is the other's next baseline. Without a state file (tests) the baseline is in memory.
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 5000;
+// Written into a lock's open fd on release (sbstndalton/noevia#3562), matching the Rust front
+// (`reload.rs` LOCK_RELEASED), so a concurrent stale takeover that already renamed the lock away
+// reads the same inode and never links it back as a live orphan.
+const LOCK_RELEASED = 'released';
+let lockSerial = 0;
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 function readBaseline(stateFile) {
@@ -55,31 +60,118 @@ function readBaseline(stateFile) {
   return null;
 }
 
-async function writeLocked(stateFile, text, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS } = {}) {
+function isReleasedLock(filePath) {
+  try { return fs.readFileSync(filePath, 'utf8') === LOCK_RELEASED; }
+  catch { return false; }
+}
+
+function isStaleOrReleased(filePath, staleMs) {
+  let stale = false;
+  try { stale = Date.now() - fs.statSync(filePath).mtimeMs > staleMs; }
+  catch { return false; }
+  return stale || isReleasedLock(filePath);
+}
+
+function claimPath(lock) {
+  return `${lock}.stale.${process.pid}.${++lockSerial}`;
+}
+
+function sweepReleasedPath(lock, staleMs) {
+  const recheck = claimPath(lock);
+  try { fs.renameSync(lock, recheck); } catch { return; }
+  if (!isStaleOrReleased(recheck, staleMs)) {
+    try { fs.linkSync(recheck, lock); } catch { /* newer lock or unsupported */ }
+  }
+  try { fs.unlinkSync(recheck); } catch { /* gone */ }
+}
+
+/** Takes over a lock that looked stale or released (sbstndalton/noevia#2216, #3562). */
+function takeOverLock(lock, staleMs, { afterRename = null, beforeLink = null } = {}) {
+  const claimed = claimPath(lock);
+  try { fs.renameSync(lock, claimed); }
+  catch (e) { return e?.code === 'ENOENT'; }
+  if (typeof afterRename === 'function') afterRename(claimed);
+  if (!isStaleOrReleased(claimed, staleMs)) {
+    if (typeof beforeLink === 'function') beforeLink(claimed);
+    let linked = false;
+    try { fs.linkSync(claimed, lock); linked = true; }
+    catch (e) { if (e?.code !== 'EEXIST') { /* cannot put back; write still settles */ } }
+    if (linked && isReleasedLock(claimed)) {
+      try { fs.unlinkSync(claimed); } catch { /* gone */ }
+      sweepReleasedPath(lock, staleMs);
+      return true;
+    }
+  }
+  try { fs.unlinkSync(claimed); } catch { /* gone */ }
+  return true;
+}
+
+function releaseLockHandle(lock, fd, owner) {
+  try {
+    const expected = Buffer.from(owner, 'utf8');
+    const probe = Buffer.alloc(expected.length + 1);
+    const n = fs.readSync(fd, probe, 0, probe.length, 0);
+    if (n !== expected.length || !probe.subarray(0, n).equals(expected)) return;
+    fs.ftruncateSync(fd, 0);
+    fs.writeSync(fd, LOCK_RELEASED, 0, 'utf8');
+    const mine = fs.fstatSync(fd);
+    let atPath = null;
+    try { atPath = fs.lstatSync(lock); } catch { /* gone or renamed */ }
+    if (atPath && atPath.dev === mine.dev && atPath.ino === mine.ino) {
+      try { fs.unlinkSync(lock); } catch { /* gone */ }
+    }
+  } catch { /* gone */ }
+  finally {
+    try { fs.closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+async function acquireLock(stateFile, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS, beforeTakeover = null, afterRename = null, beforeLink = null } = {}) {
   const lock = `${stateFile}.lock`;
   const started = Date.now();
   let fd = null;
   for (;;) {
-    try { fd = fs.openSync(lock, 'wx', 0o600); break; }
+    try { fd = fs.openSync(lock, 'wx+', 0o600); break; }
     catch (e) {
       if (e?.code !== 'EEXIST') throw e;
-      let age = 0;
-      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > staleMs) { try { fs.unlinkSync(lock); } catch { /* another writer took it over */ } continue; }
+      let stale = false;
+      try { stale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch { continue; }
+      if (stale || isReleasedLock(lock)) {
+        if (typeof beforeTakeover === 'function') beforeTakeover(lock);
+        if (takeOverLock(lock, staleMs, { afterRename, beforeLink })) continue;
+      }
       if (Date.now() - started > waitMs) throw e;
       await pause(20);
     }
   }
-  const temporary = `${stateFile}.${process.pid}.tmp`;
-  // Removed below only while it is still this writer's: a stale takeover may have made it another writer's.
+  // Removed on release only while this open handle still holds our owner token and `lock` points to the same inode.
   const owner = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
   try {
-    fs.writeSync(fd, owner);
+    fs.writeSync(fd, owner, 0, 'utf8');
+  } catch (e) {
+    releaseLockHandle(lock, fd, owner);
+    throw e;
+  }
+  let released = false;
+  return {
+    lock,
+    owner,
+    release() {
+      if (released) return;
+      released = true;
+      releaseLockHandle(lock, fd, owner);
+    },
+  };
+}
+
+async function writeLocked(stateFile, text, lockOpts = {}) {
+  const handle = await acquireLock(stateFile, lockOpts);
+  const temporary = `${stateFile}.${process.pid}.tmp`;
+  try {
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, stateFile);
   } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
-    try { if (fs.readFileSync(lock, 'utf8') === owner) fs.unlinkSync(lock); } catch { /* gone */ }
+    handle.release();
     try { fs.rmSync(temporary, { force: true }); } catch { /* gone */ }
   }
 }
@@ -309,4 +401,4 @@ function createBridgeReloadGuard({ client, legacy = () => createReloadGuard(), l
   return guard;
 }
 
-module.exports = { createReloadGuard, createBridgeReloadGuard, engineView, liveIds, LIVE, LOCK_STALE_MS, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
+module.exports = { createReloadGuard, createBridgeReloadGuard, acquireLock, takeOverLock, sweepReleasedPath, engineView, liveIds, LIVE, LOCK_STALE_MS, LOCK_RELEASED, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
