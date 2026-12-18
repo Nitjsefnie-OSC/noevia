@@ -3299,6 +3299,7 @@ async fn serve(
             HashMap::new(),
         );
         let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        let bound_tools = chat_prepare::identity::tool_names(&offered.resolved.tools);
         trailing.push((
             PartKind::Other("runtimeIdentity"),
             chat_prepare::identity::part(&chat_prepare::identity::Runtime {
@@ -3307,6 +3308,7 @@ async fn serve(
                     machine: machine.as_deref(),
                 },
                 tools_offered: !offered.resolved.tools.is_empty(),
+                bound_tools: &bound_tools,
             }),
         ));
     }

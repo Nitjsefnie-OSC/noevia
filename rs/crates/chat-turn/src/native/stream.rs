@@ -523,10 +523,11 @@ impl<H: Host> Turn<'_, H> {
                 .mark_first_output(round, self.host.now_ms(), &mut out);
         }
         if msg.get("reasoning_content").truthy() {
-            js::concat(
-                &mut round.reasoning,
-                &js_json::to_js_string(msg.get("reasoning_content")).unwrap_or_default(),
-            );
+            let text = js_json::to_js_string(msg.get("reasoning_content")).unwrap_or_default();
+            round.budget_reasoning_chars = round
+                .budget_reasoning_chars
+                .saturating_add(js::len(&text) as u64);
+            js::concat(&mut round.reasoning, &text);
             out.push(Effect::Event(event(
                 "reasoning",
                 vec![("text", msg.get("reasoning_content").clone())],

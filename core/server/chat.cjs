@@ -1665,6 +1665,25 @@ function createChatHandler({
       const notAttached = `This project has image sources (${quotedNames(unattachedImageNames)}) that are not attached to this message. Say so if asked about them; do not guess at their contents.`;
       wire = wire.some((m) => m.role === 'system') ? wire.map((m) => (m.role === 'system' ? { ...m, content: `${m.content}\n\n${notAttached}` } : m)) : [{ role: 'system', content: notAttached }, ...wire];
     }
+    // #4031: runtime identity and bound-tool capability manifest derived from this turn's actual
+    // bound tool list (Node twin of rs/crates/chat-prepare/src/identity.rs). Placed before CODE_ROUTE_NOTE.
+    if (!body.compactOnly) {
+      const runtimeIdentity = require('./runtime-identity.cjs');
+      const boundTools = runtimeIdentity.toolNames(resolved.tools);
+      const isLocal = (provider.id === DEFAULT_PROVIDER_ID && !externalProvider) || !!provider.machine;
+      const identityNote = runtimeIdentity.part({
+        model,
+        local: isLocal,
+        machine: provider.machine?.name || null,
+        providerLabel: isLocal ? null : (provider.label || null),
+        toolsOffered: Array.isArray(resolved.tools) && resolved.tools.length > 0,
+        boundTools,
+      });
+      wire = wire.some((m) => m.role === 'system')
+        ? wire.map((m) => (m.role === 'system' ? { ...m, content: `${m.content}\n\n${identityNote}` } : m))
+        : [{ role: 'system', content: identityNote }, ...wire];
+      if (!sys) sys = identityNote;
+    }
     // #1604: a turn on the Code route gets a short correctness note for commands and code (a one-liner for
     // "the 5 largest files" listed directories too, and the "why" named no mechanism).
     if (routedRole === 'code' && !body.compactOnly) {
@@ -2556,16 +2575,20 @@ function createChatHandler({
               // The include_usage chunk commonly carries no choices. Forward
               // cumulative, request-local facts instead of waiting on /api/stats.
               if (evt.usage) reportRoundUsage(evt.usage, roundTimings);
+              // #4031: if an upstream mirrors both reasoning_content and reasoning on one frame,
+              // count the thinking budget once (matching thinking-budget.cjs and Rust cap.rs).
+              const thoughtForBudget = delta.reasoning_content || delta.reasoning;
+              if (typeof thoughtForBudget === 'string' && thoughtForBudget.length) {
+                thinkingSpentChars += thoughtForBudget.length;
+              }
               if (delta.reasoning_content) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning_content;
-                thinkingSpentChars += delta.reasoning_content.length;
                 send({ type: 'reasoning', text: delta.reasoning_content });
               }
               if (delta.reasoning) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning;
-                thinkingSpentChars += delta.reasoning.length;
                 send({ type: 'reasoning', text: delta.reasoning });
               }
               if (delta.content) {

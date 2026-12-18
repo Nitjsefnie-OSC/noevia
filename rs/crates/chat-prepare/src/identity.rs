@@ -19,6 +19,8 @@ pub enum ServedBy<'a> {
     Provider { label: Option<&'a str> },
 }
 
+use js_json::JValue;
+
 /// What the block is built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Runtime<'a> {
@@ -27,6 +29,8 @@ pub struct Runtime<'a> {
     pub served_by: ServedBy<'a>,
     /// The turn offers the model at least one tool.
     pub tools_offered: bool,
+    /// Exact names of the tools bound for this turn (derived from the offered tool list, #4031).
+    pub bound_tools: &'a [String],
 }
 
 /// The behaviour line for a turn that offers tools (#994 F2, #4031).
@@ -34,6 +38,64 @@ pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in thi
 
 /// The capability boundary for a turn that offers no tools (#4031).
 pub const NO_TOOLS_LINE: &str = "No tools are available in this turn, so you cannot open anything beyond what is shown in this conversation. Do not claim you can run code, execute shell commands, access other files on the owner's computer, or search the web, and never invent tool results.";
+
+/// Explicit capability boundary appended when tools are bound for this turn, none of which executes
+/// code or shell commands (#4031).
+pub const NO_CODE_EXEC_LINE: &str = "No code-execution or shell tool is bound for this turn: you can write code, but you cannot execute code, run tests, or run shell commands.";
+
+/// Extracts the clean, deduplicated tool names bound for this turn from OpenAI-shaped tool schemas
+/// (omitting the synthetic `more_tools` widening meta-tool).
+pub fn tool_names(tools: &[JValue]) -> Vec<String> {
+    let mut out = Vec::new();
+    for tool in tools {
+        let Some(raw) = tool.get("function").get("name").as_str() else {
+            continue;
+        };
+        let Some(name) = clean(Some(raw)) else {
+            continue;
+        };
+        if name == "more_tools" || out.iter().any(|existing| existing == &name) {
+            continue;
+        }
+        out.push(name);
+    }
+    out
+}
+
+/// True when the bound tool list includes a code-execution or shell tool (#4031).
+pub fn has_code_execution_tool(names: &[String]) -> bool {
+    const EXACT: &[&str] = &[
+        "execute_code",
+        "run_code",
+        "run_python",
+        "python",
+        "python_exec",
+        "code_exec",
+        "code_interpreter",
+        "shell",
+        "exec",
+        "bash",
+        "sh",
+        "run_command",
+        "run_shell",
+        "shell_exec",
+        "terminal",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "_execute_code",
+        "_run_code",
+        "_run_python",
+        "_python_exec",
+        "_code_exec",
+        "_run_command",
+        "_run_shell",
+        "_shell_exec",
+    ];
+    names.iter().any(|raw| {
+        let lower = raw.trim().to_ascii_lowercase();
+        EXACT.contains(&lower.as_str()) || SUFFIXES.iter().any(|s| lower.ends_with(s))
+    })
+}
 
 /// A label as it may appear in the prompt: one line, trimmed, at most 80 characters, no backticks.
 fn clean(v: Option<&str>) -> Option<String> {
@@ -81,7 +143,25 @@ pub fn part(r: &Runtime<'_>) -> String {
     lines.push("When the owner states a fact about their own setup, believe it.".to_string());
     let mut text = lines.join(" ");
     text.push('\n');
-    if r.tools_offered {
+    let mut bound: Vec<String> = Vec::new();
+    for raw in r.bound_tools {
+        if let Some(name) = clean(Some(raw.as_str())) {
+            if name != "more_tools" && !bound.iter().any(|existing| existing == &name) {
+                bound.push(name);
+            }
+        }
+    }
+    if !bound.is_empty() {
+        text.push_str(&format!(
+            "Tools bound for this turn: {}.\n",
+            bound.join(", ")
+        ));
+        text.push_str(TOOLS_LINE);
+        if !has_code_execution_tool(&bound) {
+            text.push('\n');
+            text.push_str(NO_CODE_EXEC_LINE);
+        }
+    } else if r.tools_offered {
         text.push_str(TOOLS_LINE);
     } else {
         text.push_str(NO_TOOLS_LINE);
@@ -90,6 +170,7 @@ pub fn part(r: &Runtime<'_>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -103,6 +184,7 @@ mod tests {
                 machine: Some("Box One"),
             },
             tools_offered: false,
+            bound_tools: &[],
         });
         assert!(t.contains("You are Noevia"), "{t}");
         assert!(t.contains("`test-model-7b-q4`"), "{t}");
@@ -122,6 +204,7 @@ mod tests {
                 label: Some("My API"),
             },
             tools_offered: true,
+            bound_tools: &[],
         });
         assert!(
             t.contains("`test-model-7b-q4` through the provider My API"),
@@ -138,6 +221,7 @@ mod tests {
             model: None,
             served_by: ServedBy::Local { machine: None },
             tools_offered: false,
+            bound_tools: &[],
         });
         assert!(!t.contains('`'), "{t}");
         assert!(!t.contains('('), "{t}");
@@ -146,6 +230,7 @@ mod tests {
             model: Some("  "),
             served_by: ServedBy::Provider { label: None },
             tools_offered: false,
+            bound_tools: &[],
         });
         assert_eq!(
             t,
@@ -164,6 +249,7 @@ mod tests {
                 machine: Some("a\nb"),
             },
             tools_offered: false,
+            bound_tools: &[],
         });
         assert!(!t.contains("bad"), "{t}");
         assert!(!t.contains("a\nb"), "{t}");
@@ -175,6 +261,7 @@ mod tests {
             model: Some(MODEL),
             served_by: ServedBy::Local { machine: None },
             tools_offered: tools,
+            bound_tools: &[],
         };
         let with_tools = part(&r(true));
         let without_tools = part(&r(false));
@@ -196,6 +283,7 @@ mod tests {
                 machine: Some("Box One"),
             },
             tools_offered: true,
+            bound_tools: &[],
         });
         assert!(
             with_tools.contains(
@@ -218,6 +306,7 @@ mod tests {
                 machine: Some("Box One"),
             },
             tools_offered: false,
+            bound_tools: &[],
         });
         assert!(
             without_tools.contains("beyond what is shown in this conversation"),
@@ -230,6 +319,56 @@ mod tests {
         assert!(
             without_tools.contains("never invent tool results"),
             "{without_tools}"
+        );
+    }
+
+    #[test]
+    fn bound_tools_manifest_lists_exact_tools_and_denies_code_exec_when_absent_4031() {
+        let schemas = vec![
+            js_json::parse(r#"{"type":"function","function":{"name":"get_current_time"}}"#)
+                .unwrap(),
+            js_json::parse(r#"{"type":"function","function":{"name":"read_project_file"}}"#)
+                .unwrap(),
+            js_json::parse(r#"{"type":"function","function":{"name":"more_tools"}}"#).unwrap(),
+        ];
+        let names = tool_names(&schemas);
+        assert_eq!(names, vec!["get_current_time", "read_project_file"]);
+        assert!(!has_code_execution_tool(&names));
+
+        let t = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local {
+                machine: Some("Box One"),
+            },
+            tools_offered: true,
+            bound_tools: &names,
+        });
+        assert!(
+            t.contains("Tools bound for this turn: get_current_time, read_project_file."),
+            "{t}"
+        );
+        assert!(t.contains(TOOLS_LINE), "{t}");
+        assert!(t.contains(NO_CODE_EXEC_LINE), "{t}");
+        assert!(!t.contains("more_tools"), "{t}");
+    }
+
+    #[test]
+    fn bound_tools_manifest_omits_no_code_exec_line_only_when_code_tool_is_bound_4031() {
+        let names = vec!["get_current_time".to_string(), "execute_code".to_string()];
+        assert!(has_code_execution_tool(&names));
+        let t = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local { machine: None },
+            tools_offered: true,
+            bound_tools: &names,
+        });
+        assert!(
+            t.contains("Tools bound for this turn: get_current_time, execute_code."),
+            "{t}"
+        );
+        assert!(
+            !t.contains(NO_CODE_EXEC_LINE),
+            "must derive from actual bound list, not hard-code absence: {t}"
         );
     }
 }

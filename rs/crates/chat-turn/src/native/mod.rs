@@ -1082,7 +1082,7 @@ impl<H: Host> Turn<'_, H> {
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
-            s.spent_chars += js::len(&current.reasoning) as u64;
+            s.spent_chars = s.spent_chars.saturating_add(current.budget_reasoning_chars);
             if let Some(first) = current.first_token_ms {
                 self.stages.add(&format!("round{round}.first"), first);
             }

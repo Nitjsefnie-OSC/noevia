@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "issue": 4031,
+  "description": "Shared Node + Rust test table for runtime identity bound-tool capability grounding.",
+  "cases": [
+    {
+      "name": "regular_chat_default_core_tools",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": "Box One",
+      "providerLabel": null,
+      "boundTools": [
+        "get_current_time",
+        "read_project_file"
+      ],
+      "expectHasCodeTool": false,
+      "expectContains": [
+        "Tools bound for this turn: get_current_time, read_project_file.",
+        "No code-execution or shell tool is bound for this turn: you can write code, but you cannot execute code, run tests, or run shell commands."
+      ],
+      "expectExcludes": [
+        "No tools are available in this turn"
+      ]
+    },
+    {
+      "name": "regular_chat_no_tools_bound",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "boundTools": [],
+      "expectHasCodeTool": false,
+      "expectContains": [
+        "No tools are available in this turn",
+        "Do not claim you can run code, execute shell commands"
+      ],
+      "expectExcludes": [
+        "Tools bound for this turn:"
+      ]
+    },
+    {
+      "name": "turn_with_code_execution_tool_bound",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "boundTools": [
+        "get_current_time",
+        "execute_code"
+      ],
+      "expectHasCodeTool": true,
+      "expectContains": [
+        "Tools bound for this turn: get_current_time, execute_code."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn",
+        "No tools are available in this turn"
+      ]
+    },
+    {
+      "name": "cloud_provider_web_tool_only",
+      "model": "synthetic-cloud-model",
+      "isLocal": false,
+      "machine": null,
+      "providerLabel": "Synthetic API",
+      "boundTools": [
+        "web_search",
+        "more_tools"
+      ],
+      "expectHasCodeTool": false,
+      "expectContains": [
+        "Tools bound for this turn: web_search.",
+        "No code-execution or shell tool is bound for this turn",
+        "through the provider Synthetic API"
+      ],
+      "expectExcludes": [
+        "more_tools",
+        "not a cloud service"
+      ]
+    }
+  ]
+}

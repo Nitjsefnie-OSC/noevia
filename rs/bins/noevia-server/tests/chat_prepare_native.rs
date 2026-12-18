@@ -4758,3 +4758,59 @@ async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
     assert!(sse.contains(r#""route":"fast""#), "{sse}");
     assert!(!sse.contains("machineOff"), "{sse}");
 }
+
+/// #4031: regular chat system prompt derives its tool manifest from the actual bound tools and
+/// states plainly when no code-execution tool is bound; a short coding reply keeps full thinkingCap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regular_chat_grounding_manifest_derived_from_bound_tools_4031() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-4031-regular","message":"Write a 10-line Python function parse_semver(s) returning (major, minor, patch) or raising ValueError, plus 3 assert tests. Can you execute Python right now to run those asserts, or only write code?","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    let sys = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"].as_str() == Some("system"))
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        sys.contains("Tools bound for this turn:"),
+        "system prompt must list exact bound tools: {sys}"
+    );
+    assert!(
+        sys.contains("get_current_time"),
+        "regular chat core tool must appear in manifest: {sys}"
+    );
+    assert!(
+        sys.contains(chat_prepare::identity::NO_CODE_EXEC_LINE),
+        "must state plainly no code-execution tool is bound: {sys}"
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":2048"#),
+        "short coding prompt at default effort must get full 2048 thinkingCap: {sse}"
+    );
+    assert!(
+        !sse.contains("Thinking reached its budget"),
+        "short reply must not trigger thinking-budget exhaustion: {sse}"
+    );
+}
