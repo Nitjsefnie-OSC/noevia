@@ -1114,6 +1114,7 @@ async fn drive_prepared(
         emit_slot: Mutex::new(Weak::new()),
         context_size: AtomicU64::new(model_ctx),
         terminal_error_emitted: AtomicBool::new(false),
+        title_save_task: Mutex::new(None),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1157,6 +1158,11 @@ async fn drive_prepared(
         ended
     })
     .await;
+    // #3546: wait for any generated title save before closing the response stream and dropping the
+    // drain guard, so a reload or workspace read right after turn end never sees a stale placeholder.
+    if let Some(task) = host.take_title_save_task() {
+        let _ = task.await;
+    }
     // handleChatTurn's finally finishes the Diary journal first (track R16).
     if let Some(journal) = host.journal.get() {
         journal.finish().await;
@@ -1651,6 +1657,8 @@ pub(crate) struct FrontHost {
     /// #3627: set when a terminal `error` event is emitted while the client is still connected;
     /// chat_wire ends the stream right away, so `tx.is_closed()` after that is not a client disconnect.
     terminal_error_emitted: AtomicBool,
+    /// #3546: in-flight `title_save` task awaited before `drive_prepared` closes the stream / drain guard.
+    title_save_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -2231,7 +2239,7 @@ impl FrontHost {
         Some((status, v))
     }
 
-    fn core_later(&self, path: &'static str, body: JValue) {
+    fn core_later_handle(&self, path: &'static str, body: JValue) -> tokio::task::JoinHandle<()> {
         let app = Arc::clone(&self.app);
         tokio::spawn(async move {
             let _ = app
@@ -2239,7 +2247,21 @@ impl FrontHost {
                 .research
                 .node_call_text(path, js::stringify(&body), BRIDGE_TIMEOUT)
                 .await;
-        });
+        })
+    }
+
+    fn core_later(&self, path: &'static str, body: JValue) {
+        drop(self.core_later_handle(path, body));
+    }
+
+    fn store_title_save_task(&self, task: tokio::task::JoinHandle<()>) {
+        if let Ok(mut slot) = self.title_save_task.lock() {
+            *slot = Some(task);
+        }
+    }
+
+    fn take_title_save_task(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.title_save_task.lock().ok().and_then(|mut s| s.take())
     }
 }
 
@@ -2997,8 +3019,8 @@ impl Host for FrontHost {
                 title.to_owned(),
                 first_message.to_owned(),
             );
-            tokio::task::spawn_blocking(move || {
-                crate::chat_saves::save_title(
+            let task = tokio::task::spawn_blocking(move || {
+                let _ = crate::chat_saves::save_title(
                     &data,
                     &user,
                     list.as_deref(),
@@ -3006,11 +3028,12 @@ impl Host for FrontHost {
                     &title,
                     &first,
                     |u| crate::project_file_read::account_active(&data, u),
-                )
+                );
             });
+            self.store_title_save_task(task);
             return;
         }
-        self.core_later(
+        let task = self.core_later_handle(
             "/internal/chat/native/title-save",
             js::obj([
                 ("user", js::s(self.user.clone())),
@@ -3020,6 +3043,7 @@ impl Host for FrontHost {
                 ("firstMessage", js::s(first_message)),
             ]),
         );
+        self.store_title_save_task(task);
     }
 
     fn record_usage(&self, model: &str, reported: &JValue) {
@@ -4672,6 +4696,7 @@ mod tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -5128,6 +5153,7 @@ mod tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         };
         (host, rx)
     }
@@ -5649,6 +5675,7 @@ mod tests {
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
                 terminal_error_emitted: AtomicBool::new(false),
+                title_save_task: Mutex::new(None),
             };
             (host, rx)
         };
@@ -6103,6 +6130,7 @@ mod tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         });
 
         let host_in = Arc::clone(&host);
@@ -6277,6 +6305,7 @@ mod tests {
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
                 terminal_error_emitted: AtomicBool::new(false),
+                title_save_task: Mutex::new(None),
             };
             (Arc::new(host), rx)
         };
@@ -6553,6 +6582,7 @@ mod engine_metrics_captured_fixture_tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         };
         host.emit(&js::obj([
             ("type", js::s("error")),
@@ -6570,5 +6600,182 @@ mod engine_metrics_captured_fixture_tests {
         tokio::time::timeout(Duration::from_millis(200), host.cancelled())
             .await
             .unwrap();
+    }
+
+    /// #3546: `drive_prepared` must await the `title_save` persistence task before closing the
+    /// response stream and releasing the drain guard, so a reload or workspace fetch immediately
+    /// after turn end (or graceful shutdown) never observes a stale placeholder or derived title.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn drive_prepared_awaits_title_save_before_stream_close_and_drain_3546() {
+        use axum::routing::post;
+
+        let saved_title = Arc::new(Mutex::new(None::<String>));
+        let saved_title_srv = Arc::clone(&saved_title);
+        let save_completed = Arc::new(AtomicBool::new(false));
+        let save_completed_srv = Arc::clone(&save_completed);
+
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|body: Bytes| async move {
+                    let v: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_default();
+                    let stream = v
+                        .get("stream")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if !stream {
+                        let reply = serde_json::json!({
+                            "id": "qa-3546-title",
+                            "object": "chat.completion",
+                            "created": 0,
+                            "model": "qa-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": "QA Harbour Summary" },
+                                "finish_reason": "stop"
+                            }]
+                        });
+                        return axum::response::Response::builder()
+                            .status(200)
+                            .header("content-type", "application/json")
+                            .body(Body::from(reply.to_string()))
+                            .unwrap();
+                    }
+                    let sse = concat!(
+                        "data: {\"id\":\"qa-3546\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"qa-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello from QA turn.\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"qa-3546\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"qa-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async {
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"busy":false}"#))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/title-save",
+                post(move |body: Bytes| {
+                    let saved_title = Arc::clone(&saved_title_srv);
+                    let save_completed = Arc::clone(&save_completed_srv);
+                    async move {
+                        let v: serde_json::Value =
+                            serde_json::from_slice(&body).unwrap_or_default();
+                        let title = v
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        // Deterministic persistence latency: if drive_prepared does not await
+                        // title_save_task, drive_prepared returns long before this completes.
+                        tokio::time::sleep(Duration::from_millis(90)).await;
+                        if let Ok(mut slot) = saved_title.lock() {
+                            *slot = title;
+                        }
+                        save_completed.store(true, Ordering::Release);
+                        axum::response::Response::builder()
+                            .status(204)
+                            .body(Body::empty())
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-3546".into()),
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let raw = format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA harbour check"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat-3546","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat-3546","listId":"proj-qa","firstMessage":"QA harbour check","firstReply":true,"enabled":true}}}},
+"turn":{{"message":"QA harbour check","streamIdleMs":0,"record":false}}}}"#
+        );
+        let frame = wtf16::parse(&raw).unwrap();
+        let prepared = Prepared::read(&frame).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let queued = Arc::new(Queued::default());
+        let drain_task = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                lines.push(String::from_utf8_lossy(&chunk).into_owned());
+            }
+            lines.join("")
+        });
+
+        let identity = server_auth::Identity {
+            account_role: server_auth::Role::Member,
+            user: server_auth::PublicUser {
+                id: "qa-user-3546".into(),
+                username: "qa-user-3546".into(),
+                display_name: "QA 3546".into(),
+                role: server_auth::Role::Member,
+                disabled: false,
+                diary_enabled: false,
+                onboarded: true,
+            },
+            credential: server_auth::Credential::Session {
+                id_hash: "h".into(),
+                csrf_hash: "c".into(),
+                credential_epoch: None,
+            },
+        };
+
+        drive_prepared(
+            Arc::clone(&app),
+            identity,
+            "qa-user-3546".into(),
+            d.path().to_path_buf(),
+            d.path().to_path_buf(),
+            tx,
+            queued,
+            approvals(&app),
+            Vec::new(),
+            frame,
+            prepared,
+            None,
+            None,
+        )
+        .await;
+
+        assert!(
+            save_completed.load(Ordering::Acquire),
+            "title_save must finish before drive_prepared returns and closes the stream"
+        );
+        assert_eq!(
+            saved_title.lock().unwrap().as_deref(),
+            Some("QA Harbour Summary")
+        );
+        let wire = drain_task.await.unwrap();
+        assert!(
+            wire.contains(r#""type":"title""#) && wire.contains("QA Harbour Summary"),
+            "title event must be emitted on the wire: {wire}"
+        );
+        srv.abort();
     }
 }

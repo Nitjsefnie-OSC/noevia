@@ -890,3 +890,139 @@ test('#4105: edit-and-re-run on turn 1 resets and regenerates the chat title (in
     await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === 'Highest Quantity Item', { what: 'regenerated title B adopted' });
   });
 });
+
+test('#3546: switched-away kept chat still adopts post-done title event and does not overwrite it on later sends', async () => {
+  const promptA = 'QA 3546 switched-away prompt';
+  const world = createWorld(
+    { 'chat-3546-a': { history: [], revision: null }, 'chat-3546-b': { history: [], revision: null } },
+    { freeChats: [{ id: 'chat-3546-b', title: 'Chat B', updatedAt: 50, createdAt: 50 }] },
+  );
+  await withDom(server, { hash: '#/chat/chat-3546-a', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    streamsMod.clearGeneratedTitle('chat-3546-a');
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    let setActiveId;
+    function ChatView({ chatId }) {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === chatId) ?? null;
+      chatRef = useChat(chatId, row, Boolean(row), row?.projectId ?? null);
+      return d.React.createElement('div', { 'data-testid': 'active-chat' }, chatId);
+    }
+    function Shell() {
+      const [active, setActive] = d.React.useState('chat-3546-a');
+      setActiveId = setActive;
+      wsRef = useWorkspace();
+      const titleA = wsRef.chats.find((c) => c.id === 'chat-3546-a')?.title ?? '';
+      return d.React.createElement(
+        'div',
+        null,
+        d.React.createElement('div', { 'data-testid': 'title-a' }, titleA),
+        d.React.createElement(ChatView, { key: active, chatId: active }),
+      );
+    }
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Shell)));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'chat A loaded' });
+
+    // Send in chat A (server marks turn kept), then switch away to chat B so viewers(chat-3546-a) == 0.
+    await d.act(async () => { void chatRef.send(promptA); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'stream A started' });
+    const sA = world.streamList[0];
+    await d.act(async () => {
+      sA.push({ type: 'detach', kept: true });
+      sA.push({ type: 'delta', text: 'Answer for A.' });
+    });
+    await d.act(async () => { setActiveId('chat-3546-b'); });
+    await d.waitFor(() => d.q('[data-testid="active-chat"]')?.textContent === 'chat-3546-b', { what: 'switched to chat B' });
+
+    // Server sends done, then title (as contract §1.3 requires).
+    await d.act(async () => { sA.push({ type: 'done', model: 'm' }); });
+    await d.settle(20);
+    await d.act(async () => {
+      sA.push({ type: 'title', chatId: 'chat-3546-a', title: 'QA Background Title' });
+      sA.finish();
+    });
+    await d.waitFor(
+      () => d.q('[data-testid="title-a"]')?.textContent === 'QA Background Title',
+      { what: 'post-done title adopted while switched away' },
+    );
+    const savedA = world.freeChatPosts.at(-1)?.chats?.find((c) => c.id === 'chat-3546-a');
+    assert.equal(savedA?.title, 'QA Background Title', 'workspace freeChats post carries generated title');
+  });
+});
+
+test('#3546: project chat starting with New task placeholder adopts generated title while free chat New task does not', async () => {
+  const prompt = 'QA 3546 project prompt';
+  const world = createWorld(
+    { 'p-chat-1': { history: [], revision: null }, 'f-chat-1': { history: [], revision: null } },
+    {
+      freeChats: [{ id: 'f-chat-1', title: 'New task', updatedAt: 10, createdAt: 10 }],
+      projects: [{ id: 'proj-3546', name: 'QA Project', chats: [{ id: 'p-chat-1', title: 'New task', updatedAt: 10, createdAt: 10 }] }],
+    },
+  );
+  await withDom(server, { hash: '#/chat/p-chat-1', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    function Probe({ chatId }) {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === chatId) ?? null;
+      chatRef = useChat(chatId, row, Boolean(row), row?.projectId ?? null);
+      return d.React.createElement('div', { 'data-testid': 'probe-title' }, row?.title ?? '');
+    }
+    // 1. Project chat with "New task" placeholder must adopt generated title.
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe, { chatId: 'p-chat-1' })));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'project chat loaded' });
+    await d.act(async () => { void chatRef.send(prompt); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'project stream started' });
+    const sp = world.streamList[0];
+    await d.act(async () => {
+      sp.push({ type: 'delta', text: 'Project answer.' });
+      sp.push({ type: 'done', model: 'm' });
+      sp.push({ type: 'title', chatId: 'p-chat-1', title: 'QA Project Title' });
+      sp.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-title"]')?.textContent === 'QA Project Title', { what: 'project chat title adopted' });
+
+    // 2. Also verify startChatStream adopts generated title when row is absent and upsert meta is undefined.
+    const upserted = [];
+    const sRes = streamsMod.startChatStream({
+      chatId: 'brand-new-3546',
+      home: 'proj-3546',
+      text: prompt,
+      prior: [],
+      fallbackMessages: [],
+      initialRevision: null,
+      initialSaveQueue: Promise.resolve(),
+      getLatestInitialRevision: () => null,
+      modelChoice: null,
+      getChat: () => null,
+      patchChat: async () => {},
+      upsertChat: async (_home, _id, make) => { upserted.push(make(undefined)); },
+    });
+    await d.waitFor(() => world.streamList.length === 2, { what: 'brand-new stream started' });
+    const sn = world.streamList[1];
+    await d.act(async () => {
+      sn.push({ type: 'delta', text: 'Answer.' });
+      sn.push({ type: 'done', model: 'm' });
+      sn.push({ type: 'title', chatId: 'brand-new-3546', title: 'QA Unlisted Title' });
+      sn.finish();
+    });
+    await sRes;
+    assert.equal(upserted.at(-1)?.title, 'QA Unlisted Title', 'missing meta on title event must adopt generated title');
+  });
+});

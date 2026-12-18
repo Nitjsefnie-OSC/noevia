@@ -121,7 +121,7 @@ export interface ChatStreamSnapshot {
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
  *  its end and saves its reply itself, so this page never saves that reply. `stopping` is a kept turn's Stop on its way:
  *  the fetch is aborted only after it. */
-interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean }
+interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean; /** #3546: true while the SSE loop is still reading post-done events (such as `title`). */ readingStream: boolean }
 
 interface ChatStreamEntry {
   chatId: string;
@@ -298,7 +298,7 @@ function emitEntry(entry: ChatStreamEntry): void {
 function maybeDropEntry(chatId: string, expected?: ChatStreamEntry): void {
   const entry = entries.get(chatId);
   if (!entry || (expected && entry !== expected)) return;
-  if (entry.streaming || entry.pendingSaves > 0 || entry.saveError !== null) return;
+  if (entry.streaming || entry.run?.readingStream || entry.pendingSaves > 0 || entry.saveError !== null) return;
   if ((viewers.get(chatId) ?? 0) > 0) return;
   entries.delete(chatId);
   snapshots.delete(chatId);
@@ -537,7 +537,7 @@ export async function startChatStream(opts: {
   const replyId = uid();
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
-  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false };
+  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false };
   const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
   const entry = acquireEntry(chatId, initialMessages, controller, runToken, run, replyId, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
@@ -590,7 +590,7 @@ export async function startChatStream(opts: {
   try {
     await opts.upsertChat(home, chatId, (meta) => meta
       ? (() => {
-        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId));
+        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId), home !== null);
         if (nextTitle !== meta.title) clearGeneratedTitle(chatId);
         return { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: nextTitle, preview: text.slice(0, 200), updatedAt: sentAt };
       })()
@@ -601,6 +601,7 @@ export async function startChatStream(opts: {
     // L38 PR 7b: no tool list rides on the turn. The server decides which tools to offer (web search for each message, the saved tools preferences),
     // and the chat only says when the person pinned web search on or off for it (`webMode`; 'auto' otherwise).
     run.sent = true;
+    run.readingStream = true;
     for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, ...webModeRequest(chatId), ...clientTimeFields(userMsg.at),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
@@ -704,16 +705,17 @@ export async function startChatStream(opts: {
         if (!isCurrentRun()) continue;
         const first = before.find((m) => m.role === 'user')?.content ?? text;
         const generated = ev.title;
+        const isProjectChat = home !== null;
         const row = opts.getChat();
         if (row) {
-          const title = adoptGeneratedTitle(row.title, first, generated);
+          const title = adoptGeneratedTitle(row.title, first, generated, isProjectChat);
           if (title) {
             rememberGeneratedTitle(chatId, title);
             void opts.patchChat(row, { title }).catch(() => undefined);
           }
         } else {
           void opts.upsertChat(home, chatId, (meta) => {
-            const title = meta ? adoptGeneratedTitle(meta.title, first, generated) : null;
+            const title = adoptGeneratedTitle(meta?.title, first, generated, isProjectChat);
             if (title) rememberGeneratedTitle(chatId, title);
             return { ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...(title ? { title } : {}) };
           }).catch(() => undefined);
@@ -780,7 +782,9 @@ export async function startChatStream(opts: {
       }
     }
   } finally {
+    run.readingStream = false;
     settle();
+    maybeDropEntry(chatId, entry);
   }
   return { started: true, ...(refused ? { refused } : {}) };
 }
