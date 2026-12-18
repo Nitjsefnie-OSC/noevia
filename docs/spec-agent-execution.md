@@ -955,7 +955,7 @@ Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed
   `Zl`/`Zp`/non-ASCII `Zs`), and a 2,048-character cap. Every approval UI surface renders `arguments` in
   an unclamped, wrapping `<pre>` next to Approve/Deny. If arguments cannot be displayed in full, the call
   is denied without opening a card; run logs and steps stay redacted.
-- **Unreadable preferences:** if an account's `preferences.json` exists but cannot be read or parsed,
+- **Unreadable preferences:** if an account's `account-preferences.json` exists but cannot be read or parsed,
   the run fails closed with `web-search` and `storage-files` OFF.
 - **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
   Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked

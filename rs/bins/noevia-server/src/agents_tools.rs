@@ -272,7 +272,7 @@ pub enum ToolDecision {
 pub struct ResolveInput {
     pub boxes: Vec<Toolbox>,
     pub writes: HashSet<String>,
-    /// `None` when `preferences.json` could not be read or parsed -> fail closed with web search
+    /// `None` when `account-preferences.json` could not be read or parsed -> fail closed with web search
     /// and storage tools OFF for that run (review r2 finding 3).
     pub prefs: Option<server_account::ToolPrefs>,
     /// `None` when `tool_policies` could not be read -> fails closed (offers zero tools).

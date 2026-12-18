@@ -456,7 +456,7 @@ pub fn tool_prefs(dir: &Path) -> ToolPrefs {
 }
 
 /// Fail-closed variant of [`tool_prefs`] for callers that must distinguish "no preferences saved
-/// yet" (`Some(ToolPrefs::default())`) from an unreadable or corrupt `preferences.json` (`None`).
+/// yet" (`Some(ToolPrefs::default())`) from an unreadable or corrupt `account-preferences.json` (`None`).
 pub fn try_tool_prefs(dir: &Path) -> Option<ToolPrefs> {
     let text = match std::fs::read_to_string(dir.join(PREFERENCES)) {
         Ok(t) => t,

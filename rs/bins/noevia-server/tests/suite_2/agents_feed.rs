@@ -1569,15 +1569,15 @@ async fn app_tool_host_enforces_workspace_scoping_live_policy_and_diary_refusal(
         .await;
     assert!(diary_out.failed, "diary path must fail: {}", diary_out.text);
 
-    // 5b. Review r2 finding 3 (LOW): corrupt preferences.json fails closed (prefs=None -> web/storage OFF).
+    // 5b. Review r2 finding 3 (LOW): corrupt account-preferences.json fails closed (prefs=None -> web/storage OFF).
     let qa_a_dir = host.user_dir(QA_A).unwrap();
-    std::fs::write(qa_a_dir.join("preferences.json"), "{corrupt_json").unwrap();
+    std::fs::write(qa_a_dir.join("account-preferences.json"), "{corrupt_json").unwrap();
     let corrupt_live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
     assert!(
         corrupt_live.prefs.is_none(),
-        "corrupt preferences.json must surface as prefs=None"
+        "corrupt account-preferences.json must surface as prefs=None"
     );
-    std::fs::remove_file(qa_a_dir.join("preferences.json")).unwrap();
+    std::fs::remove_file(qa_a_dir.join("account-preferences.json")).unwrap();
 
     // 6. Finding 2 (MED): simulated SQLite store error (tool_policies table missing) fails CLOSED
     //    at both resolve (offers zero tools) and policy_snapshot/decide (DENY, no card).
