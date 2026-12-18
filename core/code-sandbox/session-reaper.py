@@ -713,10 +713,12 @@ def _run_supervise_node(args) -> None:
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
 
+    scrub_exact = {"GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES", "RES_OPTIONS", "GETCONF_DIR"}
+    scrub_prefixes = ("LD_", "NODE_", "PYTHON", "OPENSSL_", "SSL_")
     env = {
         k: v
         for k, v in os.environ.items()
-        if k != "NODE_OPTIONS" and not k.startswith("LD_")
+        if k not in scrub_exact and not k.startswith(scrub_prefixes)
     }
     env["NOEVIA_SUPERVISOR_GUARDIAN"] = "1"
     env["NOEVIA_SUPERVISOR_GUARDIAN_PID"] = str(my_pid)

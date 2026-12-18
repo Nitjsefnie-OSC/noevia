@@ -195,7 +195,9 @@ function triggerGuardianOrSweep(reaperPath, pythonBin, log = () => {}) {
 function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () => {}, graceMs = 5000,
   maxConnections = DEFAULT_MAX_CONNECTIONS, maxWallMs = DEFAULT_MAX_WALL_MS, kill = process.kill.bind(process), bridgeImpl = 'js',
   useReaper = (process.platform === 'linux' && spawnFn === spawn),
-  reaperPath = DEFAULT_REAPER_PATH, pythonBin = DEFAULT_PYTHON_BIN }) {
+  reaperPath = DEFAULT_REAPER_PATH, pythonBin = DEFAULT_PYTHON_BIN,
+  reaperEscalationSlackMs = 2000,
+  onOrphanSweep = () => triggerGuardianOrSweep(reaperPath, pythonBin, log) }) {
   // SANDBOX_BRIDGE_IMPL=rust (#999): the start line and insideRoot's decision through
   // sandbox-bridge.wasm, and the flag handed to the agent (pi-acp-bridge.cjs reads it). A module
   // that is missing or fails refuses the connection with one fixed message; nothing falls back.
@@ -252,11 +254,12 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
         killTimer = setTimeout(() => {
           killTimer = null;
           if (exited) return;
+          // Escalate to SIGKILL only; wait for child.on('exit') to confirm the reaper has
+          // actually terminated and reparented any surviving children before removing it
+          // from MODULE_ACTIVE_REAPERS, setting swept=true, and notifying the guardian.
           try { kill(targetPid, 'SIGKILL'); } catch { /* gone */ }
           try { kill(-targetPid, 'SIGKILL'); } catch { /* gone */ }
-          MODULE_ACTIVE_REAPERS.delete(targetPid);
-          if (!swept) { swept = true; triggerGuardianOrSweep(reaperPath, pythonBin, log); }
-        }, Math.max(0, Number(graceMs) || 0) + 2000);
+        }, Math.max(0, Number(graceMs) || 0) + Math.max(0, Number(reaperEscalationSlackMs) || 0));
         killTimer.unref?.();
         return;
       }
@@ -325,7 +328,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
           MODULE_ACTIVE_REAPERS.delete(pid);
           // If the reaper died from a signal (e.g. SIGKILL by a hostile child or SIGABRT
           // on teardown cap), trigger the supervisor/guardian orphan sweep immediately.
-          if (sig && !swept) { swept = true; triggerGuardianOrSweep(reaperPath, pythonBin, log); }
+          if (sig && !swept) { swept = true; onOrphanSweep(); }
           release();
         }
         log(`agent exited (${sig || code})`);

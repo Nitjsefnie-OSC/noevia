@@ -1034,3 +1034,100 @@ test('#4195: batched pidfd_open with FD reserve kills all 35 SIGTERM-ignoring se
     try { reaper.kill('SIGKILL'); } catch {}
   }
 });
+
+test('#4195: killTimer waits for reaper exit before notifying guardian (no premature swept=true before reparenting)', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const dir = tempDir('noevia-killtimer-4195-');
+  const root = path.join(dir, 'workspaces');
+  const work = path.join(root, 'task');
+  fs.mkdirSync(work, { recursive: true });
+
+  const fakePid = 54321;
+  let fakeChild = null;
+  const signals = [];
+  let sweepCalls = 0;
+
+  const sup = createSupervisor({
+    command: '/bin/true',
+    root,
+    useReaper: true,
+    graceMs: 10,
+    reaperEscalationSlackMs: 25,
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.pid = fakePid;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      fakeChild = child;
+      return child;
+    },
+    kill: (target, sig) => { signals.push([target, sig]); },
+    onOrphanSweep: () => { sweepCalls++; },
+  });
+  supervisors.push(sup);
+  const { port } = await sup.listen(0, '127.0.0.1');
+
+  const socket = net.connect(port, '127.0.0.1');
+  await new Promise((r) => socket.once('connect', r));
+  socket.write(JSON.stringify({ noevia: 'start', cwd: work, env: { PATH: '/usr/bin:/bin' } }) + '\n');
+  assert.ok(await waitFor(() => fakeChild !== null, 2000), 'mock reaper spawned');
+
+  // Disconnect to trigger stopAgent -> SIGTERM -> killTimer -> SIGKILL.
+  socket.destroy();
+  assert.ok(
+    await waitFor(() => signals.some(([p, s]) => p === fakePid && s === 'SIGKILL'), 2000),
+    `killTimer must escalate to SIGKILL; signals=${JSON.stringify(signals)}`
+  );
+
+  // Reaper has NOT emitted 'exit' yet (not yet reparented): sweep MUST NOT have fired prematurely!
+  assert.equal(sweepCalls, 0, 'must not trigger orphan sweep or set swept=true before reaper actually exits');
+
+  // Now simulate kernel terminating and reparenting the reaper's children -> child.on('exit') fires.
+  fakeChild.emit('exit', null, 'SIGKILL');
+  assert.equal(sweepCalls, 1, 'orphan sweep must fire once after reaper exits with SIGKILL');
+  await sup.close();
+});
+
+test('#4195: session-reaper --supervise-node scrubs GCONV_PATH, OPENSSL_*, NODE_*, PYTHON*, LD_* from child env', { skip: !isLinux }, () => {
+  const reaperScript = path.join(__dirname, 'session-reaper.py');
+  const hostileVars = {
+    GCONV_PATH: '/tmp/evil-gconv',
+    LOCPATH: '/tmp/evil-loc',
+    NLSPATH: '/tmp/evil-nls',
+    HOSTALIASES: '/tmp/evil-hosts',
+    RES_OPTIONS: 'debug',
+    GETCONF_DIR: '/tmp/evil-getconf',
+    OPENSSL_CONF: '/tmp/evil-openssl.cnf',
+    OPENSSL_MODULES: '/tmp/evil-ossl-mods',
+    SSL_CERT_FILE: '/tmp/evil-ca.pem',
+    NODE_OPTIONS: '--require=/tmp/evil.js',
+    NODE_PATH: '/tmp/evil-node',
+    NODE_EXTRA_CA_CERTS: '/tmp/evil-ca.pem',
+    PYTHONSTARTUP: '/tmp/evil-py.py',
+    PYTHONPATH: '/tmp/evil-py',
+    LD_PRELOAD: '/tmp/evil.so',
+    LD_AUDIT: '/tmp/evil-audit.so',
+    LD_LIBRARY_PATH: '/tmp/evil-lib',
+  };
+  const run = spawnSync('/usr/bin/python3', [
+    '-I', '-S', reaperScript, '--supervise-node',
+    '/usr/bin/python3', '-I', '-S', '-c', 'import json, os; print(json.dumps(dict(os.environ)))',
+  ], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: {
+      PATH: '/usr/bin:/bin',
+      NOEVIA_KEEP_ME: 'preserved',
+      ...hostileVars,
+    },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const childEnv = JSON.parse(run.stdout.trim());
+  assert.equal(childEnv.NOEVIA_KEEP_ME, 'preserved');
+  assert.equal(childEnv.NOEVIA_SUPERVISOR_GUARDIAN, '1');
+  for (const key of Object.keys(hostileVars)) {
+    assert.equal(childEnv[key], undefined, `expected ${key} to be scrubbed from guardian child env`);
+  }
+});

@@ -277,6 +277,61 @@ struct SweepState {
     requested_gen: u64,
     completed_gen: u64,
     active: bool,
+    handoff_pending: bool,
+}
+
+/// RAII counter guard constructed synchronously BEFORE `handle.spawn(...)` and moved
+/// into the spawned future so dropping an unpolled future on runtime shutdown still
+/// decrements `DETACHED_CLEANUPS`.
+struct DetachedCleanupGuard;
+
+impl DetachedCleanupGuard {
+    fn new() -> Self {
+        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DetachedCleanupGuard {
+    fn drop(&mut self) {
+        DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// RAII handoff guard constructed while holding `SWEEP_STATE` (after setting
+/// `handoff_pending = true`) and moved into the spawned continuation future.
+/// Guarantees zero zero-count gap against `wait_for_cleanup_idle()` and zero leak
+/// if the spawned future is dropped before its first poll.
+struct DetachedHandoffGuard {
+    pending_cleared: bool,
+}
+
+impl DetachedHandoffGuard {
+    fn new_under_lock(state: &mut SweepState) -> Self {
+        state.handoff_pending = true;
+        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
+        Self {
+            pending_cleared: false,
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        if !self.pending_cleared {
+            let mut state = lock_sweep_state();
+            state.handoff_pending = false;
+            self.pending_cleared = true;
+        }
+    }
+}
+
+impl Drop for DetachedHandoffGuard {
+    fn drop(&mut self) {
+        if !self.pending_cleared {
+            let mut state = lock_sweep_state();
+            state.handoff_pending = false;
+        }
+        DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 static ACTIVE_REAPERS: OnceLock<StdMutex<HashSet<i32>>> = OnceLock::new();
@@ -314,19 +369,19 @@ fn sweep_notify() -> &'static Notify {
 /// - Moves an `OwnedMutexGuard` of `SPAWN_SWEEP_LOCK` into each `spawn_blocking` pass so
 ///   cancelling an async task cannot release the lock while `sweep_orphaned_pass` is running.
 async fn sweep_orphans_serialized() {
-    let target_gen = {
-        let mut state = lock_sweep_state();
-        state.requested_gen = state.requested_gen.saturating_add(1);
-        state.requested_gen
-    };
-
-    // Either become the active runner or wait until a sweep started at/after `target_gen` finishes.
+    // Atomically bump `requested_gen` AND claim `active = true` (if idle) under the SAME
+    // SWEEP_STATE lock so no observer can ever see `!active && completed_gen < requested_gen`.
+    let mut target_gen: Option<u64> = None;
     loop {
         let notified = sweep_notify().notified();
         tokio::pin!(notified);
         let became_runner = {
             let mut state = lock_sweep_state();
-            if state.completed_gen >= target_gen {
+            let target = *target_gen.get_or_insert_with(|| {
+                state.requested_gen = state.requested_gen.saturating_add(1);
+                state.requested_gen
+            });
+            if state.completed_gen >= target {
                 return;
             }
             if !state.active {
@@ -350,28 +405,33 @@ async fn sweep_orphans_serialized() {
     impl Drop for RunnerGuard {
         fn drop(&mut self) {
             if self.armed {
-                let needs_handoff = {
+                // Construct DetachedHandoffGuard while STILL holding SWEEP_STATE so
+                // DETACHED_CLEANUPS is incremented atomically before state.active=false
+                // becomes visible to wait_for_cleanup_idle() (zero race window, at most
+                // one continuation via handoff_pending).
+                let handoff_guard = {
                     let mut state = lock_sweep_state();
                     state.active = false;
                     sweep_notify().notify_waiters();
-                    state.completed_gen < state.requested_gen
+                    if state.completed_gen < state.requested_gen && !state.handoff_pending {
+                        Some(DetachedHandoffGuard::new_under_lock(&mut state))
+                    } else {
+                        None
+                    }
                 };
-                if needs_handoff {
-                    // If the sole active runner was cancelled with no waiters, spawn a detached
-                    // continuation so pending orphans are still swept and shutdown cannot deadlock.
+                if let Some(mut handoff_guard) = handoff_guard {
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
-                        struct DetachedHandoffGuard;
-                        impl Drop for DetachedHandoffGuard {
-                            fn drop(&mut self) {
-                                DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
-                            }
-                        }
+                        // Move handoff_guard INTO the future before spawn so dropping an
+                        // unpolled future on runtime shutdown still clears handoff_pending
+                        // and decrements DETACHED_CLEANUPS.
                         handle.spawn(async move {
-                            let _guard = DetachedHandoffGuard;
+                            handoff_guard.clear_pending();
                             sweep_orphans_serialized().await;
+                            drop(handoff_guard);
                         });
                     }
+                    // If no runtime is active, dropping handoff_guard here immediately
+                    // restores handoff_pending=false and decrements DETACHED_CLEANUPS.
                 }
             }
         }
@@ -625,17 +685,11 @@ impl Drop for GroupGuard {
             let slot = self.slot.take();
             let _ = killpg(pid, Signal::SIGKILL);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                // Reap through Tokio's Child asynchronously, release ReaperSlot only AFTER
-                // reaping succeeds, then run the coalesced async orphan sweep. Never block Drop.
-                DETACHED_CLEANUPS.fetch_add(1, Ordering::SeqCst);
-                struct DetachedCleanupGuard;
-                impl Drop for DetachedCleanupGuard {
-                    fn drop(&mut self) {
-                        DETACHED_CLEANUPS.fetch_sub(1, Ordering::SeqCst);
-                    }
-                }
+                // Construct DetachedCleanupGuard BEFORE handle.spawn and move it into the
+                // future so dropping an unpolled task on runtime shutdown cannot leak the counter.
+                let cleanup_guard = DetachedCleanupGuard::new();
                 handle.spawn(async move {
-                    let _cleanup_guard = DetachedCleanupGuard;
+                    let _cleanup_guard = cleanup_guard;
                     let reaped = if let Some(mut c) = child {
                         matches!(
                             tokio::time::timeout(Duration::from_secs(2), c.wait()).await,
@@ -1243,6 +1297,81 @@ mod tests {
             .unwrap();
         let state = lock_sweep_state();
         assert!(!state.active);
+        assert!(!state.handoff_pending);
         assert!(state.completed_gen >= state.requested_gen);
+    }
+
+    #[test]
+    fn detached_guards_moved_into_unpolled_futures_decrement_counter_on_drop() {
+        let base = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+        {
+            let cleanup_guard = DetachedCleanupGuard::new();
+            assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base + 1);
+            let unpolled = async move {
+                let _g = cleanup_guard;
+            };
+            drop(unpolled);
+        }
+        assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base);
+
+        {
+            let handoff_guard = {
+                let mut state = lock_sweep_state();
+                DetachedHandoffGuard::new_under_lock(&mut state)
+            };
+            assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base + 1);
+            assert!(lock_sweep_state().handoff_pending);
+            let unpolled = async move {
+                let _g = handoff_guard;
+            };
+            drop(unpolled);
+        }
+        assert_eq!(DETACHED_CLEANUPS.load(Ordering::SeqCst), base);
+        assert!(!lock_sweep_state().handoff_pending);
+    }
+
+    #[tokio::test]
+    async fn runner_guard_drop_never_exposes_zero_detached_gap_before_handoff() {
+        // Hold SPAWN_SWEEP_LOCK and repeatedly abort a sole runner while a concurrent
+        // thread inspects SWEEP_STATE + DETACHED_CLEANUPS in a tight loop. Because
+        // DetachedHandoffGuard::new_under_lock increments DETACHED_CLEANUPS BEFORE
+        // releasing SWEEP_STATE, the observer must NEVER see (!active && detached==0 &&
+        // completed_gen < requested_gen).
+        use std::sync::atomic::AtomicBool;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let saw_gap = Arc::new(AtomicBool::new(false));
+        let stop_obs = Arc::clone(&stop);
+        let gap_obs = Arc::clone(&saw_gap);
+
+        let observer = std::thread::spawn(move || {
+            while !stop_obs.load(Ordering::Relaxed) {
+                let state = lock_sweep_state();
+                let detached = DETACHED_CLEANUPS.load(Ordering::SeqCst);
+                if !state.active && detached == 0 && state.completed_gen < state.requested_gen {
+                    gap_obs.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        for _ in 0..25 {
+            let held = Arc::clone(spawn_sweep_lock()).lock_owned().await;
+            let sole = tokio::spawn(sweep_orphans_serialized());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            sole.abort();
+            let _ = sole.await;
+            drop(held);
+            tokio::time::timeout(Duration::from_secs(3), wait_for_cleanup_idle())
+                .await
+                .unwrap();
+        }
+
+        stop.store(true, Ordering::SeqCst);
+        observer.join().unwrap();
+        assert!(
+            !saw_gap.load(Ordering::SeqCst),
+            "observed gap where !active && DETACHED_CLEANUPS==0 && completed_gen < requested_gen"
+        );
     }
 }

@@ -29,6 +29,10 @@ function fixture(t) {
   const events = path.join(root, 'events');
   fs.writeFileSync(files.node, [
     '#!/bin/sh',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
     'if [ "$1" = "-e" ]; then',
     '  printf "preflight\\n" >> "$NOEVIA_TEST_EVENTS"',
     '  [ "$NOEVIA_TEST_PREFLIGHT_FAIL" = 1 ] && exit 9',
@@ -39,13 +43,17 @@ function fixture(t) {
   ].join('\n') + '\n', { mode: 0o555 });
   fs.writeFileSync(files.nativeSupervisor, [
     '#!/bin/sh',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
     'printf "native:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$SANDBOX_BRIDGE_IMPL" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
   fs.writeFileSync(files.python, [
     '#!/bin/sh',
-    'if [ -n "${NODE_OPTIONS-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
-    '  printf "leaked-env\n" >> "$NOEVIA_TEST_EVENTS"',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
     '  exit 9',
     'fi',
     'printf "python:%s\n" "$*" >> "$NOEVIA_TEST_EVENTS"',
@@ -237,4 +245,34 @@ test('node mode refuses missing or symlinked nondumpable addon without starting 
   const linked = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
   assert.equal(linked.status, 2);
   assert.deepEqual(linked.events, []);
+});
+
+test('both node and rust modes scrub startup loader and runtime injection vars (GCONV_PATH, OPENSSL_*, NODE_*, PYTHON*, LD_*)', (t) => {
+  const f = fixture(t);
+  const hostileEnv = {
+    GCONV_PATH: '/tmp/evil-gconv',
+    LOCPATH: '/tmp/evil-loc',
+    NLSPATH: '/tmp/evil-nls',
+    HOSTALIASES: '/tmp/evil-hosts',
+    RES_OPTIONS: 'debug',
+    GETCONF_DIR: '/tmp/evil-getconf',
+    OPENSSL_CONF: '/tmp/evil-openssl.cnf',
+    OPENSSL_MODULES: '/tmp/evil-ossl-mods',
+    SSL_CERT_FILE: '/tmp/evil-ca.pem',
+    NODE_OPTIONS: '--require=/tmp/evil.js',
+    NODE_PATH: '/tmp/evil-node-modules',
+    NODE_EXTRA_CA_CERTS: '/tmp/evil-ca.pem',
+    PYTHONSTARTUP: '/tmp/evil-py.py',
+    PYTHONPATH: '/tmp/evil-py',
+    LD_PRELOAD: '/tmp/evil.so',
+    LD_AUDIT: '/tmp/evil-audit.so',
+    LD_LIBRARY_PATH: '/tmp/evil-lib',
+  };
+  const nodeRun = f.run({ ...hostileEnv, CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(nodeRun.status, 0, nodeRun.stderr);
+  assert.deepEqual(nodeRun.events, [`python:-I -S ${f.files.sessionReaper} --supervise-node ${f.files.node} ${f.files.oldSupervisor}`]);
+
+  const rustRun = f.run({ ...hostileEnv, CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
+  assert.equal(rustRun.status, 0, rustRun.stderr);
+  assert.deepEqual(rustRun.events, ['preflight', 'native:' + f.files.opencode + ':rust']);
 });
