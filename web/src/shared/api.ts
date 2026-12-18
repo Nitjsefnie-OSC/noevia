@@ -928,6 +928,9 @@ export async function* streamChat(
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;
+  /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
+  trimmedContent?: string;
+  repetitionSource?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */
