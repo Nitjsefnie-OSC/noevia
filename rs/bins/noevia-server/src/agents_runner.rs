@@ -417,6 +417,10 @@ pub struct Service {
     npu_attention_advisor: Mutex<Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>>>,
     /// Single-flight mutex serializing Attention Budget check+record/park transactions (`HIGH-3`).
     attention_gate_lock: Mutex<()>,
+    /// Wave 4 Mechanic 4: `NOEVIA_MEMORY_IDENTITY_V1` switch (default OFF).
+    memory_identity_v1: std::sync::atomic::AtomicBool,
+    /// Single-flight mutex serializing Memory & Identity SQLite writes and trait approvals.
+    memory_gate_lock: Mutex<()>,
     /// Configured owner local timezone for Decide-Then-Speak & Attention quiet-hours evaluation.
     owner_tz: Mutex<chrono_tz::Tz>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
@@ -923,6 +927,8 @@ impl Service {
             npu_attention_hook_v1: std::sync::atomic::AtomicBool::new(false),
             npu_attention_advisor: Mutex::new(None),
             attention_gate_lock: Mutex::new(()),
+            memory_identity_v1: std::sync::atomic::AtomicBool::new(false),
+            memory_gate_lock: Mutex::new(()),
             owner_tz: Mutex::new(chrono_tz::UTC),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
@@ -1036,6 +1042,23 @@ impl Service {
 
     pub(crate) fn lock_attention_gate(&self) -> std::sync::MutexGuard<'_, ()> {
         self.attention_gate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Enable or disable Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1`, default OFF).
+    pub fn set_memory_identity_v1(&self, enabled: bool) {
+        self.memory_identity_v1.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when `NOEVIA_MEMORY_IDENTITY_V1` is enabled (default `false`).
+    #[must_use]
+    pub fn memory_identity_v1(&self) -> bool {
+        self.memory_identity_v1.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn lock_memory_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.memory_gate_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -3975,6 +3998,14 @@ impl Service {
                     crate::identity::now_ms(),
                 ) {
                     b.points.push(wr_line);
+                }
+            }
+            // Wave 4 Mechanic 4: include 1-line night-consolidation / locked-core alert summary
+            // in morning brief when NOEVIA_MEMORY_IDENTITY_V1 is ON (zero DDL when OFF).
+            if self.memory_identity_v1() {
+                if let Some(mem_line) = crate::agents_memory::morning_brief_memory_line(self, user)
+                {
+                    b.points.push(mem_line);
                 }
             }
             self.step(user, run, "step.completed", "write", Some(source));

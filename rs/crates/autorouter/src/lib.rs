@@ -20,6 +20,7 @@ pub mod decide_speak;
 pub mod decider;
 pub mod gate_adapter;
 pub mod handover;
+pub mod memory_identity;
 pub mod mind;
 pub mod mode_switch;
 pub mod route_table;

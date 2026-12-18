@@ -155,6 +155,10 @@ pub struct BrainHarnessState {
     attention_gen: AtomicU64,
     attention_flight: Arc<tokio::sync::Mutex<()>>,
     attention_constants_digest: Result<&'static str, autorouter::attention::AttentionError>,
+    memory_gen: AtomicU64,
+    memory_flight: Arc<tokio::sync::Mutex<()>>,
+    memory_identity_constants_digest:
+        Result<&'static str, autorouter::memory_identity::MemoryIdentityError>,
     gate: Arc<Semaphore>,
 }
 
@@ -188,6 +192,10 @@ impl BrainHarnessState {
             attention_gen: AtomicU64::new(1),
             attention_flight: Arc::new(tokio::sync::Mutex::new(())),
             attention_constants_digest: autorouter::attention::verify_compiled_constants(),
+            memory_gen: AtomicU64::new(1),
+            memory_flight: Arc::new(tokio::sync::Mutex::new(())),
+            memory_identity_constants_digest:
+                autorouter::memory_identity::verify_compiled_constants(),
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
     }
@@ -264,6 +272,38 @@ impl BrainHarnessState {
     #[must_use]
     pub fn current_attention_gen(&self) -> u64 {
         self.attention_gen.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_memory_constants_error(enabled: bool) -> Self {
+        let mut h = Self::new(enabled);
+        h.memory_identity_constants_digest =
+            Err(autorouter::memory_identity::MemoryIdentityError::ConstantsMismatch);
+        h
+    }
+
+    /// Startup-verified 64-char SHA-256 digest of Wave 4 Mechanic 4 Memory & Identity constants.
+    pub fn memory_identity_constants_digest(
+        &self,
+    ) -> Result<&'static str, autorouter::memory_identity::MemoryIdentityError> {
+        self.memory_identity_constants_digest.clone()
+    }
+
+    /// Single-flight async mutex serializing silent night consolidation passes.
+    pub async fn lock_memory_flight(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.memory_flight).lock_owned().await
+    }
+
+    /// Current monotonic CAS generation for Wave 4 Mechanic 4 Memory & Identity state.
+    #[must_use]
+    pub fn current_memory_gen(&self) -> u64 {
+        self.memory_gen.load(Ordering::SeqCst)
+    }
+
+    /// Advance the monotonic Memory & Identity state generation after commit or trait approval.
+    pub fn bump_memory_gen(&self) -> u64 {
+        self.memory_gen.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Bump the Attention & Waiting Room CAS generation.

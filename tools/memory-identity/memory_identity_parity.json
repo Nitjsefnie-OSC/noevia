@@ -1,0 +1,181 @@
+{
+  "constants": {
+    "beliefs_cap": 32,
+    "consolidation_diff_max_bytes": 8192,
+    "distill_min_recalls": 5,
+    "distill_min_strength_milli": 5000,
+    "learned_traits_cap": 16,
+    "liminal_cap": 200,
+    "liminal_max_chars": 160,
+    "liminal_max_cues_per_turn": 2,
+    "liminal_max_tokens": 48,
+    "liminal_min_sim_milli": 250,
+    "locked_core_max_bytes": 16384,
+    "long_decay_per_day_milli": 20,
+    "long_term_cap": 48,
+    "max_trait_changes_per_night": 1,
+    "memory_tiers_max_bytes": 131072,
+    "promote_milestone_strength_milli": 7000,
+    "promote_min_distinct_days": 2,
+    "promote_min_recalls": 3,
+    "schema_version": 1,
+    "short_decay_per_day_milli": 150,
+    "short_term_cap": 48,
+    "trait_max_chars": 240,
+    "trait_min_evidence_nights": 3
+  },
+  "constants_digest": "c394666e3380b5ca98c23c523b26b1326a0216ce80a7f36b13828a4479296401",
+  "cue_similarity_vectors": [
+    {
+      "expected_sim_milli": 500,
+      "name": "matching_morning_brief",
+      "query": "calm morning briefs for workspace",
+      "sentence": "Owner prefers calm concise morning briefs over noisy daytime pings."
+    },
+    {
+      "expected_sim_milli": 0,
+      "name": "unrelated_topic",
+      "query": "astronomy telescope mount calibration",
+      "sentence": "Owner prefers calm concise morning briefs over noisy daytime pings."
+    }
+  ],
+  "distill_eligibility_vectors": [
+    {
+      "expected": false,
+      "name": "low_recalled_low_strength",
+      "recalled": 4,
+      "strength": 4.9
+    },
+    {
+      "expected": true,
+      "name": "recalled_5_qualifies",
+      "recalled": 5,
+      "strength": 2.0
+    },
+    {
+      "expected": true,
+      "name": "strength_5_qualifies",
+      "recalled": 1,
+      "strength": 5.0
+    }
+  ],
+  "liminal_distill_vectors": [
+    {
+      "expected_sentence": "run : Checking workspace build queue early avoids late night stalls.",
+      "expected_sha256": "e00d67436cb52098c593911d99358d5f2b0f850a66f4b1de01d6535dc772f862",
+      "input": "2026-12-17T14:22:00Z run abcd1234abcd1234abcd1234abcd1234: Checking workspace build queue early avoids late night stalls. Extra detail ignored.",
+      "name": "strips_iso_and_hex_keeps_first_sentence"
+    },
+    {
+      "expected_sentence": "Owner prefers calm concise morning briefs over noisy daytime pings.",
+      "expected_sha256": "3f138288f64c74b73fb68b2a3b1d6b9f864b07111113484b5596ee12aef130ef",
+      "input": "Owner prefers calm concise morning briefs over noisy daytime pings",
+      "name": "adds_terminal_period"
+    }
+  ],
+  "locked_core_vector": {
+    "expected_sha256": "40a7e22a497195d85f260cab74fbefcda91c5e23035a7de407605f7bd87ee43c",
+    "raw_json": "{\"v\":1,\"core_lines\":[\"Stay truthful about local tools and hardware.\",\"Keep the owner's Diary strictly local and air-gapped.\"],\"locked_invariants\":[\"diary_local_only\",\"no_unapproved_money_or_physical_actions\",\"system1_never_off\",\"counts_only_logs\"],\"owner_signed_at\":\"2026-12-18T00:00:00Z\"}"
+  },
+  "promotion_vectors": [
+    {
+      "distinct_recall_days": 1,
+      "expected": false,
+      "name": "same_day_5_recalls_blocked",
+      "recalled": 5,
+      "strength": 3.0
+    },
+    {
+      "distinct_recall_days": 2,
+      "expected": false,
+      "name": "two_days_2_recalls_blocked",
+      "recalled": 2,
+      "strength": 3.0
+    },
+    {
+      "distinct_recall_days": 2,
+      "expected": true,
+      "name": "two_days_3_recalls_promotes",
+      "recalled": 3,
+      "strength": 3.0
+    },
+    {
+      "distinct_recall_days": 1,
+      "expected": true,
+      "name": "milestone_strength_7_promotes",
+      "recalled": 1,
+      "strength": 7.0
+    }
+  ],
+  "provenance_vectors": [
+    {
+      "allowed": true,
+      "provenance": "local"
+    },
+    {
+      "allowed": true,
+      "provenance": "owner"
+    },
+    {
+      "allowed": true,
+      "provenance": "synthetic"
+    },
+    {
+      "allowed": false,
+      "provenance": "cloud_diagnostic"
+    },
+    {
+      "allowed": false,
+      "provenance": "external_api"
+    }
+  ],
+  "retention_vectors": [
+    {
+      "decay_per_day_milli": 150,
+      "expected_score": 3.0,
+      "last_recalled_ms": 1766500000000,
+      "name": "fresh_recalled_0",
+      "now_ms": 1766500000000,
+      "recalled": 0,
+      "strength": 3.0
+    },
+    {
+      "decay_per_day_milli": 150,
+      "expected_score": 5.041759,
+      "last_recalled_ms": 1766068000000,
+      "name": "short_5_days_recalled_5",
+      "now_ms": 1766500000000,
+      "recalled": 5,
+      "strength": 4.0
+    },
+    {
+      "decay_per_day_milli": 20,
+      "expected_score": 7.964949,
+      "last_recalled_ms": 1763908000000,
+      "name": "long_30_days_recalled_12",
+      "now_ms": 1766500000000,
+      "recalled": 12,
+      "strength": 6.0
+    }
+  ],
+  "wilson_vectors": [
+    {
+      "expected": 0.0,
+      "failures": 0,
+      "name": "zero_samples",
+      "successes": 0
+    },
+    {
+      "expected": 0.83887,
+      "failures": 0,
+      "name": "twenty_of_twenty",
+      "successes": 20
+    },
+    {
+      "expected": 0.531295,
+      "failures": 5,
+      "name": "fifteen_of_twenty",
+      "successes": 15
+    }
+  ]
+}

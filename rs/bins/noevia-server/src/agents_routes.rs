@@ -392,6 +392,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::POST, ["waiting-room", id, "defer"]) => {
             waiting_room_defer(svc, user, (*id).to_owned(), body).await
         }
+        (Method::GET, ["memory"]) => memory_identity_get(svc, user).await,
+        (Method::GET, ["identity"]) => identity_sheet_get(svc, user).await,
+        (Method::POST, ["identity", "traits", id, "approve"]) => {
+            identity_trait_decide(svc, user, (*id).to_owned(), true).await
+        }
+        (Method::POST, ["identity", "traits", id, "reject"]) => {
+            identity_trait_decide(svc, user, (*id).to_owned(), false).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -2642,6 +2650,89 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
     })
     .await?;
     Ok(ok(settings_json(&s, used, include_attention)))
+}
+
+async fn memory_identity_get(svc: Arc<Service>, user: String) -> Answer {
+    if !svc.memory_identity_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let view = tokio::task::spawn_blocking(move || {
+        crate::agents_memory::build_memory_api_view(&svc, &user)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?
+    .map_err(|e| match e {
+        crate::agents_memory::MemoryPipelineError::FlagDisabled => Box::new(not_found()),
+        _ => Box::new(unavailable()),
+    })?;
+    Ok(ok(view))
+}
+
+async fn identity_sheet_get(svc: Arc<Service>, user: String) -> Answer {
+    if !svc.memory_identity_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let view = tokio::task::spawn_blocking(move || {
+        crate::agents_memory::build_identity_api_view(&svc, &user)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?
+    .map_err(|e| match e {
+        crate::agents_memory::MemoryPipelineError::FlagDisabled => Box::new(not_found()),
+        _ => Box::new(unavailable()),
+    })?;
+    Ok(ok(view))
+}
+
+async fn identity_trait_decide(
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+    approve: bool,
+) -> Answer {
+    if !svc.memory_identity_v1() {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::agents_memory::decide_trait_proposal(&svc, &user, &id, approve, now)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+    match res {
+        Ok(row) => Ok(ok(json!({
+            "ok": true,
+            "id": row.id,
+            "status": row.status,
+            "approvedBy": row.approved_by,
+        }))),
+        Err(crate::agents_memory::MemoryPipelineError::FlagDisabled)
+        | Err(crate::agents_memory::MemoryPipelineError::NotFound) => Err(Box::new(not_found())),
+        Err(crate::agents_memory::MemoryPipelineError::AlreadyDecided(status)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Trait proposal was already decided.", "status": status}),
+                true,
+            ),
+        )),
+        Err(crate::agents_memory::MemoryPipelineError::CapReached) => Err(Box::new(reply::json(
+            StatusCode::CONFLICT,
+            &json!({"error": "Learned traits cap reached.", "code": "trait_cap_reached"}),
+            true,
+        ))),
+        Err(crate::agents_memory::MemoryPipelineError::DiaryForbidden) => Err(Box::new(bad(
+            "Trait proposal rejected by Diary policy.",
+            "diary_forbidden",
+        ))),
+        Err(crate::agents_memory::MemoryPipelineError::GovernanceDenied(code)) => Err(Box::new(
+            reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": "Cannot decide trait proposal under current agent policy.", "code": code}),
+                true,
+            ),
+        )),
+        Err(_) => Err(Box::new(unavailable())),
+    }
 }
 
 async fn waiting_room_get(svc: Arc<Service>, user: String) -> Answer {
@@ -7850,6 +7941,128 @@ mod browser_sidecar_tests {
                 .await
                 .unwrap_err()
                 .status(),
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_identity_routes_default_off_404_and_flag_on_trait_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        // 1. Flag OFF: /memory, /identity, approve, reject all return 404 with ZERO DDL!
+        assert_eq!(
+            memory_identity_get(Arc::clone(&svc), "qa-a".to_owned())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            identity_sheet_get(Arc::clone(&svc), "qa-a".to_owned())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            identity_trait_decide(Arc::clone(&svc), "qa-a".to_owned(), "tr-1".to_owned(), true)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(!store.has_memory_identity_tables().unwrap());
+
+        // 2. Flag ON: GET /memory & /identity return 200; cross-user approve returns 404;
+        //    owner approve returns 200; duplicate approve returns 409!
+        svc.set_memory_identity_v1(true);
+        let mem_ok = memory_identity_get(Arc::clone(&svc), "qa-a".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(mem_ok.status(), StatusCode::OK);
+        let id_ok = identity_sheet_get(Arc::clone(&svc), "qa-a".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(id_ok.status(), StatusCode::OK);
+
+        let t0 = 1_766_500_000_000_i64;
+        store
+            .commit_night_consolidation_tx(
+                "qa-a",
+                &server_agents::NightConsolidationCommit {
+                    short: vec![],
+                    long: vec![],
+                    liminal: vec![],
+                    beliefs: vec![],
+                    new_trait_proposal: Some(server_agents::StoredLearnedTraitRow {
+                        id: "tr-route-1".to_owned(),
+                        text: "Prefer crisp morning summaries.".to_owned(),
+                        evidence_nights: 4,
+                        source_dates: vec!["2026-12-16".to_owned()],
+                        provenance: "local".to_owned(),
+                        status: "pending".to_owned(),
+                        added_at_ms: t0,
+                        decided_at_ms: None,
+                        approved_by: None,
+                    }),
+                    cursor_journal_date: Some("2026-12-18".to_owned()),
+                    evicted_total: 0,
+                    tos_provenance_blocked: 0,
+                    diff_md: "## Night Consolidation
+".to_owned(),
+                    locked_core_sha256: "c".repeat(64),
+                    now_ms: t0,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            identity_trait_decide(
+                Arc::clone(&svc),
+                "qa-b".to_owned(),
+                "tr-route-1".to_owned(),
+                true
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let approve_ok = identity_trait_decide(
+            Arc::clone(&svc),
+            "qa-a".to_owned(),
+            "tr-route-1".to_owned(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(approve_ok.status(), StatusCode::OK);
+        assert_eq!(
+            identity_trait_decide(
+                Arc::clone(&svc),
+                "qa-a".to_owned(),
+                "tr-route-1".to_owned(),
+                true
+            )
+            .await
+            .unwrap_err()
+            .status(),
             StatusCode::CONFLICT
         );
     }

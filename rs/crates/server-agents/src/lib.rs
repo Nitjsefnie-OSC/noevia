@@ -11,7 +11,13 @@
 //!
 //! [`brief`]: the daily brief's strict JSON check (reject, never repair) and its facts-only fallback.
 pub mod brief;
+pub mod memory_identity;
 pub mod waiting_room;
+pub use memory_identity::{
+    MemoryStoreError, NightConsolidationCommit, StoredLearnedTraitRow, StoredLiminalRow,
+    StoredMemoryMeta, StoredMemorySnapshot, StoredMemoryTierRow, StoredSelfBeliefRow,
+    TraitDecisionOutcome,
+};
 
 use rand_core::RngCore;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

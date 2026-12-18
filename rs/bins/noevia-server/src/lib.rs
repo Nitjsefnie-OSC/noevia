@@ -9,6 +9,7 @@ pub mod agents_routes;
 pub mod agents_runner;
 pub mod agents_attention;
 pub mod agents_decide;
+pub mod agents_memory;
 pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
@@ -1222,6 +1223,9 @@ impl App {
             }
             if app.config.npu_attention_hook_v1 {
                 agents.set_npu_attention_hook_v1(true);
+            }
+            if app.config.memory_identity_v1 {
+                agents.set_memory_identity_v1(true);
             }
             agents.set_owner_tz(app.config.owner_tz);
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
