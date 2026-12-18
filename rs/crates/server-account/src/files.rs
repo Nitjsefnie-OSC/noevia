@@ -464,19 +464,26 @@ pub fn try_tool_prefs(dir: &Path) -> Option<ToolPrefs> {
         Err(_) => return None,
     };
     let d = js_json::parse(&text).ok()?;
-    if !d.truthy() || !is_object_like(&d) {
+    if !matches!(d, JValue::Obj(_)) {
         return None;
     }
     let t = d.get("tools");
     if t.is_nullish() {
         return Some(ToolPrefs::default());
     }
-    if !is_object_like(t) {
+    if !matches!(t, JValue::Obj(_)) {
+        return None;
+    }
+    let personal_val = t.get("personal");
+    let off_val = t.get("off");
+    if (!personal_val.is_nullish() && !matches!(personal_val, JValue::Arr(_)))
+        || (!off_val.is_nullish() && !matches!(off_val, JValue::Arr(_)))
+    {
         return None;
     }
     Some(ToolPrefs {
-        personal: tool_ids_read(t.get("personal")),
-        off: tool_ids_read(t.get("off")),
+        personal: tool_ids_read(personal_val),
+        off: tool_ids_read(off_val),
     })
 }
 
