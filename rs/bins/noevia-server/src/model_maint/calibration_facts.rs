@@ -829,6 +829,19 @@ mod tests {
                 let (_, rest) = t.split_once("GiB").unwrap();
                 *h = Value::String(format!("<mem>GiB{rest}"));
             }
+            // Pre-80a2991f2 Core recording predates the 5 placement levers added to
+            // llamacpp_presets::FIELDS and core/server/llamacpp-presets.cjs (#4297).
+            if let Some(Value::Array(fields)) = want.pointer_mut("/profile/fields") {
+                for lever in [
+                    "n-cpu-moe",
+                    "tensor-split",
+                    "main-gpu",
+                    "split-mode",
+                    "threads",
+                ] {
+                    fields.push(Value::String(lever.into()));
+                }
+            }
             assert_eq!(normal(&p), want, "{name}: prepared");
             if prepared.get("identityReady").as_bool() == Some(true) {
                 assert!(prepared

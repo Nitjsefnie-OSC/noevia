@@ -64,9 +64,13 @@ any reap. The standalone supervisor is the exclusive waiter for its children;
 callers must not install an external reaper for those PIDs. Accept errors and
 external shutdown both signal and join the existing graceful connection
 teardown path. Main observes server completion/errors while waiting for
-signals, and awaits cleanup before returning signal errors. These ownership
-changes do not add containment for descendants that deliberately escape the
-process group; container isolation and the image qualification remain required.
+signals, and awaits cleanup before returning signal errors. Each session runs under a `PR_SET_CHILD_SUBREAPER` + `PR_SET_DUMPABLE=0`
+per-session reaper (`code-sandbox-session-exec`), and the supervisor itself sets
+`PR_SET_CHILD_SUBREAPER` as a fallback sweep if a session reaper is killed
+abnormally. Stopping a task tears down the whole descendant tree — including
+`setsid` children and double-forked daemons — via pidfd-verified signalling
+until `waitpid(-1, WNOHANG | __WALL)` returns `ECHILD` (#4195). Container
+isolation and image qualification remain required.
 
 The lifecycle suite uses Linux `/proc` and waitid semantics. Linux cross-target
 checking on a Mac validates compilation/lints, not process behavior. Run the

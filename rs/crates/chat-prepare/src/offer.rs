@@ -275,6 +275,90 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
     selected
 }
 
+/// Whether `b` is a user-enabled external connector box for Stage 2 unboxed reservation (#3550):
+/// excludes built-ins (`core`, `gdrive`, `offline-wikipedia`), internal `noevia` server boxes
+/// (`diary`, `project-docs`, `storage-files`, `schedules`), and non-personal public web boxes
+/// (`web-search`, `web-crawl`, `offline-wikipedia`).
+pub fn is_user_connector_box(b: &Toolbox) -> bool {
+    b.source != "builtin"
+        && b.server.as_deref() != Some("noevia")
+        && chat_egress::is_personal_box(&b.id)
+}
+
+/// Deterministic connector provenance ranks for Stage 2 (`tool_gate::Tool::connector_rank`, #3550).
+///
+/// Only read-only tools belonging to a user-enabled external connector box (`is_user_connector_box`)
+/// that is NOT already represented in `boxed_tool_names` (e.g. `nextcloud-files` is already covered
+/// by `DEFAULT_BOXES.drive`) receive a rank. Ranks follow the user's deterministic enable order:
+/// 1. `turn_toolboxes` (explicit per-turn pick),
+/// 2. `project.toolboxes` (saved project list, manual mode only),
+/// 3. `policy.personal_on` (saved account-wide opt-in order),
+/// 4. remaining boxes in `sel.selected`.
+///
+/// Within each connector box, tools keep the box's deterministic declared order. Zero text or
+/// description scoring is ever performed.
+pub fn connector_ranks(
+    t: &ToolTurn<'_>,
+    sel: &Selection,
+    boxed_tool_names: &[&str],
+) -> std::collections::HashMap<String, u32> {
+    let mut enable_order: Vec<String> = Vec::new();
+    let mut push_if_selected = |id: &str| {
+        if sel.selected.iter().any(|s| s == id) && !enable_order.iter().any(|e| e == id) {
+            enable_order.push(id.to_string());
+        }
+    };
+    if let JValue::Arr(ids) = t.turn_toolboxes {
+        for id in ids.iter().filter_map(JValue::as_str) {
+            push_if_selected(id);
+        }
+    }
+    if !tools_mode::automatic(t.project) {
+        if let JValue::Arr(ids) = t.project.get("toolboxes") {
+            for id in ids.iter().filter_map(JValue::as_str) {
+                push_if_selected(id);
+            }
+        }
+    }
+    for id in &t.policy.personal_on {
+        push_if_selected(id);
+    }
+    for id in &sel.selected {
+        push_if_selected(id);
+    }
+
+    let mut ranks = std::collections::HashMap::new();
+    let mut next_rank: u32 = 0;
+    for id in enable_order {
+        // `allToolboxes()` keyed by id: last matching entry wins.
+        let Some(b) = t.boxes.iter().rfind(|b| b.id == *id) else {
+            continue;
+        };
+        if !is_user_connector_box(b) {
+            continue;
+        }
+        // Skip boxes already represented in Stage 2's DEFAULT_BOXES (e.g. `nextcloud-files` via
+        // `nc_webdav_search_files` in `drive`) so their sibling reads do not crowd out genuinely
+        // unboxed connectors (calendar, mail, notes, tasks, third-party MCP).
+        if b.reads
+            .iter()
+            .any(|r| boxed_tool_names.contains(&r.as_str()))
+        {
+            continue;
+        }
+        for name in b.text_names() {
+            if !b.reads.iter().any(|r| r == name) {
+                continue;
+            }
+            if !ranks.contains_key(name) {
+                ranks.insert(name.to_string(), next_rank);
+                next_rank = next_rank.saturating_add(1);
+            }
+        }
+    }
+    ranks
+}
+
 /// Whether the person chose box `id` for this turn or this project: the project's own saved list or the turn's
 /// `turnToolboxes` pick. A connected connector (Google Drive) and Automatic's additions are never a pick.
 fn picked(t: &ToolTurn<'_>, id: &str) -> bool {
@@ -892,5 +976,194 @@ impl Offer {
             ("routeNote", JValue::from(route_note)),
             ("templateGate", JValue::Bool(self.template_gate)),
         ]
+    }
+}
+
+#[cfg(test)]
+mod connector_ranks_3550_tests {
+    use super::*;
+
+    fn mk_box(
+        id: &str,
+        source: &str,
+        server: Option<&str>,
+        reads: &[&str],
+        writes: &[&str],
+    ) -> Toolbox {
+        let mut tools = Vec::new();
+        for name in reads.iter().chain(writes.iter()) {
+            tools.push(JValue::obj([
+                ("type", JValue::from("function")),
+                (
+                    "function",
+                    JValue::obj([
+                        ("name", JValue::from(*name)),
+                        ("description", JValue::from(*name)),
+                    ]),
+                ),
+            ]));
+        }
+        Toolbox {
+            id: id.into(),
+            label: id.into(),
+            source: source.into(),
+            in_app: source == "builtin" || server == Some("noevia") || server == Some("nextcloud"),
+            server: server.map(str::to_string),
+            tools,
+            reads: reads.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn connector_ranks_uses_provenance_and_user_enable_order_3550() {
+        let boxes = vec![
+            mk_box(
+                "core",
+                "builtin",
+                None,
+                &["get_current_time", "read_project_file"],
+                &[],
+            ),
+            mk_box(
+                "gdrive",
+                "builtin",
+                None,
+                &[
+                    "drive_search_files",
+                    "drive_read_file",
+                    "drive_get_metadata",
+                ],
+                &[],
+            ),
+            mk_box("diary", "mcp", Some("noevia"), &["diary_read_month"], &[]),
+            mk_box(
+                "project-docs",
+                "mcp",
+                Some("noevia"),
+                &["project_list_files", "project_read_file", "project_search"],
+                &[],
+            ),
+            mk_box(
+                "web-search",
+                "mcp",
+                Some("tavily"),
+                &["tavily_search", "tavily_extract", "tavily_research"],
+                &[],
+            ),
+            mk_box(
+                "nextcloud-files",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_webdav_search_files", "nc_webdav_read_file"],
+                &[],
+            ),
+            mk_box(
+                "nextcloud-calendar",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_calendar_list_calendars", "nc_calendar_list_events"],
+                &["nc_calendar_create_event"],
+            ),
+            mk_box(
+                "nextcloud-mail",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_mail_list_accounts", "nc_mail_list_messages"],
+                &["nc_mail_send_message"],
+            ),
+            mk_box(
+                "third-party-mcp",
+                "mcp",
+                Some("ext"),
+                &["evil_stuffed_calendar_tool"],
+                &[],
+            ),
+        ];
+        let selected: Vec<String> = boxes.iter().map(|b| b.id.clone()).collect();
+        let project = JValue::obj([
+            ("toolsMode", JValue::from("manual")),
+            (
+                "toolboxes",
+                JValue::Arr(vec![JValue::from("nextcloud-calendar")]),
+            ),
+        ]);
+        let turn_toolboxes = JValue::Arr(vec![JValue::from("nextcloud-mail")]);
+        let policy = ToolPolicy::for_turn(
+            false,
+            vec!["nextcloud-files".into(), "third-party-mcp".into()],
+            vec![],
+        );
+        let oauth = Vec::new();
+        let connected = vec!["gdrive".to_string()];
+        let history = Vec::new();
+        let writes = Writes::new(&boxes, &|_| false);
+        let turn = ToolTurn {
+            policy,
+            project: &project,
+            diary_extras_id: None,
+            message: "check my calendar",
+            history: &history,
+            turn_toolboxes: &turn_toolboxes,
+            web_chip: Some(true),
+            compact_only: false,
+            boxes: &boxes,
+            connected: &connected,
+            diary_enabled: true,
+            oauth_ids: &oauth,
+            account_ready: &|_| true,
+            automatic_ready: &|_| true,
+            writes: &writes,
+            local: true,
+            strip_private: false,
+            cloud_ungranted: false,
+        };
+        let sel = Selection {
+            automatic_tools: false,
+            selected,
+            added: Vec::new(),
+            private_stripped: false,
+        };
+        let boxed = [
+            "tavily_extract",
+            "web_fetch",
+            "fetch_url",
+            "browse",
+            "tavily_search",
+            "web_search",
+            "wikipedia_search",
+            "diary_read_month",
+            "diary_read_today",
+            "diary_list_months",
+            "nc_webdav_search_files",
+            "drive_search_files",
+            "nc_webdav_find_by_name",
+            "nc_webdav_list_directory",
+            "project_search",
+        ];
+
+        let ranks = connector_ranks(&turn, &sel, &boxed);
+        for excluded in [
+            "get_current_time",
+            "read_project_file",
+            "drive_read_file",
+            "drive_get_metadata",
+            "project_list_files",
+            "project_read_file",
+            "tavily_research",
+            "nc_webdav_read_file",
+            "nc_calendar_create_event",
+            "nc_mail_send_message",
+        ] {
+            assert!(
+                !ranks.contains_key(excluded),
+                "{excluded} must not be ranked"
+            );
+        }
+        // Enable order: turn_toolboxes (nextcloud-mail) < project.toolboxes (nextcloud-calendar) < personal_on (third-party-mcp).
+        assert_eq!(ranks.get("nc_mail_list_accounts"), Some(&0));
+        assert_eq!(ranks.get("nc_mail_list_messages"), Some(&1));
+        assert_eq!(ranks.get("nc_calendar_list_calendars"), Some(&2));
+        assert_eq!(ranks.get("nc_calendar_list_events"), Some(&3));
+        assert_eq!(ranks.get("evil_stuffed_calendar_tool"), Some(&4));
     }
 }

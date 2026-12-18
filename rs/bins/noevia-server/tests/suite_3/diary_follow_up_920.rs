@@ -71,6 +71,7 @@ async fn gate(message: &str) -> Option<JValue> {
         timeout_ms: &timeout,
         bias: None,
         web_chip: false,
+        connector_ranks: None,
     };
     native::gate_evaluate(message, &tools, &|n: &str| n != "diary_append", &cfg)
         .await
