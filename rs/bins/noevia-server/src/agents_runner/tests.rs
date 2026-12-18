@@ -995,7 +995,7 @@ fn a_failed_store_read_keeps_the_ticker_mark_and_is_logged_once_per_streak() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("agents-schedules.json");
     std::fs::write(&file, b"{not json").unwrap();
-    let mut state = SchedulerState { fired: Default::default(), last_tick_ms: Some(1_000) };
+    let mut state = SchedulerState { fired: Default::default(), last_tick_ms: Some(1_000), pending: Vec::new() };
     let mut failing = false;
     assert!(schedule_tick(d.path(), &mut state, 5_000_000, &mut failing, |_| false).is_none());
     assert_eq!(state.last_tick_ms, Some(1_000), "the mark did not move");

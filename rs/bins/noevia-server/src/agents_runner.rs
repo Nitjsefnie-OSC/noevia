@@ -6474,11 +6474,10 @@ mod task_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
         store
-            .set_admin(&server_agents::Admin {
-                enabled: true,
-                global_token_cap: 300_000,
-                allowed_users: vec!["qa-a".to_owned(), "qa-b".to_owned()],
-                task_tools_enabled: false,
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = false;
+                a.allowed_users = vec!["qa-a".to_owned(), "qa-b".to_owned()];
             })
             .unwrap();
         // Engine completes cleanly when called; we control busy state via an explicit active run.
@@ -6498,11 +6497,12 @@ mod task_tests {
             Arc::clone(&store),
             Some(eng),
             Timing {
-                poll: Duration::from_millis(5),
-                wait_limit: Duration::from_secs(2),
-                run_limit: Duration::from_secs(5),
-                request_timeout: Duration::from_secs(5),
-                load_timeout: Duration::from_secs(2),
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
             },
             Arc::new(|| 0),
             None,
