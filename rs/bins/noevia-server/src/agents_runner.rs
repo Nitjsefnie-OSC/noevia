@@ -8877,4 +8877,336 @@ mod task_tests {
             .backed_off_needs
             .contains(&autorouter::tick::NeedKind::Maintenance));
     }
+
+    #[tokio::test]
+    async fn rhythm_tick_post_approval_policy_deny_halts_never_wins() {
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_find_web",
+                            "type": "function",
+                            "function": { "name": "find_tools", "arguments": "{\"query\":\"tavily web search\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_ask_1",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"workspace check\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                "choices": [{ "message": { "content": "Should never reach post-deny plain completion!" } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let exec = Arc::clone(&host.executed);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(60),
+            no_model_max: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60),
+        };
+        let svc = Service::new(Arc::clone(&store), Some(eng), timing, Arc::new(|| 0), None);
+        svc.set_tool_host(Arc::clone(&host) as Arc<dyn crate::agents_tools::ToolHost>);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::HealthCheck,
+            reason_code: autorouter::tick::TickReasonCode::NewFailureSignature,
+            urgency: autorouter::tick::TickUrgency::High,
+            title: "Workspace check failed".to_owned(),
+            prompt: "Inspect report digest deadbeef1234.".to_owned(),
+            world_state_hash: "a".repeat(64),
+            top_need: autorouter::tick::NeedKind::Maintenance,
+            top_need_value: 0.90,
+            feeling_words: "Calm and even.".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Synthetic,
+        };
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("admitted");
+
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        let aid = svc.open_approvals_for_run("qa-member", &run_id)[0].id.clone();
+
+        // Flip tavily_search tool policy to "deny" while paused, then user clicks Approve.
+        if let Ok(mut lp) = host.live_policy.lock() {
+            if let Some(ref mut map) = lp.tool_policies {
+                map.insert("tavily_search".to_owned(), "deny".to_owned());
+            }
+        }
+        assert_eq!(svc.decide_approval("qa-member", &aid, true), Some("approved"));
+
+        wait_run_state(&svc, "qa-member", &run_id, "failed").await;
+        let run = store.run("qa-member", &run_id).unwrap().unwrap();
+        assert_eq!(run.error_code.as_deref(), Some("policy_denied"));
+        assert!(exec.lock().unwrap().is_empty());
+        assert_eq!(captured.lock().unwrap().len(), 2);
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        let tick_now = harness.readout_tick_now(now_u64 + 1_000).unwrap();
+        assert!(tick_now.feeling.mood < 0.0);
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_ingest_runner_bundle_bytes_validates_all_decisions_and_dispatches_propose() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let digest = autorouter::tick::constants_digest().expect("verified constants digest");
+        let t0 = 1_766_000_000_000_u64;
+
+        // 1. Valid SkipKeepGoing bundle -> Ok((bundle, None))
+        let skip_bundle = autorouter::tick::TickRunnerOutput {
+            v: 1,
+            constants_digest: digest.to_owned(),
+            state: autorouter::tick::TickState::default(),
+            now: autorouter::tick::TickEngine::new().telemetry_now(t0),
+            decision: autorouter::tick::TickDecision::SkipKeepGoing {
+                reason_code: autorouter::tick::TickReasonCode::NoChangeKeepGoing,
+                world_state_hash: "a".repeat(64),
+                fired_after_count: 0,
+            },
+        };
+        let (parsed, run_none) = crate::agents_tick::ingest_runner_bundle_bytes(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &serde_json::to_vec(&skip_bundle).unwrap(),
+            1_766_000_000_000,
+        )
+        .expect("valid skip bundle");
+        assert!(run_none.is_none());
+        assert_eq!(parsed.constants_digest, digest);
+
+        // 2. JSON \u0064 Diary smuggling inside SkipKeepGoing.world_state_hash -> DiaryForbidden!
+        let escaped_skip = serde_json::to_string(&skip_bundle)
+            .unwrap()
+            .replace(&"a".repeat(64), r"/var/lib/noevia-\u0064iary/\u0064iary.db");
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                escaped_skip.as_bytes(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+
+        // 3. Mismatched constants_digest -> ConstantsMismatch!
+        let mut bad_dig = skip_bundle.clone();
+        bad_dig.constants_digest = "0".repeat(64);
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &serde_json::to_vec(&bad_dig).unwrap(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::ConstantsMismatch)
+        );
+
+        // 4. DiaryPrivate / TemporaryNoRecord refused even on SkipKeepGoing!
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::DiaryPrivate,
+                &serde_json::to_vec(&skip_bundle).unwrap(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::TemporaryNoRecord,
+                &serde_json::to_vec(&skip_bundle).unwrap(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::TemporaryNotPersisted)
+        );
+
+        // 5. Valid Propose bundle -> dispatches a real governed Agents run!
+        let prop_bundle = autorouter::tick::TickRunnerOutput {
+            v: 1,
+            constants_digest: digest.to_owned(),
+            state: autorouter::tick::TickState::default(),
+            now: autorouter::tick::TickEngine::new().telemetry_now(t0),
+            decision: autorouter::tick::TickDecision::Propose {
+                proposal: Box::new(autorouter::tick::TickProposal {
+                    schema_version: 1,
+                    at_utc_ms: t0,
+                    family: autorouter::tick::TickActionFamily::BriefNudge,
+                    reason_code: autorouter::tick::TickReasonCode::ScheduledBrief,
+                    urgency: autorouter::tick::TickUrgency::Normal,
+                    title: "Morning brief check-in".to_owned(),
+                    prompt: "Prepare concise brief from workspace.".to_owned(),
+                    world_state_hash: "b".repeat(64),
+                    top_need: autorouter::tick::NeedKind::FollowThrough,
+                    top_need_value: 0.40,
+                    feeling_words: "Calm and even.".to_owned(),
+                    habituation_relief: 1.0,
+                    provenance: autorouter::tick::TickProvenance::Local,
+                }),
+                fired_after_count: 0,
+            },
+        };
+        let (_, run_id) = crate::agents_tick::ingest_runner_bundle_bytes(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &serde_json::to_vec(&prop_bundle).unwrap(),
+            1_766_000_000_000,
+        )
+        .expect("valid propose bundle dispatches");
+        assert!(run_id.is_some(), "propose bundle must dispatch an Agents run");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_end_to_end_live_zero_mount_docker_container() {
+        let Some(img) = crate::agents_tick::tests::detect_local_python_digest() else {
+            return;
+        };
+
+        let td = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(td.path()).unwrap();
+        let ws = root.join("workspace");
+        std::fs::create_dir_all(ws.join("Wiki")).unwrap();
+        std::fs::create_dir_all(ws.join("Journal")).unwrap();
+        std::fs::create_dir_all(ws.join("Shared")).unwrap();
+        std::fs::write(ws.join("Wiki/decisions.md"), "- [ ] Open: verify release notes\n").unwrap();
+        std::fs::write(ws.join("Journal/passions.md"), "- Local indexing\n").unwrap();
+        std::fs::write(ws.join("Shared/plans.md"), "- [ ] Ship Wave 4 PR 1\n").unwrap();
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(store_dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let mut cfg = crate::agents_tick::TickRunnerConfig::new(ws, img);
+        cfg.timeout = Duration::from_secs(180);
+        let t0 = 1_766_000_000_000_u64;
+        let brief_sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 8,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 1,
+            oldest_thread_hours: 24,
+            passion_count: 1,
+            active_plan_count: 1,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+
+        // Run #1: REAL zero-mount Docker container executes tick_step.py (STDIN JSON -> STDOUT JSON)
+        // and Rust validates + dispatches a governed rhythm_tick run!
+        let (b1, run1) = crate::agents_tick::run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &brief_sig,
+            i64::try_from(t0).unwrap(),
+        )
+        .await
+        .expect("live zero-mount container brief run succeeds");
+        assert!(run1.is_some(), "live brief container run must dispatch Agents task");
+        assert_eq!(
+            b1.constants_digest,
+            autorouter::tick::constants_digest().unwrap()
+        );
+        assert!(matches!(
+            b1.decision,
+            autorouter::tick::TickDecision::Propose { .. }
+        ));
+
+        // Run #2 (30m later): REAL container sees persisted pending_proposal from BrainHarnessState
+        // and returns SkipKeepGoing(PendingProposalActive) with zero duplicate dispatch!
+        let day_sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0 + 1_800_000,
+            local_hour: 11,
+            is_brief_pass: false,
+            ..brief_sig
+        };
+        let (b2, run2) = crate::agents_tick::run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &day_sig,
+            i64::try_from(t0 + 1_800_000).unwrap(),
+        )
+        .await
+        .expect("live zero-mount container skip run succeeds");
+        assert!(run2.is_none());
+        assert!(matches!(
+            b2.decision,
+            autorouter::tick::TickDecision::SkipKeepGoing {
+                reason_code: autorouter::tick::TickReasonCode::PendingProposalActive,
+                ..
+            }
+        ));
+    }
 }

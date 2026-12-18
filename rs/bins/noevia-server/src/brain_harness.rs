@@ -18,7 +18,9 @@ use autorouter::mind::{
     FeedView, MemoriesView, MindHarness, MindReadout, MindView, NowView, WhoView,
 };
 use autorouter::mode_switch::{BrainHarnessConfig, ModeSwitchArbiter};
-use autorouter::tick::{TickActionFamily, TickEngine, TickError, TickNowTelemetry};
+use autorouter::tick::{
+    verify_compiled_constants, TickActionFamily, TickEngine, TickError, TickNowTelemetry, TickState,
+};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
@@ -143,6 +145,7 @@ pub struct BrainHarnessState {
     pub coordinator: Mutex<HandoverCoordinator>,
     pub mind: Mutex<MindHarness>,
     pub tick: Mutex<TickEngine>,
+    tick_constants_digest: Result<&'static str, TickError>,
     gate: Arc<Semaphore>,
 }
 
@@ -153,13 +156,45 @@ impl BrainHarnessState {
             enabled,
             ..BrainHarnessConfig::default()
         };
+        // R4-3: Verify compiled Rust tick constants against embedded parity_cases.v1.json at startup.
+        let tick_constants_digest = verify_compiled_constants();
         Self {
             arbiter: Mutex::new(ModeSwitchArbiter::new(cfg)),
             coordinator: Mutex::new(HandoverCoordinator::default()),
             mind: Mutex::new(MindHarness::default()),
             tick: Mutex::new(TickEngine::new()),
+            tick_constants_digest,
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
+    }
+
+    /// Startup-verified 64-char SHA-256 digest of the shared tick constants.
+    pub fn tick_constants_digest(&self) -> Result<&'static str, TickError> {
+        self.tick_constants_digest.clone()
+    }
+
+    /// Snapshot the current persisted `TickState` from the server store.
+    #[must_use]
+    pub fn snapshot_tick_state(&self) -> Option<TickState> {
+        let tick = self.tick.lock().ok()?;
+        Some(tick.state().clone())
+    }
+
+    /// Replace server `TickEngine` state with a verified runner state and sync MindHarness fatigue.
+    pub fn apply_verified_tick_state(&self, state: TickState) -> Result<(), TickError> {
+        let engine = TickEngine::try_from_state(state)?;
+        let fatigue = engine.fatigue_factor();
+        {
+            let mut tick = self
+                .tick
+                .lock()
+                .map_err(|_| TickError::InvalidNumericField("tick_lock"))?;
+            *tick = engine;
+        }
+        if let Ok(mut mind) = self.mind.lock() {
+            mind.set_fatigue_factor(fatigue);
+        }
+        Ok(())
     }
 
     /// Snapshot the full 5-view local-only readout (fail-closed if any mutex is poisoned).

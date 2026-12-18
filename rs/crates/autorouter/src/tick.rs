@@ -27,6 +27,7 @@ use policy_leaves::diary_scope;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// Schema version for persisted tick state and Pino `v1`-compatible telemetry snapshots.
 pub const TICK_SCHEMA_VERSION: u32 = 1;
@@ -85,6 +86,223 @@ pub const MAX_FAILURE_SIG_CHARS: usize = 64;
 pub const MAX_NOTE_CHARS: usize = 200;
 pub const MAX_EFFECT_ID_CHARS: usize = 64;
 pub const MAX_TOOL_SLUG_CHARS: usize = 40;
+
+/// Additional shared tuning/threshold constants (all verified against `parity_cases.v1.json`).
+pub const FAILURE_MAINTENANCE_BUMP_MILLI: i32 = 450;
+pub const SETBACK_QUIET_BUMP_MILLI: i32 = 250;
+pub const WIN_NEED_RELIEF_MILLI: i32 = 350;
+pub const BRIEF_AFTER_QUIET_MILLI: i32 = 150;
+pub const AGING_THREAD_BUMP_PER_ITEM_MILLI: i32 = 40;
+pub const AGING_THREAD_BUMP_CAP_MILLI: i32 = 200;
+pub const ACTIVE_PLAN_BUMP_MILLI: i32 = 20;
+pub const WAKE_THRESHOLD_MIN_MILLI: i32 = 300;
+pub const WAKE_THRESHOLD_MAX_MILLI: i32 = 980;
+pub const MOOD_BUOYANT_MILLI: i32 = 350;
+pub const MOOD_CAUTIOUS_MILLI: i32 = -350;
+pub const ENERGY_ALERT_MILLI: i32 = 450;
+pub const NEED_BALANCED_MAX_MILLI: i32 = 350;
+
+/// Embedded shared parity fixture (verified at runtime startup and on every runner bundle).
+pub const PARITY_FIXTURE_JSON: &str =
+    include_str!("../../../../tools/rhythm-tick/parity_cases.v1.json");
+
+static VERIFIED_CONSTANTS_DIGEST: OnceLock<Result<String, TickError>> = OnceLock::new();
+
+/// All 49 compiled tick constants in deterministic sorted-key order.
+#[must_use]
+pub fn compiled_constants_map() -> BTreeMap<&'static str, i64> {
+    BTreeMap::from([
+        ("active_plan_bump_milli", i64::from(ACTIVE_PLAN_BUMP_MILLI)),
+        (
+            "aging_thread_bump_cap_milli",
+            i64::from(AGING_THREAD_BUMP_CAP_MILLI),
+        ),
+        (
+            "aging_thread_bump_per_item_milli",
+            i64::from(AGING_THREAD_BUMP_PER_ITEM_MILLI),
+        ),
+        (
+            "brief_after_delay_ms",
+            i64::try_from(BRIEF_AFTER_DELAY_MS).unwrap_or(0),
+        ),
+        (
+            "brief_after_quiet_milli",
+            i64::from(BRIEF_AFTER_QUIET_MILLI),
+        ),
+        ("day_ms", i64::try_from(DAY_MS).unwrap_or(0)),
+        (
+            "day_quiet_drift_per_hr_milli",
+            i64::from(DAY_QUIET_DRIFT_PER_HR_MILLI),
+        ),
+        (
+            "default_wake_threshold_milli",
+            i64::from(DEFAULT_WAKE_THRESHOLD_MILLI),
+        ),
+        ("energy_alert_milli", i64::from(ENERGY_ALERT_MILLI)),
+        (
+            "energy_drift_per_hr_milli",
+            i64::from(ENERGY_DRIFT_PER_HR_MILLI),
+        ),
+        (
+            "failure_backoff_base_ms",
+            i64::try_from(FAILURE_BACKOFF_BASE_MS).unwrap_or(0),
+        ),
+        (
+            "failure_backoff_max_ms",
+            i64::try_from(FAILURE_BACKOFF_MAX_MS).unwrap_or(0),
+        ),
+        (
+            "failure_maintenance_bump_milli",
+            i64::from(FAILURE_MAINTENANCE_BUMP_MILLI),
+        ),
+        ("garden_energy_milli", i64::from(GARDEN_ENERGY_MILLI)),
+        (
+            "habituation_floor_milli",
+            i64::from(HABITUATION_FLOOR_MILLI),
+        ),
+        (
+            "habituation_lockout_relief_milli",
+            i64::from(HABITUATION_LOCKOUT_RELIEF_MILLI),
+        ),
+        (
+            "habituation_threshold_penalty_milli",
+            i64::from(HABITUATION_THRESHOLD_PENALTY_MILLI),
+        ),
+        (
+            "habituation_window_ms",
+            i64::try_from(HABITUATION_WINDOW_MS).unwrap_or(0),
+        ),
+        (
+            "idle_need_drift_per_hr_milli",
+            i64::from(IDLE_NEED_DRIFT_PER_HR_MILLI),
+        ),
+        (
+            "max_action_history",
+            i64::try_from(MAX_ACTION_HISTORY).unwrap_or(0),
+        ),
+        (
+            "max_consecutive_failures",
+            i64::from(MAX_CONSECUTIVE_FAILURES),
+        ),
+        (
+            "max_delayed_effects",
+            i64::try_from(MAX_DELAYED_EFFECTS).unwrap_or(0),
+        ),
+        (
+            "max_effect_id_chars",
+            i64::try_from(MAX_EFFECT_ID_CHARS).unwrap_or(0),
+        ),
+        ("max_elapsed_minutes", i64::from(MAX_ELAPSED_MINUTES)),
+        (
+            "max_emitted_sigs",
+            i64::try_from(MAX_EMITTED_SIGS).unwrap_or(0),
+        ),
+        (
+            "max_failure_sig_chars",
+            i64::try_from(MAX_FAILURE_SIG_CHARS).unwrap_or(0),
+        ),
+        ("max_note_chars", i64::try_from(MAX_NOTE_CHARS).unwrap_or(0)),
+        (
+            "max_now_json_bytes",
+            i64::try_from(MAX_NOW_JSON_BYTES).unwrap_or(0),
+        ),
+        (
+            "max_tick_state_bytes",
+            i64::try_from(MAX_TICK_STATE_BYTES).unwrap_or(0),
+        ),
+        (
+            "max_tool_slug_chars",
+            i64::try_from(MAX_TOOL_SLUG_CHARS).unwrap_or(0),
+        ),
+        ("milli_scale", i64::from(MILLI_SCALE)),
+        ("mood_buoyant_milli", i64::from(MOOD_BUOYANT_MILLI)),
+        ("mood_cautious_milli", i64::from(MOOD_CAUTIOUS_MILLI)),
+        (
+            "need_balanced_max_milli",
+            i64::from(NEED_BALANCED_MAX_MILLI),
+        ),
+        ("night_end_hour", i64::from(NIGHT_END_HOUR)),
+        (
+            "night_quiet_drift_per_hr_milli",
+            i64::from(NIGHT_QUIET_DRIFT_PER_HR_MILLI),
+        ),
+        ("night_start_hour", i64::from(NIGHT_START_HOUR)),
+        (
+            "pending_proposal_cooldown_ms",
+            i64::try_from(PENDING_PROPOSAL_COOLDOWN_MS).unwrap_or(0),
+        ),
+        ("quiet_suppress_milli", i64::from(QUIET_SUPPRESS_MILLI)),
+        ("schema_version", i64::from(TICK_SCHEMA_VERSION)),
+        ("setback_energy_milli", i64::from(SETBACK_ENERGY_MILLI)),
+        ("setback_mood_milli", i64::from(SETBACK_MOOD_MILLI)),
+        (
+            "setback_need_relief_milli",
+            i64::from(SETBACK_NEED_RELIEF_MILLI),
+        ),
+        (
+            "setback_quiet_bump_milli",
+            i64::from(SETBACK_QUIET_BUMP_MILLI),
+        ),
+        (
+            "wake_threshold_max_milli",
+            i64::from(WAKE_THRESHOLD_MAX_MILLI),
+        ),
+        (
+            "wake_threshold_min_milli",
+            i64::from(WAKE_THRESHOLD_MIN_MILLI),
+        ),
+        ("win_energy_milli", i64::from(WIN_ENERGY_MILLI)),
+        ("win_mood_milli", i64::from(WIN_MOOD_MILLI)),
+        ("win_need_relief_milli", i64::from(WIN_NEED_RELIEF_MILLI)),
+    ])
+}
+
+/// Verify all 49 compiled Rust constants match the embedded `parity_cases.v1.json` fixture
+/// and return the canonical 64-char SHA-256 constants digest. Checked at server startup and
+/// on every runner output bundle (R4-3).
+pub fn verify_compiled_constants() -> Result<&'static str, TickError> {
+    let res = VERIFIED_CONSTANTS_DIGEST.get_or_init(|| {
+        let doc: serde_json::Value =
+            serde_json::from_str(PARITY_FIXTURE_JSON).map_err(|_| TickError::ConstantsMismatch)?;
+        let obj = doc
+            .get("constants")
+            .and_then(serde_json::Value::as_object)
+            .ok_or(TickError::ConstantsMismatch)?;
+        let expected_digest = doc
+            .get("constants_digest")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(TickError::ConstantsMismatch)?;
+        let compiled = compiled_constants_map();
+        if obj.len() != compiled.len() {
+            return Err(TickError::ConstantsMismatch);
+        }
+        let mut canonical = String::new();
+        for (k, &v) in &compiled {
+            let Some(fx_v) = obj.get(*k).and_then(serde_json::Value::as_i64) else {
+                return Err(TickError::ConstantsMismatch);
+            };
+            if fx_v != v {
+                return Err(TickError::ConstantsMismatch);
+            }
+            use std::fmt::Write as _;
+            let _ = writeln!(&mut canonical, "{k}={v}");
+        }
+        let digest = hex_encode(&Sha256::digest(canonical.as_bytes()));
+        if digest != expected_digest {
+            return Err(TickError::ConstantsMismatch);
+        }
+        Ok(digest)
+    });
+    match res {
+        Ok(d) => Ok(d.as_str()),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// Canonical 64-char SHA-256 digest of the verified shared constants.
+pub fn constants_digest() -> Result<&'static str, TickError> {
+    verify_compiled_constants()
+}
 
 /// Provenance tag (ToS-clean gate: only local/owner/synthetic records are valid).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,17 +588,17 @@ impl Default for FeelingState {
 pub fn describe_feeling(mood: f64, energy: f64, needs: &NeedsState) -> String {
     let mood_m = float_to_milli_clamped(mood, -1_000, 1_000, 200);
     let energy_m = float_to_milli_clamped(energy, -1_000, 1_000, 600);
-    let mood_phrase = if mood_m >= 350 {
+    let mood_phrase = if mood_m >= MOOD_BUOYANT_MILLI {
         "Steady and buoyant."
     } else if mood_m >= 0 {
         "Calm and even."
-    } else if mood_m >= -350 {
+    } else if mood_m >= MOOD_CAUTIOUS_MILLI {
         "Cautious after a recent setback."
     } else {
         "Low morale; keep the next step small and concrete."
     };
 
-    let energy_phrase = if energy_m >= 450 {
+    let energy_phrase = if energy_m >= ENERGY_ALERT_MILLI {
         "Alert with room to work."
     } else if energy_m >= 0 {
         "Energy is moderate."
@@ -389,7 +607,7 @@ pub fn describe_feeling(mood: f64, energy: f64, needs: &NeedsState) -> String {
     };
 
     let (top_kind, top_val) = needs.top_need_milli();
-    let need_phrase = if top_val < 350 {
+    let need_phrase = if top_val < NEED_BALANCED_MAX_MILLI {
         "Needs feel balanced."
     } else {
         match top_kind {
@@ -541,8 +759,13 @@ pub struct TickProposal {
 }
 
 impl TickProposal {
-    /// Fail-closed validation of a runner-returned proposal (control chars + canonical Diary scan).
+    /// Fail-closed post-decode validation of a runner-returned proposal:
+    /// checks schema version, control chars + canonical Diary scan on EVERY string field,
+    /// strict 64-char hex `world_state_hash`, and bounded finite floats.
     pub fn validate_no_diary(&self) -> Result<(), TickError> {
+        if self.schema_version != TICK_SCHEMA_VERSION {
+            return Err(TickError::InvalidNumericField("proposal_version"));
+        }
         self.family.validate_no_diary()?;
         for s in [
             self.title.as_str(),
@@ -556,6 +779,15 @@ impl TickProposal {
             if contains_diary_marker(s) {
                 return Err(TickError::DiaryMarkerDetected);
             }
+        }
+        if self.world_state_hash.len() != 64 || !is_valid_hex(&self.world_state_hash, 64) {
+            return Err(TickError::InvalidNumericField("world_state_hash"));
+        }
+        if !self.top_need_value.is_finite() || !(0.0..=1.0).contains(&self.top_need_value) {
+            return Err(TickError::InvalidNumericField("top_need_value"));
+        }
+        if !self.habituation_relief.is_finite() || !(0.0..=1.0).contains(&self.habituation_relief) {
+            return Err(TickError::InvalidNumericField("habituation_relief"));
         }
         Ok(())
     }
@@ -579,20 +811,26 @@ impl TickProposal {
     }
 }
 
-/// Single bounded STDOUT JSON bundle emitted by the sealed runner (`<= 32 KiB`, zero `:rw` mounts).
+/// Single bounded STDOUT JSON bundle emitted by the zero-mount sealed runner (`<= 32 KiB`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TickRunnerOutput {
     pub v: u32,
+    pub constants_digest: String,
     pub state: TickState,
     pub now: TickNowTelemetry,
     pub decision: TickDecision,
 }
 
 impl TickRunnerOutput {
-    /// Single-authority fail-closed parser for raw STDOUT bytes from `run-sealed-tick.sh`.
-    /// Enforces `<= 32 KiB`, valid UTF-8, no control chars, and canonical Diary scan across
-    /// `state`, `now`, and `decision`/`proposal`.
+    /// Single-authority fail-closed parser for raw STDOUT bytes from the zero-mount container.
+    ///
+    /// Enforces `<= 32 KiB`, valid UTF-8, constants digest match, and **post-decode** validation
+    /// of EVERY decoded string (`state`, `now`, `SkipKeepGoing`, and `Propose`) so JSON `\uXXXX`
+    /// escapes can never smuggle Diary markers or control characters. Bounds `now` (`v == 1`,
+    /// `<= 8 KiB`, finite clamped floats, valid families) and recomputes `out.now` canonically
+    /// from the normalized `out.state`.
     pub fn from_json_bytes(raw: &[u8]) -> Result<Self, TickError> {
+        let expected_digest = verify_compiled_constants()?;
         if raw.len() > MAX_TICK_STATE_BYTES {
             return Err(TickError::StateTooLarge);
         }
@@ -608,7 +846,42 @@ impl TickRunnerOutput {
         if out.v != TICK_SCHEMA_VERSION {
             return Err(TickError::InvalidNumericField("runner_output_version"));
         }
+        if contains_control_chars(&out.constants_digest) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if out.constants_digest != expected_digest {
+            return Err(TickError::ConstantsMismatch);
+        }
         out.state.validate_no_diary()?;
+
+        // R4-1: Validate untrusted `now` telemetry strictly AFTER JSON decode (v==1, <= 8 KiB,
+        // finite bounded floats, no control chars or Diary markers, valid canonical families).
+        if out.now.v != TICK_SCHEMA_VERSION {
+            return Err(TickError::InvalidNumericField("now_version"));
+        }
+        let now_json =
+            serde_json::to_vec(&out.now).map_err(|_| TickError::InvalidNumericField("now_json"))?;
+        if now_json.len() > MAX_NOW_JSON_BYTES {
+            return Err(TickError::StateTooLarge);
+        }
+        if !out.now.feeling.mood.is_finite()
+            || !(-1.0..=1.0).contains(&out.now.feeling.mood)
+            || !out.now.feeling.energy.is_finite()
+            || !(-1.0..=1.0).contains(&out.now.feeling.energy)
+        {
+            return Err(TickError::InvalidNumericField("now_feeling"));
+        }
+        for v in [
+            out.now.needs.maintenance,
+            out.now.needs.curiosity,
+            out.now.needs.creation,
+            out.now.needs.follow_through,
+            out.now.needs.quiet,
+        ] {
+            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                return Err(TickError::InvalidNumericField("now_needs"));
+            }
+        }
         if contains_control_chars(&out.now.feeling.words) {
             return Err(TickError::ControlCharsForbidden);
         }
@@ -627,11 +900,38 @@ impl TickRunnerOutput {
             if contains_diary_marker(fam) {
                 return Err(TickError::DiaryMarkerDetected);
             }
+            let parsed = TickActionFamily::parse_wire(fam)?;
+            if parsed.canonical_key() != *fam {
+                return Err(TickError::InvalidFamily);
+            }
         }
-        if let TickDecision::Propose { ref proposal, .. } = out.decision {
-            proposal.validate_no_diary()?;
+
+        // R4-1: Validate EVERY decision variant AFTER JSON decode (catches \uXXXX escapes in SkipKeepGoing!).
+        match out.decision {
+            TickDecision::SkipKeepGoing {
+                ref world_state_hash,
+                ..
+            } => {
+                if contains_control_chars(world_state_hash) {
+                    return Err(TickError::ControlCharsForbidden);
+                }
+                if contains_diary_marker(world_state_hash) {
+                    return Err(TickError::DiaryMarkerDetected);
+                }
+                if world_state_hash.len() != 64 || !is_valid_hex(world_state_hash, 64) {
+                    return Err(TickError::InvalidNumericField("world_state_hash"));
+                }
+            }
+            TickDecision::Propose { ref proposal, .. } => {
+                proposal.validate_no_diary()?;
+            }
         }
-        out.state.normalize();
+
+        // Normalize state and recompute `now` canonically so untrusted runner text/floats cannot survive.
+        let now_ts = out.now.at_utc_ms;
+        let engine = TickEngine::try_from_state(out.state)?;
+        out.now = engine.telemetry_now(now_ts);
+        out.state = engine.state;
         Ok(out)
     }
 }
@@ -678,6 +978,7 @@ pub enum TickError {
     DiaryMarkerDetected,
     NonUtf8Input,
     ControlCharsForbidden,
+    ConstantsMismatch,
     InvalidNumericField(&'static str),
     InvalidFailureSignature,
     InvalidFamily,
@@ -3180,8 +3481,10 @@ mod tests {
         assert!(json_out.len() <= MAX_TICK_STATE_BYTES);
 
         // R3-1: TickRunnerOutput single-authority parser accepts valid bundle and rejects Diary/non-UTF-8/oversized.
+        let digest = verify_compiled_constants().expect("compiled constants match fixture");
         let bundle = TickRunnerOutput {
             v: TICK_SCHEMA_VERSION,
+            constants_digest: digest.to_owned(),
             state: TickState::default(),
             now: TickEngine::new().telemetry_now(t0),
             decision: TickDecision::SkipKeepGoing {
@@ -3201,12 +3504,152 @@ mod tests {
             TickRunnerOutput::from_json_bytes(&oversized),
             Err(TickError::StateTooLarge)
         );
-        let mut bad_bundle = bundle;
-        bad_bundle.now.feeling.words = "read %25252fdiary".to_owned();
-        let bad_bytes = serde_json::to_vec(&bad_bundle).unwrap();
+
+        // R4-3: constants digest mismatch MUST fail closed.
+        let mut bad_digest = bundle.clone();
+        bad_digest.constants_digest = "0".repeat(64);
         assert_eq!(
-            TickRunnerOutput::from_json_bytes(&bad_bytes),
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_digest).unwrap()),
+            Err(TickError::ConstantsMismatch)
+        );
+
+        // R4-1: bad bundle version, bad now.v, oversized now (>8 KiB), out-of-range now floats,
+        // tainted now.habituated_families, tainted state, tainted proposal -> ALL fail closed!
+        let mut bad_ver = bundle.clone();
+        bad_ver.v = 99;
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_ver).unwrap()),
+            Err(TickError::InvalidNumericField("runner_output_version"))
+        );
+
+        let mut bad_now_ver = bundle.clone();
+        bad_now_ver.now.v = 2;
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_now_ver).unwrap()),
+            Err(TickError::InvalidNumericField("now_version"))
+        );
+
+        let mut huge_now = bundle.clone();
+        huge_now.now.feeling.words = "w".repeat(MAX_NOW_JSON_BYTES + 50);
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&huge_now).unwrap()),
+            Err(TickError::StateTooLarge)
+        );
+
+        let mut bad_now_float = bundle.clone();
+        bad_now_float.now.feeling.mood = 99.0;
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_now_float).unwrap()),
+            Err(TickError::InvalidNumericField("now_feeling"))
+        );
+
+        let mut bad_now_fam = bundle.clone();
+        bad_now_fam.now.habituated_families = vec!["tool_task:not-valid!".to_owned()];
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_now_fam).unwrap()),
+            Err(TickError::InvalidFamily)
+        );
+
+        let mut bad_words = bundle.clone();
+        bad_words.now.feeling.words = "read %25252fdiary".to_owned();
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_words).unwrap()),
             Err(TickError::DiaryMarkerDetected)
+        );
+
+        // R4-1: JSON \uXXXX escape smuggling in SkipKeepGoing.world_state_hash MUST fail closed AFTER decode!
+        let escaped_skip = serde_json::to_string(&bundle).unwrap().replace(
+            &"a".repeat(64),
+            r"/var/lib/noevia-\u0064iary/\u0064iary.db\u0000",
+        );
+        let res_esc = TickRunnerOutput::from_json_bytes(escaped_skip.as_bytes());
+        assert!(
+            matches!(
+                res_esc,
+                Err(TickError::ControlCharsForbidden | TickError::DiaryMarkerDetected)
+            ),
+            "JSON \\uXXXX escape smuggling in SkipKeepGoing.world_state_hash must fail closed: {res_esc:?}"
+        );
+
+        // R4-1: JSON \u0064 escape smuggling without NUL in SkipKeepGoing.world_state_hash -> DiaryMarkerDetected!
+        let escaped_diary_only = serde_json::to_string(&bundle)
+            .unwrap()
+            .replace(&"a".repeat(64), r"/var/lib/noevia-\u0064iary/\u0064iary.db");
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(escaped_diary_only.as_bytes()),
+            Err(TickError::DiaryMarkerDetected)
+        );
+
+        // R4-1: Non-hex benign SkipKeepGoing.world_state_hash -> InvalidNumericField("world_state_hash")!
+        let mut bad_skip_hash = bundle.clone();
+        bad_skip_hash.decision = TickDecision::SkipKeepGoing {
+            reason_code: TickReasonCode::NoChangeKeepGoing,
+            world_state_hash: "not-a-64-char-hex-hash".to_owned(),
+            fired_after_count: 0,
+        };
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&bad_skip_hash).unwrap()),
+            Err(TickError::InvalidNumericField("world_state_hash"))
+        );
+
+        // R4-1: Tainted state (via \u0064 JSON escape) MUST fail closed!
+        let mut st_bundle = bundle.clone();
+        st_bundle.state.last_habituation_note = Some("PLACEHOLDER_NOTE".to_owned());
+        let st_escaped = serde_json::to_string(&st_bundle)
+            .unwrap()
+            .replace("PLACEHOLDER_NOTE", r"read \u0064iary.db");
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(st_escaped.as_bytes()),
+            Err(TickError::DiaryMarkerDetected)
+        );
+
+        // R4-1: Tainted Propose bundle (via \u0064 escape + non-hex hash) MUST fail closed!
+        let prop_bundle = TickRunnerOutput {
+            v: TICK_SCHEMA_VERSION,
+            constants_digest: digest.to_owned(),
+            state: TickState::default(),
+            now: TickEngine::new().telemetry_now(t0),
+            decision: TickDecision::Propose {
+                proposal: Box::new(TickProposal {
+                    schema_version: TICK_SCHEMA_VERSION,
+                    at_utc_ms: t0,
+                    family: TickActionFamily::PassionExplore,
+                    reason_code: TickReasonCode::NeedThresholdCrossed,
+                    urgency: TickUrgency::Low,
+                    title: "PLACEHOLDER_TITLE".to_owned(),
+                    prompt: "Safe check.".to_owned(),
+                    world_state_hash: "b".repeat(64),
+                    top_need: NeedKind::Curiosity,
+                    top_need_value: 0.85,
+                    feeling_words: "Calm and even.".to_owned(),
+                    habituation_relief: 1.0,
+                    provenance: TickProvenance::Local,
+                }),
+                fired_after_count: 0,
+            },
+        };
+        let prop_escaped = serde_json::to_string(&prop_bundle)
+            .unwrap()
+            .replace("PLACEHOLDER_TITLE", r"open \u0064iary");
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(prop_escaped.as_bytes()),
+            Err(TickError::DiaryMarkerDetected)
+        );
+
+        // R4-1: Valid bundle recomputes `now.feeling.words` canonically from normalized `state`.
+        let mut spoofed_words = bundle;
+        spoofed_words.now.feeling.words = "Arbitrary untrusted runner prose.".to_owned();
+        let parsed =
+            TickRunnerOutput::from_json_bytes(&serde_json::to_vec(&spoofed_words).unwrap())
+                .expect("valid bundle parses");
+        assert_eq!(
+            parsed.now.feeling.words,
+            describe_feeling(
+                parsed.state.feeling.mood,
+                parsed.state.feeling.energy,
+                &parsed.state.needs
+            ),
+            "server must recompute now.feeling.words canonically from normalized state"
         );
     }
 }
