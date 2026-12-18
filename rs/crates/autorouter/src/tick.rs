@@ -2756,15 +2756,22 @@ mod tests {
             let hour = u8::try_from(case["local_hour"].as_u64().unwrap()).unwrap();
             let elapsed_min = case["elapsed_minutes"].as_u64().unwrap();
             let t0 = 1_766_000_000_000_u64;
-            let mut st = TickState::default();
-            st.updated_at_utc_ms = t0;
-            st.feeling.mood = 0.20;
-            st.feeling.energy = 0.50;
-            st.needs.maintenance = 0.20;
-            st.needs.curiosity = 0.85;
-            st.needs.creation = 0.20;
-            st.needs.follow_through = 0.20;
-            st.needs.quiet = 0.65;
+            let st = TickState {
+                updated_at_utc_ms: t0,
+                feeling: FeelingState {
+                    mood: 0.20,
+                    energy: 0.50,
+                    ..FeelingState::default()
+                },
+                needs: NeedsState {
+                    maintenance: 0.20,
+                    curiosity: 0.85,
+                    creation: 0.20,
+                    follow_through: 0.20,
+                    quiet: 0.65,
+                },
+                ..TickState::default()
+            };
             let mut eng = TickEngine::try_from_state(st).unwrap();
             let mut sig = base_signals(t0 + elapsed_min * 60_000);
             sig.local_hour = hour;

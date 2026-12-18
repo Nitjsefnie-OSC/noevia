@@ -8854,7 +8854,7 @@ mod task_tests {
                 a.task_tools_enabled = false;
             })
             .unwrap();
-        assert_eq!(svc.decide_approval("qa-member", &aid, true).as_deref(), Some("approved"));
+        assert_eq!(svc.decide_approval("qa-member", &aid, true), Some("approved"));
 
         wait_run_state(&svc, "qa-member", &run_id, "failed").await;
         let run = store.run("qa-member", &run_id).unwrap().unwrap();
