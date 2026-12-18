@@ -1240,8 +1240,14 @@ async fn r2_h2_automated_lease_never_queues_behind_owner_hold_or_maintenance_hol
         "engine_busy"
     );
 
+    // R3-L1: Isolate maintenance-hold check on a fresh gate with owner_hold_ms = 0 so
+    // an active owner_hold cannot mask the maintenance-hold guard in arrive_lease_no_load.
+    let mut cfg_mh = full_auth_cfg(router.url());
+    cfg_mh.admission.owner_hold_ms = 0;
+    let gate_mh = start_gate(cfg_mh).await;
+
     let r_hold = client()
-        .post(gate.url("/gate/v1/maintenance"))
+        .post(gate_mh.url("/gate/v1/maintenance"))
         .header("content-type", "application/json")
         .header("x-noevia-gate-admin", ADMIN_SECRET)
         .body(json!({"reason": "r2-h2-test"}).to_string())
@@ -1255,7 +1261,7 @@ async fn r2_h2_automated_lease_never_queues_behind_owner_hold_or_maintenance_hol
         .to_owned();
 
     let r_lease_mh = client()
-        .post(gate.url("/gate/v1/leases"))
+        .post(gate_mh.url("/gate/v1/leases"))
         .header("content-type", "application/json")
         .header("x-noevia-class", "agent")
         .header("x-noevia-class-token", AGENT_SECRET)
@@ -1270,7 +1276,7 @@ async fn r2_h2_automated_lease_never_queues_behind_owner_hold_or_maintenance_hol
     );
 
     let _ = client()
-        .delete(gate.url(&format!("/gate/v1/maintenance/{hold_token}")))
+        .delete(gate_mh.url(&format!("/gate/v1/maintenance/{hold_token}")))
         .header("x-noevia-gate-admin", ADMIN_SECRET)
         .send()
         .await;
