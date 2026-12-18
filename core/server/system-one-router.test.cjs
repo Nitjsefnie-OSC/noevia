@@ -210,3 +210,40 @@ test('the router hands the decision call the sealed deadline, whatever the setti
   await mk({ NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '700' }).classify('Explain why the sky is blue in detail');
   assert.deepEqual(seen, [250, 700]);
 });
+
+test('#3547: 1200 ms compose default accepts a slow CPU decision backend that misses the 250 ms code default', async () => {
+  const slowBackend = {
+    supports: () => true,
+    locality: 'local',
+    decide: async () => {
+      await new Promise((r) => setTimeout(r, 90));
+      return { selected: 'smart', scores: { fast: 0.1, smart: 0.9 } };
+    },
+  };
+  const tight = createSystemOneRouter({
+    enabled: () => true,
+    roles: () => ({ fast: 'a', smart: 'b' }),
+    fallback: async () => 'fast',
+    env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '50' },
+    log: () => {},
+    precheck: false,
+    backend: slowBackend,
+  });
+  const missed = await tight.classifyWithDetails('Explain why the sky is blue in detail');
+  assert.equal(missed.routingDecision.status, 'fallback');
+  assert.equal(missed.routingDecision.fallbackCause, 'deadline');
+
+  const roomy = createSystemOneRouter({
+    enabled: () => true,
+    roles: () => ({ fast: 'a', smart: 'b' }),
+    fallback: async () => 'fast',
+    env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '1200' },
+    log: () => {},
+    precheck: false,
+    backend: slowBackend,
+  });
+  const answered = await roomy.classifyWithDetails('Explain why the sky is blue in detail');
+  assert.equal(answered.role, 'smart');
+  assert.equal(answered.routingDecision.status, 'accepted');
+  assert.equal(answered.routingDecision.fallbackCause, null);
+});

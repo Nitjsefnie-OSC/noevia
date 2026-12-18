@@ -25,6 +25,9 @@ if [ "\$1" = run ]; then
     *"--entrypoint /usr/local/bin/noevia-web-supervisor"*)
       cat "$work/supcheck"
       exit "\$(cat "$work/supcheck.rc" 2>/dev/null || echo 0)" ;;
+    *"NOEVIA_WEB_SUPERVISOR_BIN="*)
+      echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_BIN override refused in shipped image" >&2
+      exit 2 ;;
     *"/app/web-supervisor.sh --check"*)
       cat "$work/supcheck"
       exit "\$(cat "$work/supcheck.rc" 2>/dev/null || echo 0)" ;;
