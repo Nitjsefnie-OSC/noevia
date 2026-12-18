@@ -299,3 +299,26 @@ test('plainError hides "failed: 403" status text', async () => {
   assert.equal(plainError(new Error('Delete failed: 403'), 'Fallback.'), 'Fallback.');
   assert.equal(plainError(new Error('Only an administrator can do this.'), 'Fallback.'), 'Only an administrator can do this.');
 });
+
+test('removing a person shows a revoke warning when provider revoke was not confirmed (#4110)', async () => {
+  const { st, handler: base } = world();
+  const handler = (rel, method, body) => {
+    if (method === 'DELETE' && rel === '/api/admin/users/u2') {
+      st.users = st.users.filter((u) => u.id !== 'u2');
+      return { ok: true, revokeConfirmed: false, unconfirmedRevokes: ['claude', 'codex'], revokeWarning: 'raw-token-SECRET' };
+    }
+    return base(rel, method, body);
+  };
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    await pane(d, 'MembersPane');
+    await d.settle();
+    await d.click(d.q('button[aria-label="Remove Ana Reyes"]'));
+    await d.setValue(d.q('[role="alertdialog"] input'), 'ana');
+    await d.click([...d.w.document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Remove for good'));
+    await d.settle();
+    const warn = d.q('[data-admin-revoke-warning]');
+    assert.ok(warn, 'admin revoke warning must render');
+    assert.match(warn.textContent, /Removed Ana Reyes on this device; the provider did not confirm the revoke \(claude, codex\)/);
+    assert.equal(warn.textContent.includes('SECRET'), false, 'must never echo raw server strings');
+  });
+});

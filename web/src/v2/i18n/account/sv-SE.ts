@@ -288,6 +288,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) loggas ut och kan inte logga in förrän du slår på kontot igen. Inget raderas.",
   "account.admin.typeToConfirm": "Skriv {username} för att bekräfta",
   "account.admin.removed": "{name} har tagits bort.",
+  "account.admin.removedRevokeUnconfirmed": "{name} borttagen på den här enheten; leverantören bekräftade inte återkallandet ({providers}). Återkalla åtkomsten i kontoinställningarna hos dessa leverantörer.",
   "account.admin.removeFailed": "Personen kunde inte tas bort. Försök igen.",
   "account.admin.isOff": "{name} är avstängd.",
   "account.admin.removeForGood": "Ta bort för gott",

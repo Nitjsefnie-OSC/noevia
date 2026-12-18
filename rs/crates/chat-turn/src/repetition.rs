@@ -300,6 +300,34 @@ impl RepetitionGuard {
     }
 }
 
+/// #4160: trims a runaway repeated tail from answer `text` using ONLY `GuardConfig::CONTENT`
+/// with full Markdown fence tracking, so structured/table/fenced content is never collapsed under
+/// reasoning thresholds and compound long-unit loops trim to 1 copy of the outer unit.
+pub fn trim_repeated_content_tail(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let window_start = chars.len().saturating_sub(WINDOW_CHARS);
+    let Some(window) = chars.get(window_start..) else {
+        return text.to_owned();
+    };
+    let mut fence_tracker = RepetitionGuard::for_content(true);
+    fence_tracker.update_fence_state(text);
+    let in_fence = fence_tracker.fence.is_some();
+    let Some((period, _)) = detect_tail_loop_span(window, GuardConfig::CONTENT, in_fence) else {
+        return text.to_owned();
+    };
+    let len = chars.len();
+    let Some(unit) = chars.get(len.saturating_sub(period)..len) else {
+        return text.to_owned();
+    };
+    let mut run_start = len - period;
+    while run_start >= period && chars.get(run_start - period..run_start) == Some(unit) {
+        run_start -= period;
+    }
+    let keep_chars = (run_start + period).min(len);
+    let trimmed: String = chars.get(..keep_chars).unwrap_or(&chars).iter().collect();
+    trimmed.trim_end().to_owned()
+}
+
 /// Trims a runaway repeated tail from `text` before persistence, keeping the clean prefix and at
 /// most one copy of the repeated unit so transcripts do not store hundreds of duplicate lines.
 pub fn trim_repeated_tail(text: &str) -> String {
@@ -1348,6 +1376,46 @@ mod tests {
         assert!(
             off_1500.is_some_and(|v| v <= 6020),
             "1500-char x5 must trip at copy 4 (<= 6020 chars, pinning CONTENT_LONG_REPEATS=4), got {off_1500:?}"
+        );
+    }
+
+    #[test]
+    fn trim_repeated_content_tail_preserves_300_row_csv_and_trims_compound_1200_char_loop_4160() {
+        // (a) 300-row CSV (~13.2 KB < 16 KB structured bar) must remain completely intact.
+        let header = "date,item,qty,price,status,warehouse\n";
+        let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+        let csv = format!("{header}{}", row.repeat(300));
+        let kept_csv = trim_repeated_content_tail(&csv);
+        assert_eq!(kept_csv.matches(row).count(), 300);
+
+        // Fenced code block under 16 KB must also remain intact.
+        let code_line = "const value = compute(item);\n";
+        let fenced = format!("```js\n{}", code_line.repeat(80));
+        let kept_fenced = trim_repeated_content_tail(&fenced);
+        assert_eq!(kept_fenced.matches(code_line).count(), 80);
+
+        // (b) Compound loop: a 1,200-char unit whose tail has 20x a 40-char line (800 chars,
+        // which would trip GuardConfig::REASONING at 768 chars and under-trim), repeated 4 times.
+        let short_line = "Status check ok for sector alpha-0001.\n"; // 39 chars
+        assert!(short_line.len() >= 38 && short_line.len() <= 42);
+        let head = format!(
+            "Section report: {} ",
+            "detailed narrative sentence describing the full harbour dispatch summary. ".repeat(5)
+        );
+        let long_unit = format!("{head}\n{}", short_line.repeat(20));
+        assert!(
+            long_unit.len() >= 1150 && long_unit.len() <= 1300,
+            "long_unit len={}",
+            long_unit.len()
+        );
+        let looped = format!("Intro:\n{}", long_unit.repeat(4));
+        let trimmed = trim_repeated_content_tail(&looped);
+        assert!(trimmed.starts_with("Intro:\n"));
+        let long_copies = trimmed.matches(head.as_str()).count();
+        assert!(
+            (1..=2).contains(&long_copies),
+            "compound loop must trim to 1..=2 copies of the 1,200-char unit, got {long_copies} (len={})",
+            trimmed.len()
         );
     }
 }

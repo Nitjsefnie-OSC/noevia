@@ -288,6 +288,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) blir logget ut og kan ikke logge på før du slår kontoen på igjen. Ingenting slettes.",
   "account.admin.typeToConfirm": "Skriv {username} for å bekrefte",
   "account.admin.removed": "{name} ble fjernet.",
+  "account.admin.removedRevokeUnconfirmed": "{name} fjernet på denne enheten; leverandøren bekreftet ikke tilbakekallingen ({providers}). Tilbakekall tilgangen i kontoinnstillingene hos disse leverandørene.",
   "account.admin.removeFailed": "Personen kunne ikke fjernes. Prøv igjen.",
   "account.admin.isOff": "{name} er slått av.",
   "account.admin.removeForGood": "Fjern for godt",

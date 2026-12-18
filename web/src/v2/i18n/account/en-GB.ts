@@ -287,6 +287,7 @@ export const EN_GB_ACCOUNT = {
   "account.admin.switchOffBody": "{name} (@{username}) will be signed out and cannot sign in until you switch them back on. Nothing of theirs is deleted.",
   "account.admin.typeToConfirm": "Type {username} to confirm",
   "account.admin.removed": "{name} was removed.",
+  "account.admin.removedRevokeUnconfirmed": "Removed {name} on this device; the provider did not confirm the revoke ({providers}). Revoke access in those provider account settings.",
   "account.admin.removeFailed": "That person could not be removed. Try again.",
   "account.admin.isOff": "{name} is switched off.",
   "account.admin.removeForGood": "Remove for good",

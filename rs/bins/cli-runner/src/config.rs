@@ -3,6 +3,7 @@
 use cli_runner_proto::Cli;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// rlimits for one CLI (plan §D: address space 1.5 GiB claude, 4 GiB agy, which reserves about 2.5 GiB
 /// of address space just to start; nofile 1024; nproc 64).
@@ -65,6 +66,8 @@ pub struct Config {
     pub admission: Admission,
     /// Login PTY life, ms (contract §4: 10 minutes).
     pub login_ttl_ms: i64,
+    /// Logout command timeout (#4110: defaults to 20 s; tests may lower it).
+    pub logout_timeout: Duration,
     /// A file that must exist in `homes` before the runner starts (`CLI_RUNNER_HOMES_MARKER`): the
     /// encrypted volume puts it there when it is made, so an unmounted volume (an empty directory)
     /// stops the runner instead of receiving homes in plain text.
@@ -153,6 +156,7 @@ impl Config {
                 ]),
             },
             login_ttl_ms: cli_runner_proto::LOGIN_TTL_MS,
+            logout_timeout: Duration::from_secs(20),
             homes_marker: None,
         }
     }

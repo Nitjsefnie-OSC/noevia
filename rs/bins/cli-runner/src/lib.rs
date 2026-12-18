@@ -21,8 +21,8 @@ pub mod state;
 
 use admission::Gate;
 use cli_runner_proto::{
-    Answer, Capability, Cli, Event, Facts, Op, Refusal, Request, KEY_LEN, MAX_INPUT_BYTES,
-    MAX_REQUEST_LINE,
+    Answer, Capability, Cli, Event, Facts, Op, Refusal, Request, RevokeFailure, KEY_LEN,
+    MAX_INPUT_BYTES, MAX_REQUEST_LINE,
 };
 use config::Config;
 use login::{Decoder, InputError, Login};
@@ -44,8 +44,6 @@ const REFRESH_EVERY_MS: i64 = 10_000;
 const RECHECK_MS: i64 = 30 * 60 * 1000;
 /// A status or version command's limit.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
-/// A logout command's limit.
-const LOGOUT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest a request waits for the start-up version probes. Under the front's 10 s limit on a runner call, so
 /// that its "starting" answer arrives.
 const PROBE_WAIT: Duration = Duration::from_secs(8);
@@ -329,6 +327,12 @@ impl Drop for ProbesDone {
 enum Stream {
     Stdout,
     Stderr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureError {
+    Spawn,
+    TimedOut,
 }
 
 async fn write_line<T: serde::Serialize>(w: &mut (impl AsyncWriteExt + Unpin), v: &T) -> bool {
@@ -912,6 +916,20 @@ impl Inner {
         limit: Duration,
         from: Stream,
     ) -> Option<(Option<i32>, Vec<u8>)> {
+        self.run_capture_from_result(cli, uid, dir, args, limit, from)
+            .await
+            .ok()
+    }
+
+    async fn run_capture_from_result(
+        &self,
+        cli: Cli,
+        uid: u32,
+        dir: &Path,
+        args: &[&str],
+        limit: Duration,
+        from: Stream,
+    ) -> Result<(Option<i32>, Vec<u8>), CaptureError> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let mut std_cmd = spawn::command(&self.cfg, cli, uid, dir, &args, false);
         let (out, err) = match from {
@@ -925,11 +943,11 @@ impl Inner {
         let mut child = tokio::process::Command::from(std_cmd)
             .kill_on_drop(true)
             .spawn()
-            .ok()?;
+            .map_err(|_| CaptureError::Spawn)?;
         let pid = child.id();
         let mut stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match from {
-            Stream::Stdout => Box::new(child.stdout.take()?),
-            Stream::Stderr => Box::new(child.stderr.take()?),
+            Stream::Stdout => Box::new(child.stdout.take().ok_or(CaptureError::Spawn)?),
+            Stream::Stderr => Box::new(child.stderr.take().ok_or(CaptureError::Spawn)?),
         };
         let waiting = &mut child;
         let run = async {
@@ -948,10 +966,12 @@ impl Inner {
             let status = waiting.wait().await.ok();
             (status.and_then(|s| s.code()), out)
         };
-        let res = tokio::time::timeout(limit, run).await.ok();
+        let res = tokio::time::timeout(limit, run)
+            .await
+            .map_err(|_| CaptureError::TimedOut);
         // Too long: the CLI's group is killed while the CLI is still unreaped (its pid cannot be reused yet), then it
         // is reaped here, never by the runtime later (T2 #4006 L3).
-        if res.is_none() {
+        if res.is_err() {
             if let Some(pid) = pid {
                 spawn::kill_group(pid);
             }
@@ -1502,11 +1522,13 @@ impl Inner {
         if let Some(l) = self.live_login(hash, cli) {
             l.cancel();
         }
+        let mut revoke = Ok(());
         if let Some(uid) = self.uid_of(hash) {
             if cli == Cli::Claude {
                 self.sidecars.stop(uid);
             }
-            self.cli_logout(uid, cli).await;
+            revoke = self.cli_logout(uid, cli).await;
+            // Local home is always deleted even when remote revoke failed or timed out (#4110).
             if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str()).is_err() {
                 return Answer::refused(Refusal::Internal);
             }
@@ -1527,7 +1549,29 @@ impl Inner {
         }
         Answer {
             providers: Some(vec![f]),
+            revoke_confirmed: Some(revoke.is_ok()),
+            revoke_failure: revoke.err(),
             ..Answer::ok()
+        }
+    }
+
+    /// Runs a CLI logout command and maps only exit code / timeout / spawn status (#4110).
+    /// Stdout and stderr are discarded and never logged or returned.
+    async fn run_logout_cmd(
+        &self,
+        cli: Cli,
+        uid: u32,
+        dir: &Path,
+        args: &[&str],
+    ) -> Result<(), RevokeFailure> {
+        match self
+            .run_capture_from_result(cli, uid, dir, args, self.cfg.logout_timeout, Stream::Stdout)
+            .await
+        {
+            Ok((Some(0), _out)) => Ok(()),
+            Ok((Some(_), _)) | Ok((None, _)) => Err(RevokeFailure::Failed),
+            Err(CaptureError::TimedOut) => Err(RevokeFailure::TimedOut),
+            Err(CaptureError::Spawn) => Err(RevokeFailure::Unavailable),
         }
     }
 
@@ -1535,30 +1579,35 @@ impl Inner {
     /// the provider, so it never waits for, or is skipped for want of, a process slot: it counts in one if one is free.
     /// That also means it runs when memory admission (host or container) would refuse a new CLI process. The home is
     /// claimed, and a sign-out is one short run that a person asked for.
-    async fn cli_logout(&self, uid: u32, cli: Cli) {
+    ///
+    /// Returns `Ok(())` when no local home existed or the CLI confirmed logout; returns `Err(RevokeFailure)` when a
+    /// local home existed and the provider revoke did not complete cleanly (#4110).
+    async fn cli_logout(&self, uid: u32, cli: Cli) -> Result<(), RevokeFailure> {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
-        if !dir.is_dir() || !is_executable(&self.cfg.bin(cli)) {
-            return;
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        if !is_executable(&self.cfg.bin(cli)) {
+            return Err(RevokeFailure::Unavailable);
         }
         let _permit = self.gate.admit(cli).ok();
         match cli {
             Cli::Claude => {
-                let _ = self
-                    .run_capture(cli, uid, &dir, &["auth", "logout"], LOGOUT_TIMEOUT)
-                    .await;
+                self.run_logout_cmd(cli, uid, &dir, &["auth", "logout"])
+                    .await
             }
             Cli::Agy => self.agy_logout(uid, &dir).await,
-            Cli::Freebuff => {}
+            Cli::Freebuff => Err(RevokeFailure::Unavailable),
             Cli::Codex => {
-                let _ = self
-                    .run_capture(cli, uid, &dir, &codex_args(&["logout"]), LOGOUT_TIMEOUT)
-                    .await;
+                self.run_logout_cmd(cli, uid, &dir, &codex_args(&["logout"]))
+                    .await
             }
         }
     }
 
-    /// ACP `initialize`, then `logout` (as T3 does). Only the JSON-RPC answers are read.
-    async fn agy_logout(&self, uid: u32, dir: &Path) {
+    /// ACP `initialize`, then `logout` (as T3 does). Only the JSON-RPC answers are read; an ACP `error` object,
+    /// unexpected EOF, or timeout reports revoke failure (#4110).
+    async fn agy_logout(&self, uid: u32, dir: &Path) -> Result<(), RevokeFailure> {
         let args: Vec<OsString> = vec![
             "acp".into(),
             "--gemini-dir".into(),
@@ -1575,29 +1624,39 @@ impl Inner {
             .kill_on_drop(true)
             .spawn()
         else {
-            return;
+            return Err(RevokeFailure::Unavailable);
         };
         let pid = child.id();
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return;
+            return Err(RevokeFailure::Unavailable);
         };
         let talk = async {
             let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}});
             let out = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"logout","params":{}});
             if !write_line(&mut stdin, &init).await || !write_line(&mut stdin, &out).await {
-                return;
+                return Err(RevokeFailure::Failed);
             }
             let mut lines = BufReader::new(stdout.take(1024 * 1024)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let id = serde_json::from_str::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64));
-                if id == Some(2) {
-                    break;
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                if v.get("id").and_then(serde_json::Value::as_u64) == Some(2) {
+                    if v.get("error").is_some_and(|e| !e.is_null()) {
+                        return Err(RevokeFailure::Failed);
+                    }
+                    if v.get("result").is_some() {
+                        return Ok(());
+                    }
+                    return Err(RevokeFailure::Failed);
                 }
             }
+            Err(RevokeFailure::Failed)
         };
-        let _ = tokio::time::timeout(LOGOUT_TIMEOUT, talk).await;
+        let outcome = match tokio::time::timeout(self.cfg.logout_timeout, talk).await {
+            Ok(res) => res,
+            Err(_) => Err(RevokeFailure::TimedOut),
+        };
         if let Some(pid) = pid {
             spawn::kill_group(pid);
         }
@@ -1605,6 +1664,7 @@ impl Inner {
         if let Some(pid) = pid {
             spawn::kill_leftovers(pid);
         }
+        outcome
     }
 
     async fn wipe(self: &Arc<Self>, hash: &str) -> Answer {
@@ -1619,10 +1679,13 @@ impl Inner {
         for l in &mine {
             l.cancel();
         }
+        let mut unconfirmed: Vec<Cli> = Vec::new();
         if let Some(uid) = self.uid_of(hash) {
             self.sidecars.stop(uid);
             for cli in Cli::ALL {
-                self.cli_logout(uid, cli).await;
+                if self.cli_logout(uid, cli).await.is_err() {
+                    unconfirmed.push(cli);
+                }
             }
             if home::remove_account(&self.cfg.homes, uid).is_err() {
                 return Answer::refused(Refusal::Internal);
@@ -1633,7 +1696,15 @@ impl Inner {
                 return Answer::refused(Refusal::Internal);
             }
         }
-        Answer::ok()
+        Answer {
+            revoke_confirmed: Some(unconfirmed.is_empty()),
+            unconfirmed_revokes: if unconfirmed.is_empty() {
+                None
+            } else {
+                Some(unconfirmed)
+            },
+            ..Answer::ok()
+        }
     }
 
     /// Finished logins are kept for reattach until they expire, then forgotten.
@@ -1960,5 +2031,182 @@ mod tests {
         );
         assert_eq!(parse_version(b"agy v1.4.2").as_deref(), Some("1.4.2"));
         assert_eq!(parse_version(b"nothing"), None);
+    }
+
+    /// #4110: logout reports revokeConfirmed=true when CLI logout succeeds, and reports
+    /// revokeConfirmed=false + structured failure kind (failed / timed_out / unavailable) while
+    /// still deleting the local home and never leaking token text.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn logout_reports_revoke_outcome_and_never_leaks_tokens_4110() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let mut cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        cfg.logout_timeout = Duration::from_millis(300);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        let uid = inner.uid_for("u-4110").unwrap();
+        let account = home::account_dir(&inner.cfg.homes, uid);
+
+        // 1. Revoke OK for claude, codex, and agy -> revoke_confirmed=Some(true), no failure.
+        for cli in [Cli::Claude, Cli::Codex, Cli::Agy] {
+            let dir = home::ensure_cli_home(&inner.cfg.homes, uid, cli.as_str(), None).unwrap();
+            std::fs::write(dir.join("token.canary"), b"SYNTH_CANARY_OK").unwrap();
+            let ans = inner.logout("u-4110", cli).await;
+            assert!(ans.ok, "{cli:?}: {ans:?}");
+            assert_eq!(
+                ans.revoke_confirmed,
+                Some(true),
+                "{cli:?} ok revoke must confirm"
+            );
+            assert_eq!(
+                ans.revoke_failure, None,
+                "{cli:?} ok revoke must have no failure"
+            );
+            assert!(!dir.exists(), "{cli:?} local home must be deleted");
+        }
+
+        // 2. Non-zero exit (claude, codex) and ACP JSON-RPC error (agy) -> Failed, home deleted, zero token leak.
+        std::fs::write(account.join("fail-logout"), b"").unwrap();
+        for cli in [Cli::Claude, Cli::Codex, Cli::Agy] {
+            let dir = home::ensure_cli_home(&inner.cfg.homes, uid, cli.as_str(), None).unwrap();
+            std::fs::write(dir.join("token.canary"), b"SECRETTOKEN4110").unwrap();
+            let ans = inner.logout("u-4110", cli).await;
+            assert!(ans.ok, "{cli:?} logout must still succeed locally: {ans:?}");
+            assert_eq!(
+                ans.revoke_confirmed,
+                Some(false),
+                "{cli:?} failed revoke must report false"
+            );
+            assert_eq!(
+                ans.revoke_failure,
+                Some(RevokeFailure::Failed),
+                "{cli:?} must report Failed"
+            );
+            assert!(
+                !dir.exists(),
+                "{cli:?} local home must still be deleted on revoke failure"
+            );
+            let raw = serde_json::to_string(&ans).unwrap();
+            assert!(
+                !raw.contains("SECRETTOKEN4110"),
+                "answer must never leak token text: {raw}"
+            );
+            assert!(
+                !raw.contains("sk-ant-"),
+                "answer must never leak token prefix: {raw}"
+            );
+            assert!(
+                !raw.contains("sk-proj-"),
+                "answer must never leak token prefix: {raw}"
+            );
+            assert!(
+                !raw.contains("ya29."),
+                "answer must never leak token prefix: {raw}"
+            );
+        }
+        let _ = std::fs::remove_file(account.join("fail-logout"));
+
+        // 3. Timeout (claude, codex, agy) -> TimedOut, home deleted, zero token leak.
+        std::fs::write(account.join("hang-logout"), b"").unwrap();
+        for cli in [Cli::Claude, Cli::Codex, Cli::Agy] {
+            let dir = home::ensure_cli_home(&inner.cfg.homes, uid, cli.as_str(), None).unwrap();
+            std::fs::write(dir.join("token.canary"), b"SECRETTOKEN4110").unwrap();
+            let ans = inner.logout("u-4110", cli).await;
+            assert!(
+                ans.ok,
+                "{cli:?} timed-out logout must still succeed locally: {ans:?}"
+            );
+            assert_eq!(
+                ans.revoke_confirmed,
+                Some(false),
+                "{cli:?} timeout must report false"
+            );
+            assert_eq!(
+                ans.revoke_failure,
+                Some(RevokeFailure::TimedOut),
+                "{cli:?} must report TimedOut"
+            );
+            assert!(
+                !dir.exists(),
+                "{cli:?} local home must still be deleted on timeout"
+            );
+            let raw = serde_json::to_string(&ans).unwrap();
+            assert!(
+                !raw.contains("SECRETTOKEN4110"),
+                "timeout answer must never leak token text: {raw}"
+            );
+        }
+        let _ = std::fs::remove_file(account.join("hang-logout"));
+
+        // 4. Missing/unavailable CLI binary while local home exists -> Unavailable, home still deleted.
+        runner.shutdown();
+        let t2 = tempfile::tempdir().unwrap();
+        let cfg2 = Config::defaults(
+            t2.path().join("homes"),
+            t2.path().join("run"),
+            t2.path().join("empty-bin"),
+        );
+        let runner2 = start(cfg2).await.unwrap();
+        let inner2 = Arc::clone(&runner2.inner);
+        let uid2 = inner2.uid_for("u-missing").unwrap();
+        let dir2 = home::ensure_cli_home(&inner2.cfg.homes, uid2, "claude", None).unwrap();
+        let ans2 = inner2.logout("u-missing", Cli::Claude).await;
+        assert!(ans2.ok);
+        assert_eq!(ans2.revoke_confirmed, Some(false));
+        assert_eq!(ans2.revoke_failure, Some(RevokeFailure::Unavailable));
+        assert!(
+            !dir2.exists(),
+            "local home must still be deleted when binary is unavailable"
+        );
+        runner2.shutdown();
+    }
+
+    /// #4110: account wipe records which CLIs had unconfirmed revokes while still removing all homes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn wipe_records_unconfirmed_revokes_and_deletes_homes_4110() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+
+        // Wipe with failing logout -> records unconfirmed CLIs, still deletes account dir.
+        let uid_fail = inner.uid_for("u-wipe-fail").unwrap();
+        let acct_fail = home::account_dir(&inner.cfg.homes, uid_fail);
+        home::ensure_cli_home(&inner.cfg.homes, uid_fail, "claude", None).unwrap();
+        home::ensure_cli_home(&inner.cfg.homes, uid_fail, "codex", None).unwrap();
+        std::fs::write(acct_fail.join("fail-logout"), b"").unwrap();
+        let ans_fail = inner.wipe("u-wipe-fail").await;
+        assert!(ans_fail.ok);
+        assert_eq!(ans_fail.revoke_confirmed, Some(false));
+        let unconfirmed = ans_fail.unconfirmed_revokes.clone().unwrap_or_default();
+        assert!(
+            unconfirmed.contains(&Cli::Claude),
+            "expected claude in {unconfirmed:?}"
+        );
+        assert!(
+            unconfirmed.contains(&Cli::Codex),
+            "expected codex in {unconfirmed:?}"
+        );
+        assert!(
+            !acct_fail.exists(),
+            "account directory must still be deleted"
+        );
+        let raw = serde_json::to_string(&ans_fail).unwrap();
+        assert!(
+            !raw.contains("SECRETTOKEN4110"),
+            "wipe answer must never leak tokens: {raw}"
+        );
+
+        // Wipe with succeeding logout -> revoke_confirmed=Some(true), unconfirmed_revokes=None.
+        let uid_ok = inner.uid_for("u-wipe-ok").unwrap();
+        let acct_ok = home::account_dir(&inner.cfg.homes, uid_ok);
+        home::ensure_cli_home(&inner.cfg.homes, uid_ok, "claude", None).unwrap();
+        let ans_ok = inner.wipe("u-wipe-ok").await;
+        assert!(ans_ok.ok);
+        assert_eq!(ans_ok.revoke_confirmed, Some(true));
+        assert_eq!(ans_ok.unconfirmed_revokes, None);
+        assert!(!acct_ok.exists());
+        runner.shutdown();
     }
 }

@@ -28,6 +28,10 @@ export interface CliProvider {
   enabled: boolean;
   /** Set while a sign-in is running, so a reload can reattach to it. */
   loginId: string | null;
+  /** #4110: set on logout responses; false when the CLI's remote revoke failed, timed out, or could not run. */
+  revokeConfirmed?: boolean;
+  /** #4110: structured reason when revokeConfirmed is false. Never carries raw CLI output or tokens. */
+  revokeFailure?: 'failed' | 'timed_out' | 'unavailable';
 }
 
 export interface CliLogin {
@@ -83,6 +87,10 @@ export function parseCliProvider(v: unknown): CliProvider | null {
     canSignIn: o.canSignIn === true,
     enabled: o.enabled !== false,
     loginId: str(o.loginId),
+    ...(typeof o.revokeConfirmed === 'boolean' ? { revokeConfirmed: o.revokeConfirmed } : {}),
+    ...(o.revokeFailure === 'failed' || o.revokeFailure === 'timed_out' || o.revokeFailure === 'unavailable'
+      ? { revokeFailure: o.revokeFailure }
+      : {}),
   };
 }
 

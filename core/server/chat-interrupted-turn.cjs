@@ -56,7 +56,7 @@ function createSteps() {
 /** Follows one reply's stream events and builds the transcript entry the client would have saved. */
 function createTurnRecord({ now = Date.now } = {}) {
   const startedAt = now();
-  let content = '', reasoning = '', narration = '', model, routingDecision, routeTarget, sources, stats, paused, failed = false;
+  let content = '', reasoning = '', narration = '', model, routingDecision, routeTarget, sources, stats, paused, failed = false, repetitionFailure = null;
   // #2544: the tool steps by the event's array index. Kept in a Map, not an Array: an index a provider sends as
   // 4294967294 made the array sparse with a length of about 4.3 billion, and every listing walked its holes and
   // stalled the process. Same rules as the array it replaces: an index up to 2^32-2 is an element (counted in the
@@ -134,6 +134,10 @@ function createTurnRecord({ now = Date.now } = {}) {
           tokensPerSecond: count(ev.tokensPerSecond), elapsedMs: Math.max(0, now() - startedAt) };
         break;
       case 'error':
+        if (ev.code === 'repetition_loop') {
+          if (ev.repetitionSource !== 'reasoning' && typeof ev.trimmedContent === 'string') content = ev.trimmedContent;
+          repetitionFailure = str(ev.text) || 'Stopped early because the model started repeating itself. Try again or choose another model.';
+        }
         failed = true;
         break;
       default:
@@ -145,6 +149,25 @@ function createTurnRecord({ now = Date.now } = {}) {
     const calls = tools.listed().map((c) => (c.status === 'done' || c.status === 'denied' ? c : { ...c, status: 'stopped' }));
     const applied = calls.filter((c) => c.applied === true).length;
     if (failed) {
+      // #4160: a repetition-cut turn keeps its trimmed content plus the "stopped repeating" note.
+      if (repetitionFailure) {
+        const trimmed = content.trim() ? content.trimStart() : narration;
+        const note = paused || (applied ? { reason: 'stopped', applied } : undefined);
+        return {
+          role: 'assistant',
+          content: trimmed.trim() ? trimmed : '',
+          ...(model ? { model } : {}),
+          ...(routingDecision && trimmed.trim() ? { routingDecision } : {}),
+          ...(routeTarget ? { routeTarget } : {}),
+          ...(reasoning && trimmed.trim() ? { reasoning } : {}),
+          ...(calls.length ? { toolCalls: calls } : {}),
+          ...(stats ? { stats } : {}),
+          ...(sources && sources.length && trimmed.trim() ? { sources } : {}),
+          ...(note ? { paused: note } : {}),
+          error: true,
+          failure: repetitionFailure,
+        };
+      }
       // A failed reply is not kept, except as the record of the changes it saved (#658).
       if (!applied) return null;
       return { role: 'assistant', content: '', toolCalls: calls.filter((c) => c.status !== 'denied'),

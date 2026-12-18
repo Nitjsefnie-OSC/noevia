@@ -170,5 +170,22 @@ check "after a --prefix change no old-prefix container is reported gone" '[ "$(c
 run --prefix qa-new-
 check "the new prefix's state holds only its own containers" '[ "$(count)" -eq "$base" ] && ! grep -q "^qa-old-web-1" "$state" && grep -q "^qa-new-web-1" "$state"'
 
+# #3530: a typo in --prefix or an invalid --prefix refuses with exit 2 and preserves the old state.
+cp "$state" "$work/before-typo"
+base=$(count)
+run --prefix qa-typo- 2>"$work/err"; rc=$?
+check "#3530: mistyped --prefix exits 2, explains why, sends no alert, and preserves state" '[ $rc -eq 2 ] && grep -q "qa-typo-" "$work/err" && grep -q "refusing to drop old state" "$work/err" && [ "$(count)" -eq "$base" ] && cmp -s "$state" "$work/before-typo"'
+
+run --prefix "" 2>"$work/err"; rc=$?
+check "#3530: empty --prefix exits 2 with error and preserves state" '[ $rc -eq 2 ] && grep -q "invalid --prefix" "$work/err" && cmp -s "$state" "$work/before-typo"'
+
+run --prefix "qa bad*" 2>"$work/err"; rc=$?
+check "#3530: malformed --prefix exits 2 with error and preserves state" '[ $rc -eq 2 ] && grep -q "invalid --prefix" "$work/err" && cmp -s "$state" "$work/before-typo"'
+
+# #3530: when all containers of the SAME prefix genuinely vanish, it still alerts gone (not treated as typo).
+printf 'other-unrelated-1\n' > "$fix/names"
+run --prefix qa-new- 2>"$work/err"; rc=$?
+check "#3530: all containers of matching prefix vanishing still exits 0 and alerts gone" '[ $rc -eq 0 ] && [ "$(count)" -eq $((base+1)) ] && tail -1 "$sent" | grep -q "qa-new-web-1 gone"'
+
 echo "$passes passed, $fails failed"
 [ "$fails" -eq 0 ]

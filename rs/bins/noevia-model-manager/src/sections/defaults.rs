@@ -84,6 +84,68 @@ fn commas(number: &gguf::PyInt) -> String {
     }
     out
 }
+
+const GGUF_LIMITS: gguf::ReadLimits = gguf::ReadLimits {
+    header_bytes: 64 * 1024 * 1024,
+    retained_string_bytes: 4 * 1024 * 1024,
+    retained_values: 32768,
+    kv_count: 4096,
+    string_bytes: 65536,
+    key_bytes: 4096,
+};
+
+/// Inspect parsed GGUF metadata for draft/MTP head markers (noevia#4265):
+/// `general.type` in {draft, mtp, adapter, projector, mmproj}, `general.architecture` indicating
+/// a draft/MTP/projector arch, or `dflash.*` / `eagle.*` / `medusa.*` keys.
+pub(super) fn is_draft_or_mtp_raw(raw: &std::collections::HashMap<String, gguf::Value>) -> bool {
+    if let Some(gguf::Value::Str(kind)) = raw.get("general.type") {
+        let low = kind.trim().to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "draft" | "mtp" | "adapter" | "projector" | "mmproj"
+        ) {
+            return true;
+        }
+    }
+    if let Some(gguf::Value::Str(arch)) = raw.get("general.architecture") {
+        let low = arch.trim().to_ascii_lowercase();
+        if low == "mtp"
+            || low.starts_with("mtp-")
+            || low.ends_with("-mtp")
+            || low.contains("_mtp")
+            || ["dflash", "eagle", "medusa", "draft", "clip", "mmproj"]
+                .iter()
+                .any(|tok| low.contains(tok))
+        {
+            return true;
+        }
+    }
+    raw.keys().any(|k| {
+        let low = k.to_ascii_lowercase();
+        low.starts_with("dflash.") || low.starts_with("eagle.") || low.starts_with("medusa.")
+    })
+}
+
+/// Returns `Ok(true)` when a GGUF header identifies a draft/MTP head, `Ok(false)` for normal or
+/// garbage/truncated GGUF headers, and `Err(Error::Refused)` directly on budget refusal.
+pub(super) fn is_draft_or_mtp_gguf(file: std::fs::File, budget: &Budget) -> Result<bool, Error> {
+    let mut header = Header {
+        file,
+        read: 0,
+        refused: false,
+        budget,
+    };
+    let raw = gguf::read_raw_stream_with_limits(&mut header, GGUF_LIMITS);
+    if header.refused {
+        return Err(Error::Refused);
+    }
+    match raw {
+        Ok(raw) => Ok(is_draft_or_mtp_raw(&raw)),
+        Err(gguf::LimitedError::Budget) => Err(Error::Refused),
+        Err(gguf::LimitedError::Metadata(_)) => Ok(false),
+    }
+}
+
 pub fn suggest(
     summary: &gguf::Json,
     rope_text: &str,
@@ -158,6 +220,29 @@ impl Files {
         relative: Option<String>,
         budget: &mut Budget,
     ) -> Result<(Value, Vec<String>), Error> {
+        self.defaults_inner(name, items, relative, false, budget)?
+            .ok_or(Error::Refused)
+    }
+
+    #[cfg(feature = "native-safe-defaults")]
+    pub(super) fn defaults_for_safe(
+        &self,
+        name: &str,
+        items: &ini::Items,
+        relative: Option<String>,
+        budget: &mut Budget,
+    ) -> Result<Option<(Value, Vec<String>)>, Error> {
+        self.defaults_inner(name, items, relative, true, budget)
+    }
+
+    fn defaults_inner(
+        &self,
+        name: &str,
+        items: &ini::Items,
+        relative: Option<String>,
+        check_draft: bool,
+        budget: &mut Budget,
+    ) -> Result<Option<(Value, Vec<String>)>, Error> {
         let explicit = items
             .iter()
             .find(|(k, _)| k == "model")
@@ -197,12 +282,12 @@ impl Files {
         };
         let Some(file) = file else {
             budget.charge(name.len() + 128)?;
-            return Ok((
+            return Ok(Some((
                 json!({}),
                 vec![format!(
                     "No GGUF found for `{name}` — cannot suggest defaults from metadata."
                 )],
-            ));
+            )));
         };
         let mut header = Header {
             file,
@@ -226,6 +311,9 @@ impl Files {
         }
         let (summary, rope_text) = match raw {
             Ok(raw) => {
+                if check_draft && is_draft_or_mtp_raw(&raw) {
+                    return Ok(None);
+                }
                 if !raw.values().all(finite) {
                     return Err(Error::Refused);
                 }
@@ -245,7 +333,10 @@ impl Files {
             Err(gguf::LimitedError::Metadata(error)) => {
                 let text = error.to_string();
                 budget.charge(text.len() + 32)?;
-                return Ok((json!({}), vec![format!("Could not read GGUF: {text}")]));
+                return Ok(Some((
+                    json!({}),
+                    vec![format!("Could not read GGUF: {text}")],
+                )));
             }
         };
         let (mut values, mut hints) = suggest(&summary, &rope_text, budget)?;
@@ -275,7 +366,7 @@ impl Files {
                 format!("Sharded model ({total} parts) → `model = {model_rel}` pre-filled to the first shard; llama-server auto-loads the rest.")
             } else { format!("Model lives in a subdir → `model = {model_rel}` pre-filled with the absolute path.") });
         }
-        Ok((values, hints))
+        Ok(Some((values, hints)))
     }
 
     fn fill_first_companion(

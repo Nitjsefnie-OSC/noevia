@@ -719,6 +719,12 @@ export async function startChatStream(opts: {
           }).catch(() => undefined);
         }
       } else if (ev.type === 'error') {
+        // #4160: when the server cuts a repetition loop, switch the live streamed reply to the
+        // trimmed text so live view and saved/reloaded history match.
+        if (ev.code === 'repetition_loop' && ev.repetitionSource !== 'reasoning' && typeof ev.trimmedContent === 'string') {
+          acc = ev.trimmedContent;
+          patchEntryReply(entry, replyId, { content: acc });
+        }
         // #3627: a too-long refusal is terminal before any model call; clear the kept wait immediately
         // so Stop clears on that event instead of staying visible while polling history.
         if (ev.code === 'message_too_long') clearKeptTurn(chatId);
