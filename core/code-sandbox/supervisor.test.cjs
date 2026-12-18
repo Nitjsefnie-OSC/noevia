@@ -1119,12 +1119,16 @@ test('#4195: session-reaper --supervise-node scrubs GCONV_PATH, OPENSSL_*, NODE_
     timeout: 5000,
     env: {
       PATH: '/usr/bin:/bin',
+      HOME: '/tmp/noevia-home-keep',
+      TZ: 'UTC',
       NOEVIA_KEEP_ME: 'preserved',
       ...hostileVars,
     },
   });
   assert.equal(run.status, 0, run.stderr);
   const childEnv = JSON.parse(run.stdout.trim());
+  assert.equal(childEnv['HOME'], '/tmp/noevia-home-keep');
+  assert.equal(childEnv.TZ, 'UTC');
   assert.equal(childEnv.NOEVIA_KEEP_ME, 'preserved');
   assert.equal(childEnv.NOEVIA_SUPERVISOR_GUARDIAN, '1');
   for (const key of Object.keys(hostileVars)) {

@@ -1254,8 +1254,16 @@ mod tests {
         }
     }
 
+    // Serialize the 4 sweep unit tests that mutate process-wide SWEEP_STATE / DETACHED_CLEANUPS.
+    static SWEEP_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    async fn sweep_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        SWEEP_TEST_LOCK.get_or_init(|| Mutex::new(())).lock().await
+    }
+
     #[tokio::test]
     async fn coalesced_sweeps_complete_cleanly_even_when_runner_is_cancelled() {
+        let _sweep_guard = sweep_test_lock().await;
         // Hold SPAWN_SWEEP_LOCK so the first runner blocks inside `lock_owned`,
         // then launch a second coalesced caller, cancel the first runner, release
         // the lock, and prove the second caller takes over and completes cleanly
@@ -1281,6 +1289,7 @@ mod tests {
 
     #[tokio::test]
     async fn sole_runner_cancellation_with_no_waiters_hands_off_and_never_deadlocks() {
+        let _sweep_guard = sweep_test_lock().await;
         // Hold SPAWN_SWEEP_LOCK so the sole runner blocks inside `lock_owned()`, then
         // cancel it with ZERO concurrent waiters. RunnerGuard::drop must hand off the
         // pending generation so `wait_for_cleanup_idle()` finishes cleanly instead of hanging.
@@ -1301,8 +1310,9 @@ mod tests {
         assert!(state.completed_gen >= state.requested_gen);
     }
 
-    #[test]
-    fn detached_guards_moved_into_unpolled_futures_decrement_counter_on_drop() {
+    #[tokio::test]
+    async fn detached_guards_moved_into_unpolled_futures_decrement_counter_on_drop() {
+        let _sweep_guard = sweep_test_lock().await;
         let base = DETACHED_CLEANUPS.load(Ordering::SeqCst);
         {
             let cleanup_guard = DetachedCleanupGuard::new();
@@ -1332,6 +1342,7 @@ mod tests {
 
     #[tokio::test]
     async fn runner_guard_drop_never_exposes_zero_detached_gap_before_handoff() {
+        let _sweep_guard = sweep_test_lock().await;
         // Hold SPAWN_SWEEP_LOCK and repeatedly abort a sole runner while a concurrent
         // thread inspects SWEEP_STATE + DETACHED_CLEANUPS in a tight loop. Because
         // DetachedHandoffGuard::new_under_lock increments DETACHED_CLEANUPS BEFORE
