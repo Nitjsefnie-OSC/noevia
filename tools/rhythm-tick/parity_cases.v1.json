@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "habituation_cases": [
+    { "recent_count": 0, "expected_relief": 1.0 },
+    { "recent_count": 1, "expected_relief": 0.5 },
+    { "recent_count": 2, "expected_relief": 0.25 },
+    { "recent_count": 3, "expected_relief": 0.15 },
+    { "recent_count": 6, "expected_relief": 0.15 }
+  ],
+  "loss_aversion_cases": [
+    {
+      "name": "single_verified_win",
+      "start_mood": 0.2,
+      "ok": true,
+      "rejected_approval": false,
+      "expected_mood": 0.24
+    },
+    {
+      "name": "single_failure_7_5x_setback",
+      "start_mood": 0.2,
+      "ok": false,
+      "rejected_approval": false,
+      "expected_mood": -0.1
+    },
+    {
+      "name": "rejected_approval_7_5x_setback",
+      "start_mood": 0.2,
+      "ok": true,
+      "rejected_approval": true,
+      "expected_mood": -0.1
+    }
+  ]
+}

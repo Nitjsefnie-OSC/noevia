@@ -10,6 +10,7 @@ pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;

@@ -17,6 +17,7 @@ use autorouter::mind::{
     FeedView, MemoriesView, MindHarness, MindReadout, MindView, NowView, WhoView,
 };
 use autorouter::mode_switch::{BrainHarnessConfig, ModeSwitchArbiter};
+use autorouter::tick::{TickEngine, TickNowTelemetry};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
@@ -139,6 +140,7 @@ pub struct BrainHarnessState {
     pub arbiter: Mutex<ModeSwitchArbiter>,
     pub coordinator: Mutex<HandoverCoordinator>,
     pub mind: Mutex<MindHarness>,
+    pub tick: Mutex<TickEngine>,
     gate: Arc<Semaphore>,
 }
 
@@ -153,6 +155,7 @@ impl BrainHarnessState {
             arbiter: Mutex::new(ModeSwitchArbiter::new(cfg)),
             coordinator: Mutex::new(HandoverCoordinator::default()),
             mind: Mutex::new(MindHarness::default()),
+            tick: Mutex::new(TickEngine::new()),
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
     }
@@ -191,6 +194,12 @@ impl BrainHarnessState {
     #[must_use]
     pub fn readout_who(&self, now_ms: u64) -> Option<WhoView> {
         self.snapshot(now_ms, false).map(|r| r.who)
+    }
+
+    #[must_use]
+    pub fn readout_tick_now(&self, now_ms: u64) -> Option<TickNowTelemetry> {
+        let tick = self.tick.lock().ok()?;
+        Some(tick.telemetry_now(now_ms))
     }
 }
 

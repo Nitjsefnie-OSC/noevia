@@ -7796,4 +7796,215 @@ mod task_tests {
         }));
     }
 
+    #[tokio::test]
+    async fn rhythm_tick_dispatch_reuses_find_tools_approval_card_and_7_5x_rejection_feedback() {
+        let mut engine = autorouter::tick::TickEngine::new();
+        let t0 = 1_766_000_000_000_u64;
+        let signals = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 11,
+            run_all_exit_code: 2,
+            failure_signature: "deadbeef1234".to_owned(),
+            aging_thread_count: 1,
+            oldest_thread_hours: 4,
+            passion_count: 1,
+            active_plan_count: 1,
+            waiting_room_count: 0,
+            is_brief_pass: false,
+            gpu_idle: true,
+        };
+        let proposal = match engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &signals)
+            .expect("tick step")
+        {
+            autorouter::tick::TickDecision::Propose { proposal, .. } => Some(*proposal),
+            _ => None,
+        }
+        .expect("expected Propose on new failure signature");
+
+        let (eng, req_log) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 25, "completion_tokens": 12 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_find_1",
+                            "type": "function",
+                            "function": { "name": "find_tools", "arguments": "{\"query\":\"search\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 40, "completion_tokens": 15 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_web_1",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"workspace check\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 55, "completion_tokens": 14 },
+                "choices": [{ "message": { "content": "Stopped after approval was declined." } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            t0 as i64,
+        )
+        .expect("tick dispatch accepted");
+
+        // Trigger must be non-manual `rhythm_tick` (#4085: never auto-loads a GPU model).
+        let run = svc.store.run("qa-member", &run_id).unwrap().unwrap();
+        assert_eq!(run.trigger, crate::agents_tick::RHYTHM_TICK_TRIGGER);
+
+        // Must pause on full-argument approval card before executing tavily_search.
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        assert!(executed.lock().unwrap().is_empty());
+
+        // Round 0 must expose only CORE_READ_TOOLS + find_tools (not deferred tavily_search).
+        {
+            let reqs = req_log.lock().unwrap();
+            let r0_names: Vec<&str> = reqs[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+                .collect();
+            assert!(r0_names.contains(&"find_tools"));
+            assert!(!r0_names.contains(&"tavily_search"));
+        }
+
+        // Owner rejects approval -> tool never executes, 7.5x setback recorded in TickEngine.
+        let open = svc.open_approvals_for_run("qa-member", &run_id);
+        assert_eq!(open.len(), 1);
+        let aid = open[0].id.clone();
+        assert_eq!(svc.decide_approval("qa-member", &aid, false), Some("rejected"));
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+        assert!(executed.lock().unwrap().is_empty());
+
+        let mood_before = engine.state().feeling.mood;
+        crate::agents_tick::record_tick_dispatch_outcome(
+            &mut engine,
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            proposal.family,
+            false,
+            true,
+            t0 + 60_000,
+        )
+        .unwrap();
+        assert!(
+            ((mood_before - engine.state().feeling.mood) - 0.30).abs() < 1e-6,
+            "rejected approval must apply exact 7.5x setback (-0.30)"
+        );
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_dispatch_fails_closed_on_diary_paused_and_tools_disabled() {
+        let mut engine = autorouter::tick::TickEngine::new();
+        let t0 = 1_766_000_000_000_u64;
+        let signals = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 8,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 0,
+            oldest_thread_hours: 0,
+            passion_count: 1,
+            active_plan_count: 1,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+        let proposal = match engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &signals)
+            .unwrap()
+        {
+            autorouter::tick::TickDecision::Propose { proposal, .. } => Some(*proposal),
+            _ => None,
+        }
+        .expect("expected Propose on brief pass");
+
+        let (eng, _cap) = ScriptedEngine::new(vec![]);
+        let host = Arc::new(FakeToolHost::new());
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        // 1. DiaryPrivate fails closed with zero runs.
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::DiaryPrivate,
+                &proposal,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+
+        // 2. Diary marker inside prompt fails closed with zero runs.
+        let mut bad_prop = proposal.clone();
+        bad_prop.prompt = "Inspect /diary/2026-12.md for notes".to_owned();
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &bad_prop,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+
+        // 3. taskToolsEnabled = false refuses dispatch.
+        let mut adm = svc.store.admin().unwrap();
+        adm.task_tools_enabled = false;
+        svc.store.put_admin(&adm).unwrap();
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &proposal,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::TaskToolsDisabled)
+        );
+
+        // 4. Re-enable tools, pause user -> UserPaused refuses dispatch.
+        adm.task_tools_enabled = true;
+        svc.store.put_admin(&adm).unwrap();
+        let mut set = svc.store.settings("qa-member").unwrap();
+        set.paused = true;
+        svc.store.put_settings("qa-member", &set).unwrap();
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &proposal,
+                t0 as i64,
+            ),
+            Err(crate::agents_tick::TickDispatchError::UserPaused)
+        );
+
+        // Zero runs were ever created across all 4 refusals.
+        assert!(svc.store.runs("qa-member", None, None, 20).unwrap().is_empty());
+    }
+
 }
