@@ -882,7 +882,7 @@ pub fn build_tier1_request_body(
         &serde_json::to_string(&user_payload).unwrap_or_default(),
         TIER1_PROMPT_MAX_CHARS,
     );
-    let system_prompt = "You are Noevia's cheap Decide gate. Output ONLY a single JSON object with keys: decision (silent|defer_to_waiting_room|run_tool_proposal|notify_owner), moves (1..3 {tool,args} ONLY when decision=run_tool_proposal, else []), reason_code, rationale (1..140 chars), urgency (low|normal|high). No markdown, no extra keys.";
+    let system_prompt = "You are Novie's cheap Decide gate inside Noevia. Output ONLY a single JSON object with keys: decision (silent|defer_to_waiting_room|run_tool_proposal|notify_owner), moves (1..3 {tool,args} ONLY when decision=run_tool_proposal, else []), reason_code, rationale (1..140 chars), urgency (low|normal|high). No markdown, no extra keys.";
     let temp = f64::from(TIER1_TEMPERATURE_MILLI) / 1000.0;
 
     Ok(serde_json::json!({
@@ -1316,7 +1316,7 @@ pub fn build_speak_request_body(
         "forbidden_phrases": safe_forbidden,
         "is_brief": is_brief,
     });
-    let system = "You are Noevia's Speak step. Output ONLY a JSON object {\"claims\":[{\"move_index\":0,\"tool\":\"...\",\"ok\":true|false,\"error_code\":null|\"...\",\"pending_approval_id\":null|\"...\"}],\"summary\":\"\"} matching execution_receipt.move_results 1-to-1. Set summary ONLY to empty string or one of: Status update., Quick check-in., Heads up., Action needed., Approval requested., Quiet update., Briefing ready.";
+    let system = "You are Novie's Speak step inside Noevia. Output ONLY a JSON object {\"claims\":[{\"move_index\":0,\"tool\":\"...\",\"ok\":true|false,\"error_code\":null|\"...\",\"pending_approval_id\":null|\"...\"}],\"summary\":\"\"} matching execution_receipt.move_results 1-to-1. Set summary ONLY to empty string or one of: Status update., Quick check-in., Heads up., Action needed., Approval requested., Quiet update., Briefing ready.";
     let temp = f64::from(SPEAK_TEMPERATURE_MILLI) / 1000.0;
     Ok(serde_json::json!({
         "model": loaded_model,
@@ -2044,6 +2044,30 @@ mod tests {
         assert_eq!(req["max_tokens"], 128);
         assert_eq!(req["temperature"], 0.0);
         assert_eq!(req["enable_thinking"], false);
+        let decide_sys = req["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(
+            decide_sys.contains("Novie") && decide_sys.contains("Noevia"),
+            "{decide_sys}"
+        );
+        let speak_req = build_speak_request_body(
+            "qwen-35b-loaded",
+            &ExecutionReceipt {
+                run_id: Some("r1".to_owned()),
+                move_results: vec![],
+                pending_approval_id: None,
+            },
+            "calm",
+            "connection",
+            "quiet",
+            &[],
+            false,
+        )
+        .expect("speak request builds");
+        let speak_sys = speak_req["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(
+            speak_sys.contains("Novie") && speak_sys.contains("Noevia"),
+            "{speak_sys}"
+        );
 
         // H3: JSON-escaped control char `\u0007` inside mv.args MUST be rejected AFTER decode!
         let ctrl_args = br#"{"decision":"run_tool_proposal","moves":[{"tool":"a","args":{"q":"bad\u0007ctrl"}}],"reason_code":"brief","rationale":"ok","urgency":"low"}"#;
