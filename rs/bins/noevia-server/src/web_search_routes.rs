@@ -493,6 +493,7 @@ async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> 
                     nextcloud: None,
                     write_fence: None,
                     local_turn: Some(false),
+                    time_zone: None,
                 };
                 let stopped = Arc::new(|| false);
                 return match tokio::time::timeout(
