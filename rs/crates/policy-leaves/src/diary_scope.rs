@@ -26,13 +26,31 @@ pub fn is_unicode_whitespace(c: char) -> bool {
     )
 }
 
-/// Invisible / default-ignorable characters stripped everywhere before trimming and prefix matching
-/// so look-alikes (`\u{200B}Diary`, `D\u{200B}iary`, `Di\u{00AD}ary`, `\u{FEFF}Diary`, ...)
-/// fail closed as Diary.
+/// Full Unicode `Default_Ignorable_Code_Point` table (Unicode 17.0: 17 ranges, 4,174 code points),
+/// stripped everywhere before trimming and prefix matching so look-alikes (`\u{200B}Diary`,
+/// `\u{202A}Diary`, `\u{2066}Diary`, `D\u{FE0F}iary`, `\u{061C}Diary`, `\u{E0001}Diary`,
+/// `\u{3164}Diary`, `\u{17B4}Diary`, ...) fail closed as Diary (noevia#4222, noevia#4249).
+/// Kept as an explicit range table identical to `core/server/diary-scope.cjs` (no extra crate).
 pub fn is_invisible(c: char) -> bool {
     matches!(
         c as u32,
-        0x00AD | 0x034F | 0x180E | 0x200B..=0x200F | 0x2060..=0x2064 | 0xFEFF
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
     )
 }
 

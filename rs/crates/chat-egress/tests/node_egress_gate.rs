@@ -565,3 +565,23 @@ fn fixture_parity_all_cases() {
         failed[..failed.len().min(5)].join("\n")
     );
 }
+
+#[test]
+fn hold_uses_shared_diary_tool_normaliser_4249() {
+    for name in [
+        "\u{202A}diary_read",
+        "\u{2066}diary_search",
+        "D\u{FE0F}iary_append",
+        "\u{061C}diary_read",
+        "\u{E0001}diary_search",
+        "\u{3164}diary_read",
+        "\u{17B4}diary_read",
+        "mcp__noevia_diary__search",
+    ] {
+        assert_eq!(
+            chat_egress::tool_result_flag(name, "plain text", true),
+            Some("diary"),
+            "tool_result_flag must catch {name:?}"
+        );
+    }
+}

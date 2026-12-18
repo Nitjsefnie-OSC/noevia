@@ -93,3 +93,36 @@ test('a Diary tool run with no chat id is marked under the space, or under no ke
   assert.equal(await touched({}), true, 'a call with no key at all');
   assert.equal(await scope.diaryTouched({ workspace: {}, history: [], chatId: 'chat-9' }), true, 'no folder to read the mark from fails closed');
 });
+
+test('invisible strip matches full Unicode Default_Ignorable_Code_Point over every scalar value (#4249)', () => {
+  const re = /^\p{Default_Ignorable_Code_Point}$/u;
+  let stripped = 0;
+  for (let cp = 0; cp <= 0x10FFFF; cp++) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const ch = String.fromCodePoint(cp);
+    const want = re.test(ch);
+    const got = scope.normaliseDiaryId(`d${ch}iary`) === 'diary';
+    assert.equal(got, want, `U+${cp.toString(16).toUpperCase()}`);
+    if (got) stripped++;
+  }
+  assert.equal(stripped, 4174, 'exact Default_Ignorable_Code_Point count');
+});
+
+test('tools-mode.cjs routes diary_ checks through shared isDiaryTool helper (#4249)', () => {
+  const tm = require('./tools-mode.cjs');
+  const variants = [
+    'Diary_search',
+    '\u202Adiary_read',
+    '\u2066diary_search',
+    'D\uFE0Fiary_read',
+    '\u061Cdiary_read',
+    '\u{E0001}diary_search',
+    '\u3164diary_read',
+    '\u17B4diary_read',
+    'mcp__noevia_diary__search',
+  ];
+  for (const name of variants) {
+    assert.equal(tm.wantsWeb('tell me more', ['search the web for news', { tool: name }]), false, `wantsWeb stops on ${JSON.stringify(name)}`);
+    assert.deepEqual(tm.recentToolboxes([{ role: 'tool', name }], []), ['diary'], `recentToolboxes marks diary for ${JSON.stringify(name)}`);
+  }
+});

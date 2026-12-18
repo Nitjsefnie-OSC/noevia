@@ -195,7 +195,7 @@ pub fn node_open(
                         }
                     }
                     Earlier::Tool(name) => {
-                        if name.starts_with("diary_") {
+                        if policy_leaves::diary_scope::is_diary_tool(name) {
                             stop = true;
                             continue;
                         }

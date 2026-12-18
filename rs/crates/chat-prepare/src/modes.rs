@@ -677,8 +677,8 @@ pub fn cloud_model(cloud: &JValue, role: &str) -> Result<JValue, Halt> {
     Ok(JValue::from(""))
 }
 
-/// `hasDiaryContent(history)`: a Diary tool's result in the history (`/^diary[_-]/i`, whose
-/// case folding without the `u` flag never maps a non-ASCII letter to an ASCII one). `String()`
+/// `hasDiaryContent(history)`: a Diary tool's result in the history (via the shared
+/// `policy_leaves::diary_scope::is_diary_tool` normaliser, noevia#4249). `String()`
 /// of a name with its own `toString` throws.
 pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
     let JValue::Arr(items) = history else {
@@ -695,9 +695,7 @@ pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
         } else {
             String::new()
         };
-        let b = name.as_bytes();
-        let head = b.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(b"diary"));
-        if head && matches!(b.get(5), Some(b'_' | b'-')) {
+        if policy_leaves::diary_scope::is_diary_tool(&name) {
             return Ok(true);
         }
     }

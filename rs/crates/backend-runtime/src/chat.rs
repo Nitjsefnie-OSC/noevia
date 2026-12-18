@@ -680,7 +680,7 @@ impl Runtime {
                     .store
                     .tool_mode(binding, name, tool.mutating())
                     .is_ok_and(|m| m != policy_leaves::Mode::Block)
-                && !(external && (tool.private() || name.starts_with("diary_")))
+                && !(external && (tool.private() || policy_leaves::diary_scope::is_diary_tool(name)))
                 && match tool.toolbox() {
                     None => true,
                     Some(id) => self.store.project(binding).is_ok_and(|project| {
@@ -708,7 +708,7 @@ impl Runtime {
                     call.pointer("/function/name")
                         .and_then(Value::as_str)
                         .is_some_and(|name| {
-                            name.starts_with("diary_")
+                            policy_leaves::diary_scope::is_diary_tool(name)
                                 || self.tools.get(name).is_none_or(|t| t.private())
                         })
                 })

@@ -439,6 +439,10 @@ impl Body for chat_prepare::roles::Refusal {
 fn the_pure_helpers() {
     let h = |name: &str| JValue::Arr(vec![JValue::obj([("role", s("tool")), ("name", s(name))])]);
     assert!(has_diary_content(&h("DIARY_x")).unwrap());
+    assert!(has_diary_content(&h("\u{2066}diary_read")).unwrap());
+    assert!(has_diary_content(&h("D\u{FE0F}iary_search")).unwrap());
+    assert!(has_diary_content(&h("\u{E0001}diary_read")).unwrap());
+    assert!(has_diary_content(&h("mcp__noevia_diary__search")).unwrap());
     assert!(!has_diary_content(&h("diaryx")).unwrap());
     assert!(!has_diary_content(&h("diar\u{fc}_x")).unwrap());
     let bad = JValue::Arr(vec![JValue::obj([
@@ -723,4 +727,54 @@ fn hard_local_holds_for_all_diary_space_variants_and_allows_ordinary_spaces() {
     }
     let ordinary = run("work-notes");
     assert_eq!(ordinary.route, "cloud", "work-notes may route to cloud");
+}
+
+#[test]
+fn diary_tool_helpers_use_shared_policy_leaves_normaliser_4249() {
+    use chat_prepare::offer::{grounded_route_note, DIARY_GROUNDING};
+    use chat_prepare::tools_mode::carried_local_diary;
+    use chat_prepare::web_need::{node_open, Earlier, ToolKind, WebChoice};
+    use chat_prepare::Entry;
+
+    let variants = [
+        "Diary_search",
+        "\u{202A}diary_read",
+        "\u{2066}diary_search",
+        "D\u{FE0F}iary_append",
+        "\u{061C}diary_read",
+        "\u{E0001}diary_search",
+        "\u{3164}diary_read",
+        "\u{17B4}diary_read",
+        "mcp__noevia_diary__search",
+    ];
+    for name in variants {
+        assert!(
+            !node_open(
+                WebChoice::Auto,
+                "tell me more",
+                &[Earlier::User("search the web for news"), Earlier::Tool(name)],
+                false,
+                &|_| ToolKind::Public,
+            ),
+            "node_open must stop on {name:?}"
+        );
+        let hist = [Entry {
+            role: "tool".to_string(),
+            name: Some(name.to_string()),
+            ..Entry::default()
+        }];
+        assert!(
+            carried_local_diary(&hist, &[]),
+            "carried_local_diary must detect {name:?}"
+        );
+        assert_eq!(
+            grounded_route_note("note".to_string(), true, Some(name)),
+            "note",
+            "grounded_route_note recognizes gate tool {name:?}"
+        );
+    }
+    assert_eq!(
+        grounded_route_note("note".to_string(), true, Some("web_search")),
+        format!("note {DIARY_GROUNDING}")
+    );
 }
