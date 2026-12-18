@@ -872,7 +872,25 @@ impl Store {
     }
 
     pub fn put_settings(&self, user: &str, s: &Settings) -> Result<()> {
-        self.with(|c| put_settings_in(c, user, s))
+        let non_default_quiet = s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
+            || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR;
+        self.with(|c| put_settings_in(c, user, s, non_default_quiet))
+    }
+
+    /// Persist user settings, running additive quiet-hours DDL only when `allow_quiet_ddl` is true
+    /// (i.e. `NOEVIA_DECIDE_SPEAK_V1` is ON) and quiet hours differ from defaults (`r3-MED-2`).
+    pub fn put_settings_with_quiet(
+        &self,
+        user: &str,
+        s: &Settings,
+        allow_quiet_ddl: bool,
+    ) -> Result<()> {
+        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl))
+    }
+
+    /// Read-only check for whether additive `quiet_start_hour`/`quiet_end_hour` columns exist.
+    pub fn has_quiet_hour_columns(&self) -> Result<bool> {
+        self.with(|c| agent_settings_has_quiet_cols(c))
     }
 
     // ---- runs ----
@@ -1875,23 +1893,53 @@ fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
     }
 }
 
-fn put_settings_in(c: &Connection, user: &str, s: &Settings) -> rusqlite::Result<()> {
-    ensure_agent_settings_quiet_cols(c)?;
-    let qs = i64::from(s.quiet_start_hour % 24);
-    let qe = i64::from(s.quiet_end_hour % 24);
-    c.execute(
-        "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour)          VALUES(?1,?2,?3,?4,?5,?6,?7)          ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5, quiet_start_hour=?6, quiet_end_hour=?7",
-        params![
-            user,
-            i64::from(s.paused),
-            i64::from(s.full_auto),
-            s.daily_token_cap,
-            s.max_run_secs,
-            qs,
-            qe
-        ],
-    )
-    .map(|_| ())
+fn put_settings_in(
+    c: &Connection,
+    user: &str,
+    s: &Settings,
+    allow_quiet_ddl: bool,
+) -> rusqlite::Result<()> {
+    let has_cols = agent_settings_has_quiet_cols(c)?;
+    let write_quiet = if has_cols {
+        true
+    } else if allow_quiet_ddl
+        && (s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
+            || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR)
+    {
+        ensure_agent_settings_quiet_cols(c)?;
+        true
+    } else {
+        false
+    };
+    if write_quiet {
+        let qs = i64::from(s.quiet_start_hour % 24);
+        let qe = i64::from(s.quiet_end_hour % 24);
+        c.execute(
+            "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour)              VALUES(?1,?2,?3,?4,?5,?6,?7)              ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5, quiet_start_hour=?6, quiet_end_hour=?7",
+            params![
+                user,
+                i64::from(s.paused),
+                i64::from(s.full_auto),
+                s.daily_token_cap,
+                s.max_run_secs,
+                qs,
+                qe
+            ],
+        )
+        .map(|_| ())
+    } else {
+        c.execute(
+            "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs)              VALUES(?1,?2,?3,?4,?5)              ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
+            params![
+                user,
+                i64::from(s.paused),
+                i64::from(s.full_auto),
+                s.daily_token_cap,
+                s.max_run_secs
+            ],
+        )
+        .map(|_| ())
+    }
 }
 
 fn tokens_since(c: &Connection, user: Option<&str>, since: i64) -> rusqlite::Result<i64> {

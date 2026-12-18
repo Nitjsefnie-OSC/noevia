@@ -1646,3 +1646,53 @@ fn needs_input_busy_is_user_scoped_and_owner_quiet_hours_persist_lazily() {
     assert!(!s.settings(A).unwrap().is_quiet_hour(23));
     assert!(!s.settings(A).unwrap().is_quiet_hour(3));
 }
+
+#[test]
+fn put_settings_performs_zero_ddl_when_flag_off_or_default_quiet_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "fresh store must not have quiet-hours columns before flag-ON write"
+    );
+
+    // Default quiet hours (22..7) with paused/cap change: ZERO ALTER TABLE DDL!
+    let mut base = s.settings(A).unwrap();
+    base.paused = true;
+    base.daily_token_cap = 5_000;
+    s.put_settings(A, &base).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "r3-MED-2: put_settings with default quiet hours must run ZERO ALTER TABLE DDL"
+    );
+    let after_base = s.settings(A).unwrap();
+    assert!(after_base.paused);
+    assert_eq!(after_base.daily_token_cap, 5_000);
+    assert_eq!(after_base.quiet_start_hour, DEFAULT_QUIET_START_HOUR);
+    assert_eq!(after_base.quiet_end_hour, DEFAULT_QUIET_END_HOUR);
+
+    // Flag OFF (`allow_quiet_ddl = false`) even if quiet hours differ: ZERO ALTER TABLE DDL!
+    let mut flag_off_custom = after_base;
+    flag_off_custom.paused = false;
+    flag_off_custom.quiet_start_hour = 23;
+    flag_off_custom.quiet_end_hour = 6;
+    s.put_settings_with_quiet(A, &flag_off_custom, false).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "r3-MED-2: put_settings_with_quiet(false) must run ZERO ALTER TABLE DDL when flag is OFF"
+    );
+    let after_off = s.settings(A).unwrap();
+    assert!(!after_off.paused);
+    assert_eq!(after_off.quiet_start_hour, DEFAULT_QUIET_START_HOUR);
+    assert_eq!(after_off.quiet_end_hour, DEFAULT_QUIET_END_HOUR);
+
+    // Flag ON (`allow_quiet_ddl = true`) with custom quiet hours: runs additive DDL and persists!
+    s.put_settings_with_quiet(A, &flag_off_custom, true).unwrap();
+    assert!(
+        s.has_quiet_hour_columns().unwrap(),
+        "flag-ON custom quiet-hours save must add and persist quiet columns"
+    );
+    let after_on = s.settings(A).unwrap();
+    assert_eq!(after_on.quiet_start_hour, 23);
+    assert_eq!(after_on.quiet_end_hour, 6);
+}

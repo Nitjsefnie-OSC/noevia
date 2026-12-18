@@ -2378,13 +2378,16 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
         if let Some(c) = cap {
             s.daily_token_cap = c;
         }
-        if let Some(qs) = quiet_start {
-            s.quiet_start_hour = qs;
+        let allow_quiet = svc.decide_speak_v1();
+        if allow_quiet {
+            if let Some(qs) = quiet_start {
+                s.quiet_start_hour = qs;
+            }
+            if let Some(qe) = quiet_end {
+                s.quiet_end_hour = qe;
+            }
         }
-        if let Some(qe) = quiet_end {
-            s.quiet_end_hour = qe;
-        }
-        svc.store.put_settings(&user, &s)?;
+        svc.store.put_settings_with_quiet(&user, &s, allow_quiet)?;
         svc.bump_decide_gen();
         let code = format!(
             "paused:{}{}",

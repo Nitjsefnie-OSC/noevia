@@ -390,6 +390,9 @@ pub struct Config {
     /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, strict, off by default): gates proactive
     /// autonomous messages through the Decide -> Execute -> Speak pipeline and anti-repetition ring.
     pub decide_speak_v1: bool,
+    /// Configured owner local timezone (`NOEVIA_RHYTHM_TICK_TZ`, defaults to UTC) used by quiet
+    /// hours in both the rhythm tick runner and `decide_gate_feed_post` (`r3-LOW-2`).
+    pub owner_tz: chrono_tz::Tz,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -949,6 +952,16 @@ impl Config {
         }
         let rhythm_tick_on =
             crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
+        let owner_tz: chrono_tz::Tz = if rhythm_tick_on || decide_speak_v1 {
+            match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
+                None => chrono_tz::UTC,
+                Some(raw) => raw
+                    .parse::<chrono_tz::Tz>()
+                    .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
+            }
+        } else {
+            chrono_tz::UTC
+        };
         let rhythm_tick = if rhythm_tick_on {
             if !brain_handover_v1 || !agents_feed {
                 return Err(format!(
@@ -994,12 +1007,7 @@ impl Config {
                         )
                     })?,
             };
-            let tz: chrono_tz::Tz = match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
-                None => chrono_tz::UTC,
-                Some(raw) => raw
-                    .parse::<chrono_tz::Tz>()
-                    .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
-            };
+            let tz = owner_tz;
             let instance_scope = match get(RHYTHM_TICK_INSTANCE).filter(|s| !s.is_empty()) {
                 None => crate::agents_tick::DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
                 Some(raw) => {
@@ -1449,6 +1457,7 @@ impl Config {
             agents_feed,
             rhythm_tick,
             decide_speak_v1,
+            owner_tz,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2738,7 +2747,20 @@ mod export_tests {
         valid_all.push((DECIDE_SPEAK_V1, "1"));
         let parsed_ds = lookup(&valid_all).unwrap();
         assert!(parsed_ds.decide_speak_v1);
+        assert_eq!(parsed_ds.owner_tz, chrono_tz::America::New_York);
         assert!(parsed_ds.rhythm_tick.unwrap().runner.decide_speak_v1);
+
+        // r3-LOW-2: owner_tz is wired from NOEVIA_RHYTHM_TICK_TZ even when DECIDE_SPEAK_V1=1 without RHYTHM_TICK_V1.
+        let mut ds_only_tz = base.to_vec();
+        ds_only_tz.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (DECIDE_SPEAK_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_tz = lookup(&ds_only_tz).unwrap();
+        assert_eq!(parsed_tz.owner_tz, chrono_tz::America::New_York);
+        assert_eq!(lookup(&base).unwrap().owner_tz, chrono_tz::UTC);
     }
 
     #[test]

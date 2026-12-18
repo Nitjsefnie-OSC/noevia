@@ -1172,6 +1172,7 @@ impl App {
             if app.config.decide_speak_v1 {
                 agents.set_decide_speak_v1(true);
             }
+            agents.set_owner_tz(app.config.owner_tz);
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);

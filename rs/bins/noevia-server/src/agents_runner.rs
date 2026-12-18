@@ -409,6 +409,8 @@ pub struct Service {
     approvals: Arc<crate::approval_registry::Registry>,
     /// Wave 4 Mechanic 2: `NOEVIA_DECIDE_SPEAK_V1` gate switch (default OFF).
     decide_speak_v1: std::sync::atomic::AtomicBool,
+    /// Configured owner local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
+    owner_tz: Mutex<chrono_tz::Tz>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
     decide_approval_receipts: Mutex<HashMap<String, DecideApprovalReceipt>>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
@@ -428,6 +430,8 @@ pub struct Service {
     resume: Mutex<Option<(String, String)>>,
     #[cfg(test)]
     fail_take_steers: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_decide_commit: std::sync::atomic::AtomicBool,
 }
 
 /// Terminal receipt recorded once an approved/rejected/cancelled Decide-Then-Speak `Ask` resolves (`r2-HIGH-1`).
@@ -894,6 +898,7 @@ impl Service {
             tick_rejected: Mutex::new(std::collections::HashSet::new()),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
             decide_speak_v1: std::sync::atomic::AtomicBool::new(false),
+            owner_tz: Mutex::new(chrono_tz::UTC),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
             held,
@@ -902,6 +907,8 @@ impl Service {
             resume: Mutex::new(resume),
             #[cfg(test)]
             fail_take_steers: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_decide_commit: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -946,6 +953,37 @@ impl Service {
     #[must_use]
     pub fn decide_speak_v1(&self) -> bool {
         self.decide_speak_v1.load(Ordering::SeqCst)
+    }
+
+    /// Configure the owner's local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
+    pub fn set_owner_tz(&self, tz: chrono_tz::Tz) {
+        if let Ok(mut guard) = self.owner_tz.lock() {
+            *guard = tz;
+        }
+    }
+
+    /// Returns the configured owner local timezone (defaults to UTC).
+    #[must_use]
+    pub fn owner_tz(&self) -> chrono_tz::Tz {
+        self.owner_tz.lock().map(|g| *g).unwrap_or(chrono_tz::UTC)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_decide_commit(&self, fail: bool) {
+        self.fail_decide_commit.store(fail, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn should_fail_decide_commit(&self) -> bool {
+        self.fail_decide_commit.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_families_contains(&self, run_id: &str) -> bool {
+        self.tick_families
+            .lock()
+            .map(|m| m.contains_key(run_id))
+            .unwrap_or(false)
     }
 
     /// Lookup the terminal receipt of a resolved Decide-Then-Speak `Ask` approval (`r2-HIGH-1`).
@@ -1003,6 +1041,9 @@ impl Service {
         self.signal(run_id);
         if let Ok(mut c) = self.cancels.lock() {
             c.remove(run_id);
+        }
+        if let Ok(mut fams) = self.tick_families.lock() {
+            fams.remove(run_id);
         }
         let _ = self.store.finish(user, run_id, "cancelled", Some(reason), now);
         self.bump_decide_gen();
@@ -1490,6 +1531,9 @@ impl Service {
             if let Ok(mut c) = svc_w.cancels.lock() {
                 c.remove(&run_w);
             }
+            if let Ok(mut fams) = svc_w.tick_families.lock() {
+                fams.remove(&run_w);
+            }
             if let Ok(mut receipts) = svc_w.decide_approval_receipts.lock() {
                 if receipts.len() >= 256 {
                     receipts.clear();
@@ -1542,8 +1586,8 @@ impl Service {
             self.store.check_run_admission(user, now_ms, false, false),
             Ok(Err(server_agents::Refusal::Cap))
         );
-        let utc_hour = u8::try_from((now_ms.div_euclid(3_600_000)).rem_euclid(24)).unwrap_or(12);
-        let quiet_hours = settings.is_quiet_hour(utc_hour);
+        let local_hour = crate::agents_tick::local_hour_in_tz(now_ms, self.owner_tz());
+        let quiet_hours = settings.is_quiet_hour(local_hour);
 
         let canonical_content = format!("{title}\n{body_text}");
         let world_state_hash = autorouter::decide_speak::rationale_sha256(&canonical_content);
@@ -12568,6 +12612,229 @@ mod task_tests {
                 "Flow", "Read /var/lib/noevia-diary/today.md", t0 + 64_000
             ),
             Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
+        );
+    }
+
+    #[tokio::test]
+    async fn post_phase_b_error_cancels_ask_run_and_cleans_tick_families() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let host = Arc::new(FakeToolHost::new());
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+
+        struct AskThenSpeakEngine {
+            step: std::sync::atomic::AtomicUsize,
+        }
+        impl Engine for AskThenSpeakEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                Box::pin(async {
+                    Some(vec![json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+                let n = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    if n.is_multiple_of(2) {
+                        Ok(json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                            "choices": [{
+                                "message": {
+                                    "content": r#"{"decision":"run_tool_proposal","moves":[{"tool":"tavily_search","args":{"query":"rust"}}],"reason_code":"maintenance","rationale":"Search rust docs.","urgency":"normal"}"#
+                                }
+                            }]
+                        }))
+                    } else {
+                        let user_msg = body
+                            .pointer("/messages/1/content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}");
+                        let payload: Value = serde_json::from_str(user_msg).unwrap();
+                        let aid = payload
+                            .pointer("/execution_receipt/pending_approval_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let speak_json = serde_json::to_string(&json!({
+                            "summary": "Approval requested.",
+                            "claims": [
+                                {"move_index": 0, "tool": "tavily_search", "ok": false, "error_code": "approval_required", "pending_approval_id": aid}
+                            ]
+                        }))
+                        .unwrap();
+                        Ok(json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                            "choices": [{ "message": { "content": speak_json } }]
+                        }))
+                    }
+                })
+            }
+        }
+
+        let eng: Arc<dyn Engine> = Arc::new(AskThenSpeakEngine {
+            step: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        svc.set_tick_harness(Arc::clone(&harness));
+        svc.set_tool_host(host);
+        let t0 = 1_766_500_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "wiki_garden".to_owned(),
+            target_id: "post-b-err".to_owned(),
+            signature: String::new(),
+            world_state_hash: "a".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Check docs".to_owned(),
+            summary_facts: "Synthetic doc update.".to_owned(),
+        };
+
+        // 1. Trigger a post-Phase-B commit StoreError AFTER Phase B opened a real Ask run!
+        svc.set_fail_decide_commit(true);
+        let err = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .expect_err("injected commit error must abort flight");
+        assert!(matches!(err, crate::agents_decide::DecidePipelineError::StoreError(_)));
+
+        let runs = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(runs.len(), 1, "Phase B must have created one Ask run");
+        let leaked_run_id = runs[0].id.clone();
+        assert_eq!(
+            runs[0].state, "cancelled",
+            "r3-LOW-1: post-Phase-B error must immediately cancel the opened Ask run"
+        );
+        assert!(
+            !svc.tick_families_contains(&leaked_run_id),
+            "r3-LOW-1: cancelling Ask run must clean up tick_families entry"
+        );
+        assert_eq!(
+            store.check_run_admission("qa-member", t0 + 100, true, true).unwrap(),
+            Ok(()),
+            "r3-LOW-1: cancelled Ask run must NOT leave qa-member stuck Busy"
+        );
+
+        // 2. Normal Ask -> Approve waiter exit MUST also clean up tick_families!
+        svc.set_fail_decide_commit(false);
+        let mut cand2 = cand.clone();
+        cand2.target_id = "waiter-cleanup".to_owned();
+        cand2.world_state_hash = "b".repeat(64);
+        let out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand2,
+            &[],
+            true,
+            t0 + 2_000_000,
+        )
+        .await
+        .unwrap();
+        let receipt = out.receipt.expect("receipt");
+        let run_id2 = receipt.run_id.as_deref().expect("run_id2");
+        let aid2 = receipt.pending_approval_id.as_deref().expect("aid2");
+        assert!(
+            svc.tick_families_contains(run_id2),
+            "pending Ask run should be tracked in tick_families while waiting"
+        );
+        assert_eq!(svc.decide_approval("qa-member", aid2, true), Some("approved"));
+        let mut done = false;
+        for _ in 0..50 {
+            if svc.decide_approval_receipt(aid2).is_some() {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(done, "approval waiter must finish and record receipt");
+        assert!(
+            !svc.tick_families_contains(run_id2),
+            "r3-LOW-1: approval waiter exit must remove run_id from tick_families"
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_gate_feed_post_evaluates_quiet_hours_in_owner_local_tz() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+        svc.set_decide_speak_v1(true);
+        // Owner is in America/New_York (EST = UTC-5 in January) with default quiet hours 22..7.
+        svc.set_owner_tz(chrono_tz::America::New_York);
+
+        // 2026-01-15T22:30:00Z == 17:30 EST (daytime local, quiet UTC!).
+        let daytime_local_quiet_utc = chrono::DateTime::parse_from_rfc3339("2026-01-15T22:30:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member",
+                "brief",
+                "brief_nudge",
+                "tz-daytime",
+                true,
+                "Afternoon brief",
+                "Synthetic local 17:30 update.",
+                daytime_local_quiet_utc,
+            ),
+            Ok(true),
+            "r3-LOW-2: 17:30 local (22:30 UTC) must NOT be deferred as quiet_hours"
+        );
+
+        // 2026-01-15T07:30:00Z == 02:30 EST (quiet local, daytime UTC!).
+        let quiet_local_daytime_utc = chrono::DateTime::parse_from_rfc3339("2026-01-15T07:30:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member",
+                "brief",
+                "brief_nudge",
+                "tz-night",
+                true,
+                "Night brief",
+                "Synthetic local 02:30 update.",
+                quiet_local_daytime_utc,
+            ),
+            Ok(false),
+            "r3-LOW-2: 02:30 local (07:30 UTC) MUST be deferred as quiet_hours"
         );
     }
 }
