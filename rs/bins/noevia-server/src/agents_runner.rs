@@ -9109,10 +9109,15 @@ mod task_tests {
         .expect("valid propose bundle dispatches");
         assert!(run_id.is_some(), "propose bundle must dispatch an Agents run");
 
-        // 6. R5-4 / R5-5: Pre-normalization server-only Diary guard test!
+        // 6. R5-4 / R5-5: Pre-normalization server-only guard test!
+        // `crate::chat_graph::FOLDER` as a `/`-segment is caught ONLY by the server's
+        // `brain_path_deny` guard inside `verify_bundle_canonical_diary` (NOT by autorouter's
+        // `contains_diary_marker`), and placing it past char 200 of `last_habituation_note`
+        // AND inside `now.feeling.words` kills BOTH deleting `verify_bundle_canonical_diary`
+        // AND running it after `TickState::normalize()`.
         let mut past_200_note = skip_bundle.clone();
         past_200_note.state.last_habituation_note =
-            Some(format!("{} /%2564iary/2026", "a".repeat(210)));
+            Some(format!("{}/{}/secret", "a".repeat(210), crate::chat_graph::FOLDER));
         assert_eq!(
             crate::agents_tick::ingest_runner_bundle_bytes(
                 &svc,
@@ -9125,7 +9130,7 @@ mod task_tests {
         );
 
         let mut tainted_now_words = skip_bundle.clone();
-        tainted_now_words.now.feeling.words = "Calm /%2564iary/2026".to_owned();
+        tainted_now_words.now.feeling.words = format!("Calm/{}/secret", crate::chat_graph::FOLDER);
         assert_eq!(
             crate::agents_tick::ingest_runner_bundle_bytes(
                 &svc,
