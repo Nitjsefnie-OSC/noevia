@@ -31,3 +31,5 @@ NOEVIA_RUST_SUPERVISOR_NODE
 NOEVIA_RUST_BROWSER
 # #4205: opt-in cutover from build/web-supervisor.sh to /usr/local/bin/noevia-web-supervisor; held until Opus-medium security review, live canary, and owner GO.
 NOEVIA_WEB_SUPERVISOR_RUST
+# docs/spec-hermes-diary-bridge.md: owner-explicit read-only Hermes Diary bridge; held OFF until Opus security review + live enablement GO.
+NOEVIA_HERMES_DIARY_BRIDGE

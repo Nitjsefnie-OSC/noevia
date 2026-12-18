@@ -3,9 +3,6 @@
 //! gives to Rust and proxies every other request to Node ([`legacy_proxy`], deleted with Node).
 
 pub mod account_routes;
-pub mod loop_window;
-pub mod owner_loop;
-pub mod store_token;
 pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
@@ -35,6 +32,9 @@ pub mod chat_activity;
 pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;
+pub mod loop_window;
+pub mod owner_loop;
+pub mod store_token;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
@@ -80,6 +80,8 @@ pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
 pub mod agent_status_routes;
+pub mod code_harness_routes;
+pub mod code_policy_routes;
 pub mod current_time_tool;
 pub mod decision_settings_routes;
 pub mod decision_state;
@@ -92,8 +94,6 @@ pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
-pub mod code_harness_routes;
-pub mod code_policy_routes;
 pub mod engine_devices_routes;
 pub mod export_routes;
 pub mod extraction;
@@ -264,6 +264,7 @@ pub mod storage_metadata_worker;
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
 pub mod constitution_routes;
+pub mod hermes_diary_bridge;
 pub mod node_presence;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -882,6 +883,8 @@ pub struct App {
     pub code_net: Arc<code_net::CodeNetGuard>,
     /// `/app/hermes/` token counters (workspace_token.rs).
     pub(crate) hermes_limits: workspace_token::Limits,
+    /// Owner-explicit local-only read-only Hermes Diary bridge state (hermes_diary_bridge.rs).
+    pub hermes_diary_bridge: Arc<hermes_diary_bridge::BridgeState>,
     /// The validated identity for Rust-owned routes.
     pub identity: Arc<identity::IdentityLayer>,
     /// The cowork.db writer (M3).
@@ -1156,6 +1159,7 @@ impl App {
             version,
             code_net,
             hermes_limits: workspace_token::Limits::new(identity::now_ms()),
+            hermes_diary_bridge: Arc::new(hermes_diary_bridge::BridgeState::new()),
             config,
         });
         if let Some(agents) = app.agents.as_ref() {
@@ -1390,6 +1394,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             .is_some_and(web_search_routes::owns)
     {
         return web_search_routes::serve(&app, req).await;
+    }
+    // Owner-explicit local-only read-only Hermes Diary bridge (`/api/diary/hermes-bridge/*` and
+    // `/api/internal/hermes-diary/v1/*`, default OFF behind held switch NOEVIA_HERMES_DIARY_BRIDGE).
+    if hermes_diary_bridge::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(hermes_diary_bridge::owns)
+    {
+        return hermes_diary_bridge::serve(&app, conn.peer.ip(), req).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only; `/app/hermes/` below): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
