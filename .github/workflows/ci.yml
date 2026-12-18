@@ -974,7 +974,8 @@ jobs:
           set -euo pipefail
           ws="$RUNNER_TEMP/ws/apps/web"
           cd "$ws"
-          grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
+          test -f server/ci-known-failures.txt
+          (grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt || true) | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
           # Ensure no Diary/scope/egress test is ever listed in ci-known-failures.txt.
           if grep -E '(diary|egress|scope)' "$RUNNER_TEMP/known-failures"; then
             echo "::error::Diary/scope/egress tests must never appear in core/server/ci-known-failures.txt"
@@ -1009,7 +1010,9 @@ jobs:
             fi
           done < "$RUNNER_TEMP/known-failures"
           : > "$RUNNER_TEMP/ratchet-passed"
-          xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          if [ -s "$RUNNER_TEMP/known-failures" ]; then
+            xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          fi
           if [ -s "$RUNNER_TEMP/ratchet-passed" ]; then
             echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: $(tr '\n' ' ' < "$RUNNER_TEMP/ratchet-passed")"
             exit 1
