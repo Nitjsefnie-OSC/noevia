@@ -24,8 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// Embedded shared parity fixture (`tools/attention-waiting-room/attention_parity.json`).
-const PARITY_FIXTURE_JSON: &str =
-    include_str!("../../../../tools/attention-waiting-room/attention_parity.json");
+const PARITY_FIXTURE_JSON: &str = include_str!("../../../contracts/wave4/attention_parity.json");
 
 // Canonical shared constants (mirrored verbatim in tools/attention-waiting-room/attention_contract.py).
 pub const SCHEMA_VERSION: u32 = 1;

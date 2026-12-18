@@ -34,7 +34,7 @@ use crate::tick::{
 };
 
 pub const DECIDE_SPEAK_PARITY_FIXTURE_JSON: &str =
-    include_str!("../../../../tools/decide-speak/decide_speak_parity.json");
+    include_str!("../../../contracts/wave4/decide_speak_parity.json");
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const TIER1_MAX_TOKENS: u32 = 128;

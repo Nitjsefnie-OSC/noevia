@@ -73,7 +73,8 @@ pub const MAX_RHYTHM_TICK_INTERVAL_SECS: u64 = 86_400;
 const WORKSPACE_READ_TIMEOUT_SECS: u64 = 10;
 
 /// Embedded pure-function Python runner executed inside the zero-mount container via `python3 -I -c`.
-pub const TICK_STEP_PY_EMBEDDED: &str = include_str!("../../../../tools/rhythm-tick/tick_step.py");
+pub const TICK_STEP_PY_EMBEDDED: &str =
+    include_str!("../../../contracts/wave4/rhythm_tick_step.py");
 
 /// Fixed workspace markdown files read by the Rust server (no arbitrary paths, no mounts).
 const WORKSPACE_FILES: [(&str, &str, &str); 4] = [

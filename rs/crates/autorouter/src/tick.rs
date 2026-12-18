@@ -104,7 +104,7 @@ pub const NEED_BALANCED_MAX_MILLI: i32 = 350;
 
 /// Embedded shared parity fixture (verified at runtime startup and on every runner bundle).
 pub const PARITY_FIXTURE_JSON: &str =
-    include_str!("../../../../tools/rhythm-tick/parity_cases.v1.json");
+    include_str!("../../../contracts/wave4/rhythm_tick_parity_cases.v1.json");
 
 static VERIFIED_CONSTANTS_DIGEST: OnceLock<Result<String, TickError>> = OnceLock::new();
 
@@ -2815,7 +2815,7 @@ mod tests {
 
     #[test]
     fn shared_parity_fixture_matches_rust_engine_full() {
-        let raw = include_str!("../../../../tools/rhythm-tick/parity_cases.v1.json");
+        let raw = include_str!("../../../contracts/wave4/rhythm_tick_parity_cases.v1.json");
         let doc: serde_json::Value = serde_json::from_str(raw).expect("valid parity JSON");
 
         // R3-2: Verify ALL shared constants in parity_cases.v1.json match Rust constants exactly.
@@ -3674,5 +3674,37 @@ mod tests {
             ),
             "server must recompute now.feeling.words canonically from normalized state"
         );
+    }
+
+    #[test]
+    fn wave4_rs_contracts_match_monorepo_tools_byte_for_byte() {
+        let pairs: &[(&str, &str)] = &[
+            (
+                include_str!("../../../contracts/wave4/attention_parity.json"),
+                include_str!("../../../../tools/attention-waiting-room/attention_parity.json"),
+            ),
+            (
+                include_str!("../../../contracts/wave4/decide_speak_parity.json"),
+                include_str!("../../../../tools/decide-speak/decide_speak_parity.json"),
+            ),
+            (
+                include_str!("../../../contracts/wave4/memory_identity_parity.json"),
+                include_str!("../../../../tools/memory-identity/memory_identity_parity.json"),
+            ),
+            (
+                include_str!("../../../contracts/wave4/rhythm_tick_parity_cases.v1.json"),
+                include_str!("../../../../tools/rhythm-tick/parity_cases.v1.json"),
+            ),
+            (
+                include_str!("../../../contracts/wave4/rhythm_tick_step.py"),
+                include_str!("../../../../tools/rhythm-tick/tick_step.py"),
+            ),
+        ];
+        for (idx, (rs_copy, tools_copy)) in pairs.iter().enumerate() {
+            assert_eq!(
+                rs_copy, tools_copy,
+                "rs/contracts/wave4 mirror #{idx} drifted from tools/"
+            );
+        }
     }
 }
