@@ -1155,6 +1155,13 @@ pub fn options(
         };
         keys.push(key);
     }
+    // #3550: the first read-only tool outside every box (e.g. a calendar or mail connector).
+    // When the 40-char cap leaves room for at least 2 tools and boxed tools would take every slot,
+    // reserve the last slot for this tool so unboxed connectors are not crowded out every time.
+    let first_unboxed = keys
+        .iter()
+        .enumerate()
+        .find_map(|(i, k)| (k.0 == 1 && k.1 == usize::MAX).then_some(i));
     let mut by_priority: Vec<usize> = (0..all.len()).collect();
     by_priority.sort_by_key(|&i| keys.get(i).copied().unwrap_or((2, 0, i)));
     // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
@@ -1162,10 +1169,22 @@ pub fn options(
     let target = TARGET_LABEL_CHARS
         .min(limits.max_label)
         .max(MIN_LABEL_CHARS);
-    for floor in [target, MIN_LABEL_CHARS] {
+    for (pass, floor) in [target, MIN_LABEL_CHARS].into_iter().enumerate() {
         for k in (1..=all.len()).rev() {
             work.charge(k)?;
             let mut kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
+            // On the 40-char target pass (#3550), reserve one slot for the first unboxed
+            // read-only tool when at least 2 tools fit; the tiny-budget MIN_LABEL_CHARS fallback
+            // keeps pure priority order.
+            if pass == 0 {
+                if let Some(unboxed) = first_unboxed {
+                    if k >= 2 && !kept.contains(&unboxed) {
+                        if let Some(last) = kept.last_mut() {
+                            *last = unboxed;
+                        }
+                    }
+                }
+            }
             kept.sort_unstable();
             let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
             let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
