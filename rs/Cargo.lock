@@ -154,6 +154,7 @@ dependencies = [
 name = "autorouter"
 version = "0.1.0"
 dependencies = [
+ "policy-leaves",
  "serde",
  "serde_json",
  "sha2",
@@ -423,6 +424,7 @@ dependencies = [
  "borrowed-intelligence",
  "egress",
  "hmac",
+ "policy-leaves",
  "prompt-framing",
  "provider-egress",
  "rustix",
@@ -561,6 +563,7 @@ name = "chat-graph-writer"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "policy-leaves",
  "sha2",
  "tempfile",
 ]
@@ -585,6 +588,7 @@ dependencies = [
  "icu_properties",
  "js-json",
  "long-profile",
+ "policy-leaves",
  "prompt-framing",
  "regex",
  "sha2",

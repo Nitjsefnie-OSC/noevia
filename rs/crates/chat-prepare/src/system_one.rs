@@ -153,6 +153,7 @@ pub fn clearly_simple(message: &str) -> bool {
         || trimmed.contains('\n')
         || !p.simple.is_match(&lower)
         || p.not_simple.is_match(&lower)
+        || crate::router::wants_explicit_thinking(message)
     {
         return false;
     }

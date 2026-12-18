@@ -15,6 +15,7 @@ workspace = true
 testing = []
 
 [dependencies]
+policy-leaves = { path = "../policy-leaves" }
 # One automaton for the deny list: scan cost is the text length, not the number of strings. Already
 # in the lock file (regex, via other crates); no new package.
 aho-corasick = "1"

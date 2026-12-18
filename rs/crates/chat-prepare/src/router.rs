@@ -61,7 +61,24 @@ fn patterns() -> Option<&'static Patterns> {
                 "{b}[0-9]{{2,}}{s}*(words?|paragraphs?|pages?|sentences?){b}"
             ))?,
             effort: re(format!(
-                "{b}(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive){b}"
+                "{b}(\
+                step[- ]by[- ]step|\
+                in detail|\
+                detailed|\
+                thoroughly|\
+                comprehensive|\
+                deep dive|\
+                prove|\
+                derive|\
+                think{s}+(?:(?:it|this|that|things){s}+)?through|\
+                think{s}+(?:about{s}+(?:it|this|that){s}+)?(?:carefully|deeply|hard|critically)|\
+                think{s}+(?:out{s}+loud|before{s}+(?:you{s}+)?answer(?:ing)?)|\
+                let'?s{s}+think|\
+                reason{s}+(?:(?:it|this|that){s}+)?through|\
+                reason{s}+(?:about{s}+(?:it|this|that){s}+)?(?:carefully|deeply|critically)|\
+                reason{s}+out{s}+loud|\
+                (?:show|explain|walk{s}+(?:me{s}+)?through|use){s}+(?:your{s}+)?(?:thinking|reasoning)\
+                ){b}"
             ))?,
             verdict: re(format!("{b}(SMART|FAST){b}"))?,
             verdict_code: re(format!("{b}(SMART|FAST|CODE){b}"))?,
@@ -70,8 +87,18 @@ fn patterns() -> Option<&'static Patterns> {
     .as_ref()
 }
 
+/// `heuristicWantsReasoning(message)` (#3635): explicit reasoning/effort phrases shared between
+/// `wants_smart` and the Auto->Fast thinking-off override. Avoids bare "think"/"reason" so casual
+/// asks ("what do you think?", "what is the reason?") stay on the Fast path.
+pub fn wants_explicit_thinking(message: &str) -> bool {
+    let Some(p) = patterns() else {
+        return false;
+    };
+    p.effort.is_match(&message.to_ascii_lowercase())
+}
+
 /// `heuristicWantsSmart(message)`: long (over 600 UTF-16 units), a fence, a code word, three or more
-/// numbers, an explicit length (`600 words`) or an effort phrase.
+/// numbers, an explicit length (`600 words`) or an effort/explicit-thinking phrase.
 pub fn wants_smart(message: &str) -> bool {
     if js::len(message) > 600 || message.contains("```") {
         return true;

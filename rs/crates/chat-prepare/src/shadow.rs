@@ -211,10 +211,10 @@ fn covered(
         return Err("code-route");
     }
     let space = body.get("spaceId");
-    if space.as_str().is_some_and(|s| s.starts_with("diary")) {
+    if space.as_str().is_some_and(crate::retrieval::is_diary_space) {
         return Err("diary");
     }
-    // `spaceId?.startsWith(...)` throws for a truthy value that is not text (core refuses it first).
+    // core/server/chat.cjs refuses any non-nullish, non-string `spaceId` with 400 before turn preparation (#4222).
     if !space.is_nullish() && space.as_str().is_none() {
         return Err("space");
     }
@@ -518,7 +518,7 @@ fn chat_and_turn(
     }
     let message = body.get("message").as_str().unwrap_or_default();
     let history = body.get("history");
-    let diary = space.as_str().is_some_and(|s| s.starts_with("diary"));
+    let diary = space.as_str().is_some_and(crate::retrieval::is_diary_space);
     let chat = obj(vec![
         ("id", chat_id.clone()),
         ("contextId", or(or(chat_id, space), &null).clone()),
@@ -745,16 +745,18 @@ fn route_fields(
     // chat.cjs: the project's own effort is kept; the account default is lowered on a Fast route.
     let project_effort = project.get("reasoningEffort");
     let resolved = effort::resolve_effort(project, settings.effort_default);
+    let message = t.body.get("message").as_str().unwrap_or_default();
     let chosen = if effort::valid_effort(project_effort) {
         resolved
     } else {
-        effort::effort_for_route(resolved, role.filter(|_| auto))
+        effort::effort_for_route_with_message(resolved, role.filter(|_| auto), message)
     };
-    let thinking_off = effort::fast_route_thinking_off(auto, role, project_effort)
-        && frame.get("provider").get("localEngine") == &JValue::Bool(true);
+    let thinking_off =
+        effort::fast_route_thinking_off_for_message(auto, role, project_effort, message)
+            && frame.get("provider").get("localEngine") == &JValue::Bool(true);
     let presets = sampling::select(
         role,
-        t.body.get("message").as_str().unwrap_or_default(),
+        message,
         project.get("sampling"),
         route::sampling_auto_enabled(settings.sampling_presets),
     );

@@ -10,6 +10,9 @@ NOEVIA_RUST_RETRIEVAL ^(shadow|on)$ both
 # approved (held-switches.txt, #3200). ACK is the guard the script asks for with SUPERVISOR=1 and no Node (noevia#3198).
 NOEVIA_RUST_SUPERVISOR ^1$ supervisor
 NOEVIA_RUST_SUPERVISOR_ACK ^1$ supervisor
+# Opt-in cutover to the Rust pair supervisor (/usr/local/bin/noevia-web-supervisor, #4205).
+# Distinct from NOEVIA_RUST_SUPERVISOR (the shell-under-tini single-process loop). Default OFF; held until live canary + owner GO.
+NOEVIA_WEB_SUPERVISOR_RUST ^1$ supervisor
 NOEVIA_CHAT_EXECUTOR ^(native|native:[A-Za-z0-9-]{6,64})$ front
 NOEVIA_RUST_MCP_CALLS ^1$ both
 NOEVIA_RUST_DRIVE_TOOLS ^1$ both

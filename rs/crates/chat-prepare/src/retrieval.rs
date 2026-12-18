@@ -183,6 +183,10 @@ pub fn loads_project(project_id: &JValue, body: &JValue) -> bool {
     project_id.truthy() && body.get("spaceId").as_str() != Some("diary")
 }
 
+/// `diary-scope.cjs` `isDiarySpace(spaceId)`: re-exported from the single shared normaliser in
+/// `policy_leaves::diary_scope` (noevia#4222).
+pub use policy_leaves::diary_scope::is_diary_space;
+
 /// `multimodal-rag.cjs` `diaryProject(projectId)`: the Diary's extras project or a Diary chat's
 /// attachments project (`/^cowork-chat-context-diary[-_]/i`).
 pub fn diary_project(id: &JValue) -> Result<bool, Thrown> {
@@ -204,10 +208,7 @@ pub fn multimodal(project: Option<&JValue>, body: &JValue, enabled: bool) -> Res
         return Ok(false);
     };
     if body.get("compactOnly").truthy()
-        || body
-            .get("spaceId")
-            .as_str()
-            .is_some_and(|s| s.starts_with("diary"))
+        || body.get("spaceId").as_str().is_some_and(is_diary_space)
         || diary_project(project.get("id"))?
     {
         return Ok(false);
@@ -782,6 +783,63 @@ mod tests {
         assert_eq!(text_length(&loaded.source(1).unwrap()).unwrap(), 0);
         let throws = js_json::wtf16::parse(r#"{"files":[{"textRef":{"toString":1}}]}"#).unwrap();
         assert_eq!(load(&throws, &|_| None), Err(Thrown));
+    }
+
+    #[test]
+    fn is_diary_space_normalises_case_whitespace_and_unicode_fold() {
+        for yes in [
+            "diary",
+            "Diary",
+            "DIARY",
+            "Diary-notes",
+            "diary-extras",
+            "diaryX",
+            " diary",
+            "diary ",
+            "  Diary  ",
+            "\tDiary-notes\n",
+            "\u{00A0}DIARY\u{2003}",
+            "\u{FEFF}Diary",
+            "D\u{0130}ARY",
+            "D\u{0130}ary-notes",
+        ] {
+            assert!(is_diary_space(yes), "expected Diary space: {yes:?}");
+        }
+        for no in [
+            "",
+            "   ",
+            "free",
+            "work-notes",
+            "my-diary",
+            "not-diary",
+            "dia",
+            "diar",
+            "diar\u{00FD}",
+        ] {
+            assert!(!is_diary_space(no), "expected non-Diary space: {no:?}");
+        }
+    }
+
+    #[test]
+    fn multimodal_is_off_for_all_diary_space_variants_and_on_for_ordinary_spaces() {
+        let proj = JValue::obj([("id", JValue::from("qa-project"))]);
+        for space in [
+            "diary",
+            "Diary",
+            "DIARY",
+            "Diary-notes",
+            "  Diary-notes  ",
+            "\tDIARY\n",
+            "\u{FEFF}Diary",
+            "D\u{0130}ARY",
+        ] {
+            let body = JValue::obj([("spaceId", JValue::from(space))]);
+            assert_eq!(multimodal(Some(&proj), &body, true), Ok(false), "{space:?}");
+        }
+        for space in ["free", "work-notes", "my-diary"] {
+            let body = JValue::obj([("spaceId", JValue::from(space))]);
+            assert_eq!(multimodal(Some(&proj), &body, true), Ok(true), "{space:?}");
+        }
     }
 
     #[test]
