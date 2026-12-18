@@ -585,3 +585,50 @@ fn hold_uses_shared_diary_tool_normaliser_4249() {
         );
     }
 }
+
+#[test]
+fn check_call_uses_shared_diary_tool_normaliser_4249() {
+    let egress = chat_egress::TurnEgress {
+        external: true,
+        known_tools: [
+            "Diary_search",
+            "\u{2066}diary_search",
+            "D\u{FE0F}iary_append",
+            "mcp__noevia_diary__search",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        ..Default::default()
+    };
+    let ext = chat_egress::Provider {
+        kind: Some("openai".encode_utf16().collect()),
+        external: true,
+        base_url: "https://api.openai.com/v1".encode_utf16().collect(),
+        label: "OpenAI".encode_utf16().collect(),
+    };
+    for name in [
+        "Diary_search",
+        "\u{2066}diary_search",
+        "D\u{FE0F}iary_append",
+        "mcp__noevia_diary__search",
+    ] {
+        match chat_egress::check_call(
+            &egress,
+            Some(&ext),
+            name,
+            &prompt_framing::json::Value::Null,
+            None,
+        ) {
+            chat_egress::Verdict::Refuse { text, .. } => {
+                assert!(
+                    text.contains("Diary content is never sent to an external provider"),
+                    "unexpected refusal for {name:?}: {text}"
+                );
+            }
+            chat_egress::Verdict::Allow => {
+                panic!("check_call must refuse {name:?} on external provider");
+            }
+        }
+    }
+}

@@ -927,6 +927,7 @@ jobs:
           ln -s "$PWD/core/code-sandbox" "$ws/services/code-sandbox"
           ln -s "$PWD/.env.example" "$ws/.env.example"
           ln -s "$PWD/rs" "$ws/apps/rs"
+          ln -s "$ws/services" "$ws/apps/services"
           for entry in "$PWD"/web/*; do
             base="$(basename "$entry")"
             case "$base" in server|contracts|tests|tools) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
@@ -975,19 +976,17 @@ jobs:
           set -euo pipefail
           ws="$RUNNER_TEMP/ws/apps/web"
           cd "$ws"
-          passed=()
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             if [ ! -f "server/$name" ]; then
               echo "::error::ci-known-failures.txt lists missing file server/$name; remove it"
               exit 1
             fi
-            if node --test --test-timeout=60000 "server/$name" >/dev/null 2>&1; then
-              passed+=("$name")
-            fi
           done < "$RUNNER_TEMP/known-failures"
-          if [ "${#passed[@]}" -gt 0 ]; then
-            echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: ${passed[*]}"
+          : > "$RUNNER_TEMP/ratchet-passed"
+          xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          if [ -s "$RUNNER_TEMP/ratchet-passed" ]; then
+            echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: $(tr '\n' ' ' < "$RUNNER_TEMP/ratchet-passed")"
             exit 1
           fi
           echo "Ratchet ok: all $(wc -l < "$RUNNER_TEMP/known-failures") tracked known failures still reproduce (remove entries as they are fixed)."
