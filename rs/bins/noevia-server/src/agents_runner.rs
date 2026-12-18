@@ -9239,13 +9239,34 @@ mod task_tests {
                 a.allowed_users = vec!["qa-member".to_owned()];
             })
             .unwrap();
-        let (eng, _) = ScriptedEngine::new(vec![]);
+        struct HoldEngine(Arc<tokio::sync::Notify>);
+        impl Engine for HoldEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                Box::pin(async {
+                    Some(vec![json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+                let n = Arc::clone(&self.0);
+                Box::pin(async move {
+                    n.notified().await;
+                    Err(())
+                })
+            }
+        }
+        let release = Arc::new(tokio::sync::Notify::new());
+        let eng: Arc<dyn Engine> = Arc::new(HoldEngine(Arc::clone(&release)));
         let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
+        svc.set_tool_host(Arc::new(FakeToolHost::new()));
         let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
         svc.set_tick_harness(Arc::clone(&harness));
 
         let mut cfg = crate::agents_tick::TickRunnerConfig::new(ws, img);
         cfg.timeout = Duration::from_secs(120);
+        cfg.instance_scope = "test-e2e".to_owned();
         let t0 = 1_766_000_000_000_u64;
         let brief_sig =
             crate::agents_tick::TickContainerSignals::for_workspace_sensing(t0, 8, true, true);
@@ -9309,5 +9330,295 @@ mod task_tests {
                 ..
             }
         ));
+        release.notify_waiters();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_scheduler_skips_paused_not_allowed_tools_disabled_and_rejects_short_interval(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let valid_img =
+            "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732"
+                .to_owned();
+        let valid_cfg = crate::agents_tick::TickRunnerConfig::new(
+            std::path::PathBuf::from("/srv/noevia-workspace"),
+            valid_img,
+        );
+
+        // R6-4: scheduler rejects intervals below 5 minutes (300s) and above 24 hours.
+        for bad_secs in [0_u64, 1, 60, 299, 86_401] {
+            let err = crate::agents_tick::start_rhythm_tick_scheduler(
+                Arc::downgrade(&svc),
+                Arc::downgrade(&harness),
+                valid_cfg.clone(),
+                "qa-member".to_owned(),
+                chrono_tz::America::New_York,
+                Duration::from_secs(bad_secs),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                crate::agents_tick::TickDispatchError::InvalidProposal("invalid_interval"),
+                "interval {bad_secs}s must be rejected"
+            );
+        }
+
+        // Valid >= 300s interval returns an abort-on-drop TickSchedulerHandle.
+        let handle = crate::agents_tick::start_rhythm_tick_scheduler(
+            Arc::downgrade(&svc),
+            Arc::downgrade(&harness),
+            valid_cfg,
+            "qa-member".to_owned(),
+            chrono_tz::America::New_York,
+            Duration::from_secs(crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS),
+        )
+        .unwrap();
+        assert!(!handle.is_finished());
+        drop(handle);
+        tokio::task::yield_now().await;
+
+        // R6-1: With a nonexistent workspace path AND invalid unpinned image, governance checks
+        // MUST short-circuit BEFORE reading files or touching Docker whenever paused, not allowed,
+        // or task tools are disabled.
+        let trap_cfg = crate::agents_tick::TickRunnerConfig::new(
+            std::path::PathBuf::from("/nonexistent-rhythm-tick-must-not-be-read"),
+            "unpinned:latest".to_owned(),
+        );
+        let now_i64 = 1_766_000_000_000_i64;
+
+        // (a) User paused -> Ok(None), zero file reads, zero docker calls.
+        let mut s_paused = svc.store.settings("qa-member").unwrap();
+        s_paused.paused = true;
+        svc.store.put_settings("qa-member", &s_paused).unwrap();
+        assert!(crate::agents_tick::run_scheduler_tick_once(
+            &svc,
+            &harness,
+            &trap_cfg,
+            "qa-member",
+            chrono_tz::UTC,
+            now_i64,
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        // (b) Unpaused, not allowed -> Ok(None), zero file reads, zero docker calls.
+        s_paused.paused = false;
+        svc.store.put_settings("qa-member", &s_paused).unwrap();
+        svc.store
+            .update_admin(|a| a.allowed_users.clear())
+            .unwrap();
+        assert!(crate::agents_tick::run_scheduler_tick_once(
+            &svc,
+            &harness,
+            &trap_cfg,
+            "qa-member",
+            chrono_tz::UTC,
+            now_i64,
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        // (c) Allowed, task_tools_enabled=false -> Ok(None), zero file reads, zero docker calls.
+        svc.store
+            .update_admin(|a| {
+                a.allowed_users = vec!["qa-member".to_owned()];
+                a.task_tools_enabled = false;
+            })
+            .unwrap();
+        assert!(crate::agents_tick::run_scheduler_tick_once(
+            &svc,
+            &harness,
+            &trap_cfg,
+            "qa-member",
+            chrono_tz::UTC,
+            now_i64,
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        // Sanity check: once all governance gates are ON, trap_cfg DOES reach image/fs validation
+        // and errors out (proving the Ok(None) results above were real governance short-circuits).
+        svc.store
+            .update_admin(|a| a.task_tools_enabled = true)
+            .unwrap();
+        assert!(crate::agents_tick::run_scheduler_tick_once(
+            &svc,
+            &harness,
+            &trap_cfg,
+            "qa-member",
+            chrono_tz::UTC,
+            now_i64,
+        )
+        .await
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rhythm_tick_refused_dispatch_never_commits_pending_proposal_or_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(store, Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let t0 = 1_766_000_000_000_u64;
+        let now_i64 = i64::try_from(t0).unwrap();
+        let (base_state, snap_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        let sig = autorouter::tick::TickSignals {
+            now_utc_ms: t0,
+            local_hour: 9,
+            run_all_exit_code: 0,
+            failure_signature: String::new(),
+            aging_thread_count: 3,
+            oldest_thread_hours: 48,
+            passion_count: 1,
+            active_plan_count: 2,
+            waiting_room_count: 0,
+            is_brief_pass: true,
+            gpu_idle: true,
+        };
+        let mut engine = autorouter::tick::TickEngine::try_from_state(base_state).unwrap();
+        let decision = engine
+            .step(autorouter::handover::SessionPrivacy::StandardLocal, &sig)
+            .unwrap();
+        assert!(matches!(
+            decision,
+            autorouter::tick::TickDecision::Propose { .. }
+        ));
+        let proposed_state = engine.state().clone();
+        assert!(proposed_state.pending_proposal.is_some());
+        assert_eq!(proposed_state.proposals_emitted_total, 1);
+
+        let bundle = autorouter::tick::TickRunnerOutput {
+            v: autorouter::tick::TICK_SCHEMA_VERSION,
+            constants_digest: autorouter::tick::constants_digest().unwrap().to_owned(),
+            now: engine.telemetry_now(t0),
+            decision,
+            state: proposed_state,
+        };
+
+        // (a) Refused due to user paused -> Err(UserPaused), zero pending_proposal, zero counter bump.
+        let mut s = svc.store.settings("qa-member").unwrap();
+        s.paused = true;
+        svc.store.put_settings("qa-member", &s).unwrap();
+        let err_paused = crate::agents_tick::commit_validated_bundle_with_admission(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle.clone(),
+            now_i64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_paused,
+            crate::agents_tick::TickDispatchError::UserPaused
+        );
+        let after_paused = harness.snapshot_tick_state().unwrap();
+        assert!(after_paused.pending_proposal.is_none());
+        assert_eq!(after_paused.proposals_emitted_total, 0);
+
+        // (b) Refused due to daily token cap -> Err(Refused(Cap)), zero pending_proposal, zero counter bump.
+        s.paused = false;
+        s.daily_token_cap = 0;
+        svc.store.put_settings("qa-member", &s).unwrap();
+        let err_cap = crate::agents_tick::commit_validated_bundle_with_admission(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle.clone(),
+            now_i64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_cap,
+            crate::agents_tick::TickDispatchError::Refused(server_agents::Refusal::Cap)
+        );
+        let after_cap = harness.snapshot_tick_state().unwrap();
+        assert!(after_cap.pending_proposal.is_none());
+        assert_eq!(after_cap.proposals_emitted_total, 0);
+
+        // (c) Refused due to an active run (Busy) -> Err(Refused(Busy)), zero pending_proposal.
+        s.daily_token_cap = server_agents::DEFAULT_DAILY_TOKEN_CAP;
+        svc.store.put_settings("qa-member", &s).unwrap();
+        let (blocker_id, _) = svc
+            .store
+            .create_run_with(
+                "qa-member",
+                "task",
+                "manual",
+                "tasks",
+                "active blocker",
+                now_i64,
+                false,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let err_busy = crate::agents_tick::commit_validated_bundle_with_admission(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle.clone(),
+            now_i64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_busy,
+            crate::agents_tick::TickDispatchError::Refused(server_agents::Refusal::Busy)
+        );
+        let after_busy = harness.snapshot_tick_state().unwrap();
+        assert!(after_busy.pending_proposal.is_none());
+        assert_eq!(after_busy.proposals_emitted_total, 0);
+
+        // (d) Once the blocker completes and admission succeeds, dispatch + state commit both succeed.
+        svc.store
+            .finish("qa-member", &blocker_id, "cancelled", None, now_i64 + 1)
+            .unwrap();
+        let (_, run_id) = crate::agents_tick::commit_validated_bundle_with_admission(
+            &svc,
+            &harness,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            snap_gen,
+            bundle,
+            now_i64 + 2,
+        )
+        .unwrap();
+        assert!(run_id.is_some());
+        let after_ok = harness.snapshot_tick_state().unwrap();
+        assert!(after_ok.pending_proposal.is_some());
+        assert_eq!(after_ok.proposals_emitted_total, 1);
     }
 }

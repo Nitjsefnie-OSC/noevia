@@ -700,6 +700,57 @@ impl Store {
         )
     }
 
+    /// Read-only dry admission check matching [`Store::create_run_checked`] (without inserting
+    /// a run or superseding anything). Checks `admin.allows(user)`, `admin.task_tools_enabled`,
+    /// `settings.paused`, active-run busy state, and daily/global token caps.
+    pub fn check_run_admission(
+        &self,
+        user: &str,
+        now: i64,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<(), Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
+            }
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            let active: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
+                [],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            Ok(Ok(()))
+        })
+    }
+
     /// Like [`Store::create_run_with`], and with `require_task_tools` checks
     /// `admin.task_tools_enabled` inside the same IMMEDIATE transaction (`TaskToolsDisabled`).
     #[allow(clippy::too_many_arguments)]

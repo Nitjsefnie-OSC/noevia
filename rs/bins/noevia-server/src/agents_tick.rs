@@ -5,21 +5,26 @@
 //!    files (`Wiki/decisions.md`, `Wiki/open-threads.md`, `Journal/passions.md`, `Shared/plans.md`)
 //!    from a server-configured `PathBuf` (never untrusted env), traversing EVERY component from `/`
 //!    strictly via Unix `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (no path-based
-//!    `canonicalize` or `symlink_metadata` TOCTOU), rejecting non-UTF-8 paths, hardlinks
+//!    `canonicalize` or `symlink_metadata` TOCTOU), opening file slots with `O_NONBLOCK` inside
+//!    `spawn_blocking` + timeout (immune to FIFO hangs), rejecting non-UTF-8 paths, hardlinks
 //!    (`st_nlink > 1`), non-regular files, and running all 5 canonical server Diary guards BEFORE
 //!    invoking the container.
 //! 2. `execute_sealed_tick_container` spawns a zero-mount container with a cryptographic random
-//!    container name (`noevia-tick-<32hex>`) and `--label noevia.tick=1`:
-//!    `docker run --rm --pull=never --name <name> --label noevia.tick=1 -i --network none
-//!    --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 64
-//!    --memory 128m <IMAGE@sha256:...> python3 -I -c <TICK_STEP_PY> --stdin-json`.
-//!    STDIN is written concurrently with streaming STDOUT (<= 32 KiB cap) so >64 KiB inputs cannot
-//!    deadlock against a stdout flood, and a `Drop` guard force-removes the container on EVERY
-//!    error, timeout, overflow, panic, or async cancellation path.
+//!    container name (`noevia-tick-<32hex>`) and instance-scoped labels (`--label noevia.tick=1`,
+//!    `--label noevia.tick.instance=<scope>`):
+//!    `docker run --rm --pull=never --name <name> --label noevia.tick=1
+//!    --label noevia.tick.instance=<scope> -i --network none --read-only --cap-drop ALL
+//!    --security-opt no-new-privileges --user 1000:1000 --pids-limit 64 --memory 128m
+//!    <IMAGE@sha256:...> python3 -I -c <TICK_STEP_PY> --stdin-json`.
+//!    STDIN is written concurrently via an abort-on-drop writer while streaming STDOUT (`<= 32 KiB`),
+//!    and a post-spawn `ContainerCleanupGuard` (reaping its `docker rm -f` child with a bounded
+//!    timeout and cancellation-safe `cleanup_now`) removes the container on EVERY error, timeout,
+//!    overflow, panic, or cancellation path.
 //! 3. `validate_runner_bundle_bytes` runs all 5 canonical server Diary guards **before**
-//!    `TickState::normalize()` truncates notes or replaces `now.feeling.words`, verifies
-//!    `constants_digest`, and `run_sealed_tick_and_ingest` guards `snapshot -> container -> CAS`
-//!    with a single-flight `tokio::sync::Mutex` and monotonic state generation number.
+//!    `TickState::normalize()`, verifies `constants_digest`, and `run_sealed_tick_and_ingest`
+//!    guards `governance -> snapshot -> container -> dry admission -> dispatch -> CAS commit`
+//!    with a single-flight `tokio::sync::Mutex` so refused dispatches NEVER commit phantom
+//!    `pending_proposal` lockouts or counters.
 
 use crate::agents_runner::{Service, TaskSpec};
 use crate::agents_tools;
@@ -32,6 +37,8 @@ use autorouter::tick::{
     contains_non_ws_control_chars, TickActionFamily, TickDecision, TickEngine, TickError,
     TickProposal, TickRunnerOutput, TickSignals, MAX_TICK_STATE_BYTES, TICK_SCHEMA_VERSION,
 };
+use chrono::Timelike as _;
+use chrono_tz::Tz;
 use js_json::JValue;
 use rand_core::{OsRng, RngCore as _};
 use serde::Serialize;
@@ -40,7 +47,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -50,6 +57,20 @@ pub const RHYTHM_TICK_TRIGGER: &str = "rhythm_tick";
 
 /// Docker label applied to every zero-LLM tick container for startup orphan sweeping.
 pub const TICK_CONTAINER_LABEL: &str = "noevia.tick=1";
+/// Per-instance label key scoping orphan sweeps so sibling cutover deployments never collide.
+pub const TICK_INSTANCE_LABEL_KEY: &str = "noevia.tick.instance";
+/// Default instance scope when `NOEVIA_RHYTHM_TICK_INSTANCE` is unset.
+pub const DEFAULT_TICK_INSTANCE_SCOPE: &str = "default";
+
+/// Minimum allowed scheduler interval (`5 minutes`, R6-4).
+pub const MIN_RHYTHM_TICK_INTERVAL_SECS: u64 = 300;
+/// Default scheduler interval (`30 minutes`).
+pub const DEFAULT_RHYTHM_TICK_INTERVAL_SECS: u64 = 1_800;
+/// Maximum scheduler interval (`24 hours`).
+pub const MAX_RHYTHM_TICK_INTERVAL_SECS: u64 = 86_400;
+
+/// Hard wall-clock timeout for reading the 4 workspace markdown files in `spawn_blocking` (R6-2).
+const WORKSPACE_READ_TIMEOUT_SECS: u64 = 10;
 
 /// Embedded pure-function Python runner executed inside the zero-mount container via `python3 -I -c`.
 pub const TICK_STEP_PY_EMBEDDED: &str = include_str!("../../../../tools/rhythm-tick/tick_step.py");
@@ -76,6 +97,8 @@ pub struct TickRunnerConfig {
     pub workspace_root: PathBuf,
     /// Pinned digest container image (`^[a-z0-9./-]+@sha256:[0-9a-f]{64}$`).
     pub container_image: String,
+    /// Per-instance scope label (`^[a-z0-9._-]{1,64}$`) scoping orphan sweeps across deployments.
+    pub instance_scope: String,
     /// Hard wall-clock timeout for the zero-mount container (default 30s, capped at 180s).
     pub timeout: Duration,
     /// Maximum STDOUT bytes accepted before killing the container (capped at 32 KiB).
@@ -88,9 +111,34 @@ impl TickRunnerConfig {
         Self {
             workspace_root,
             container_image,
+            instance_scope: DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
             timeout: Duration::from_secs(DEFAULT_RUNNER_TIMEOUT_SECS),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
         }
+    }
+}
+
+/// Abort-on-drop handle owning the background rhythm tick scheduler task (R6-4).
+///
+/// Storing this on `App` (while the task holds `Weak` references to `Service` and
+/// `BrainHarnessState`) ensures clean shutdown/test teardown with zero `Arc` leaks.
+#[derive(Debug)]
+pub struct TickSchedulerHandle(tokio::task::JoinHandle<()>);
+
+impl TickSchedulerHandle {
+    pub fn abort(&self) {
+        self.0.abort();
+    }
+
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+}
+
+impl Drop for TickSchedulerHandle {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -189,7 +237,7 @@ impl From<TickError> for TickDispatchError {
     }
 }
 
-fn text_touches_diary_canonical(raw: &str) -> bool {
+pub(crate) fn text_touches_diary_canonical(raw: &str) -> bool {
     contains_diary_marker(raw)
         || web_search_routes::is_diary_blocked_text(raw)
         || crate::agents_routes::touches_diary(Some(raw), Some(raw))
@@ -229,6 +277,20 @@ pub fn validate_pinned_container_image(image: &str) -> Result<(), TickDispatchEr
         return Err(TickDispatchError::InvalidProposal(
             "invalid_container_image",
         ));
+    }
+    Ok(())
+}
+
+/// Validate per-instance scope label (`^[a-z0-9._-]{1,64}$`, no leading `-`).
+pub fn validate_instance_scope(scope: &str) -> Result<(), TickDispatchError> {
+    if scope.is_empty()
+        || scope.len() > 64
+        || scope.starts_with('-')
+        || !scope
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+    {
+        return Err(TickDispatchError::InvalidProposal("invalid_instance_scope"));
     }
     Ok(())
 }
@@ -287,9 +349,59 @@ pub(crate) fn path_is_forbidden_system_or_diary_root(path_str: &str) -> bool {
     false
 }
 
+/// Normalize and validate an operator-configured `workspace_root` string at server startup (R6-4).
+///
+/// Collapses redundant `/` and `.` segments (so `/./etc/pam.d` or `//var//lib//noevia-diary`
+/// cannot sneak past startup validation), rejects `..` and control chars, and runs all 5 canonical
+/// server Diary guards plus `path_is_forbidden_system_or_diary_root` on both raw and normalized
+/// forms.
+pub(crate) fn validate_workspace_root_config(ws_raw: &str) -> Result<PathBuf, TickDispatchError> {
+    if ws_raw.is_empty() || !ws_raw.starts_with('/') {
+        return Err(TickDispatchError::DiaryForbidden);
+    }
+    if contains_control_chars(ws_raw) {
+        return Err(TickDispatchError::ControlCharsForbidden);
+    }
+    if text_touches_diary_canonical(ws_raw) {
+        return Err(TickDispatchError::DiaryForbidden);
+    }
+    let mut norm_segs: Vec<&str> = Vec::new();
+    for seg in ws_raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err(TickDispatchError::DiaryForbidden);
+        }
+        if text_touches_diary_canonical(seg) {
+            return Err(TickDispatchError::DiaryForbidden);
+        }
+        norm_segs.push(seg);
+    }
+    if norm_segs.is_empty() {
+        return Err(TickDispatchError::DiaryForbidden);
+    }
+    let normalized = format!("/{}", norm_segs.join("/"));
+    if path_is_forbidden_system_or_diary_root(&normalized)
+        || text_touches_diary_canonical(&normalized)
+    {
+        return Err(TickDispatchError::DiaryForbidden);
+    }
+    Ok(PathBuf::from(normalized))
+}
+
+/// Compute local hour (`0..=23`) in the configured owner timezone (R6-4).
+#[must_use]
+pub(crate) fn local_hour_in_tz(now_ms: i64, tz: Tz) -> u8 {
+    chrono::DateTime::from_timestamp_millis(now_ms)
+        .map(|dt| u8::try_from(dt.with_timezone(&tz).hour()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
 /// Read ONLY the 4 fixed workspace markdown files from a server-configured `workspace_root`
 /// by walking EVERY path component from `/` strictly via Unix `openat(..., O_NOFOLLOW | O_CLOEXEC)`
-/// (zero path-based `canonicalize` or `symlink_metadata` TOCTOU), rejecting non-UTF-8 paths,
+/// (zero path-based `canonicalize` or `symlink_metadata` TOCTOU), opening file slots with
+/// `O_NONBLOCK` (so FIFOs never hang before `fstat(S_IFREG)`), rejecting non-UTF-8 paths,
 /// multi-link hardlinks (`st_nlink > 1`), non-regular files, oversized files, control chars,
 /// and all 5 canonical server Diary guards.
 #[cfg(unix)]
@@ -384,10 +496,12 @@ pub fn read_workspace_files_sealed(
             }
             Err(_) => return Err(TickDispatchError::DiaryForbidden),
         };
+        // R6-2: `O_NONBLOCK` ensures opening a FIFO returns immediately rather than hanging in
+        // the kernel before `fstat(S_IFREG)` rejects it.
         let file_fd = match openat(
             &sub_fd,
             filename,
-            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
             Mode::empty(),
         ) {
             Ok(fd) => fd,
@@ -434,6 +548,26 @@ pub fn read_workspace_files_sealed(
     Ok(out)
 }
 
+/// Async wrapper running `read_workspace_files_sealed` inside `spawn_blocking` with a hard
+/// wall-clock timeout so blocking filesystem I/O can never stall tokio workers (R6-2).
+#[cfg(unix)]
+async fn read_workspace_files_sealed_async(
+    workspace_root: PathBuf,
+) -> Result<BTreeMap<String, String>, TickDispatchError> {
+    match tokio::time::timeout(
+        Duration::from_secs(WORKSPACE_READ_TIMEOUT_SECS),
+        tokio::task::spawn_blocking(move || read_workspace_files_sealed(&workspace_root)),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err(TickDispatchError::StoreError(
+            "workspace_read_join_failed".to_owned(),
+        )),
+        Err(_) => Err(TickDispatchError::InvalidProposal("workspace_read_timeout")),
+    }
+}
+
 /// Generate a collision-free container name (`noevia-tick-<32 lowercase hex>`).
 pub(crate) fn random_container_name() -> String {
     let mut bytes = [0_u8; 16];
@@ -454,6 +588,8 @@ pub(crate) fn build_container_args(
     extra_py_args: &[&str],
 ) -> Result<Vec<String>, TickDispatchError> {
     validate_pinned_container_image(&cfg.container_image)?;
+    validate_instance_scope(&cfg.instance_scope)?;
+    let instance_label = format!("{TICK_INSTANCE_LABEL_KEY}={}", cfg.instance_scope);
     let mut args = vec![
         "run".to_owned(),
         "--rm".to_owned(),
@@ -462,6 +598,8 @@ pub(crate) fn build_container_args(
         container_name.to_owned(),
         "--label".to_owned(),
         TICK_CONTAINER_LABEL.to_owned(),
+        "--label".to_owned(),
+        instance_label,
         "-i".to_owned(),
         "--network".to_owned(),
         "none".to_owned(),
@@ -488,6 +626,39 @@ pub(crate) fn build_container_args(
     Ok(args)
 }
 
+/// Build the exact `docker ps` filter argv for orphan sweeping (R6-5):
+/// exact tick label + per-instance label + `name=^noevia-tick-` defense-in-depth.
+pub(crate) fn build_sweep_filter_args(
+    instance_scope: &str,
+) -> Result<Vec<String>, TickDispatchError> {
+    validate_instance_scope(instance_scope)?;
+    Ok(vec![
+        "ps".to_owned(),
+        "-aq".to_owned(),
+        "--filter".to_owned(),
+        format!("label={TICK_CONTAINER_LABEL}"),
+        "--filter".to_owned(),
+        format!("label={TICK_INSTANCE_LABEL_KEY}={instance_scope}"),
+        "--filter".to_owned(),
+        "name=^noevia-tick-".to_owned(),
+    ])
+}
+
+/// Parse container IDs returned by `docker ps -aq`, keeping only strict ASCII alphanumeric tokens.
+pub(crate) fn parse_sweep_container_ids(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && !s.starts_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 async fn force_remove_container(name: &str) {
     let mut rm = tokio::process::Command::new("docker");
     rm.args(["rm", "-f", name])
@@ -498,31 +669,24 @@ async fn force_remove_container(name: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(5), rm.status()).await;
 }
 
-/// Best-effort startup sweep removing any orphaned `noevia.tick=1` containers left by prior crashes.
-pub async fn sweep_orphaned_tick_containers() -> usize {
+/// Best-effort startup sweep removing any orphaned tick containers belonging to `instance_scope`.
+pub async fn sweep_orphaned_tick_containers(instance_scope: &str) -> usize {
+    let Ok(args) = build_sweep_filter_args(instance_scope) else {
+        return 0;
+    };
     let mut ls = tokio::process::Command::new("docker");
-    ls.args([
-        "ps",
-        "-aq",
-        "--filter",
-        &format!("label={TICK_CONTAINER_LABEL}"),
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    ls.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), ls.output()).await else {
         return 0;
     };
     if !out.status.success() {
         return 0;
     }
-    let ids: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .map(str::to_owned)
-        .collect();
+    let ids = parse_sweep_container_ids(&out.stdout);
     if ids.is_empty() {
         return 0;
     }
@@ -539,6 +703,14 @@ pub async fn sweep_orphaned_tick_containers() -> usize {
     count
 }
 
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct ContainerCleanupGuard {
     name: String,
     active: bool,
@@ -553,10 +725,12 @@ impl ContainerCleanupGuard {
         self.active = false;
     }
 
+    /// Cancellation-safe async cleanup (R6-3): clears `self.active` ONLY AFTER
+    /// `force_remove_container` finishes, so cancellation mid-await still triggers `Drop`.
     async fn cleanup_now(&mut self) {
         if self.active {
-            self.active = false;
             force_remove_container(&self.name).await;
+            self.active = false;
         }
     }
 }
@@ -565,20 +739,50 @@ impl Drop for ContainerCleanupGuard {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            let _ = std::process::Command::new("docker")
-                .args(["rm", "-f", &self.name])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            let name = self.name.clone();
+            // R6-3: Always reap the `docker rm -f` child (zero `<defunct>` zombies):
+            // prefer a tracked tokio task with bounded 5s timeout, falling back to a detached
+            // OS reaper thread that waits on the child.
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    force_remove_container(&name).await;
+                });
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("noevia-tick-rm".to_owned())
+                    .spawn(move || {
+                        if let Ok(mut child) = std::process::Command::new("docker")
+                            .args(["rm", "-f", &name])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                        {
+                            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                            loop {
+                                match child.try_wait() {
+                                    Ok(Some(_)) | Err(_) => break,
+                                    Ok(None) => {
+                                        if std::time::Instant::now() >= deadline {
+                                            let _ = child.kill();
+                                            let _ = child.wait();
+                                            break;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(50));
+                                    }
+                                }
+                            }
+                        }
+                    });
+            }
         }
     }
 }
 
 /// Execute the pure-function Python tick runner inside a **zero-mount** sealed container.
 ///
-/// Writes STDIN concurrently while streaming STDOUT (<= 32 KiB cap) and ensures a `Drop` guard
-/// force-removes the named container on EVERY error, overflow, timeout, or cancellation path.
+/// Writes STDIN concurrently via an abort-on-drop writer while streaming STDOUT (`<= 32 KiB`),
+/// arms `ContainerCleanupGuard` only after `cmd.spawn()` succeeds, and reaps all cleanup children.
 pub async fn execute_sealed_tick_container(
     cfg: &TickRunnerConfig,
     stdin_json: &[u8],
@@ -617,10 +821,11 @@ async fn execute_container_with_script(
         .stderr(Stdio::null())
         .kill_on_drop(true);
 
-    let mut guard = ContainerCleanupGuard::new(container_name);
     let mut child = cmd
         .spawn()
         .map_err(|e| TickDispatchError::StoreError(format!("docker spawn failed: {e}")))?;
+    // R6-3: Arm cleanup guard ONLY AFTER `cmd.spawn()` succeeds!
+    let mut guard = ContainerCleanupGuard::new(container_name);
 
     let mut stdin_pipe = child
         .stdin
@@ -631,13 +836,13 @@ async fn execute_container_with_script(
         .take()
         .ok_or(TickDispatchError::InvalidProposal("missing_stdout"))?;
 
-    // Write STDIN concurrently with reading STDOUT so >64 KiB inputs never deadlock a stdout flood.
+    // Write STDIN concurrently with reading STDOUT; AbortOnDrop aborts writer on any cancellation.
     let stdin_owned = stdin_json.to_vec();
-    let mut writer = tokio::spawn(async move {
+    let mut writer = AbortOnDrop(tokio::spawn(async move {
         let res = stdin_pipe.write_all(&stdin_owned).await;
         drop(stdin_pipe);
         res
-    });
+    }));
 
     let read_and_finish = async {
         let mut out = Vec::with_capacity(4096);
@@ -651,7 +856,7 @@ async fn execute_container_with_script(
                 break;
             }
             if out.len().saturating_add(n) > cap {
-                writer.abort();
+                writer.0.abort();
                 let _ = child.kill().await;
                 return Err(TickDispatchError::InvalidProposal("stdout_overflow"));
             }
@@ -659,7 +864,7 @@ async fn execute_container_with_script(
                 out.extend_from_slice(slice);
             }
         }
-        let write_res = (&mut writer).await;
+        let write_res = (&mut writer.0).await;
         let status = child
             .wait()
             .await
@@ -679,13 +884,13 @@ async fn execute_container_with_script(
             Ok(out)
         }
         Ok(Err(err)) => {
-            writer.abort();
+            writer.0.abort();
             let _ = child.kill().await;
             guard.cleanup_now().await;
             Err(err)
         }
         Err(_) => {
-            writer.abort();
+            writer.0.abort();
             let _ = child.kill().await;
             guard.cleanup_now().await;
             Err(TickDispatchError::InvalidProposal("runner_timeout"))
@@ -772,6 +977,44 @@ fn verify_bundle_canonical_diary(bundle: &TickRunnerOutput) -> Result<(), TickDi
         }
     }
     Ok(())
+}
+
+/// Fail-closed governance check (R6-1): verifies `admin.enabled`, `admin.allows(user)`,
+/// `admin.task_tools_enabled`, AND `!settings(user).paused` BEFORE reading workspace files or
+/// spawning Docker.
+pub(crate) fn check_tick_governance(
+    svc: &Arc<Service>,
+    user: &str,
+) -> Result<(), TickDispatchError> {
+    let adm = svc
+        .store
+        .admin()
+        .map_err(|e| TickDispatchError::StoreError(format!("admin_read_failed: {e:?}")))?;
+    if !adm.enabled || !adm.allows(user) {
+        return Err(TickDispatchError::NotAllowed);
+    }
+    if !adm.task_tools_enabled {
+        return Err(TickDispatchError::TaskToolsDisabled);
+    }
+    let settings = svc
+        .store
+        .settings(user)
+        .map_err(|e| TickDispatchError::StoreError(format!("settings_read_failed: {e:?}")))?;
+    if settings.paused {
+        return Err(TickDispatchError::UserPaused);
+    }
+    Ok(())
+}
+
+async fn check_tick_governance_async(
+    svc: &Arc<Service>,
+    user: &str,
+) -> Result<(), TickDispatchError> {
+    let svc_bg = Arc::clone(svc);
+    let user_bg = user.to_owned();
+    tokio::task::spawn_blocking(move || check_tick_governance(&svc_bg, &user_bg))
+        .await
+        .map_err(|_| TickDispatchError::StoreError("governance_join_failed".to_owned()))?
 }
 
 /// Validate and dispatch a `TickProposal` through the `#4245`/`#4268` Agents action layer.
@@ -980,16 +1223,85 @@ pub fn ingest_runner_bundle_bytes(
     Ok((bundle, dispatched))
 }
 
+fn map_refusal_to_tick_error(r: server_agents::Refusal) -> TickDispatchError {
+    match r {
+        server_agents::Refusal::NotAllowed => TickDispatchError::NotAllowed,
+        server_agents::Refusal::TaskToolsDisabled => TickDispatchError::TaskToolsDisabled,
+        server_agents::Refusal::Paused => TickDispatchError::UserPaused,
+        other => TickDispatchError::Refused(other),
+    }
+}
+
+/// Apply a validated runner bundle against `(svc, harness, snap_gen)` with **admission-before-commit**
+/// semantics (R6-1):
+/// - If `harness.current_tick_gen() != snap_gen`, drops the stale bundle with zero dispatch and
+///   zero state overwrite.
+/// - For `TickDecision::Propose`, performs a dry admission check (`Store::check_run_admission`)
+///   and dispatches `dispatch_tick_proposal` **BEFORE** committing `bundle.state` to
+///   `BrainHarnessState`. On any refusal (`UserPaused`, `NotAllowed`, `TaskToolsDisabled`, `Busy`,
+///   `Cap`), discards the state update so no phantom `pending_proposal` or counter bump is persisted!
+pub(crate) fn commit_validated_bundle_with_admission(
+    svc: &Arc<Service>,
+    harness: &Arc<BrainHarnessState>,
+    user: &str,
+    privacy: SessionPrivacy,
+    snap_gen: u64,
+    bundle: TickRunnerOutput,
+    now_ms: i64,
+) -> Result<(TickRunnerOutput, Option<String>), TickDispatchError> {
+    if harness.current_tick_gen() != snap_gen {
+        return Ok((bundle, None));
+    }
+    match &bundle.decision {
+        TickDecision::Propose { proposal, .. } => {
+            // Dry admission check before dispatch/commit (R6-1).
+            match svc.store.check_run_admission(user, now_ms, true, true) {
+                Ok(Ok(())) => {}
+                Ok(Err(refusal)) => {
+                    audit_denied(svc, user, now_ms, refusal.code());
+                    return Err(map_refusal_to_tick_error(refusal));
+                }
+                Err(e) => {
+                    return Err(TickDispatchError::StoreError(format!(
+                        "check_run_admission failed: {e:?}"
+                    )));
+                }
+            }
+            if harness.current_tick_gen() != snap_gen {
+                return Ok((bundle, None));
+            }
+            // Dispatch BEFORE committing pending_proposal/counters to BrainHarnessState (R6-1).
+            let run_id = dispatch_tick_proposal(svc, user, privacy, proposal, now_ms)?;
+            let _ = harness
+                .apply_verified_tick_state_cas(snap_gen, bundle.state.clone())
+                .map_err(|e| match e {
+                    TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
+                    _ => TickDispatchError::InvalidProposal("state_apply_failed"),
+                })?;
+            Ok((bundle, Some(run_id)))
+        }
+        TickDecision::SkipKeepGoing { .. } => {
+            let _ = harness
+                .apply_verified_tick_state_cas(snap_gen, bundle.state.clone())
+                .map_err(|e| match e {
+                    TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
+                    _ => TickDispatchError::InvalidProposal("state_apply_failed"),
+                })?;
+            Ok((bundle, None))
+        }
+    }
+}
+
 /// End-to-end production tick execution serialized by `BrainHarnessState::lock_tick_flight`:
-/// 1. Acquires the single-flight `tokio::sync::Mutex` so overlapping ticks cannot double-dispatch.
-/// 2. Snapshots `(state, snap_gen)` from `BrainHarnessState`.
-/// 3. Reads the 4 workspace markdown files via pure-`openat` `read_workspace_files_sealed`.
+/// 1. Checks privacy, startup constants digest, AND governance (`admin.enabled`, `allows`,
+///    `task_tools_enabled`, `!settings(user).paused`) BEFORE reading files or spawning Docker.
+/// 2. Acquires the single-flight `tokio::sync::Mutex` and snapshots `(state, snap_gen)`.
+/// 3. Reads the 4 workspace markdown files via `O_NONBLOCK` pure-`openat` inside `spawn_blocking`
+///    with a hard 10s timeout.
 /// 4. Executes the zero-mount container (`execute_sealed_tick_container`) with concurrent stdin/stdout.
 /// 5. Validates the bounded STDOUT JSON bundle pre-normalization (`validate_runner_bundle_bytes`).
-/// 6. Atomically applies `bundle.state` via CAS (`apply_verified_tick_state_cas(snap_gen, ...)`):
-///    if the state generation moved concurrently (e.g., owner rejection setback), DROPS the stale
-///    bundle without overwriting `BrainHarnessState` and without dispatching!
-/// 7. Dispatches `TickDecision::Propose` through `#4245`/`#4268` only when CAS succeeded.
+/// 6. Runs `commit_validated_bundle_with_admission` (dry admission + dispatch BEFORE CAS state
+///    commit, dropping stale bundles if concurrent outcomes moved `tick_gen`).
 #[cfg(unix)]
 pub async fn run_sealed_tick_and_ingest(
     svc: &Arc<Service>,
@@ -1014,11 +1326,17 @@ pub async fn run_sealed_tick_and_ingest(
     let constants_digest = harness
         .tick_constants_digest()
         .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    // R6-1: Check admin + task_tools_enabled + !paused BEFORE reading files or starting Docker!
+    check_tick_governance_async(svc, user).await?;
+
     let _flight = harness.lock_tick_flight().await;
+    // Re-check governance under single-flight lock before disk/Docker work.
+    check_tick_governance_async(svc, user).await?;
+
     let (state, snap_gen) = harness
         .snapshot_tick_state_with_gen()
         .ok_or_else(|| TickDispatchError::StoreError("tick_state_unavailable".to_owned()))?;
-    let workspace_files = read_workspace_files_sealed(&cfg.workspace_root)?;
+    let workspace_files = read_workspace_files_sealed_async(cfg.workspace_root.clone()).await?;
 
     let req_body = serde_json::json!({
         "v": TICK_SCHEMA_VERSION,
@@ -1033,75 +1351,108 @@ pub async fn run_sealed_tick_and_ingest(
         .map_err(|_| TickDispatchError::InvalidProposal("stdin_serialize_failed"))?;
     let stdout_bytes = execute_sealed_tick_container(cfg, &stdin_bytes).await?;
     let bundle = validate_runner_bundle_bytes(svc, user, privacy, &stdout_bytes, now_ms)?;
-    let applied = harness
-        .apply_verified_tick_state_cas(snap_gen, bundle.state.clone())
-        .map_err(|e| match e {
-            TickError::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
-            _ => TickDispatchError::InvalidProposal("state_apply_failed"),
-        })?;
-    if !applied {
-        // State moved concurrently (e.g., owner approval rejection/expiry): drop stale result!
-        return Ok((bundle, None));
+
+    let svc_bg = Arc::clone(svc);
+    let harness_bg = Arc::clone(harness);
+    let user_bg = user.to_owned();
+    tokio::task::spawn_blocking(move || {
+        commit_validated_bundle_with_admission(
+            &svc_bg,
+            &harness_bg,
+            &user_bg,
+            privacy,
+            snap_gen,
+            bundle,
+            now_ms,
+        )
+    })
+    .await
+    .map_err(|_| TickDispatchError::StoreError("commit_join_failed".to_owned()))?
+}
+
+/// Execute one scheduler tick (testable directly for R6-1 pause/governance gating and R6-4
+/// real `gpu_idle` + owner timezone `local_hour`).
+#[cfg(unix)]
+pub(crate) async fn run_scheduler_tick_once(
+    svc: &Arc<Service>,
+    harness: &Arc<BrainHarnessState>,
+    cfg: &TickRunnerConfig,
+    user: &str,
+    tz: Tz,
+    now_i64: i64,
+) -> Result<Option<(TickRunnerOutput, Option<String>)>, TickDispatchError> {
+    // R6-1: Check admin + task_tools_enabled + !settings(user).paused FIRST — zero file reads and
+    // zero Docker spawns when paused or disabled!
+    if check_tick_governance_async(svc, user).await.is_err() {
+        return Ok(None);
     }
-    let run_id = match &bundle.decision {
-        TickDecision::Propose { proposal, .. } => Some(dispatch_tick_proposal(
-            svc, user, privacy, proposal, now_ms,
-        )?),
-        TickDecision::SkipKeepGoing { .. } => None,
-    };
-    Ok((bundle, run_id))
+    let now_u64 = u64::try_from(now_i64).unwrap_or(0);
+    // R6-4: Owner timezone local hour + live admission lease gpu_idle (!svc.busy).
+    let local_hour = local_hour_in_tz(now_i64, tz);
+    let gpu_idle = !svc.busy(now_i64);
+    let signals = TickContainerSignals::for_workspace_sensing(now_u64, local_hour, false, gpu_idle);
+    let out = run_sealed_tick_and_ingest(
+        svc,
+        harness,
+        cfg,
+        user,
+        SessionPrivacy::StandardLocal,
+        &signals,
+        now_i64,
+    )
+    .await?;
+    Ok(Some(out))
 }
 
 /// Start the background zero-LLM rhythm tick scheduler (default OFF; only started by `App::new`
 /// when `NOEVIA_RHYTHM_TICK_V1=1` + `NOEVIA_BRAIN_HANDOVER_V1=1` + `NOEVIA_AGENTS_FEED=1` and
-/// admin-only server config validates `workspace_root`, pinned `image@sha256:...`, and constants).
+/// admin-only server config validates `workspace_root`, pinned `image@sha256:...`, `tz`,
+/// `interval >= 300s`, and compiled constants).
+///
+/// Holds `Weak` references to `Service` and `BrainHarnessState` and returns an abort-on-drop
+/// [`TickSchedulerHandle`] stored on `App` (R6-4).
 #[cfg(unix)]
 pub fn start_rhythm_tick_scheduler(
-    svc: Arc<Service>,
-    harness: Arc<BrainHarnessState>,
+    svc: Weak<Service>,
+    harness: Weak<BrainHarnessState>,
     cfg: TickRunnerConfig,
     user: String,
+    tz: Tz,
     interval: Duration,
-) -> Result<tokio::task::JoinHandle<()>, TickDispatchError> {
-    let _ = harness
+) -> Result<TickSchedulerHandle, TickDispatchError> {
+    if interval < Duration::from_secs(MIN_RHYTHM_TICK_INTERVAL_SECS)
+        || interval > Duration::from_secs(MAX_RHYTHM_TICK_INTERVAL_SECS)
+    {
+        return Err(TickDispatchError::InvalidProposal("invalid_interval"));
+    }
+    let harness_live = harness
+        .upgrade()
+        .ok_or_else(|| TickDispatchError::StoreError("harness_dropped".to_owned()))?;
+    let _ = harness_live
         .tick_constants_digest()
         .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    drop(harness_live);
     validate_pinned_container_image(&cfg.container_image)?;
+    validate_instance_scope(&cfg.instance_scope)?;
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| TickDispatchError::StoreError("tokio_runtime_unavailable".to_owned()))?;
-    Ok(handle.spawn(async move {
-        let _ = sweep_orphaned_tick_containers().await;
+    let jh = handle.spawn(async move {
+        let _ = sweep_orphaned_tick_containers(&cfg.instance_scope).await;
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Consume immediate first tick so startup does not fire before server is ready.
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            let allowed = svc
-                .store
-                .admin()
-                .ok()
-                .is_some_and(|adm| adm.enabled && adm.task_tools_enabled && adm.allows(&user));
-            if !allowed {
-                continue;
-            }
+            let (Some(svc_live), Some(harness_live)) = (svc.upgrade(), harness.upgrade()) else {
+                break;
+            };
             let now_i64 = crate::identity::now_ms();
-            let now_u64 = u64::try_from(now_i64).unwrap_or(0);
-            let local_hour = u8::try_from((now_u64 / 3_600_000) % 24).unwrap_or(0);
-            let signals =
-                TickContainerSignals::for_workspace_sensing(now_u64, local_hour, false, true);
-            let _ = run_sealed_tick_and_ingest(
-                &svc,
-                &harness,
-                &cfg,
-                &user,
-                SessionPrivacy::StandardLocal,
-                &signals,
-                now_i64,
-            )
-            .await;
+            let _ =
+                run_scheduler_tick_once(&svc_live, &harness_live, &cfg, &user, tz, now_i64).await;
         }
-    }))
+    });
+    Ok(TickSchedulerHandle(jh))
 }
 
 /// Feed a completed run or approval decision back into `TickEngine`.
@@ -1180,7 +1531,8 @@ pub(crate) mod tests {
     fn build_container_args_enforces_every_sandbox_flag_zero_mounts_and_pinned_image() {
         let valid =
             "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732";
-        let cfg = TickRunnerConfig::new(PathBuf::from("/tmp/ws"), valid.to_owned());
+        let mut cfg = TickRunnerConfig::new(PathBuf::from("/tmp/ws"), valid.to_owned());
+        cfg.instance_scope = "prod-blue".to_owned();
         let name = random_container_name();
         assert!(name.starts_with("noevia-tick-"));
         assert_eq!(name.len(), "noevia-tick-".len() + 32);
@@ -1191,10 +1543,10 @@ pub(crate) mod tests {
         );
 
         let args = build_container_args(&cfg, &name, "print(1)", &["--stdin-json"]).unwrap();
-        // Assert EVERY required sandbox flag is present in the built argv:
         for pair in [
             ("--name", name.as_str()),
             ("--label", TICK_CONTAINER_LABEL),
+            ("--label", "noevia.tick.instance=prod-blue"),
             ("--network", "none"),
             ("--cap-drop", "ALL"),
             ("--security-opt", "no-new-privileges"),
@@ -1202,16 +1554,12 @@ pub(crate) mod tests {
             ("--pids-limit", "64"),
             ("--memory", "128m"),
         ] {
-            let pos = args
-                .iter()
-                .position(|a| a == pair.0)
-                .unwrap_or_else(|| panic!("missing flag {}", pair.0));
-            assert_eq!(args.get(pos + 1).map(String::as_str), Some(pair.1));
+            let found = args.windows(2).any(|w| w[0] == pair.0 && w[1] == pair.1);
+            assert!(found, "missing flag pair {:?} in {:?}", pair, args);
         }
         for flag in ["run", "--rm", "--pull=never", "-i", "--read-only", valid] {
             assert!(args.iter().any(|a| a == flag), "missing flag {flag}");
         }
-        // Assert ZERO mounts or bind flags anywhere in argv:
         for forbidden in ["-v", "--volume", "--mount", "--privileged"] {
             assert!(
                 !args
@@ -1221,7 +1569,6 @@ pub(crate) mod tests {
             );
         }
 
-        // Invalid/unpinned image rejected inside build_container_args too:
         let bad_cfg = TickRunnerConfig::new(PathBuf::from("/tmp/ws"), "python:3-alpine".to_owned());
         assert_eq!(
             build_container_args(&bad_cfg, &name, "print(1)", &[]),
@@ -1229,6 +1576,70 @@ pub(crate) mod tests {
                 "invalid_container_image"
             ))
         );
+    }
+
+    #[test]
+    fn sweep_filter_args_and_id_sanitizer_scope_by_label_name_and_instance() {
+        let args = build_sweep_filter_args("prod-blue").unwrap();
+        assert_eq!(args[0], "ps");
+        assert_eq!(args[1], "-aq");
+        for expected in [
+            format!("label={TICK_CONTAINER_LABEL}"),
+            format!("label={TICK_INSTANCE_LABEL_KEY}=prod-blue"),
+            "name=^noevia-tick-".to_owned(),
+        ] {
+            assert!(
+                args.windows(2)
+                    .any(|w| w[0] == "--filter" && w[1] == expected),
+                "missing --filter {expected} in {args:?}"
+            );
+        }
+        for bad_scope in ["", "-bad", "has space", "BAD_UPPER", "a/b"] {
+            assert_eq!(
+                build_sweep_filter_args(bad_scope),
+                Err(TickDispatchError::InvalidProposal("invalid_instance_scope"))
+            );
+        }
+        let ids = parse_sweep_container_ids(b"a1b2c3d4e5f6\n--all\n  deadbeef1234  \nbad id\n\n");
+        assert_eq!(
+            ids,
+            vec!["a1b2c3d4e5f6".to_owned(), "deadbeef1234".to_owned()]
+        );
+    }
+
+    #[test]
+    fn workspace_root_config_normalizes_dots_slashes_and_runs_canonical_diary_guards() {
+        assert_eq!(
+            validate_workspace_root_config("/srv/./noevia//workspace/"),
+            Ok(PathBuf::from("/srv/noevia/workspace"))
+        );
+        for bad in [
+            "",
+            "relative/path",
+            "/",
+            "/./etc/pam.d",
+            "//etc//ssh",
+            "/./private/etc/hosts",
+            "/srv/ok/../etc",
+            "/var//lib/./noevia-diary",
+            "/srv/%2564iary/ws",
+            "/srv/Noevia Brain/ws",
+        ] {
+            assert!(
+                validate_workspace_root_config(bad).is_err(),
+                "must refuse workspace root {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_hour_in_tz_respects_configured_owner_timezone() {
+        // 2026-12-18T13:00:00Z == 08:00 America/New_York (EST, UTC-5) and 13:00 UTC.
+        let ts_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T13:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(local_hour_in_tz(ts_ms, chrono_tz::UTC), 13);
+        assert_eq!(local_hour_in_tz(ts_ms, chrono_tz::America::New_York), 8);
     }
 
     #[test]
@@ -1283,7 +1694,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_workspace_files_sealed_enforces_pure_openat_utf8_nlink_reg_size_and_diary_guards() {
+    fn read_workspace_files_sealed_enforces_pure_openat_fifo_nonblock_utf8_nlink_reg_size_and_diary_guards(
+    ) {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
         use std::os::unix::fs::symlink;
@@ -1373,7 +1785,20 @@ pub(crate) mod tests {
         );
         std::fs::remove_file(ws.join("Wiki/open-threads.md")).unwrap();
 
-        // 7. Non-regular file (directory at file slot -> openat/fstat S_IFREG) refused!
+        // 7a. Real FIFO (named pipe) refused immediately via O_NONBLOCK + fstat(S_IFREG) without hanging (R6-2)!
+        let fifo_path = ws.join("Wiki/open-threads.md");
+        nix::unistd::mkfifo(
+            &fifo_path,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+        assert_eq!(
+            read_workspace_files_sealed(&ws),
+            Err(TickDispatchError::DiaryForbidden)
+        );
+        std::fs::remove_file(&fifo_path).unwrap();
+
+        // 7b. Directory at file slot refused!
         std::fs::create_dir(ws.join("Wiki/open-threads.md")).unwrap();
         assert_eq!(
             read_workspace_files_sealed(&ws),
@@ -1437,6 +1862,7 @@ pub(crate) mod tests {
         let cfg_overflow = TickRunnerConfig {
             workspace_root: PathBuf::from("/tmp/unused"),
             container_image: img.clone(),
+            instance_scope: "test-overflow".to_owned(),
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
         };
@@ -1470,6 +1896,7 @@ pub(crate) mod tests {
         let cfg_timeout = TickRunnerConfig {
             workspace_root: PathBuf::from("/tmp/unused"),
             container_image: img,
+            instance_scope: "test-timeout".to_owned(),
             timeout: Duration::from_secs(2),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
         };
@@ -1498,11 +1925,12 @@ pub(crate) mod tests {
         );
 
         // 3. Async cancellation Drop-guard test: abort an in-flight sleeping container task so ONLY
-        //    ContainerCleanupGuard::drop runs `docker rm -f <name>`, then verify container is gone!
+        //    ContainerCleanupGuard::drop runs tracked `docker rm -f <name>`, then verify container is gone!
         let cancel_name = random_container_name();
         let cfg_cancel = TickRunnerConfig {
             workspace_root: PathBuf::from("/tmp/unused"),
             container_image: cfg_timeout.container_image.clone(),
+            instance_scope: "test-cancel".to_owned(),
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
         };

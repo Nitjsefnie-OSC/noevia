@@ -190,6 +190,12 @@ impl BrainHarnessState {
         self.tick_constants_digest.clone()
     }
 
+    /// Read the current monotonic CAS generation for `TickState`.
+    #[must_use]
+    pub fn current_tick_gen(&self) -> u64 {
+        self.tick_gen.load(Ordering::SeqCst)
+    }
+
     /// Snapshot the current persisted `TickState` and its monotonic CAS generation.
     #[must_use]
     pub fn snapshot_tick_state_with_gen(&self) -> Option<(TickState, u64)> {

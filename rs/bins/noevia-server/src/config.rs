@@ -55,12 +55,15 @@ pub const RHYTHM_TICK_WORKSPACE_ROOT: &str = "NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT"
 pub const RHYTHM_TICK_IMAGE: &str = "NOEVIA_RHYTHM_TICK_IMAGE";
 pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
 pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
+pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
+pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
 
 /// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RhythmTickSettings {
     pub runner: crate::agents_tick::TickRunnerConfig,
     pub user: String,
+    pub tz: chrono_tz::Tz,
     pub interval: std::time::Duration,
 }
 
@@ -942,16 +945,8 @@ impl Config {
                 .ok_or_else(|| {
                     format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_WORKSPACE_ROOT}")
                 })?;
-            if !ws_raw.starts_with('/')
-                || ws_raw.split('/').any(|seg| seg == "..")
-                || autorouter::tick::contains_control_chars(&ws_raw)
-                || autorouter::tick::contains_diary_marker(&ws_raw)
-                || crate::agents_tick::path_is_forbidden_system_or_diary_root(&ws_raw)
-            {
-                return Err(format!(
-                    "{RHYTHM_TICK_WORKSPACE_ROOT}: invalid workspace root"
-                ));
-            }
+            let ws_path = crate::agents_tick::validate_workspace_root_config(&ws_raw)
+                .map_err(|_| format!("{RHYTHM_TICK_WORKSPACE_ROOT}: invalid workspace root"))?;
             let image = get(RHYTHM_TICK_IMAGE)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_IMAGE}"))?;
@@ -964,16 +959,43 @@ impl Config {
                 return Err(format!("{RHYTHM_TICK_USER}: invalid account identifier"));
             }
             let interval_secs = match get(RHYTHM_TICK_INTERVAL_SECS).filter(|s| !s.is_empty()) {
-                None => 1_800_u64,
+                None => crate::agents_tick::DEFAULT_RHYTHM_TICK_INTERVAL_SECS,
                 Some(raw) => raw
                     .parse::<u64>()
                     .ok()
-                    .filter(|&v| (60..=86_400).contains(&v))
-                    .ok_or_else(|| format!("{RHYTHM_TICK_INTERVAL_SECS}: must be 60..=86400"))?,
+                    .filter(|&v| {
+                        (crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS
+                            ..=crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS)
+                            .contains(&v)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{RHYTHM_TICK_INTERVAL_SECS}: must be {}..={}",
+                            crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS,
+                            crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS
+                        )
+                    })?,
             };
+            let tz: chrono_tz::Tz = match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
+                None => chrono_tz::UTC,
+                Some(raw) => raw
+                    .parse::<chrono_tz::Tz>()
+                    .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
+            };
+            let instance_scope = match get(RHYTHM_TICK_INSTANCE).filter(|s| !s.is_empty()) {
+                None => crate::agents_tick::DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
+                Some(raw) => {
+                    crate::agents_tick::validate_instance_scope(&raw)
+                        .map_err(|_| format!("{RHYTHM_TICK_INSTANCE}: invalid instance scope"))?;
+                    raw
+                }
+            };
+            let mut runner = crate::agents_tick::TickRunnerConfig::new(ws_path, image);
+            runner.instance_scope = instance_scope;
             Some(RhythmTickSettings {
-                runner: crate::agents_tick::TickRunnerConfig::new(PathBuf::from(ws_raw), image),
+                runner,
                 user,
+                tz,
                 interval: std::time::Duration::from_secs(interval_secs),
             })
         } else {
@@ -2595,26 +2617,79 @@ mod export_tests {
         ]);
         assert!(lookup(&bad_img).is_err());
 
-        let mut bad_root = base.to_vec();
-        bad_root.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/var/lib/noevia-diary"),
-            (RHYTHM_TICK_IMAGE, valid_img),
-            (RHYTHM_TICK_USER, "qa-admin"),
-        ]);
-        assert!(lookup(&bad_root).is_err());
+        // R6-4: forbidden system roots (including dot/double-slash variants) and canonical Diary
+        // obfuscations are rejected at startup.
+        for bad_ws in [
+            "/var/lib/noevia-diary",
+            "/./etc/pam.d",
+            "//etc//shadow",
+            "/srv/%2564iary/workspace",
+            "/srv/noevia/../../etc",
+        ] {
+            let mut bad_root = base.to_vec();
+            bad_root.extend([
+                (crate::brain_harness::SWITCH, "1"),
+                (AGENTS_FEED, "1"),
+                (RHYTHM_TICK_V1, "1"),
+                (RHYTHM_TICK_WORKSPACE_ROOT, bad_ws),
+                (RHYTHM_TICK_IMAGE, valid_img),
+                (RHYTHM_TICK_USER, "qa-admin"),
+            ]);
+            assert!(
+                lookup(&bad_root).is_err(),
+                "startup config must reject workspace root {bad_ws:?}"
+            );
+        }
 
-        let mut valid_all = base.to_vec();
-        valid_all.extend([
+        // R6-4: interval below 5 minutes (300s) is rejected.
+        let mut short_interval = base.to_vec();
+        short_interval.extend([
             (crate::brain_harness::SWITCH, "1"),
             (AGENTS_FEED, "1"),
             (RHYTHM_TICK_V1, "1"),
             (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
             (RHYTHM_TICK_IMAGE, valid_img),
             (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INTERVAL_SECS, "299"),
+        ]);
+        assert!(lookup(&short_interval).is_err());
+
+        // R6-4: invalid IANA timezone and invalid instance scope fail startup.
+        let mut bad_tz = base.to_vec();
+        bad_tz.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_TZ, "Mars/Olympus_Mons"),
+        ]);
+        assert!(lookup(&bad_tz).is_err());
+
+        let mut bad_scope = base.to_vec();
+        bad_scope.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INSTANCE, "bad scope/.."),
+        ]);
+        assert!(lookup(&bad_scope).is_err());
+
+        let mut valid_all = base.to_vec();
+        valid_all.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/./noevia-workspace//"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
             (RHYTHM_TICK_INTERVAL_SECS, "900"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+            (RHYTHM_TICK_INSTANCE, "prod-a"),
         ]);
         let parsed = lookup(&valid_all).unwrap().rhythm_tick.unwrap();
         assert_eq!(
@@ -2622,7 +2697,9 @@ mod export_tests {
             PathBuf::from("/srv/noevia-workspace")
         );
         assert_eq!(parsed.runner.container_image, valid_img);
+        assert_eq!(parsed.runner.instance_scope, "prod-a");
         assert_eq!(parsed.user, "qa-admin");
+        assert_eq!(parsed.tz, chrono_tz::America::New_York);
         assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
     }
 
