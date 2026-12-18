@@ -109,9 +109,10 @@ fn actual_node_reasoning_put_matrix() {
                     Err(input::Error::Default) => {
                         (400, json!({"error":"default must be default, low or high"}))
                     }
-                    Err(input::Error::MaxEffort) => {
-                        (400, json!({"error":"maxEffort must be default, low or high"}))
-                    }
+                    Err(input::Error::MaxEffort) => (
+                        400,
+                        json!({"error":"maxEffort must be default, low or high"}),
+                    ),
                 }
             }
             _ => (405, json!({"error":"Method not allowed"})),

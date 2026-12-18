@@ -965,7 +965,6 @@ async fn native_chat_route_caps_member_effort_4202() {
     let _ = stop.send(());
 }
 
-
 /// #4202 LOW-A: real `POST /v1/cli/turn` (`cli_provider_routes::internal_turn`) through the
 /// internal store router against a stub Unix-socket runner. Fails if the `cap_cli_effort`
 /// call site at `cli_provider_routes.rs` (`internal_turn`) is removed.
@@ -1206,7 +1205,14 @@ async fn agents_briefing_respects_member_effort_cap_e2e_4202() {
     assert_eq!(st, 200, "enable agents: {raw}");
 
     // Member briefing under cap="low" -> engine receives reasoning_effort="low"
-    let (st, raw) = http_json(addr, "POST", "/api/agents/runs", member_cookie, r#"{"kind":"brief"}"#).await;
+    let (st, raw) = http_json(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        member_cookie,
+        r#"{"kind":"brief"}"#,
+    )
+    .await;
     assert_eq!(st, 202, "member brief: {raw}");
     for _ in 0..100 {
         if !seen_efforts.lock().unwrap().is_empty() {
@@ -1216,7 +1222,14 @@ async fn agents_briefing_respects_member_effort_cap_e2e_4202() {
     }
 
     // Admin briefing under cap="low" -> engine receives no reasoning_effort (uncapped)
-    let (st, raw) = http_json(addr, "POST", "/api/agents/runs", admin_cookie, r#"{"kind":"brief"}"#).await;
+    let (st, raw) = http_json(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        admin_cookie,
+        r#"{"kind":"brief"}"#,
+    )
+    .await;
     assert_eq!(st, 202, "admin brief: {raw}");
     for _ in 0..100 {
         if seen_efforts.lock().unwrap().len() >= 2 {
