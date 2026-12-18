@@ -1841,3 +1841,286 @@ fn waiting_room_zero_ddl_when_flag_off_cap64_atomic_transitions_and_72h_fade() {
     assert!(pruned.pruned_count >= 64);
 }
 
+
+#[test]
+fn memory_identity_zero_ddl_immutability_cross_user_and_trait_cas() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    // 1. Zero DDL when untouched (flag OFF): reads succeed with empty defaults and 0 tables.
+    assert!(!store.has_memory_identity_tables().unwrap());
+    let empty_snap = store.load_memory_identity_snapshot("alice").unwrap();
+    assert!(empty_snap.short.is_empty());
+    assert!(empty_snap.liminal.is_empty());
+    assert!(!store.has_memory_identity_tables().unwrap());
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", "missing", true, "alice", 16, 1_000)
+            .unwrap(),
+        TraitDecisionOutcome::NotFound
+    );
+    assert!(!store.has_memory_identity_tables().unwrap());
+
+    // 2. Atomic night consolidation commit writes short, long, liminal, belief, and 1 pending trait.
+    let t0 = 1_766_500_000_000_i64;
+    let commit1 = NightConsolidationCommit {
+        short: vec![StoredMemoryTierRow {
+            tier: "short".to_owned(),
+            id: "s-1".to_owned(),
+            text: "Synthetic short note".to_owned(),
+            kind: "fact".to_owned(),
+            strength: 3.0,
+            recalled: 1,
+            distinct_recall_days: 1,
+            recall_days: vec!["2026-12-17".to_owned()],
+            since_ms: t0,
+            last_recalled_ms: t0,
+            provenance: "local".to_owned(),
+        }],
+        long: vec![],
+        liminal: vec![StoredLiminalRow {
+            id: "lim-1".to_owned(),
+            sentence: "Calm morning briefs keep focus steady.".to_owned(),
+            sentence_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_owned(),
+            kind: "moment".to_owned(),
+            origin_since_ms: t0 - 86_400_000,
+            distilled_at_ms: t0,
+            resurfaced_count: 0,
+            last_resurfaced_ms: None,
+            provenance: "local".to_owned(),
+        }],
+        beliefs: vec![StoredSelfBeliefRow {
+            id: "b-1".to_owned(),
+            text: "Checking build queue early avoids stalls.".to_owned(),
+            success_evidence: 10,
+            failure_evidence: 0,
+            wilson_lower: 0.72,
+            distinct_nights: 4,
+            provenance: "local".to_owned(),
+            updated_at_ms: t0,
+        }],
+        new_trait_proposal: Some(StoredLearnedTraitRow {
+            id: "tr-1".to_owned(),
+            text: "Keep morning summaries brief.".to_owned(),
+            evidence_nights: 4,
+            source_dates: vec![
+                "2026-12-15".to_owned(),
+                "2026-12-16".to_owned(),
+                "2026-12-17".to_owned(),
+            ],
+            provenance: "local".to_owned(),
+            status: "pending".to_owned(),
+            added_at_ms: t0,
+            decided_at_ms: None,
+            approved_by: None,
+        }),
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 1,
+        tos_provenance_blocked: 0,
+        diff_md: "## Night Consolidation\n".to_owned(),
+        locked_core_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            .to_owned(),
+        now_ms: t0,
+    };
+    store.commit_night_consolidation_tx("alice", &commit1).unwrap();
+    assert!(store.has_memory_identity_tables().unwrap());
+
+    // 3. Cross-user isolation: bob sees ZERO of alice's rows and cannot approve alice's trait!
+    let bob_snap = store.load_memory_identity_snapshot("bob").unwrap();
+    assert!(bob_snap.short.is_empty());
+    assert!(bob_snap.liminal.is_empty());
+    assert!(bob_snap.traits.is_empty());
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("bob", "tr-1", true, "bob", 16, t0 + 1_000)
+            .unwrap(),
+        TraitDecisionOutcome::NotFound
+    );
+
+    // 4. DB-level Liminal write-once immutability: mutating sentence rolls back the ENTIRE tx!
+    let mut commit_bad = commit1.clone();
+    commit_bad.short[0].text = "Should be rolled back".to_owned();
+    commit_bad.liminal[0].sentence = "Tampered sentence.".to_owned();
+    assert!(matches!(
+        store.commit_night_consolidation_tx("alice", &commit_bad),
+        Err(MemoryStoreError::LiminalImmutableViolation)
+    ));
+    let after_bad = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(after_bad.short[0].text, "Synthetic short note");
+    assert_eq!(
+        after_bad.liminal[0].sentence,
+        "Calm morning briefs keep focus steady."
+    );
+
+    // 5. Resurface increments counter without changing sentence or sha256!
+    assert_eq!(
+        store
+            .record_liminal_resurface("alice", &["lim-1".to_owned()], t0 + 5_000)
+            .unwrap(),
+        1
+    );
+    let after_resurf = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(after_resurf.liminal[0].resurfaced_count, 1);
+    assert_eq!(
+        after_resurf.liminal[0].sentence_sha256,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+
+    // 6. Single-winner CAS trait approval + duplicate approval refused!
+    let approved = store
+        .decide_learned_trait_proposal("alice", "tr-1", true, "alice", 16, t0 + 6_000)
+        .unwrap();
+    assert!(matches!(approved, TraitDecisionOutcome::Updated(ref r) if r.status == "approved"));
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", "tr-1", true, "alice", 16, t0 + 7_000)
+            .unwrap(),
+        TraitDecisionOutcome::AlreadyDecided("approved".to_owned())
+    );
+
+    // 7. Integrity alert records alert ONLY without altering memory tiers or traits!
+    store
+        .record_locked_core_integrity_alert("alice", "Locked core SHA-256 mismatch", t0 + 8_000)
+        .unwrap();
+    let after_alert = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(
+        after_alert.meta.integrity_alert_text.as_deref(),
+        Some("Locked core SHA-256 mismatch")
+    );
+    assert_eq!(after_alert.short.len(), 1);
+    assert_eq!(after_alert.traits.len(), 1);
+}
+
+#[test]
+fn memory_identity_r2_provenance_check_pending_hardcode_cap16_reject_and_alert_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let t0 = 1_766_500_000_000_i64;
+
+    // 1. MED-1: SQLite CHECK constraint MUST reject cloud_diagnostic on commit!
+    let bad_prov = NightConsolidationCommit {
+        short: vec![StoredMemoryTierRow {
+            tier: "short".to_owned(),
+            id: "s-cloud".to_owned(),
+            text: "Cloud row".to_owned(),
+            kind: "fact".to_owned(),
+            strength: 5.0,
+            recalled: 1,
+            distinct_recall_days: 1,
+            recall_days: vec!["2026-12-18".to_owned()],
+            since_ms: t0,
+            last_recalled_ms: t0,
+            provenance: "cloud_diagnostic".to_owned(),
+        }],
+        long: vec![],
+        liminal: vec![],
+        beliefs: vec![],
+        new_trait_proposal: None,
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 0,
+        tos_provenance_blocked: 0,
+        diff_md: String::new(),
+        locked_core_sha256: "a".repeat(64),
+        now_ms: t0,
+    };
+    assert!(matches!(
+        store.commit_night_consolidation_tx("alice", &bad_prov),
+        Err(MemoryStoreError::Store(_))
+    ));
+
+    // 2. MED-1: Even if caller passes status="approved" + approved_by=Some("bot"), SQLite MUST
+    //    hardcode 'pending' and NULL so consolidation can NEVER self-approve!
+    let spoofed_trait = NightConsolidationCommit {
+        short: vec![],
+        long: vec![],
+        liminal: vec![],
+        beliefs: vec![],
+        new_trait_proposal: Some(StoredLearnedTraitRow {
+            id: "11111111111111111111111111111111".to_owned(),
+            text: "Keep summaries concise.".to_owned(),
+            evidence_nights: 4,
+            source_dates: vec!["2026-12-18".to_owned()],
+            provenance: "local".to_owned(),
+            status: "approved".to_owned(),
+            added_at_ms: t0,
+            decided_at_ms: Some(t0),
+            approved_by: Some("bot".to_owned()),
+        }),
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 0,
+        tos_provenance_blocked: 0,
+        diff_md: String::new(),
+        locked_core_sha256: "a".repeat(64),
+        now_ms: t0,
+    };
+    store.commit_night_consolidation_tx("alice", &spoofed_trait).unwrap();
+    let snap = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(snap.traits[0].status, "pending");
+    assert!(snap.traits[0].decided_at_ms.is_none());
+    assert!(snap.traits[0].approved_by.is_none());
+
+    // 3. MED-4: Trait reject (approve=false) sets status="rejected", approved_by=None, duplicate fails!
+    let rej = store
+        .decide_learned_trait_proposal(
+            "alice",
+            "11111111111111111111111111111111",
+            false,
+            "alice",
+            16,
+            t0 + 1_000,
+        )
+        .unwrap();
+    assert!(matches!(rej, TraitDecisionOutcome::Updated(ref r) if r.status == "rejected" && r.approved_by.is_none()));
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal(
+                "alice",
+                "11111111111111111111111111111111",
+                true,
+                "alice",
+                16,
+                t0 + 2_000,
+            )
+            .unwrap(),
+        TraitDecisionOutcome::AlreadyDecided("rejected".to_owned())
+    );
+
+    // 4. MED-4: Trait cap of 16 -> 16 approvals succeed, 17th returns CapReached!
+    for i in 0..17_usize {
+        let tid = format!("{i:032x}");
+        let mut c = spoofed_trait.clone();
+        c.new_trait_proposal = Some(StoredLearnedTraitRow {
+            id: tid.clone(),
+            text: format!("Approved behavioral trait number {i}."),
+            evidence_nights: 4,
+            source_dates: vec!["2026-12-18".to_owned()],
+            provenance: "local".to_owned(),
+            status: "pending".to_owned(),
+            added_at_ms: t0 + (i as i64) * 10,
+            decided_at_ms: None,
+            approved_by: None,
+        });
+        store.commit_night_consolidation_tx("alice", &c).unwrap();
+        let dec = store
+            .decide_learned_trait_proposal("alice", &tid, true, "alice", 16, t0 + 10_000 + (i as i64))
+            .unwrap();
+        if i < 16 {
+            assert!(matches!(dec, TraitDecisionOutcome::Updated(_)), "trait {i} must approve");
+        } else {
+            assert_eq!(dec, TraitDecisionOutcome::CapReached, "17th trait must hit cap 16");
+        }
+    }
+
+    // 5. HIGH-2: Active integrity_alert_text fails closed on trait decisions with LockedCoreTampered!
+    let tid17 = format!("{:032x}", 16_usize);
+    store
+        .record_locked_core_integrity_alert("alice", "Tamper detected", t0 + 20_000)
+        .unwrap();
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", &tid17, false, "alice", 16, t0 + 21_000)
+            .unwrap(),
+        TraitDecisionOutcome::LockedCoreTampered
+    );
+}

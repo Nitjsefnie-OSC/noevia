@@ -71,6 +71,9 @@ pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
 pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
 /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (strict, off by default).
 pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
+/// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
+/// (strict, off by default).
+pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
 
 /// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +417,10 @@ pub struct Config {
     /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`,
     /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
     pub npu_attention_hook_v1: bool,
+    /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
+    /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
+    /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
+    pub memory_identity_v1: bool,
     /// Configured owner local timezone (`NOEVIA_RHYTHM_TICK_TZ`, defaults to UTC) used by quiet
     /// hours in the rhythm tick runner, `decide_gate_feed_post`, and Attention & Waiting Room.
     pub owner_tz: chrono_tz::Tz,
@@ -998,10 +1005,26 @@ impl Config {
                 "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1"
             ));
         }
+        let memory_identity_v1 = crate::node_presence::parse_strict(
+            MEMORY_IDENTITY_V1,
+            get(MEMORY_IDENTITY_V1).as_deref(),
+        )?;
+        if memory_identity_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{MEMORY_IDENTITY_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::memory_identity::verify_compiled_constants().map_err(|_| {
+                format!("{MEMORY_IDENTITY_V1}: memory-identity constants mismatch at startup")
+            })?;
+        }
         let rhythm_tick_on =
             crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
         let owner_tz: chrono_tz::Tz =
-            if rhythm_tick_on || decide_speak_v1 || attention_waiting_room_v1 {
+            if rhythm_tick_on || decide_speak_v1 || attention_waiting_room_v1 || memory_identity_v1
+            {
                 match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
                     None => chrono_tz::UTC,
                     Some(raw) => raw
@@ -1513,6 +1536,7 @@ impl Config {
             decide_speak_v1,
             attention_waiting_room_v1,
             npu_attention_hook_v1,
+            memory_identity_v1,
             owner_tz,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
@@ -2858,6 +2882,30 @@ mod export_tests {
         let parsed_npu = lookup(&attn_ok).unwrap();
         assert!(parsed_npu.attention_waiting_room_v1);
         assert!(parsed_npu.npu_attention_hook_v1);
+
+        // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
+        // and never echoes invalid values in startup errors.
+        assert!(!base_cfg.memory_identity_v1);
+        let mut bad_mem = base.to_vec();
+        bad_mem.push((MEMORY_IDENTITY_V1, "secret-mem-val"));
+        let err_mem = lookup(&bad_mem).unwrap_err();
+        assert!(err_mem.contains(MEMORY_IDENTITY_V1));
+        assert!(!err_mem.contains("secret-mem-val"));
+
+        let mut mem_no_prereq = base.to_vec();
+        mem_no_prereq.push((MEMORY_IDENTITY_V1, "1"));
+        assert!(lookup(&mem_no_prereq).is_err());
+
+        let mut mem_ok = base.to_vec();
+        mem_ok.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (MEMORY_IDENTITY_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_mem = lookup(&mem_ok).unwrap();
+        assert!(parsed_mem.memory_identity_v1);
+        assert_eq!(parsed_mem.owner_tz, chrono_tz::America::New_York);
     }
 
     #[test]

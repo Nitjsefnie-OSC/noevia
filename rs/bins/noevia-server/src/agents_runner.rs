@@ -230,7 +230,7 @@ pub fn warm_candidates(
 }
 
 /// A router row that serves chat: not an embedding or reranking server.
-fn is_chat_row(row: &Value) -> bool {
+pub(crate) fn is_chat_row(row: &Value) -> bool {
     let not_chat = row
         .pointer("/status/args")
         .and_then(Value::as_array)
@@ -417,6 +417,14 @@ pub struct Service {
     npu_attention_advisor: Mutex<Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>>>,
     /// Single-flight mutex serializing Attention Budget check+record/park transactions (`HIGH-3`).
     attention_gate_lock: Mutex<()>,
+    /// Wave 4 Mechanic 4: `NOEVIA_MEMORY_IDENTITY_V1` switch (default OFF).
+    memory_identity_v1: std::sync::atomic::AtomicBool,
+    /// Single-flight mutex serializing Memory & Identity SQLite writes and trait approvals.
+    memory_gate_lock: Mutex<()>,
+    /// Single-flight async mutex serializing night consolidation even when `tick_harness` is `None` (`MED-2`).
+    memory_async_flight: Arc<tokio::sync::Mutex<()>>,
+    /// Fallback CAS generation counter when `tick_harness` is `None` (`MED-2`).
+    memory_gen_fallback: std::sync::atomic::AtomicU64,
     /// Configured owner local timezone for Decide-Then-Speak & Attention quiet-hours evaluation.
     owner_tz: Mutex<chrono_tz::Tz>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
@@ -923,6 +931,10 @@ impl Service {
             npu_attention_hook_v1: std::sync::atomic::AtomicBool::new(false),
             npu_attention_advisor: Mutex::new(None),
             attention_gate_lock: Mutex::new(()),
+            memory_identity_v1: std::sync::atomic::AtomicBool::new(false),
+            memory_gate_lock: Mutex::new(()),
+            memory_async_flight: Arc::new(tokio::sync::Mutex::new(())),
+            memory_gen_fallback: std::sync::atomic::AtomicU64::new(1),
             owner_tz: Mutex::new(chrono_tz::UTC),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
@@ -1038,6 +1050,65 @@ impl Service {
         self.attention_gate_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Enable or disable Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1`, default OFF).
+    pub fn set_memory_identity_v1(&self, enabled: bool) {
+        self.memory_identity_v1.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when `NOEVIA_MEMORY_IDENTITY_V1` is enabled (default `false`).
+    #[must_use]
+    pub fn memory_identity_v1(&self) -> bool {
+        self.memory_identity_v1.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn lock_memory_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.memory_gate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Always-active single-flight async mutex for night consolidation (never skipped when
+    /// `tick_harness` is `None`, `MED-2`).
+    pub(crate) async fn lock_memory_async_flight(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        if let Some(h) = self.tick_harness_arc() {
+            h.lock_memory_flight().await
+        } else {
+            Arc::clone(&self.memory_async_flight).lock_owned().await
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn current_memory_gen(&self) -> u64 {
+        if let Some(h) = self.tick_harness_arc() {
+            h.current_memory_gen()
+        } else {
+            self.memory_gen_fallback.load(Ordering::SeqCst)
+        }
+    }
+
+    pub(crate) fn cas_memory_gen(&self, expected: u64) -> bool {
+        if let Some(h) = self.tick_harness_arc() {
+            h.cas_memory_gen(expected)
+        } else {
+            self.memory_gen_fallback
+                .compare_exchange(
+                    expected,
+                    expected.saturating_add(1),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+        }
+    }
+
+    pub(crate) fn bump_memory_gen(&self) -> u64 {
+        if let Some(h) = self.tick_harness_arc() {
+            h.bump_memory_gen()
+        } else {
+            self.memory_gen_fallback.fetch_add(1, Ordering::SeqCst) + 1
+        }
     }
 
     /// Configure the owner's local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
@@ -3975,6 +4046,14 @@ impl Service {
                     crate::identity::now_ms(),
                 ) {
                     b.points.push(wr_line);
+                }
+            }
+            // Wave 4 Mechanic 4: include 1-line night-consolidation / locked-core alert summary
+            // in morning brief when NOEVIA_MEMORY_IDENTITY_V1 is ON (zero DDL when OFF).
+            if self.memory_identity_v1() {
+                if let Some(mem_line) = crate::agents_memory::morning_brief_memory_line(self, user)
+                {
+                    b.points.push(mem_line);
                 }
             }
             self.step(user, run, "step.completed", "write", Some(source));
