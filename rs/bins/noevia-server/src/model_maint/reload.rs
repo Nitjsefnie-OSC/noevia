@@ -1179,28 +1179,29 @@ fn lock_path(file: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", file.display()))
 }
 
-/// Written into a lock's open file handle on release (sbstndalton/noevia#3562), so a concurrent
-/// stale-lock takeover that already renamed the lock away sees it is released on the same inode and
-/// never links it back as a live orphan.
+/// Written into a lock's open file handle during release ONLY when a concurrent stale-lock
+/// takeover still holds a link to the inode (sbstndalton/noevia#3562). Never written before the
+/// holder's normal `lstat == fstat` + `unlink(lock)`, and never treated as takeover-eligible by the
+/// outer acquire loop, so normal releases cannot race with waiting writers (#2210, #2216).
 const LOCK_RELEASED: &str = "released";
 
 fn is_released_lock(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|held| held == LOCK_RELEASED)
 }
 
-fn is_stale_or_released(path: &Path, stale_after: Duration) -> bool {
-    let stale = std::fs::metadata(path)
+fn is_stale(path: &Path, stale_after: Duration) -> bool {
+    std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age > stale_after);
-    stale || is_released_lock(path)
+        .is_some_and(|age| age > stale_after)
 }
 
-fn path_matches_file(path: &Path, file: &std::fs::File) -> bool {
+fn path_matches_file(path: &Path, file: &std::fs::File, owner: &str) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = owner;
         let Ok(mine) = file.metadata() else {
             return false;
         };
@@ -1212,29 +1213,77 @@ fn path_matches_file(path: &Path, file: &std::fs::File) -> bool {
     #[cfg(not(unix))]
     {
         let _ = file;
-        is_released_lock(path)
+        std::fs::read_to_string(path).is_ok_and(|held| held == owner)
+    }
+}
+
+fn paths_same_inode(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(ma) = std::fs::symlink_metadata(a) else {
+            return false;
+        };
+        let Ok(mb) = std::fs::symlink_metadata(b) else {
+            return false;
+        };
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        is_released_lock(a) && is_released_lock(b)
+    }
+}
+
+fn file_nlink(file: &std::fs::File) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().ok().map(|m| m.nlink())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
     }
 }
 
 /// The lock file, its open file handle, and what this writer wrote in it. Kept open until drop so
-/// release marks the underlying inode [`LOCK_RELEASED`] before unlinking the path: even if a
-/// concurrent stale takeover already renamed the lock away (sbstndalton/noevia#3562), the takeover
-/// reads the same inode and refuses to link it back. Untouched if the open handle no longer holds
-/// this writer's owner token (overwritten in place) or if the path now points to a different inode
-/// (a writer that overran [`LOCK_STALE`] and lost it).
+/// release verifies ownership on the open handle, unlinks `path` while it still points to the same
+/// inode, and THEN — only if a stale-takeover racer still holds a link to the inode (`nlink > 0`) —
+/// marks the open inode [`LOCK_RELEASED`] so the racer refuses to resurrect it (sbstndalton/noevia#3562).
 struct Lock {
     path: PathBuf,
     file: std::fs::File,
     owner: String,
+    released: bool,
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
+impl Lock {
+    fn release_with_hook(&mut self, before_unlink: impl FnOnce(&Path)) {
+        if self.released {
+            return;
+        }
+        self.released = true;
         let mut held = String::new();
         let still_ours = self.file.seek(SeekFrom::Start(0)).is_ok()
             && self.file.read_to_string(&mut held).is_ok()
             && held == self.owner;
         if !still_ours {
+            return;
+        }
+        // Step 1: normal release unlinks `path` BEFORE ever writing LOCK_RELEASED, so no waiting
+        // writer can observe LOCK_RELEASED and steal or race against `unlink(path)`.
+        let matched_before_unlink = path_matches_file(&self.path, &self.file, &self.owner);
+        before_unlink(&self.path);
+        if matched_before_unlink {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        // Step 2: on a normal release, `nlink` is now 0 and we are done. Only if a stale-takeover
+        // racer still has a link to this inode (`claimed`, or a re-linked `path`) do we mark the
+        // open fd LOCK_RELEASED so the racer never resurrects it.
+        if file_nlink(&self.file) == Some(0) {
             return;
         }
         if self.file.seek(SeekFrom::Start(0)).is_ok()
@@ -1243,9 +1292,30 @@ impl Drop for Lock {
         {
             let _ = self.file.flush();
         }
-        if path_matches_file(&self.path, &self.file) {
-            let _ = std::fs::remove_file(&self.path);
+        // If a racer linked this inode back to `path` after our Step 1 saw ENOENT and then unlinked
+        // `claimed` before observing LOCK_RELEASED, wait briefly for its `unlink(claimed)` to drop
+        // `nlink` from 2 to 1; once `nlink == 1` and `path` still points to our inode, we are the
+        // sole owner and safely unlink `path`.
+        #[cfg(unix)]
+        {
+            for _ in 0..50 {
+                match file_nlink(&self.file) {
+                    Some(n) if n >= 2 => std::thread::sleep(Duration::from_millis(1)),
+                    _ => break,
+                }
+            }
+            if file_nlink(&self.file) == Some(1)
+                && path_matches_file(&self.path, &self.file, &self.owner)
+            {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        self.release_with_hook(|_| {});
     }
 }
 
@@ -1258,6 +1328,48 @@ fn claim_path(path: &Path) -> PathBuf {
         std::process::id(),
         LOCK_SERIAL.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+fn open_lock_new(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn write_lock_owner(
+    path: &Path,
+    file: &mut std::fs::File,
+    owner: &str,
+    write_fn: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match write_fn(file, owner.as_bytes()).and_then(|()| file.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            #[cfg(unix)]
+            {
+                if path_matches_file(path, file, owner) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(e)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeOver {
+    Cleared,
+    PutBack,
+    Failed,
 }
 
 fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
@@ -1287,33 +1399,33 @@ fn take_lock_with_hooks(
     let path = lock_path(file);
     let started = Instant::now();
     loop {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        let owner = format!(
+            "{}:{}:{}",
+            std::process::id(),
+            LOCK_SERIAL.fetch_add(1, Ordering::Relaxed),
+            crate::identity::now_ms()
+        );
+        match open_lock_new(&path) {
             Ok(mut f) => {
-                let owner = format!(
-                    "{}:{}:{}",
-                    std::process::id(),
-                    LOCK_SERIAL.fetch_add(1, Ordering::Relaxed),
-                    crate::identity::now_ms()
-                );
-                let _ = f.write_all(owner.as_bytes());
-                let _ = f.flush();
+                write_lock_owner(&path, &mut f, &owner, |file, bytes| file.write_all(bytes))?;
                 return Ok(Lock {
                     path,
                     file: f,
                     owner,
+                    released: false,
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // A takeover that moved nothing (the lock cannot be renamed) falls through to the
-                // wait, so a lock that can never be taken over cannot spin this loop.
-                if is_stale_or_released(&path, stale_after) {
+                // Only stale (> stale_after) locks enter takeover; normal releases are never
+                // takeover-eligible, preventing live-lock displacement under ordinary contention.
+                if is_stale(&path, stale_after) {
                     before_takeover(&path);
-                    if take_over_with(&path, stale_after, &after_rename, &before_link) {
+                    if take_over_with(&path, stale_after, &after_rename, &before_link)
+                        == TakeOver::Cleared
+                    {
+                        if started.elapsed() > wait {
+                            return Err(e);
+                        }
                         continue;
                     }
                 }
@@ -1327,67 +1439,61 @@ fn take_lock_with_hooks(
     }
 }
 
-/// Takes over a lock that looked stale or released (sbstndalton/noevia#2216, #3562). Deleting it by
-/// path could remove a lock another writer made in the moment since it was seen, so the file is
-/// first renamed to a name of this writer's own (atomic: it moves whatever is there now) and judged
-/// again: still stale, or already marked [`LOCK_RELEASED`] through the holder's open fd, it is
-/// deleted and never linked back; fresh and unreleased, it is a live writer's and is put back
-/// (`hard_link` fails rather than replace a lock made in the meantime). If the holder released
-/// inside the check-to-link window, re-reading `claimed` observes [`LOCK_RELEASED`] on that same
-/// inode and sweeps `path` via a second atomic rename-and-check without ever unlinking a newer
-/// writer's lock by path. False when nothing could be moved, so the caller waits instead.
+/// Takes over a lock that looked stale (sbstndalton/noevia#2216, #3562). Deleting it by path could
+/// remove a lock another writer made in the moment since it was seen, so the file is first renamed
+/// to a name of this writer's own (atomic: it moves whatever is there now) and judged again: still
+/// stale, or already marked [`LOCK_RELEASED`] through the holder's open fd, it is deleted and never
+/// linked back; fresh and unreleased, it is a live writer's and is put back (`hard_link` fails
+/// rather than replace a lock made in the meantime). If the holder released inside the
+/// check-to-link window, re-reading `claimed` while still holding it (`nlink == 2`) observes
+/// [`LOCK_RELEASED`] on that same inode; after verifying `path` still refers to `claimed`'s inode,
+/// `path` is unlinked before `claimed` is removed (so a newer writer's lock is never unlinked).
 fn take_over_with(
     path: &Path,
     stale_after: Duration,
     after_rename: &impl Fn(&Path),
     before_link: &impl Fn(&Path),
-) -> bool {
+) -> TakeOver {
     let claimed = claim_path(path);
     match std::fs::rename(path, &claimed) {
         Ok(()) => {}
         // Gone already: another writer took it over (or its writer released it).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TakeOver::Cleared,
+        Err(_) => return TakeOver::Failed,
     }
     after_rename(&claimed);
-    if !is_stale_or_released(&claimed, stale_after) {
-        before_link(&claimed);
-        let linked = match std::fs::hard_link(&claimed, path) {
-            // Put back; or a newer lock is there, which stays.
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
-            Err(e) => {
-                // A filesystem without hard links: the live writer's lock cannot be put back.
-                // Class only (the path names no person), and the write it guards still settles.
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "[models] a live reload lock could not be put back after a takeover ({:?})",
-                    e.kind()
-                );
-                false
-            }
-        };
-        if linked && is_released_lock(&claimed) {
-            let _ = std::fs::remove_file(&claimed);
-            sweep_released_path(path, stale_after);
-            return true;
+    if is_stale(&claimed, stale_after) || is_released_lock(&claimed) {
+        let _ = std::fs::remove_file(&claimed);
+        return TakeOver::Cleared;
+    }
+    before_link(&claimed);
+    let linked = match std::fs::hard_link(&claimed, path) {
+        // Put back; or a newer lock is there, which stays.
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(e) => {
+            // A filesystem without hard links: the live writer's lock cannot be put back.
+            // Class only (the path names no person), and the write it guards still settles.
+            let _ = writeln!(
+                std::io::stderr(),
+                "[models] a live reload lock could not be put back after a takeover ({:?})",
+                e.kind()
+            );
+            false
         }
+    };
+    if linked && is_released_lock(&claimed) {
+        // Holder released after our pre-link check; while `claimed` still exists (`nlink == 2`),
+        // verify `path` still points to `claimed`'s inode and unlink `path` BEFORE removing
+        // `claimed`, so neither a newer lock C nor A's post-release cleanup can double-unlink.
+        if paths_same_inode(path, &claimed) {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = std::fs::remove_file(&claimed);
+        return TakeOver::Cleared;
     }
     let _ = std::fs::remove_file(&claimed);
-    true
-}
-
-/// Safely removes `path` only if it still refers to a stale or [`LOCK_RELEASED`] lock; if a newer
-/// live writer has already created its own lock at `path`, puts that live lock back intact.
-fn sweep_released_path(path: &Path, stale_after: Duration) {
-    let recheck = claim_path(path);
-    if std::fs::rename(path, &recheck).is_err() {
-        return;
-    }
-    if !is_stale_or_released(&recheck, stale_after) {
-        let _ = std::fs::hard_link(&recheck, path);
-    }
-    let _ = std::fs::remove_file(&recheck);
+    TakeOver::PutBack
 }
 
 /// Atomic replace of `file` with `bytes` (0600) while holding its lock file.
@@ -1931,28 +2037,32 @@ mod tests {
 
         let holder_a: Mutex<Option<Lock>> = Mutex::new(None);
         let took_once = std::sync::atomic::AtomicBool::new(false);
+        let attempted_link_back = std::sync::atomic::AtomicBool::new(false);
         let lock_b = take_lock_with_hooks(
             &file,
             Duration::from_millis(100),
             LOCK_STALE,
             |_p| {
                 if !took_once.swap(true, Ordering::SeqCst) {
-                    // Writer A takes over stale L0 and acquires a fresh live lock L_A.
                     let a = take_lock(&file, Duration::from_millis(100)).unwrap();
                     *holder_a.lock().unwrap() = Some(a);
                 }
             },
             |_claimed| {
-                // Writer A finishes and drops L_A AFTER B renamed L_A away, BEFORE B checks it.
                 let _ = holder_a.lock().unwrap().take();
             },
-            |_| {},
+            |_| {
+                attempted_link_back.store(true, Ordering::SeqCst);
+            },
         )
         .unwrap();
+        assert!(
+            !attempted_link_back.load(Ordering::SeqCst),
+            "pre-link check must stop before hard-linking a released lock back"
+        );
         drop(lock_b);
         assert!(!lock.exists(), "no orphan lock left behind");
 
-        // Guard baseline must stay known immediately (no 30 s wait).
         let g = guard(d.path());
         let rows = vec![row("A", "loaded", "p")];
         g.record(Some(BASE), &rows, Some(BASE));
@@ -1973,25 +2083,25 @@ mod tests {
     fn r_3562_released_lock_in_check_to_link_window_is_swept_immediately() {
         // sbstndalton/noevia#3562 (interleaving 2): B already judged claimed fresh+unreleased, and
         // A drops L_A right before B's hard_link(claimed, lock). Post-link re-check of claimed must
-        // see LOCK_RELEASED and sweep the resurrected link immediately inside take_over_with.
+        // see LOCK_RELEASED, verify `lock` is still `claimed`'s inode, and unlink `lock` cleanly.
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("native-preset-reload-x.json");
         let lock = lock_path(&file);
 
-        // 1) Direct take_over_with check: path must NOT remain orphaned after take_over_with returns.
+        // 1) Direct take_over_with check.
         let holder_a: Mutex<Option<Lock>> =
             Mutex::new(Some(take_lock(&file, Duration::from_millis(100)).unwrap()));
-        let moved = take_over_with(&lock, LOCK_STALE, &|_| {}, &|_claimed| {
-            // A releases after B's pre-link check saw it live, right before B's hard_link.
+        let outcome = take_over_with(&lock, LOCK_STALE, &|_| {}, &|_claimed| {
             let _ = holder_a.lock().unwrap().take();
         });
-        assert!(moved);
+        assert_eq!(outcome, TakeOver::Cleared);
         assert!(
             !lock.exists(),
-            "post-link sweep must remove the resurrected released lock immediately"
+            "post-link re-check must remove the resurrected released lock immediately"
         );
 
-        // 2) End-to-end take_lock_with_hooks: B acquires with zero timeout and Guard stays known.
+        // 2) End-to-end take_lock_with_hooks: because the outer acquire loop no longer treats
+        //    LOCK_RELEASED as takeover-eligible, this also proves the post-link re-check works.
         make_stale_lock(&lock);
         let holder_a2: Mutex<Option<Lock>> = Mutex::new(None);
         let took_once = std::sync::atomic::AtomicBool::new(false);
@@ -2022,7 +2132,7 @@ mod tests {
 
     #[test]
     fn r_3562_live_lock_put_back_still_blocks_b_and_is_cleaned_when_a_drops() {
-        // Control: when A does NOT release during B's takeover, B still puts L_A back, respects it
+        // Control: when A does NOT release during B's takeover, B puts L_A back, respects it
         // (times out with AlreadyExists), and A's later drop removes L_A cleanly via matching inode.
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("native-preset-reload-x.json");
@@ -2049,23 +2159,112 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(lock.exists(), "live lock A must still be in place");
 
-        // When A drops later, its open fd matches the re-linked inode and removes the lock cleanly.
         drop(holder_a.lock().unwrap().take());
         assert!(!lock.exists(), "A's drop must remove the re-linked lock");
     }
 
     #[test]
-    fn r_3562_sweep_never_deletes_a_newer_live_lock_c() {
-        // Safety: if a newer live lock C occupies `path`, sweep_released_path must put C back intact.
+    fn r_3562_normal_release_preemption_between_lstat_and_unlink_preserves_mutual_exclusion() {
+        // R64 Finding 1: if B runs acquire between A's lstat==fstat check and A's unlink on a
+        // normal non-stale release, B must NOT be able to steal A's lock (because LOCK_RELEASED is
+        // not written before unlink and the outer loop does not take over LOCK_RELEASED), so A
+        // can never unlink B's newly acquired live lock.
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("native-preset-reload-x.json");
         let lock = lock_path(&file);
-        let lock_c = take_lock(&file, Duration::from_millis(100)).unwrap();
-        sweep_released_path(&lock, LOCK_STALE);
-        assert!(lock.exists(), "sweep must not remove a live lock C");
-        assert_eq!(std::fs::read_to_string(&lock).unwrap(), lock_c.owner);
-        drop(lock_c);
+        let mut lock_a = take_lock(&file, Duration::from_millis(100)).unwrap();
+        let owner_a = lock_a.owner.clone();
+        let b_outcome: Mutex<Option<std::io::ErrorKind>> = Mutex::new(None);
+        lock_a.release_with_hook(|p| {
+            // Preemption right after lstat==fstat and before unlink(lock): LOCK_RELEASED must NOT
+            // have been written yet, and B must NOT steal A's fresh lock.
+            assert_eq!(
+                std::fs::read_to_string(p).unwrap(),
+                owner_a,
+                "LOCK_RELEASED must not be written before unlink"
+            );
+            let res = take_lock(&file, Duration::from_millis(40));
+            assert!(
+                res.is_err(),
+                "B must not steal A's fresh lock before A finishes unlinking it"
+            );
+            *b_outcome.lock().unwrap() = res.err().map(|e| e.kind());
+        });
+        assert_eq!(
+            *b_outcome.lock().unwrap(),
+            Some(std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(!lock.exists(), "A unlinked its own lock cleanly");
+        // After A finished unlinking, B acquires cleanly and holds exclusive ownership.
+        let lock_b = take_lock(&file, Duration::from_millis(100)).unwrap();
+        assert!(
+            take_lock(&file, Duration::from_millis(40)).is_err(),
+            "C must not acquire while B holds the lock"
+        );
+        drop(lock_b);
         assert!(!lock.exists());
+    }
+
+    #[test]
+    fn r_3562_fresh_released_file_is_not_instantly_taken_over_by_waiters() {
+        // R64 Finding 2: the outer acquire loop only takes over stale (> LOCK_STALE) locks, never
+        // fresh LOCK_RELEASED files, so two waiters cannot race into take_over on normal contention
+        // and rename away a brand-new live lock.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let lock = lock_path(&file);
+        std::fs::write(&lock, LOCK_RELEASED).unwrap();
+        let Err(err) = take_lock(&file, Duration::from_millis(40)) else {
+            panic!("outer acquire loop must not instantly take over a fresh LOCK_RELEASED file");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&lock).unwrap();
+    }
+
+    #[test]
+    fn r_3562_cross_inode_replacement_is_never_unlinked_by_old_holder() {
+        // R64 Finding 7 (#2210 cross-inode): if another writer replaced `lock` with a new inode
+        // (unlink + create), the old holder's drop must NOT unlink the new inode even though its
+        // own open fd still contains its original owner token.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let lock = lock_path(&file);
+        let lock_a = take_lock(&file, Duration::from_millis(100)).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        let lock_b = take_lock(&file, Duration::from_millis(100)).unwrap();
+        let owner_b = lock_b.owner.clone();
+        drop(lock_a);
+        assert!(lock.exists(), "old holder must not unlink new inode B");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), owner_b);
+        drop(lock_b);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn r_3562_owner_write_failure_cleans_up_newly_created_lock_and_mode_is_0600() {
+        // R64 Findings 3 & 6.3: a write error while recording the owner token must remove the
+        // freshly created lock file instead of leaking it for 30 s, and locks are mode 0600.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let lock = lock_path(&file);
+        let mut f = open_lock_new(&lock).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let err = write_lock_owner(&lock, &mut f, "owner-1", |_file, _bytes| {
+            Err(std::io::Error::other("simulated ENOSPC"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(
+            !lock.exists(),
+            "failed owner write must unlink the newly created lock file"
+        );
     }
 
     /// Fast clocks for the tests: no heal unless asked, a short lock wait.

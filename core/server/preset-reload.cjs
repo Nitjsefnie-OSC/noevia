@@ -44,12 +44,14 @@ function engineView(rows) {
 // of them records is the other's next baseline. Without a state file (tests) the baseline is in memory.
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 5000;
-// Written into a lock's open fd on release (sbstndalton/noevia#3562), matching the Rust front
-// (`reload.rs` LOCK_RELEASED), so a concurrent stale takeover that already renamed the lock away
-// reads the same inode and never links it back as a live orphan.
+// Written into a lock's open fd on release ONLY when a concurrent stale-lock takeover still holds
+// a link to the inode (sbstndalton/noevia#3562, matching Rust `reload.rs` LOCK_RELEASED). Never
+// written before the holder's normal lstat==fstat + unlink, and never treated as takeover-eligible
+// by the outer acquire loop, so normal releases cannot race with waiting writers (#2210, #2216).
 const LOCK_RELEASED = 'released';
 let lockSerial = 0;
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
 
 function readBaseline(stateFile) {
   try {
@@ -65,59 +67,104 @@ function isReleasedLock(filePath) {
   catch { return false; }
 }
 
-function isStaleOrReleased(filePath, staleMs) {
-  let stale = false;
-  try { stale = Date.now() - fs.statSync(filePath).mtimeMs > staleMs; }
+function isStaleLock(filePath, staleMs) {
+  try { return Date.now() - fs.statSync(filePath).mtimeMs > staleMs; }
   catch { return false; }
-  return stale || isReleasedLock(filePath);
 }
 
 function claimPath(lock) {
   return `${lock}.stale.${process.pid}.${++lockSerial}`;
 }
 
-function sweepReleasedPath(lock, staleMs) {
-  const recheck = claimPath(lock);
-  try { fs.renameSync(lock, recheck); } catch { return; }
-  if (!isStaleOrReleased(recheck, staleMs)) {
-    try { fs.linkSync(recheck, lock); } catch { /* newer lock or unsupported */ }
+function pathMatchesFd(lock, fd) {
+  try {
+    const mine = fs.fstatSync(fd, { bigint: true });
+    const atPath = fs.lstatSync(lock, { bigint: true });
+    return atPath.dev === mine.dev && atPath.ino === mine.ino;
+  } catch {
+    return false;
   }
-  try { fs.unlinkSync(recheck); } catch { /* gone */ }
 }
 
-/** Takes over a lock that looked stale or released (sbstndalton/noevia#2216, #3562). */
+function pathsSameInode(a, b) {
+  try {
+    const sa = fs.lstatSync(a, { bigint: true });
+    const sb = fs.lstatSync(b, { bigint: true });
+    return sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
+function fdNlink(fd) {
+  try { return fs.fstatSync(fd, { bigint: true }).nlink; }
+  catch { return null; }
+}
+
+/** Takes over a lock that looked stale (sbstndalton/noevia#2216, #3562).
+ *  Returns 'cleared' when the stale/released lock was removed (or already gone),
+ *  'put_back' when a live lock was restored (or a newer lock arrived), or 'failed'. */
 function takeOverLock(lock, staleMs, { afterRename = null, beforeLink = null } = {}) {
   const claimed = claimPath(lock);
   try { fs.renameSync(lock, claimed); }
-  catch (e) { return e?.code === 'ENOENT'; }
+  catch (e) { return e?.code === 'ENOENT' ? 'cleared' : 'failed'; }
   if (typeof afterRename === 'function') afterRename(claimed);
-  if (!isStaleOrReleased(claimed, staleMs)) {
-    if (typeof beforeLink === 'function') beforeLink(claimed);
-    let linked = false;
-    try { fs.linkSync(claimed, lock); linked = true; }
-    catch (e) { if (e?.code !== 'EEXIST') { /* cannot put back; write still settles */ } }
-    if (linked && isReleasedLock(claimed)) {
-      try { fs.unlinkSync(claimed); } catch { /* gone */ }
-      sweepReleasedPath(lock, staleMs);
-      return true;
+  if (isStaleLock(claimed, staleMs) || isReleasedLock(claimed)) {
+    try { fs.unlinkSync(claimed); } catch { /* gone */ }
+    return 'cleared';
+  }
+  if (typeof beforeLink === 'function') beforeLink(claimed);
+  let linked = false;
+  try { fs.linkSync(claimed, lock); linked = true; }
+  catch (e) {
+    if (e?.code !== 'EEXIST') {
+      try { process.stderr.write(`[models] a live reload lock could not be put back after a takeover (${e?.code || 'error'})
+`); } catch { /* ignore */ }
     }
   }
+  if (linked && isReleasedLock(claimed)) {
+    // Holder released inside the check-to-link window; while `claimed` still exists (nlink == 2),
+    // verify `lock` still refers to `claimed`'s inode and unlink `lock` BEFORE removing `claimed`.
+    if (pathsSameInode(lock, claimed)) {
+      try { fs.unlinkSync(lock); } catch { /* gone */ }
+    }
+    try { fs.unlinkSync(claimed); } catch { /* gone */ }
+    return 'cleared';
+  }
   try { fs.unlinkSync(claimed); } catch { /* gone */ }
-  return true;
+  return 'put_back';
 }
 
-function releaseLockHandle(lock, fd, owner) {
+function releaseLockHandle(lock, fd, owner, { beforeUnlink = null } = {}) {
   try {
     const expected = Buffer.from(owner, 'utf8');
     const probe = Buffer.alloc(expected.length + 1);
     const n = fs.readSync(fd, probe, 0, probe.length, 0);
     if (n !== expected.length || !probe.subarray(0, n).equals(expected)) return;
-    fs.ftruncateSync(fd, 0);
-    fs.writeSync(fd, LOCK_RELEASED, 0, 'utf8');
-    const mine = fs.fstatSync(fd);
-    let atPath = null;
-    try { atPath = fs.lstatSync(lock); } catch { /* gone or renamed */ }
-    if (atPath && atPath.dev === mine.dev && atPath.ino === mine.ino) {
+    // Step 1: normal release verifies inode identity and unlinks `lock` BEFORE ever writing
+    // LOCK_RELEASED, so no waiter can observe LOCK_RELEASED while `lock` is still unlinking.
+    const matchedBeforeUnlink = pathMatchesFd(lock, fd);
+    if (typeof beforeUnlink === 'function') beforeUnlink(lock);
+    if (matchedBeforeUnlink) {
+      try { fs.unlinkSync(lock); } catch { /* gone */ }
+    }
+    // Step 2: on normal release, nlink is now 0 and we are done. Only if a stale-takeover racer
+    // still holds a link to this inode (`claimed`, or a re-linked `lock`) do we mark the open fd
+    // LOCK_RELEASED so the racer never resurrects it.
+    if (fdNlink(fd) === 0n) return;
+    try {
+      fs.ftruncateSync(fd, 0);
+      fs.writeSync(fd, LOCK_RELEASED, 0, 'utf8');
+    } catch { /* best-effort marker write; unlink already ran in Step 1 */ }
+    // If a racer linked this inode back after Step 1 saw ENOENT and then unlinked `claimed` before
+    // observing LOCK_RELEASED, wait briefly for `nlink` to drop from 2 to 1; once nlink == 1 and
+    // `lock` still refers to our inode, we are the sole owner and safely unlink `lock`.
+    for (let i = 0; i < 50; i++) {
+      const nl = fdNlink(fd);
+      if (nl === null || nl < 2n) break;
+      try { Atomics.wait(sleepBuf, 0, 0, 1); } catch { break; }
+    }
+    if (fdNlink(fd) === 1n && pathMatchesFd(lock, fd)) {
       try { fs.unlinkSync(lock); } catch { /* gone */ }
     }
   } catch { /* gone */ }
@@ -126,42 +173,71 @@ function releaseLockHandle(lock, fd, owner) {
   }
 }
 
-async function acquireLock(stateFile, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS, beforeTakeover = null, afterRename = null, beforeLink = null } = {}) {
+/** Single synchronous non-blocking lock attempt. Returns a lock handle or null on EEXIST. */
+function tryAcquireLockNow(stateFile) {
   const lock = `${stateFile}.lock`;
-  const started = Date.now();
-  let fd = null;
-  for (;;) {
-    try { fd = fs.openSync(lock, 'wx+', 0o600); break; }
-    catch (e) {
-      if (e?.code !== 'EEXIST') throw e;
-      let stale = false;
-      try { stale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch { continue; }
-      if (stale || isReleasedLock(lock)) {
-        if (typeof beforeTakeover === 'function') beforeTakeover(lock);
-        if (takeOverLock(lock, staleMs, { afterRename, beforeLink })) continue;
-      }
-      if (Date.now() - started > waitMs) throw e;
-      await pause(20);
-    }
-  }
-  // Removed on release only while this open handle still holds our owner token and `lock` points to the same inode.
+  // Generate owner BEFORE opening `lock` so an entropy error cannot leak an fd or lock file.
   const owner = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
+  let fd = null;
+  try { fd = fs.openSync(lock, 'wx+', 0o600); }
+  catch (e) {
+    if (e?.code === 'EEXIST') return null;
+    throw e;
+  }
   try {
-    fs.writeSync(fd, owner, 0, 'utf8');
+    const ownerBuf = Buffer.from(owner, 'utf8');
+    let written = 0;
+    while (written < ownerBuf.length) {
+      const n = fs.writeSync(fd, ownerBuf, written, ownerBuf.length - written, written);
+      if (n <= 0) throw new Error('short lock owner write');
+      written += n;
+    }
   } catch (e) {
-    releaseLockHandle(lock, fd, owner);
+    // Clean up the newly created lock file directly by inode match (no owner-content check needed).
+    try { if (pathMatchesFd(lock, fd)) fs.unlinkSync(lock); } catch { /* gone */ }
+    try { fs.closeSync(fd); } catch { /* closed */ }
     throw e;
   }
   let released = false;
   return {
     lock,
     owner,
-    release() {
+    release(opts) {
       if (released) return;
       released = true;
-      releaseLockHandle(lock, fd, owner);
+      releaseLockHandle(lock, fd, owner, opts);
     },
   };
+}
+
+async function acquireLock(stateFile, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS, beforeTakeover = null, afterRename = null, beforeLink = null } = {}) {
+  const lock = `${stateFile}.lock`;
+  const started = Date.now();
+  let clearedRetries = 0;
+  for (;;) {
+    const handle = tryAcquireLockNow(stateFile);
+    if (handle) return handle;
+    // Only stale (> staleMs) locks enter takeover; normal releases are never takeover-eligible.
+    // On statSync errors (e.g., dangling symlink or EACCES), fall through to deadline + pause(20).
+    if (isStaleLock(lock, staleMs)) {
+      if (typeof beforeTakeover === 'function') beforeTakeover(lock);
+      if (takeOverLock(lock, staleMs, { afterRename, beforeLink }) === 'cleared') {
+        if (Date.now() - started > waitMs) {
+          const err = new Error(`EEXIST: file already exists, open '${lock}'`);
+          err.code = 'EEXIST';
+          throw err;
+        }
+        if (++clearedRetries > 1) await pause(0);
+        continue;
+      }
+    }
+    if (Date.now() - started > waitMs) {
+      const err = new Error(`EEXIST: file already exists, open '${lock}'`);
+      err.code = 'EEXIST';
+      throw err;
+    }
+    await pause(20);
+  }
 }
 
 async function writeLocked(stateFile, text, lockOpts = {}) {
@@ -401,4 +477,4 @@ function createBridgeReloadGuard({ client, legacy = () => createReloadGuard(), l
   return guard;
 }
 
-module.exports = { createReloadGuard, createBridgeReloadGuard, acquireLock, takeOverLock, sweepReleasedPath, engineView, liveIds, LIVE, LOCK_STALE_MS, LOCK_RELEASED, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
+module.exports = { createReloadGuard, createBridgeReloadGuard, acquireLock, tryAcquireLockNow, takeOverLock, engineView, liveIds, LIVE, LOCK_STALE_MS, LOCK_RELEASED, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
