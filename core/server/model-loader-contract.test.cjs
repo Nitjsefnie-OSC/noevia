@@ -120,13 +120,10 @@ test('the doc route table matches the routes model-loader serves', () => {
 test('every route web calls is served, and the doc marks each caller kind', () => {
   const rows = documented(), code = served();
   const server = serverCalls(), browser = browserCalls();
-  assert.ok(server.size >= 3 && browser.size >= 8, `caller scans look broken (server=${server.size}, browser=${browser.size})`);
+  assert.ok(server.size >= 3 && browser.size >= 11, `caller scans look broken (server=${server.size}, browser=${browser.size})`);
   for (const k of [...server, ...browser]) assert.ok(code.has(k), `web calls ${k}, which model-loader does not serve`);
   assert.deepEqual([...rows].filter(([, who]) => who.has('server')).map(([k]) => k).sort(), [...server].sort(), 'doc "server" rows differ from the routes the web server calls');
-  // Classic UI (components/models) was retired in PB29; v2 calls a subset of the documented browser routes
-  // while model-loader continues serving the full v1 admin surface. Every live v2 browser call must be marked "browser".
-  const docBrowser = new Set([...rows].filter(([, who]) => who.has('browser')).map(([k]) => k));
-  assert.deepEqual(diff(browser, docBrowser), [], 'web v2 calls browser routes not marked "browser" in the contract doc');
+  assert.deepEqual([...rows].filter(([, who]) => who.has('browser')).map(([k]) => k).sort(), [...browser].sort(), 'doc "browser" rows differ from the routes the admin UI calls');
   for (const [k, who] of rows) assert.ok([...who].every(w => ['server', 'browser', 'proxy', 'healthcheck'].includes(w)), `unknown caller kind on ${k}`);
 });
 

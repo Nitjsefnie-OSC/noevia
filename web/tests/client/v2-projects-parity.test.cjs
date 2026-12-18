@@ -178,3 +178,57 @@ test('D1: togglePin disables menu item while pending and ignores duplicate trigg
     assert.equal(pinCalls, 1, 'only one pin request sent');
   });
 });
+
+test('D3: create and edit project dialogs both expose maxLength=120 and submit 120-character names (#398)', async () => {
+  const longCreate = 'C'.repeat(120);
+  const longEdit = 'E'.repeat(120);
+  const projects = [
+    { id: 'p1', name: 'Existing', goal: 'G', pinned: false, updatedAt: 200, chats: [], files: [], memories: [] },
+  ];
+  const created = [];
+  const patches = [];
+  const handler = (rel, method, body) => {
+    if (rel === '/api/workspace') return { projects, freeChats: [] };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/projects' && method === 'POST') {
+      created.push({ ...body });
+      const next = { id: 'p2', name: body.name, goal: body.goal || '', pinned: false, updatedAt: 300, chats: [], files: [], memories: [] };
+      projects.push(next);
+      return next;
+    }
+    const m = /^\/api\/projects\/([^/]+)\/config$/.exec(rel);
+    if (m && method === 'POST') {
+      patches.push({ id: m[1], body: { ...body } });
+      Object.assign(projects.find((x) => x.id === m[1]), body);
+      return { ok: true };
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/projects/new', handler }, async (d) => {
+    await mountProjects(d);
+    const createDialog = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'New project dialog' });
+    const createInput = createDialog.querySelector('input[aria-label="Project name"]');
+    assert.ok(createInput, 'create dialog has Project name input');
+    assert.equal(createInput.getAttribute('maxlength'), '120', 'create dialog name input has maxLength=120');
+    await d.setValue(createInput, longCreate);
+    await d.click(d.byText('[role="dialog"] button', 'Create'));
+    await d.waitFor(() => created.length === 1, { what: 'create request sent', timeout: 2500 });
+    assert.equal(created[0].name, longCreate);
+    assert.equal(created[0].name.length, 120);
+  });
+  await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
+    await mountProjects(d);
+    await pressKey(d, d.q('button[aria-label="Existing actions"]'), 'Enter');
+    await d.click(await d.waitFor(() => d.byText('[role="menuitem"]', 'Edit details'), { what: 'Edit details menuitem' }));
+    const editDialog = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'Edit project dialog' });
+    const editInput = editDialog.querySelector('input[aria-label="Project name"]');
+    assert.ok(editInput, 'edit dialog has Project name input');
+    assert.equal(editInput.getAttribute('maxlength'), '120', 'edit dialog name input has maxLength=120');
+    await d.setValue(editInput, longEdit);
+    await d.click(d.byText('[role="dialog"] button', 'Save'));
+    await d.waitFor(() => !d.q('[role="dialog"]'), { what: 'edit dialog closed', timeout: 2500 });
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].body.name, longEdit);
+    assert.equal(patches[0].body.name.length, 120);
+  });
+});

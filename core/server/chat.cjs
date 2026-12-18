@@ -2482,8 +2482,9 @@ function createChatHandler({
     // #1693: tools ran but the reply has no answer yet (the last round spent on a tool call, or a round after tool
     // results that wrote only reasoning). One more round, with no tools, asks for the final answer.
     const gatheredSources = []; // #1693: links from successful tool results, for the fallback when no answer comes
-    let overflowPendingCompaction = false, overflowResumes = 0;
+    let overflowPendingCompaction = false, overflowResumes = 0, shortenedWarnedRound = -1;
     const MAX_OVERFLOW_RESUMES = 2;
+    const warnShortened = (round, n) => { if (n > 0 && shortenedWarnedRound !== round) { shortenedWarnedRound = round; send({ type: 'warning', text: `${n === 1 ? 'A tool result was' : `${n} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.` }); } };
     for (let round = 0; round < (finalPass ? toolRounds + 1 : toolRounds) && !chatSignal.signal.aborted && !cloudHold; round++) {
       if (nextToolRoutes) { toolRoutes = new Map([...toolRoutes, ...nextToolRoutes]); nextToolRoutes = null; }
       if (revokedSkills()) break; // a loaded skill was disabled or changed: no further model round
@@ -2511,7 +2512,7 @@ function createChatHandler({
           });
           roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
           // #1587: an answer resting on a shortened tool result says so (#1551 shortens instead of failing).
-          if(continuation.truncated>0)send({type:'warning',text:`${continuation.truncated===1?'A tool result was':`${continuation.truncated} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.`});
+          warnShortened(round, continuation.truncated);
           if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
         } catch(error) { send({type:'error',text:error.message}); break; }
       }
@@ -2586,7 +2587,7 @@ function createChatHandler({
           });
           if (recovered.compacted) {
             roundMessages = recovered.messages; overflowPendingCompaction = false; overflowResumes++;
-            if (recovered.truncated > 0) send({ type: 'warning', text: `${recovered.truncated === 1 ? 'A tool result was' : `${recovered.truncated} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.` });
+            warnShortened(round, recovered.truncated);
             continuationCompactedAt = Date.now(); continuationCovered = recovered.covered;
             const snap = context.read(chatWorkspace.dir, contextId);
             snap.meter = { ...recovered.meter, historyCount: prepared.meter.historyCount, compactedAt: continuationCompactedAt, covered: continuationCovered };

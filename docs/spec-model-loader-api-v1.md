@@ -46,46 +46,46 @@ Path parameters are written `{name}`; the tests normalise their names.
 | GET | /api/v1/health | healthcheck | Liveness, `{"ok": true}`. The only unauthenticated route. |
 | GET | /api/v1/overview | browser | Models folder, disk, backends, `revision`. |
 | GET | /api/v1/models | server, browser | Folder scan of GGUF files, `unregistered` stems, `revision`. |
-| GET | /api/v1/models/detail | browser | One file with GGUF summary; query `key`. |
+| GET | /api/v1/models/detail | proxy | One file with GGUF summary; query `key`. |
 | POST | /api/v1/models/delete | browser | Delete files by scan key; body `{"models": [key]}`. |
-| POST | /api/v1/models/check-updates | browser | Ask Hugging Face whether downloaded models changed. |
-| GET | /api/v1/models/updates | browser | Last update status per file. |
+| POST | /api/v1/models/check-updates | proxy | Ask Hugging Face whether downloaded models changed. |
+| GET | /api/v1/models/updates | proxy | Last update status per file. |
 | GET | /api/v1/sections | browser | Parsed sections, schema, raw text, backups, `revision`. |
-| GET | /api/v1/sections/{name} | browser | One section as form values; `?defaults=true` fills GGUF hints. |
-| PUT | /api/v1/sections/{name} | browser | Save one section, pinned to `baseRevision`. |
+| GET | /api/v1/sections/{name} | proxy | One section as form values; `?defaults=true` fills GGUF hints. |
+| PUT | /api/v1/sections/{name} | proxy | Save one section, pinned to `baseRevision`. |
 | POST | /api/v1/sections/{name}/safe-defaults | server, browser | Register a fresh GGUF with conservative settings, once. |
-| POST | /api/v1/sections/{name}/rename | browser | Rename a section, pinned to `baseRevision`. |
+| POST | /api/v1/sections/{name}/rename | proxy | Rename a section, pinned to `baseRevision`. |
 | DELETE | /api/v1/sections/{name} | browser | Delete a section; query `baseRevision`. |
-| GET | /api/v1/sections/{name}/autoconfig | browser | Computed settings proposal for a section. |
-| GET | /api/v1/sections/{name}/draft-heads | browser | Draft-head candidates for a section. |
-| POST | /api/v1/sections/{name}/draft-heads/download | browser | Queue a draft-head download. |
+| GET | /api/v1/sections/{name}/autoconfig | proxy | Computed settings proposal for a section. |
+| GET | /api/v1/sections/{name}/draft-heads | proxy | Draft-head candidates for a section. |
+| POST | /api/v1/sections/{name}/draft-heads/download | proxy | Queue a draft-head download. |
 | PUT | /api/v1/models-ini | server | Whole-file compare-and-swap replace (M3 single writer). |
-| GET | /api/v1/backends | browser | Engine containers, stats, history. |
-| POST | /api/v1/backends/{name}/restart | browser | Restart an engine container (Docker socket). |
-| GET | /api/v1/backends/{name}/logs | browser | Redacted log tail; `q`, `level`, `tail`. |
-| POST | /api/v1/backends/{name}/test | browser | Send a test prompt to a backend. |
-| GET | /api/v1/backends/{name}/diagnose | browser | Diagnosis of start-up failures. |
-| GET | /api/v1/host | browser | Host hardware history. |
-| GET | /api/v1/settings | browser | Hugging Face token status (`hasToken`, `tokenHint`). |
-| PUT | /api/v1/settings | browser | Set or clear the token; `test: true` validates it. |
+| GET | /api/v1/backends | proxy | Engine containers, stats, history. |
+| POST | /api/v1/backends/{name}/restart | proxy | Restart an engine container (Docker socket). |
+| GET | /api/v1/backends/{name}/logs | proxy | Redacted log tail; `q`, `level`, `tail`. |
+| POST | /api/v1/backends/{name}/test | proxy | Send a test prompt to a backend. |
+| GET | /api/v1/backends/{name}/diagnose | proxy | Diagnosis of start-up failures. |
+| GET | /api/v1/host | proxy | Host hardware history. |
+| GET | /api/v1/settings | proxy | Hugging Face token status (`hasToken`, `tokenHint`). |
+| PUT | /api/v1/settings | proxy | Set or clear the token; `test: true` validates it. |
 | GET | /api/v1/search | browser | Hugging Face model search. |
 | GET | /api/v1/search/repo | browser | Files of one repository; query `repo`. |
-| GET | /api/v1/download-targets | browser | Folders downloads may land in. |
+| GET | /api/v1/download-targets | proxy | Folders downloads may land in. |
 | GET | /api/v1/downloads | browser | Download jobs. |
 | POST | /api/v1/downloads | browser | Queue downloads (Hugging Face or URL). |
 | POST | /api/v1/downloads/{job_id}/cancel | browser | Cancel one job. |
-| POST | /api/v1/downloads/clear | browser | Clear finished jobs. |
-| GET | /api/v1/prompts | browser | Benchmark prompt suite. |
-| POST | /api/v1/prompts | browser | Add a prompt `{name, body}`. |
-| DELETE | /api/v1/prompts/{pid} | browser | Delete a prompt. |
-| GET | /api/v1/benchmark | browser | Benchmark overview and recent runs. |
-| POST | /api/v1/benchmark/start | browser | Start a prompt benchmark. |
-| POST | /api/v1/benchmark/sweep | browser | Start a throughput sweep. |
-| GET | /api/v1/benchmark/progress | browser | Current job. |
-| POST | /api/v1/benchmark/cancel | browser | Cancel the current job. |
-| GET | /api/v1/benchmark/runs/{run_id} | browser | One finished run with charts. |
-| PUT | /api/v1/badges | browser | Set a rating badge. |
-| DELETE | /api/v1/badges | browser | Clear a rating badge; query `alias`, `category`. |
+| POST | /api/v1/downloads/clear | proxy | Clear finished jobs. |
+| GET | /api/v1/prompts | proxy | Benchmark prompt suite. |
+| POST | /api/v1/prompts | proxy | Add a prompt `{name, body}`. |
+| DELETE | /api/v1/prompts/{pid} | proxy | Delete a prompt. |
+| GET | /api/v1/benchmark | proxy | Benchmark overview and recent runs. |
+| POST | /api/v1/benchmark/start | proxy | Start a prompt benchmark. |
+| POST | /api/v1/benchmark/sweep | proxy | Start a throughput sweep. |
+| GET | /api/v1/benchmark/progress | proxy | Current job. |
+| POST | /api/v1/benchmark/cancel | proxy | Cancel the current job. |
+| GET | /api/v1/benchmark/runs/{run_id} | proxy | One finished run with charts. |
+| PUT | /api/v1/badges | proxy | Set a rating badge. |
+| DELETE | /api/v1/badges | proxy | Clear a rating badge; query `alias`, `category`. |
 <!-- route-table:end -->
 
 ## 3. Common behaviour

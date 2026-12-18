@@ -394,7 +394,7 @@ test('the real handler compacts again before an oversized tool continuation', as
   assert.ok(continuation,'the tool continuation was sent after compaction');
   assert.match(continuation.messages.find(message=>message.content?.includes('[Earlier Conversation Summary]'))?.content||'',/Earlier synthetic constraints/);
   assert.deepEqual(continuation.messages.slice(-3).map(message=>message.role),['user','assistant','tool']);
-  assert.ok(f.events.some(event=>event.type==='status'&&(event.id==='compactingOlder'||/Compacting older messages/.test(event.text))));
+  assert.ok(f.events.some(event=>event.type==='status'&&event.id==='compactingOlder'&&/Compacting older messages/.test(event.text)));
 });
 
 // #1071 slice7: actual complete handler, real approval gate, synthetic authoritative store.

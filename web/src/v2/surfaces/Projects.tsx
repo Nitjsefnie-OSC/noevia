@@ -160,7 +160,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
       <DialogContent>
         <DialogHeader><DialogTitle>{t('projects.new.title')}</DialogTitle><DialogDescription>{t('projects.new.desc')}</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={80} aria-label={t('projects.new.nameAria')} /></label>
+          <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={PROJECT_NAME_MAX_LENGTH} aria-label={t('projects.new.nameAria')} /></label>
           <label className="flex flex-col gap-1 text-sm"><span>{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span></span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           <DialogFooter>
