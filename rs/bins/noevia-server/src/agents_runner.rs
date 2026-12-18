@@ -1016,6 +1016,7 @@ impl Service {
     ///   (`"done"` or `"failed"`), and records a [`DecideApprovalReceipt`].
     /// - On **Reject** / expiry / cancel: finishes the run in terminal state (`"cancelled"`),
     ///   records the setback, and records a [`DecideApprovalReceipt`].
+    ///
     /// Never fabricates an approval ID: returns `Ok(None)` if admission or the queue refuses.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_decide_approval_request(
@@ -11922,7 +11923,7 @@ mod task_tests {
                 let harness = Arc::clone(&self.harness);
                 let bump_on_speak = Arc::clone(&self.bump_on_speak);
                 Box::pin(async move {
-                    if n % 2 == 0 {
+                    if n.is_multiple_of(2) {
                         // Phase A Tier 1
                         Ok(json!({
                             "model": "synth-model",
