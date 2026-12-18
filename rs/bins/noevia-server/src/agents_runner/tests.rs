@@ -972,6 +972,8 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
         timezone: "America/New_York".to_owned(),
         channel: None,
         channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
     };
     let svc2 = Arc::clone(&svc);
     let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due)).await.unwrap();
@@ -993,7 +995,7 @@ fn a_failed_store_read_keeps_the_ticker_mark_and_is_logged_once_per_streak() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("agents-schedules.json");
     std::fs::write(&file, b"{not json").unwrap();
-    let mut state = SchedulerState { fired: Default::default(), last_tick_ms: Some(1_000) };
+    let mut state = SchedulerState { fired: Default::default(), last_tick_ms: Some(1_000), pending: Vec::new() };
     let mut failing = false;
     assert!(schedule_tick(d.path(), &mut state, 5_000_000, &mut failing, |_| false).is_none());
     assert_eq!(state.last_tick_ms, Some(1_000), "the mark did not move");
@@ -1230,6 +1232,8 @@ async fn a_scheduled_brief_never_loads_a_model() {
         timezone: "UTC".into(),
         channel: None,
         channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
     };
     assert_eq!(start_scheduled(&svc, &due), "started");
     let run = svc.store.runs(A, None, None, 10).unwrap().remove(0);
