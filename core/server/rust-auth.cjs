@@ -167,6 +167,7 @@ const FRONT_SETTING_KEYS = Object.freeze({
   previous_origins: ['Web address changes are owned by the Rust front.', 'RUST_WEB_ADDRESS_WRITE_OWNED'],
   routing_modes_allowed: ['Routing settings are owned by the Rust front.', 'RUST_ROUTING_MODE_OWNED'],
   reasoning_effort_default: ['Reasoning settings are written by the Rust front', 'RUST_REASONING_SETTINGS_OWNED'],
+  reasoning_effort_max: ['Reasoning settings are written by the Rust front', 'RUST_REASONING_SETTINGS_OWNED'],
   auto_sampling_presets_enabled: ['Sampling settings are written by the Rust front', 'RUST_SAMPLING_SETTINGS_OWNED'],
   // #2190: Settings -> Models -> Decision service; decision-settings.cjs only re-reads it.
   'rerank:configuration': ['Reranker settings are owned by the Rust front.', 'RUST_RERANKER_SETTINGS_OWNED'],

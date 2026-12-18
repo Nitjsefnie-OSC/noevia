@@ -1158,7 +1158,40 @@ impl App {
         });
         if let Some(agents) = app.agents.as_ref() {
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
-            // After the loader: a run kept over the restart may need one.
+            // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
+            // resume_waiting so restart-resumed and scheduled runs are re-capped too).
+            let cap_app = Arc::downgrade(&app);
+            agents.set_effort_cap(Arc::new(move |user_id: &str| {
+                // Fail closed if App is shutting down or already dropped (#4202).
+                let Some(app) = cap_app.upgrade() else {
+                    return Some("low".to_owned());
+                };
+                let is_admin = app
+                    .identity
+                    .store_blocking()
+                    .ok()
+                    .and_then(|st| {
+                        st.read(|r| {
+                            r.row(
+                                "SELECT role FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                                [user_id],
+                                |row| row.get::<_, String>(0),
+                            )
+                        })
+                        .ok()
+                    })
+                    .flatten()
+                    .is_some_and(|role| role == "admin");
+                if is_admin {
+                    None
+                } else {
+                    Some(crate::reasoning_settings_routes::read_member_max_effort(&app))
+                }
+            }));
+            // Start schedules and resume waiting runs only after loader + cap lookup are wired.
+            if let Some(dir) = app.config.data_dir.clone() {
+                agents.start_schedules(dir);
+            }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
             }
