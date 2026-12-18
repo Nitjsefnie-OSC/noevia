@@ -728,25 +728,25 @@ impl Deployment {
 
 /// The reasoner's HTTP client: no redirect is followed (framing-reasoner D5: the provider headers and the
 /// body never reach a second origin), no proxy.
-pub fn client() -> Option<reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| model_stream::client().ok()).clone()
+pub fn client() -> Option<crate::egress::Client> {
+    static CLIENT: std::sync::OnceLock<Option<crate::egress::Client>> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| crate::egress::Client::model_default().ok()).clone()
 }
 
 /// The default engine row (`getProvider(DEFAULT_PROVIDER_ID)`) and the front's HTTP client (no redirect,
 /// no proxy), for [`EngineCompletion`].
 pub struct FrontEngine {
     row: JValue,
-    client: reqwest::Client,
+    client: crate::egress::Client,
 }
 
 impl FrontEngine {
     /// An engine over a given row (tests; production uses [`FrontEngine::new`]).
-    pub fn with_row(row: JValue, client: reqwest::Client) -> FrontEngine {
+    pub fn with_row(row: JValue, client: crate::egress::Client) -> FrontEngine {
         FrontEngine { row, client }
     }
 
-    pub fn new(deployment: &Deployment, client: reqwest::Client) -> Option<FrontEngine> {
+    pub fn new(deployment: &Deployment, client: crate::egress::Client) -> Option<FrontEngine> {
         Some(FrontEngine {
             row: deployment.row.clone()?,
             client,

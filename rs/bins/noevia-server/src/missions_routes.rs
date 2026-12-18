@@ -71,7 +71,7 @@ pub fn owns(path: &str) -> bool {
 pub struct Keeper {
     base: String,
     token_file: PathBuf,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     /// One reply at a time, from reading the ledger to writing the outcome.
     replies: tokio::sync::Mutex<()>,
 }
@@ -104,7 +104,7 @@ impl Keeper {
             .as_deref()
             .and_then(address)
             .zip(token_file.map(PathBuf::from).filter(|p| p.is_absolute()));
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(TIMEOUT)

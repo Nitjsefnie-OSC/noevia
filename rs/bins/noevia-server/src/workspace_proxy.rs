@@ -830,7 +830,7 @@ async fn login_upstream_inner(
     .map_err(|_| "connect_error".to_string())?;
     let _ = stream.set_nodelay(true);
     let (mut sender, conn) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+        crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream))
             .await
             .map_err(|_| "handshake_error".to_string())?;
     let driver = tokio::spawn(conn);
@@ -1313,6 +1313,11 @@ pub async fn serve(
             return workspace_token::refuse(app, &parts.headers, peer, ServiceTokenDenied::Invalid)
         }
     };
+    if prefix == N8N_PREFIX {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user_id).await {
+            return refused;
+        }
+    }
     let by_token = matches!(holder, Holder::Token(_));
     let asks_status =
         by_token && parts.method == Method::GET && path == workspace_token::STATUS_PATH;
@@ -1759,7 +1764,7 @@ async fn send_upstream(
     };
     let _ = stream.set_nodelay(true);
     let Ok((mut sender, conn)) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await
+        crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream)).await
     else {
         return Err(UNAVAILABLE);
     };

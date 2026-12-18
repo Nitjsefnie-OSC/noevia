@@ -37,7 +37,7 @@ pub struct Fault;
 
 #[derive(Clone)]
 pub struct Router {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     authorization: Option<HeaderValue>,
     gate_admin: Option<HeaderValue>,
@@ -58,7 +58,7 @@ impl std::fmt::Debug for Router {
 impl Router {
     /// `base` as the engine adapter holds it (no trailing slash, no `/v1`), the key as configured.
     pub fn new(base: &str, key: Option<&str>) -> Result<Router, String> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
@@ -117,7 +117,7 @@ impl Router {
     }
 
     /// SSE stream request to `${base}/models/sse` (download tracker, no redirects/proxy).
-    pub(crate) fn sse_request(&self) -> reqwest::RequestBuilder {
+    pub(crate) fn sse_request(&self) -> crate::egress::RequestBuilder {
         let mut request = self.client.get(format!("{}/models/sse", self.base));
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
@@ -134,7 +134,7 @@ impl Router {
         &self,
         body: &Value,
         lease_headers: &[(String, String)],
-    ) -> reqwest::RequestBuilder {
+    ) -> crate::egress::RequestBuilder {
         let mut request = self
             .client
             .post(format!("{}/v1/chat/completions", self.base))

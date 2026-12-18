@@ -375,7 +375,7 @@ fn body(typesafe: bool, state: &str, question: &str, shaped: &[(String, String)]
 
 /// One POST; the reply text (lossy UTF-8), size-capped.
 async fn exchange(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: &str,
     auth: Option<&str>,
@@ -620,7 +620,7 @@ async fn choice(
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
         .map(|(_, v)| v.clone());
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)

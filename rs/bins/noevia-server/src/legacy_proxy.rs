@@ -349,7 +349,7 @@ impl LegacyProxy {
         };
         let _ = stream.set_nodelay(true);
         let Ok((mut sender, conn)) =
-            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await
+            crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream)).await
         else {
             return Err(());
         };

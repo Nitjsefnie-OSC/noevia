@@ -206,20 +206,29 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let user = authn.user.id.clone();
     // R3-1: Refuse external-capable agent run / reply / browser-session mutations for ANY
     // credential of a Diary-tainted tenant (read-only GETs and cancel/stop remain available).
-    if parts.method == Method::POST {
+    if matches!(parts.method, Method::POST | Method::PUT) {
         let segs_pre: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let rest_pre = segs_pre.get(2..).unwrap_or_default();
         let is_egress_mutation = matches!(
             rest_pre,
             ["runs"]
+                | ["runs", _, "steer"]
+                | ["runs", _, "attachments"]
+                | ["approvals", _]
                 | ["feed", "reply"]
                 | ["feed", "proposals", _, "confirm"]
                 | ["browser", "sessions"]
                 | ["browser", "sessions", _, "action"]
+                | ["schedules"]
+                | ["schedules", "parse"]
+                | ["schedules", _]
+                | ["schedules", _, "resume"]
+                | ["briefing", "schedule"]
         );
-        if is_egress_mutation && crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await
-        {
-            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        if is_egress_mutation {
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
         }
     }
     let Some(svc) = app.agents.clone() else {
@@ -7135,7 +7144,7 @@ async fn send_browser_egress_revoke(task_id: &str) {
         return;
     };
     let url = format!("{proxy_url}/v1/revoke");
-    if let Ok(client) = reqwest::Client::builder()
+    if let Ok(client) = crate::egress::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
         .build()

@@ -118,7 +118,7 @@ struct Endpoint {
     url: String,
     typesafe: bool,
     key: Option<String>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     lane: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -158,7 +158,7 @@ impl Endpoint {
             .filter(|k| {
                 (1..=256).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
             });
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             // Node's service fetch uses `agent: false`: a new connection for every request.
@@ -275,7 +275,7 @@ impl Endpoint {
 
 /// One POST; the response text (lossy UTF-8, as Node's `Buffer.toString('utf8')`), size-capped.
 async fn exchange(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: &str,
     key: Option<&str>,

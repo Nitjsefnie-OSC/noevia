@@ -125,7 +125,7 @@ impl Reply {
 
 /// The guarded client.
 pub struct Egress {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     qa_loopback: bool,
     /// An operator's own server (a LAN Nextcloud, the in-process server): any http(s) address the
     /// operator configured, not only a public one. Never used for a directory server.
@@ -142,7 +142,7 @@ pub struct Egress {
 
 impl Egress {
     pub fn new(qa_loopback: bool) -> Option<Arc<Egress>> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(PublicOnly))
@@ -178,7 +178,7 @@ impl Egress {
     }
 
     fn new_inner(qa_loopback: bool, unrestricted: bool, guarded: bool) -> Option<Egress> {
-        let mut builder = reqwest::Client::builder()
+        let mut builder = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("noevia");
@@ -198,7 +198,7 @@ impl Egress {
     }
 
     /// A request on this client, to be sent with [`Egress::send`] (which checks the address).
-    pub fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+    pub fn request(&self, method: reqwest::Method, url: &str) -> crate::egress::RequestBuilder {
         self.client.request(method, url)
     }
 
@@ -234,6 +234,9 @@ impl Egress {
         match accepted.kind {
             ssrf_policy::Kind::Ip => true,
             ssrf_policy::Kind::Name => {
+                if crate::egress::check_outbound_url(url, &[]).is_err() {
+                    return false;
+                }
                 let lookup = tokio::net::lookup_host((accepted.host.as_str(), 0));
                 let Ok(Ok(found)) = tokio::time::timeout(LOOKUP_DEADLINE, lookup).await else {
                     return false;
@@ -248,7 +251,7 @@ impl Egress {
     /// no caller can forget the check), under `deadline`, with the body read up to `cap`.
     pub async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        request: crate::egress::RequestBuilder,
         url: &str,
         deadline: Duration,
         cap: usize,
@@ -719,7 +722,7 @@ impl Egress {
     /// check), and reads the head. A redirect is refused.
     async fn head(
         &self,
-        request: reqwest::RequestBuilder,
+        request: crate::egress::RequestBuilder,
         url: &str,
     ) -> Result<(Head, reqwest::Response), RpcFailure> {
         if !self.url_allowed(url).await {
@@ -730,7 +733,7 @@ impl Egress {
 }
 
 async fn head_of(
-    request: reqwest::RequestBuilder,
+    request: crate::egress::RequestBuilder,
 ) -> Result<(Head, reqwest::Response), RpcFailure> {
     let response = request.send().await.map_err(|_| RpcFailure::Refused)?;
     let status = response.status().as_u16();
@@ -1249,7 +1252,7 @@ mod tests {
 
     fn egress_with(deadline: Duration, queue_wait: Duration) -> Egress {
         Egress {
-            client: reqwest::Client::builder()
+            client: crate::egress::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

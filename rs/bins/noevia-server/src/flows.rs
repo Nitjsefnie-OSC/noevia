@@ -104,6 +104,7 @@ pub struct Service {
     /// Places for calls being checked or waiting to be.
     hook_places: Arc<Semaphore>,
     hook_rate: Mutex<server_account::rate::RateLimiter>,
+    egress_source: std::sync::OnceLock<Arc<crate::egress::TaintSource>>,
 }
 
 impl Service {
@@ -190,7 +191,12 @@ impl Service {
             hook_checks: Arc::new(Semaphore::new(HOOK_CHECKS)),
             hook_places: Arc::new(Semaphore::new(HOOK_CHECKS + HOOK_WAITERS)),
             hook_rate: Mutex::new(server_account::rate::RateLimiter::new(now_ms())),
+            egress_source: std::sync::OnceLock::new(),
         })
+    }
+
+    pub fn set_egress_source(&self, source: Arc<crate::egress::TaintSource>) {
+        let _ = self.egress_source.set(source);
     }
 
     /// Starts every schedule that has come due. Blocking (SQLite); call inside the runtime.
@@ -339,10 +345,16 @@ impl Service {
         self.cancels().insert(run_id.clone(), stop);
         let today = today(now_ms(), timezone);
         let svc = Arc::clone(self);
+        let owner_for_ctx = user.to_owned();
         let (user, id) = (user.to_owned(), run_id.clone());
-        tokio::spawn(async move {
+        let fut = async move {
             svc.run(user, id, workflow, inputs, today, cancel).await;
-        });
+        };
+        if let Some(src) = self.egress_source.get().cloned() {
+            tokio::spawn(crate::egress::scope_source(src, Some(owner_for_ctx), fut));
+        } else {
+            crate::egress::spawn_in_context(fut);
+        }
         Ok(run_id)
     }
 

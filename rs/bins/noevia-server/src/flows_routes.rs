@@ -378,7 +378,10 @@ async fn hook(
     })
     .await;
     let user = match checked {
-        Ok(Ok(user)) => user,
+        Ok(Ok(user)) => {
+            crate::egress::set_current_tenant(&user);
+            user
+        }
         Ok(Err(HookRefusal::Unknown)) => return not_found(),
         Ok(Err(HookRefusal::TooMany)) => return too_many(),
         _ => return unavailable(store::Error::Unavailable),

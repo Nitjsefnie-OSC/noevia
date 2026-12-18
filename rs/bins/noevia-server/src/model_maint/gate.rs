@@ -95,7 +95,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 pub struct Gate {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     token: Option<String>,
     /// `INFERENCE_GATE_USER_TOKEN` and `INFERENCE_GATE_AGENT_TOKEN`: the secrets the gate wants
@@ -138,7 +138,7 @@ pub(super) async fn read_capped(res: &mut reqwest::Response, cap: usize) -> Opti
 
 impl Gate {
     pub fn new(base: &str, admin_token: Option<&str>) -> Result<Gate, String> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()

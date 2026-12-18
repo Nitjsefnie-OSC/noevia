@@ -458,8 +458,8 @@ impl reqwest::dns::Resolve for Pinned {
 
 /// A client that connects only to `target`'s checked addresses: its one resolver is [`Pinned`]
 /// (no second lookup, every other name refused), no proxy from the environment, no redirect.
-fn pinned_builder(target: &Target) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+fn pinned_builder(target: &Target) -> crate::egress::ClientBuilder {
+    crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(Pinned {
@@ -474,7 +474,7 @@ fn pinned_builder(target: &Target) -> reqwest::ClientBuilder {
 /// IP-literal target was checked as it is and is never looked up. Its requests must go to the
 /// target's own host (the turn's bound address). `None` when it cannot be built: the caller then
 /// sends nothing.
-pub(crate) fn pinned_client(target: &Target) -> Option<reqwest::Client> {
+pub(crate) fn pinned_client(target: &Target) -> Option<crate::egress::Client> {
     // An IP literal is never looked up, so it is checked again here as fetch_models does.
     if target.name.is_none()
         && !target
@@ -570,6 +570,9 @@ pub(crate) async fn probe_models(
 ) -> Result<Probe, Refusal> {
     let deadline = Instant::now() + timeout;
     let url = models_url(base).ok_or(Refusal::Invalid)?;
+    if crate::egress::check_outbound_url(url.as_str(), &[]).is_err() {
+        return Err(Refusal::NotAllowed);
+    }
     let target = check_target(app, url, scope, deadline).await?;
     Ok(fetch_models(&target, key, deadline).await)
 }

@@ -613,6 +613,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     };
 
     // R3-1: Refuse external web search/fetch while this tenant is Diary-tainted (or corrupt store).
+    crate::egress::set_current_tenant(&info.user_id);
+    crate::egress::set_current_tenant(&info.user_id);
     if crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }

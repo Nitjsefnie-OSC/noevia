@@ -889,8 +889,50 @@ impl BridgeState {
         .unwrap_or(true)
     }
 
+    /// Blocking fail-closed check used by [`crate::egress`] when an outbound external call has
+    /// NO tenant context: returns `true` if ANY tenant in RAM or on disk
+    /// (`users/*/hermes-diary-tainted.json`) is Diary-tainted, OR if any taint file is corrupt,
+    /// unreadable, oversized, or legacy.
+    pub fn is_any_tenant_tainted_blocking(&self, data_dir: Option<&Path>) -> bool {
+        let ram_any = match self.inner.lock() {
+            Ok(guard) => guard.tainted_tenants.values().any(|r| r.tainted),
+            Err(_) => return true,
+        };
+        if ram_any {
+            return true;
+        }
+        let Some(dir) = data_dir else {
+            return false;
+        };
+        let users_dir = dir.join("users");
+        let entries = match std::fs::read_dir(&users_dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let path = entry.path().join("hermes-diary-tainted.json");
+            if !path.exists() {
+                continue;
+            }
+            let Some(uid) = entry.file_name().to_str().map(str::to_owned) else {
+                return true;
+            };
+            match load_persisted_taint_file(dir, &uid) {
+                Ok(Some(rec)) if rec.tainted => return true,
+                Ok(_) => {}
+                Err(()) => return true,
+            }
+        }
+        false
+    }
+
     /// Test-only helper to adjust a tenant's persisted + RAM `last_read_at_ms` / `min_clear_at_ms`
     /// for deterministic 24h-floor and no-auto-expiry testing without sleeping 24 hours.
+    #[doc(hidden)]
     pub fn test_set_tenant_taint_times_for_verification(
         &self,
         data_dir: &Path,
@@ -901,26 +943,37 @@ impl BridgeState {
         let Ok(_io) = self.io_lock.lock() else {
             return;
         };
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rec) = guard.tainted_tenants.get_mut(user_id) {
-                rec.last_read_at_ms = last_read_at_ms;
-                rec.min_clear_at_ms = min_clear_at_ms;
+        let rec = match load_persisted_taint_file(data_dir, user_id) {
+            Ok(Some(mut existing)) => {
+                existing.last_read_at_ms = last_read_at_ms;
+                existing.min_clear_at_ms = min_clear_at_ms;
+                existing
             }
+            _ => TenantTaintRecord {
+                tainted: true,
+                first_tainted_at_ms: last_read_at_ms,
+                last_read_at_ms,
+                min_clear_at_ms,
+                last_grant_id: Some("qa-grant".into()),
+                last_token_id: Some("qa-tok".into()),
+                cleared_at_ms: None,
+            },
+        };
+        let dir = data_dir.join("users").join(user_id);
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+            version: 3,
+            taint: rec.clone(),
+        }) {
+            let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
         }
-        if let Ok(Some(mut rec)) = load_persisted_taint_file(data_dir, user_id) {
-            rec.last_read_at_ms = last_read_at_ms;
-            rec.min_clear_at_ms = min_clear_at_ms;
-            let dir = data_dir.join("users").join(user_id);
-            if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
-                version: 3,
-                taint: rec,
-            }) {
-                let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
-            }
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.tainted_tenants.insert(user_id.to_owned(), rec);
         }
     }
 
     /// Test-only helper for deterministic idle-timeout / TTL / cap testing without sleeping.
+    #[doc(hidden)]
     pub fn test_mutate_grant_for_verification(
         &self,
         gid: &str,
@@ -1729,23 +1782,39 @@ async fn owner_unlock(
         in_flight: false,
     };
 
-    if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
+    let state_unlock = Arc::clone(&app.hermes_diary_bridge);
+    let sid_owned = sid.to_owned();
+    let uid_owned = owner.user.id.clone();
+    let gid_owned = gid.clone();
+    let inserted = tokio::task::spawn_blocking(move || {
+        let _io_guard = state_unlock.io_lock.lock().map_err(|_| ())?;
+        let mut guard = state_unlock.inner.lock().map_err(|_| ())?;
         if guard
             .grants
             .values()
-            .any(|g| g.sid == sid && g.user_id != owner.user.id)
+            .any(|g| g.sid == sid_owned && g.user_id != uid_owned)
         {
+            return Ok(false);
+        }
+        guard.grants.insert(gid_owned, record);
+        Ok(true)
+    })
+    .await
+    .unwrap_or(Err(()));
+    match inserted {
+        Ok(true) => {}
+        Ok(false) => {
             return no_store_json(
                 StatusCode::FORBIDDEN,
                 json!({ "error": "cross_tenant_forbidden" }),
             );
         }
-        guard.grants.insert(gid.clone(), record);
-    } else {
-        return no_store_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "state_unavailable" }),
-        );
+        Err(()) => {
+            return no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "state_unavailable" }),
+            );
+        }
     }
 
     record_audit(
@@ -2064,6 +2133,17 @@ async fn owner_clear_taint(
                 .inner
                 .lock()
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable", None))?;
+            // R4-8: Re-check active grants INSIDE `io_lock` (serialized with `owner_unlock`) so a
+            // concurrent unlock cannot land between the preliminary check and writing `tainted: false`.
+            let active_now = guard.grants.values().any(|g| {
+                g.user_id == uid_io
+                    && g.revoked_at_ms.is_none()
+                    && now_ms < g.exp_ms
+                    && now_ms - g.last_used_ms < g.idle_ms
+            });
+            if active_now {
+                return Err((StatusCode::CONFLICT, "active_grants_present", None));
+            }
             guard.tainted_tenants.get(&uid_io).cloned()
         };
         let Some(prev) = disk_opt.or(ram_opt) else {

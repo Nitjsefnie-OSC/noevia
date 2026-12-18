@@ -452,7 +452,7 @@ fn refusal_of(outcome: &crate::model_maint::reload::Outcome) -> idle::HoldRefusa
 
 impl FrontIdle {
     async fn call(&self, method: &str, body: Option<String>) -> Option<idle::Reply> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(Duration::from_millis(idle::MANAGER_TIMEOUT_MS))

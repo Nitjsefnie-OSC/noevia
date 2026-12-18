@@ -584,7 +584,7 @@ impl FrontPipeline {
     /// #2631), or `None` without a role.
     fn roles(&self, resolved: &Resolved) -> Option<(EngineRoles<FrontRoles>, Option<String>)> {
         let endpoint = role_endpoint(resolved.facts.as_ref()?)?;
-        let client = model_stream::client().ok()?;
+        let client = crate::egress::Client::model_default().ok()?;
         let engine_key = self
             .app
             .upgrade()
@@ -662,7 +662,7 @@ impl Setup for FrontPipeline {
 pub struct FrontRoles {
     endpoint: role_engine::Endpoint,
     app: std::sync::Weak<App>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
 }
 
 /// A response body, chunk by chunk.
@@ -1139,6 +1139,11 @@ pub async fn serve(
             return reply::error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, true)
         }
     }
+    if matches!(action, Action::Start(_) | Action::Decide(_, _)) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+            return refused;
+        }
+    }
     let Some(project_id) = server_projects::js::decode_uri_component(action.project()) else {
         return failed();
     };
@@ -1167,6 +1172,9 @@ pub async fn serve(
             reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true)
         }
         Action::Start(_) => {
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,
@@ -1180,6 +1188,9 @@ pub async fn serve(
             }
         }
         Action::Decide(_, task) => {
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,

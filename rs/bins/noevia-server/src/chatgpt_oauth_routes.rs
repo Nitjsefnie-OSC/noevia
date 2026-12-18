@@ -560,7 +560,7 @@ impl Drop for Flying<'_> {
 /// The broker: the front's one owner of Sign in with ChatGPT state.
 pub struct Broker {
     settings: Settings,
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     mem: Mutex<Mem>,
     /// Per-account refresh lock (single flight: one refresh per account at a time).
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -804,7 +804,7 @@ impl Broker {
             settings.user_agent =
                 format!("noevia/{v} (chatgpt-oauth; +https://github.com/sbstndalton/noevia)");
         }
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(settings.user_agent.clone())
@@ -869,7 +869,7 @@ impl Broker {
         );
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder, cap: usize) -> Result<Reply, ()> {
+    async fn send(&self, request: crate::egress::RequestBuilder, cap: usize) -> Result<Reply, ()> {
         let exchange = async {
             let mut response = request.send().await.map_err(|_| ())?;
             let status = response.status().as_u16();

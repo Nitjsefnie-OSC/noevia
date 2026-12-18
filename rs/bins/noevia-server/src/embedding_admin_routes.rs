@@ -970,7 +970,7 @@ async fn loader(
         };
         text.to_string()
     };
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(Duration::from_millis(timeout_ms))
@@ -1119,6 +1119,9 @@ pub async fn check_address(raw: &str) -> Result<(), (String, bool)> {
     }
     if host.trim_end_matches('.').split('.').any(str::is_empty) {
         return refuse("not a valid host name");
+    }
+    if crate::egress::check_outbound_url(&format!("https://{host}/"), &[]).is_err() {
+        return Err(("diary_tainted_external_refused".into(), false));
     }
     let lookup = tokio::net::lookup_host((host.as_str(), 0));
     let answers: Vec<IpAddr> = match tokio::time::timeout(Duration::from_secs(5), lookup).await {

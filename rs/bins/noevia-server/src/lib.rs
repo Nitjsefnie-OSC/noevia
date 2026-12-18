@@ -264,6 +264,7 @@ pub mod storage_metadata_worker;
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
 pub mod constitution_routes;
+pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
 #[cfg(feature = "rust-storage-browse")]
@@ -885,6 +886,8 @@ pub struct App {
     pub(crate) hermes_limits: workspace_token::Limits,
     /// Owner-explicit local-only read-only Hermes Diary bridge state (hermes_diary_bridge.rs).
     pub hermes_diary_bridge: Arc<hermes_diary_bridge::BridgeState>,
+    /// Structural outbound egress taint source (egress.rs).
+    pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
     pub identity: Arc<identity::IdentityLayer>,
     /// The cowork.db writer (M3).
@@ -1057,6 +1060,13 @@ impl App {
         });
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
+        let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new());
+        let egress_source = egress::TaintSource::from_bridge(
+            Arc::clone(&hermes_diary_bridge),
+            config.data_dir.clone(),
+            config.default_provider_row.0.clone(),
+            config.maint.gate.as_ref().map(|g| g.base().to_owned()),
+        );
         let app = Arc::new(App {
             approvals,
             turn_fences,
@@ -1159,10 +1169,15 @@ impl App {
             version,
             code_net,
             hermes_limits: workspace_token::Limits::new(identity::now_ms()),
-            hermes_diary_bridge: Arc::new(hermes_diary_bridge::BridgeState::new()),
+            hermes_diary_bridge,
+            egress_source,
             config,
         });
+        if let Some(flows) = app.flows.as_ref() {
+            flows.set_egress_source(Arc::clone(&app.egress_source));
+        }
         if let Some(agents) = app.agents.as_ref() {
+            agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
@@ -1307,6 +1322,62 @@ async fn handle(
 async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let egress_ctx = egress::EgressContext::for_app(&app);
+    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant on line 1 (members and
+    // untainted owners stay unaffected; legacy / anonymous stay None -> fail closed if any tenant
+    // is tainted).
+    let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
+        || req.headers().contains_key(axum::http::header::AUTHORIZATION);
+    if has_auth_hdr {
+        let peek_creds = server_auth::Creds {
+            cookie: req
+                .headers()
+                .get(axum::http::header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            authorization: req
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            csrf: None,
+            origin: None,
+            method: req.method().as_str().to_owned(),
+            sec_fetch_site: None,
+        };
+        let layer = Arc::clone(&app.identity);
+        let now = identity::now_ms();
+        if let Ok(Some(uid)) = tokio::task::spawn_blocking(move || {
+            let auth = layer.authenticator()?;
+            let store = layer.store_blocking().ok()?;
+            let who = auth.authenticate(&store, &peek_creds, now).ok()??;
+            if matches!(who.credential, server_auth::Credential::Legacy) {
+                None
+            } else {
+                Some(who.user.id)
+            }
+        })
+        .await
+        {
+            egress_ctx.set_tenant(&uid);
+        }
+    }
+    let ctx_check = egress_ctx.clone();
+    egress::scope_context(egress_ctx, async move {
+        let res = handle_request_inner(app, conn, req).await;
+        if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
+            return hermes_diary_bridge::diary_tainted_refused_response();
+        }
+        res
+    })
+    .await
+}
+
+async fn handle_request_inner(
+    app: Arc<App>,
+    conn: serve::Conn,
     mut req: Request<Body>,
 ) -> Response<Body> {
     // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD

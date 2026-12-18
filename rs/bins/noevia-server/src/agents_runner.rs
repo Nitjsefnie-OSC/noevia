@@ -359,6 +359,7 @@ pub struct Service {
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
     /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
     effort_cap: std::sync::OnceLock<EffortCapResolver>,
+    egress_source: std::sync::OnceLock<Arc<crate::egress::TaintSource>>,
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
@@ -824,6 +825,7 @@ impl Service {
             tool_host: std::sync::OnceLock::new(),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
             effort_cap: std::sync::OnceLock::new(),
+            egress_source: std::sync::OnceLock::new(),
             held,
             cancels: Mutex::new(HashMap::new()),
             lock,
@@ -834,6 +836,10 @@ impl Service {
     }
 
     /// Gives the service the way to load a model for a run a person started.
+    pub fn set_egress_source(&self, source: Arc<crate::egress::TaintSource>) {
+        let _ = self.egress_source.set(source);
+    }
+
     pub fn set_loader(&self, loader: Arc<dyn Loader>) {
         let _ = self.loader.set(loader);
     }
@@ -1189,7 +1195,9 @@ impl Service {
         }
         self.audit(&user, Some(&run), "user", "run.start", "ok", Some("brief"));
         let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        let owner_for_ctx = user.clone();
+        let src_opt = self.egress_source.get().cloned();
+        let fut = async move {
             // The run lock is kept until the terminal row is written (below), not dropped with the run.
             let mut lock = lock;
             let outcome = svc.run_brief(&user, &run, rx, &mut lock).await;
@@ -1254,7 +1262,12 @@ impl Service {
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
-        });
+        };
+        if let Some(src) = src_opt {
+            tokio::spawn(crate::egress::scope_source(src, Some(owner_for_ctx), fut));
+        } else {
+            crate::egress::spawn_in_context(fut);
+        }
     }
 
     fn runs_root(&self) -> PathBuf {

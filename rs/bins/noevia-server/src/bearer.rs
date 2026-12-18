@@ -8,7 +8,7 @@
 //! lifetime in memory ends with the request, not with this call.
 
 use reqwest::header::{HeaderValue, AUTHORIZATION};
-use reqwest::RequestBuilder;
+use crate::egress::RequestBuilder;
 use zeroize::Zeroizing;
 
 const BEARER: &str = "Bearer ";
@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn the_built_request_carries_it_sensitive_and_once() {
-        let c = reqwest::Client::new();
+        let c = crate::egress::Client::new();
         let req = with_bearer(c.post("http://127.0.0.1:9/x"), "sk-qa-843")
             .build()
             .unwrap();

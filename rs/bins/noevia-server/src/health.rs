@@ -30,7 +30,7 @@ pub fn local_version(dist: &Path, stamp: Option<&str>) -> Option<String> {
     from_file.or_else(|| stamp.map(str::to_string))
 }
 
-type Connection = hyper::client::conn::http1::Connection<
+type Connection = crate::egress::Http1Connection<
     hyper_util::rt::TokioIo<tokio::net::TcpStream>,
     Empty<bytes::Bytes>,
 >;
@@ -104,7 +104,7 @@ async fn exchange(
         .await
         .ok()?;
     let (mut send, conn) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+        crate::egress::http1_handshake(hyper_util::rt::TokioIo::new(stream))
             .await
             .ok()?;
     connection.0 = Some(spawn_connection(conn));

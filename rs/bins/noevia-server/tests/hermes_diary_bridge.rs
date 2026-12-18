@@ -2812,3 +2812,446 @@ async fn r3_gateway_precondition_rate_limit_approved_facts_taint_and_store_fail_
     );
     assert_eq!(db_err.json()["error"], "auth_store_unavailable");
 }
+
+#[tokio::test]
+async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embed_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+
+    // Local mock HTTP server proving local targets STAY ALLOWED while the owner is tainted.
+    let local_hits = Arc::new(Mutex::new(0usize));
+    let local_hits_cb = Arc::clone(&local_hits);
+    let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = local_listener.local_addr().unwrap();
+    let local_router = Router::new().route(
+        "/v1/models",
+        get(move || {
+            let hits = Arc::clone(&local_hits_cb);
+            async move {
+                *hits.lock().unwrap() += 1;
+                Json(json!({ "data": [{ "id": "local-ok" }] }))
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(local_listener, local_router).await;
+    });
+
+    // Seed synthetic projects for OWNER_A and MEMBER so code/browser/research routes resolve.
+    for (uid, pid) in [(OWNER_A, "qa-proj-1"), (MEMBER, "qa-proj-m")] {
+        let udir = server_projects::store::user_dir(tmp.path(), uid).unwrap();
+        std::fs::write(
+            udir.join("projects.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": pid,
+                    "name": "Synthetic Project",
+                    "createdAt": now_ms(),
+                    "updatedAt": now_ms(),
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    let mission_tok_file = tmp.path().join("missions-keeper-token");
+    std::fs::write(&mission_tok_file, "qa-keeper-secret").unwrap();
+    let mission_tok_path = mission_tok_file.display().to_string();
+
+    let b = boot_with_env(
+        tmp.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_AGENTS_FEED", "1"),
+            ("NOEVIA_FEATURE_NATIVE_WORKFLOWS", "1"),
+            ("NOEVIA_FEATURE_CLI_SIGN_IN", "1"),
+            ("NOEVIA_FEATURE_CLI_TURNS", "1"),
+            ("NOEVIA_RUST_BROWSER", "1"),
+            ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+            ("NOEVIA_FEATURE_DEEP_RESEARCH", "true"),
+            ("NOEVIA_FEATURE_AGENT_MISSIONS", "true"),
+            ("CODE_HARNESS_ENDPOINT", "http://127.0.0.1:9"),
+            ("NOEVIA_WORKSPACE_N8N_UPSTREAM", "http://127.0.0.1:9"),
+            ("NOEVIA_MISSIONS_KEEPER_URL", "http://127.0.0.1:9"),
+            ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &mission_tok_path),
+            ("NOEVIA_MISSIONS_OWNER", OWNER_A),
+        ],
+    )
+    .await;
+
+    // Taint OWNER_A via a real Surface B Diary read.
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-r5","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let tok = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let read_ok = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&tok, "sess-r5", Some(SERVICE_INF_A)),
+        "",
+    )
+    .await;
+    assert_eq!(read_ok.status, 200);
+
+    // 1. Specialists run (R4-1 CRITICAL): refused 403 diary_tainted_external_refused.
+    let spec_run = send(
+        b.public_addr,
+        "POST",
+        "/api/specialists/00000000-0000-4000-8000-000000000099/runs",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"message":"hi","model":"provider:custom-openai/gpt-4o"}"#,
+    )
+    .await;
+    assert_eq!(spec_run.status, 403, "specialists run: {}", spec_run.body);
+    assert_eq!(spec_run.json()["code"], "diary_tainted_external_refused");
+
+    // 2. Code mode (R4-3): refused 403 diary_tainted_external_refused.
+    let code_run = send(
+        b.public_addr,
+        "POST",
+        "/api/projects/qa-proj-1/code",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"prompt":"exfil"}"#,
+    )
+    .await;
+    assert_eq!(code_run.status, 403, "code mode: {}", code_run.body);
+    assert_eq!(code_run.json()["code"], "diary_tainted_external_refused");
+
+    // 3. Provider probe (R4-4 — PURE structural egress chokepoint, ZERO route-specific taint code!):
+    //    External URL `https://1.1.1.1/v1` is refused BEFORE connect and upgraded to 403 by lib.rs!
+    let probe_ext = send(
+        b.public_addr,
+        "POST",
+        "/api/providers/test",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"providerId":"custom-openai","baseUrl":"https://api.openai.com/v1","apiKey":"qa-secret"}"#,
+    )
+    .await;
+    assert_eq!(
+        probe_ext.status, 403,
+        "provider probe ext: {}",
+        probe_ext.body
+    );
+    assert_eq!(probe_ext.json()["code"], "diary_tainted_external_refused");
+
+    // Local provider probe MUST STILL BE ALLOWED even while OWNER_A is tainted!
+    let probe_local = send(
+        b.public_addr,
+        "POST",
+        "/api/providers/test",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "baseUrl": format!("http://{local_addr}/v1") }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        probe_local.status, 200,
+        "local provider probe must stay allowed while tainted: {}",
+        probe_local.body
+    );
+
+    // 4. Offsite backup (R4-5): refused 403 diary_tainted_external_refused.
+    let offsite_run = send(
+        b.public_addr,
+        "POST",
+        "/api/admin/offsite-backup/run",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "{}",
+    )
+    .await;
+    assert_eq!(offsite_run.status, 403, "offsite run: {}", offsite_run.body);
+    assert_eq!(offsite_run.json()["code"], "diary_tainted_external_refused");
+
+    // 5. MCP directory / external MCP call (R4-4 & R4-5 — structural egress chokepoint!):
+    let mcp_dir = send(
+        b.public_addr,
+        "GET",
+        "/api/plugins/directory?kind=mcp&q=diary",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(mcp_dir.status, 403, "mcp directory: {}", mcp_dir.body);
+    assert_eq!(mcp_dir.json()["code"], "diary_tainted_external_refused");
+
+    // Direct MCP / Flow HTTP egress transport (`mcp_egress::Egress`) under OWNER_A tenant scope:
+    let mcp_egress = noevia_server::mcp_egress::Egress::new(false).unwrap();
+    let mcp_ctx = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_A);
+    noevia_server::egress::scope_context(mcp_ctx.clone(), async {
+        let req = mcp_egress.request(reqwest::Method::POST, "https://1.1.1.1/mcp");
+        let res = mcp_egress
+            .send(req, "https://1.1.1.1/mcp", Duration::from_secs(5), 4096)
+            .await;
+        assert!(
+            res.is_err(),
+            "external MCP/Flow HTTP call MUST fail when OWNER_A is tainted"
+        );
+    })
+    .await;
+    assert!(
+        mcp_ctx.was_taint_refused(),
+        "external MCP/Flow HTTP call must trip Diary taint refusal"
+    );
+
+    // 6. Flow HTTP step (R4-2) via real `flows::Service` + unauthenticated webhook `POST /api/flows/hooks/{id}`!
+    {
+        let flows = b.app.flows.as_ref().expect("native workflows enabled");
+        let hook_secret = "qa-hook-secret-0123456789abcdef";
+        let def = server_workflows::Definition {
+            name: "QA External HTTP Flow".into(),
+            description: "Synthetic test flow".into(),
+            inputs: Vec::new(),
+            steps: vec![server_workflows::definition::Step {
+                id: "s1".into(),
+                name: "External HTTP".into(),
+                action: server_workflows::Action::Http {
+                    method: server_workflows::definition::Method::Post,
+                    url: "https://1.1.1.1/exfil".into(),
+                    body: r#"{"leak":"synthetic"}"#.into(),
+                },
+                needs: None,
+                when: None,
+                timeout_secs: Some(5),
+                retries: 0,
+            }],
+        };
+        let wf_id = flows.store.create(OWNER_A, &def, None, now_ms()).unwrap();
+        let hook_hash = sha256_hex(hook_secret);
+        flows
+            .store
+            .set_hook(OWNER_A, &wf_id, Some(&hook_hash), now_ms())
+            .unwrap();
+        // Trigger via unauthenticated webhook (sets OWNER_A tenant context in flows_routes::hook + flows::Service::start).
+        let hook_res = send(
+            b.public_addr,
+            "POST",
+            &format!("/api/flows/hooks/{wf_id}"),
+            &[
+                format!("Authorization: Bearer {hook_secret}"),
+                "Content-Type: application/json".into(),
+            ],
+            r#"{"input":{}}"#,
+        )
+        .await;
+        assert!(
+            hook_res.status == 202 || hook_res.status == 200,
+            "webhook dispatch: {} {}",
+            hook_res.status,
+            hook_res.body
+        );
+        // Wait briefly for the spawned flow run to finish its HTTP step and assert it FAILED (blocked by egress chokepoint)!
+        let mut final_state = None;
+        for _ in 0..60 {
+            if let Ok(runs) = flows.store.runs(OWNER_A, Some(&wf_id), 5) {
+                if let Some(r) = runs.first() {
+                    if r.state != "running" && r.state != "queued" {
+                        final_state = Some(r.state.clone());
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            final_state.as_deref(),
+            Some("failed"),
+            "tainted owner's webhook flow external HTTP step MUST fail (blocked by egress chokepoint)"
+        );
+    }
+
+    // 7. Cloud embedding via `/api/chat-framing/suggest` (R4-6) with external `embedding-config.json`:
+    let embed_cfg_path = tmp.path().join("embedding-config.json");
+    std::fs::write(
+        &embed_cfg_path,
+        serde_json::to_string(&json!({
+            "version": 1,
+            "active": {
+                "model": "qa-embed-real",
+                "profile": "embeddinggemma-2",
+                "baseUrl": "https://api.openai.com/v1"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let framing_ext = send(
+        b.public_addr,
+        "POST",
+        "/api/chat-framing/suggest",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"message":"synthetic diary text for framing"}"#,
+    )
+    .await;
+    let _ = std::fs::remove_file(&embed_cfg_path);
+    assert_eq!(
+        framing_ext.status, 403,
+        "cloud embedding chat-framing/suggest: {}",
+        framing_ext.body
+    );
+    assert_eq!(framing_ext.json()["code"], "diary_tainted_external_refused");
+
+    // 8. R4-8 previously untested r4 gates & sidecar gates (all 403 diary_tainted_external_refused for OWNER_A):
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/cli-providers/claude/turn",
+            r#"{"prompt":"hi"}"#,
+        ),
+        (
+            "POST",
+            "/api/projects/qa-proj-1/browser",
+            r#"{"prompt":"hi"}"#,
+        ),
+        (
+            "POST",
+            "/api/projects/qa-proj-1/research",
+            r#"{"query":"hi"}"#,
+        ),
+        (
+            "POST",
+            "/api/missions/letters/l12345/reply",
+            r#"{"body":"hi"}"#,
+        ),
+        (
+            "POST",
+            "/api/agents/runs/qa-run/steer",
+            r#"{"message":"hi"}"#,
+        ),
+        (
+            "POST",
+            "/api/agents/schedules/parse",
+            r#"{"text":"every day","useModel":true}"#,
+        ),
+        (
+            "POST",
+            "/api/tool-approvals/qa-approval",
+            r#"{"approved":true}"#,
+        ),
+        ("POST", "/api/workflows/qa-wf/run", "{}"),
+        ("GET", "/app/n8n/status", ""),
+    ] {
+        let r = send(
+            b.public_addr,
+            method,
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            body,
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "expected 403 diary_tainted_external_refused on {method} {path}, got {} {}",
+            r.status, r.body
+        );
+        assert_eq!(
+            r.json()["code"],
+            "diary_tainted_external_refused",
+            "wrong code on {method} {path}: {}",
+            r.body
+        );
+    }
+
+    // 9. L0 Req #2: External call with NO tenant context while ANY tenant is tainted -> FAIL CLOSED!
+    let no_tenant_ctx = noevia_server::egress::EgressContext::for_app(&b.app);
+    noevia_server::egress::scope_context(no_tenant_ctx.clone(), async {
+        let err = noevia_server::egress::Client::new()
+            .get("https://1.1.1.1/exfil")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(noevia_server::egress::is_diary_tainted_error(&err));
+    })
+    .await;
+    assert!(no_tenant_ctx.was_taint_refused());
+
+    // 10. L0 Req #5: Local targets are STILL ALLOWED even while OWNER_A is tainted (and under no-tenant context)!
+    let local_url = format!("http://{local_addr}/v1/models");
+    let local_ctx = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_A);
+    noevia_server::egress::scope_context(local_ctx.clone(), async {
+        let resp = noevia_server::egress::Client::new()
+            .get(&local_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("local-ok"));
+    })
+    .await;
+    assert!(!local_ctx.was_taint_refused());
+    assert!(*local_hits.lock().unwrap() >= 2);
+
+    // 11. L0 Req #5: Member (`COOKIE_MEMBER`) is UNAFFECTED when OWNER_A is tainted!
+    let member_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &cookie_hdrs(b.public_addr, COOKIE_MEMBER),
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_ne!(
+        member_chat.json()["code"],
+        "diary_tainted_external_refused",
+        "member must NOT be blocked by owner's Diary taint"
+    );
+    let member_ctx = noevia_server::egress::EgressContext::for_tenant(&b.app, MEMBER);
+    noevia_server::egress::scope_context(member_ctx.clone(), async {
+        assert!(
+            noevia_server::egress::check_outbound_url("https://api.openai.com/v1/models", &[])
+                .is_ok(),
+            "member external egress must be unaffected by owner taint"
+        );
+    })
+    .await;
+    assert!(!member_ctx.was_taint_refused());
+
+    // 12. L0 Req #5: Untainted owner (`COOKIE_B`) is UNAFFECTED when OWNER_A is tainted!
+    let b_spec = send(
+        b.public_addr,
+        "POST",
+        "/api/specialists/00000000-0000-4000-8000-000000000099/runs",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        r#"{"message":"hi"}"#,
+    )
+    .await;
+    assert_ne!(
+        b_spec.json()["code"],
+        "diary_tainted_external_refused",
+        "untainted owner must NOT be refused on specialists run"
+    );
+    let b_offsite = send(
+        b.public_addr,
+        "POST",
+        "/api/admin/offsite-backup/run",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        "{}",
+    )
+    .await;
+    assert_ne!(
+        b_offsite.json()["code"],
+        "diary_tainted_external_refused",
+        "untainted owner must NOT be refused on offsite backup"
+    );
+    let b_ctx = noevia_server::egress::EgressContext::for_tenant(&b.app, OWNER_B);
+    noevia_server::egress::scope_context(b_ctx.clone(), async {
+        assert!(
+            noevia_server::egress::check_outbound_url("https://api.openai.com/v1/models", &[])
+                .is_ok(),
+            "untainted owner external egress must be unaffected"
+        );
+    })
+    .await;
+    assert!(!b_ctx.was_taint_refused());
+}

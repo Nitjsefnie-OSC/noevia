@@ -176,7 +176,7 @@ fn host_of(url: &url::Url) -> String {
 
 async fn reaches(url: &url::Url, instance_id: &str) -> Option<String> {
     let host = host_of(url);
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8))

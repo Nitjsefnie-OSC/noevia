@@ -128,7 +128,7 @@ async fn served_embedding_models(base_url: Option<&str>) -> Option<Vec<String>> 
     }
 
     let fetched = async {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(SERVED_TIMEOUT)

@@ -249,8 +249,8 @@ fn classify_reqwest_error(error: &reqwest::Error) -> &'static str {
     "network"
 }
 
-fn probe_client(decision: bool, timeout: Duration) -> Option<reqwest::Client> {
-    reqwest::Client::builder()
+fn probe_client(decision: bool, timeout: Duration) -> Option<crate::egress::Client> {
+    crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(LocalOnly {

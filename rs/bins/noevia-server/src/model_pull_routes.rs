@@ -152,7 +152,7 @@ pub struct State {
     hub: Hub,
     artifacts: Mutex<Artifacts>,
     permits: Arc<tokio::sync::Semaphore>,
-    plain_client: Option<reqwest::Client>,
+    plain_client: Option<crate::egress::Client>,
     scan_clears: AtomicU64,
 }
 
@@ -200,6 +200,9 @@ where
 }
 
 async fn system_lookup(host: String, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    if crate::egress::check_outbound_url(&format!("https://{host}:{port}/"), &[]).is_err() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::egress::DiaryTaintedExternalRefused));
+    }
     Ok(tokio::net::lookup_host((host.as_str(), port))
         .await?
         .collect())
@@ -207,7 +210,7 @@ async fn system_lookup(host: String, port: u16) -> std::io::Result<Vec<SocketAdd
 
 impl State {
     pub fn new(hub: Hub) -> State {
-        let plain_client = reqwest::Client::builder()
+        let plain_client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -243,7 +246,7 @@ impl State {
             let pinned = vet_hop(&self.hub, &url, system_lookup)
                 .await
                 .map_err(|()| HopError::Failed)?;
-            let mut builder = reqwest::Client::builder()
+            let mut builder = crate::egress::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none());
             if let (Some(found), Some(host)) = (pinned, url.host_str()) {

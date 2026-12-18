@@ -2084,6 +2084,9 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return Outcome::Response(refused);
+    }
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes

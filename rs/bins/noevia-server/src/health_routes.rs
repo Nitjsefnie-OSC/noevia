@@ -68,11 +68,11 @@ impl Drop for Counted {
     }
 }
 
-fn client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+fn client() -> Option<&'static crate::egress::Client> {
+    static CLIENT: OnceLock<Option<crate::egress::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

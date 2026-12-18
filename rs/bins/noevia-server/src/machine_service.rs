@@ -166,8 +166,8 @@ fn random_id() -> String {
     rand_core::OsRng.fill_bytes(&mut b);
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn client() -> Result<reqwest::Client, registry::Refusal> {
-    reqwest::Client::builder()
+fn client() -> Result<crate::egress::Client, registry::Refusal> {
+    crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {
@@ -178,7 +178,7 @@ fn client() -> Result<reqwest::Client, registry::Refusal> {
         .map_err(|_| unavailable())
 }
 async fn fetch(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: Option<Value>,
     cap: usize,
@@ -325,7 +325,7 @@ async fn validate_address(address: &str) -> Result<bool, registry::Refusal> {
     };
     let lookup = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::net::lookup_host((name.as_str(), 0)),
+        async { if crate::egress::check_outbound_url(&format!("https://{name}/"), &[]).is_err() { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::egress::DiaryTaintedExternalRefused)); } tokio::net::lookup_host((name.as_str(), 0)).await },
     )
     .await;
     match lookup {

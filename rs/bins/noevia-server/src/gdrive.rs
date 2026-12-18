@@ -459,7 +459,7 @@ struct SavedFile {
 pub struct Drive {
     pub settings: Settings,
     pub off: Arc<offsite_settings::Settings>,
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     mem: Mutex<HashMap<String, SlotMem>>,
     fence: Mutex<()>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -525,7 +525,7 @@ impl Drive {
         off: Arc<offsite_settings::Settings>,
     ) -> Option<Drive> {
         let data_dir = config.data_dir.clone()?;
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("noevia")
@@ -989,7 +989,7 @@ impl Drive {
 
     async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        request: crate::egress::RequestBuilder,
         cap: usize,
         budget: Budget,
     ) -> Result<(u16, Vec<u8>, bool), ()> {

@@ -58,7 +58,7 @@ pub enum LeaseFault {
 }
 
 pub struct NodeLeases {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     token: Option<HeaderValue>,
     /// sbstndalton/noevia#3247 slice F (`NOEVIA_RUST_MAINT_AUTHORITY=1`): the latch in this process,
@@ -85,7 +85,7 @@ fn is_lease_id(s: &str) -> bool {
 impl NodeLeases {
     /// `base`: Node's loopback address (`NOEVIA_LEGACY_UPSTREAM`, already validated by the config).
     pub fn new(base: Option<&str>, token: Option<&str>) -> Result<NodeLeases, String> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
@@ -172,7 +172,7 @@ impl NodeLeases {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> Option<reqwest::RequestBuilder> {
+    fn request(&self, method: reqwest::Method, path: &str) -> Option<crate::egress::RequestBuilder> {
         if self.base.is_empty() {
             return None;
         }

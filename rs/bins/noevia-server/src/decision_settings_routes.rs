@@ -805,7 +805,7 @@ async fn connection_test(app: &Arc<App>, value: JValue) -> Response<Body> {
 
 /// `GET <base>/health` answered `{"ready":true}` within the deadline and the cap.
 async fn health(base: &str, auth: Option<&str>) -> bool {
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::egress::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(LocalOnly { link_local: true }))

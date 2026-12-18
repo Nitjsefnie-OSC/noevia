@@ -161,9 +161,9 @@ struct State {
 pub struct Research {
     settings: Settings,
     admission: Arc<Admission>,
-    local: reqwest::Client,
-    machine: reqwest::Client,
-    bridge: reqwest::Client,
+    local: crate::egress::Client,
+    machine: crate::egress::Client,
+    bridge: crate::egress::Client,
     state: Mutex<State>,
 }
 
@@ -181,9 +181,9 @@ impl Research {
         )?);
         Ok(Research {
             admission,
-            local: stream::client()?,
-            machine: stream::net::this_network_client()?,
-            bridge: stream::client()?,
+            local: crate::egress::Client::model_default()?,
+            machine: crate::egress::Client::this_network()?,
+            bridge: crate::egress::Client::model_default()?,
             settings,
             state: Mutex::default(),
         })
@@ -265,7 +265,7 @@ impl Research {
         path: &str,
         body: &Value,
         timeout: Duration,
-    ) -> Option<reqwest::RequestBuilder> {
+    ) -> Option<crate::egress::RequestBuilder> {
         self.bridge_post_text(path, body.to_string(), timeout)
     }
 
@@ -274,7 +274,7 @@ impl Research {
         path: &str,
         body: String,
         timeout: Duration,
-    ) -> Option<reqwest::RequestBuilder> {
+    ) -> Option<crate::egress::RequestBuilder> {
         let token = self.settings.token.as_deref()?;
         let mut value = reqwest::header::HeaderValue::from_str(token).ok()?;
         value.set_sensitive(true);
@@ -778,7 +778,7 @@ enum Stop {
 /// caller's cancel and on the lease's end alike.
 #[allow(clippy::too_many_arguments)]
 async fn model_step(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     headers: Vec<(String, String)>,
     model: &str,
@@ -791,8 +791,7 @@ async fn model_step(
     let follow_cancel = stop.follow(cancel);
     let follow_lost = stop.follow(lost);
     let body = stream::chat_body(model, max_tokens, messages, &[]);
-    let got = stream::run(
-        client,
+    let got = client.model_stream_run(
         stream::Request {
             url,
             headers: &headers,

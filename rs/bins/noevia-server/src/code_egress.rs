@@ -342,6 +342,9 @@ impl Issuer {
     }
 
     pub async fn grant(&self, task: &str, domains: &[String]) -> Result<Handle, ControlError> {
+        if crate::egress::check_external_egress_allowed().is_err() {
+            return Err(ControlError(Reason::Unavailable));
+        }
         self.client()?.grant(task, domains).await
     }
     pub async fn activity(&self, handle: &str, budget: Option<f64>) -> Result<Value, ControlError> {

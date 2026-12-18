@@ -945,6 +945,9 @@ async fn start_run(
     spec_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return refused;
+    }
     let req: StartRunRequest = match json_body(body, 256 * 1024).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -1541,6 +1544,9 @@ async fn interrupt_run(
     run_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, user_id).await {
+        return refused;
+    }
     let req: InterruptRequest = match json_body(body, SMALL_BODY).await {
         Ok(r) => r,
         Err(r) => return *r,

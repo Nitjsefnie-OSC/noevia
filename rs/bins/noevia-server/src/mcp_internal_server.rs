@@ -810,14 +810,14 @@ impl<P: Ports> Server<P> {
 
 /// The HTTP relay to core's main port.
 pub struct HttpRelay {
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     url: String,
     token: Option<String>,
 }
 
 impl HttpRelay {
     pub fn new(base: &str, token: Option<String>) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(RELAY_TIMEOUT)

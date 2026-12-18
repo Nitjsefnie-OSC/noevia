@@ -40,7 +40,7 @@ type Ranges = Option<(bool, Option<usize>)>;
 /// The HTTP engine. Blocking: every call runs on the blocking pool, through `rt`.
 pub struct HttpEngine {
     rt: tokio::runtime::Handle,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     data_dir: Option<PathBuf>,
     ranges: Mutex<Option<Cached<Ranges>>>,
     caps: Mutex<Option<Cached<Option<OcrCaps>>>>,
@@ -111,7 +111,7 @@ fn stalled(health: &[u8], stall: Duration) -> bool {
 
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
@@ -206,7 +206,7 @@ impl HttpEngine {
         &self,
         url: &str,
         machine: bool,
-        req: reqwest::RequestBuilder,
+        req: crate::egress::RequestBuilder,
         cap: usize,
         body: Option<&[u8]>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
@@ -241,7 +241,7 @@ impl HttpEngine {
         &self,
         url: &str,
         machine: bool,
-        req: reqwest::RequestBuilder,
+        req: crate::egress::RequestBuilder,
         cap: usize,
         body: Option<&[u8]>,
         health_auth: Option<String>,
@@ -328,7 +328,7 @@ const BODY_SLICE: usize = 1024 * 1024;
 /// most a couple of slices are alive at once. A request that ends early (an answer, an error, a
 /// cancellation) drops the stream and the rest is never copied.
 async fn fetch_with(
-    req: reqwest::RequestBuilder,
+    req: crate::egress::RequestBuilder,
     cap: usize,
     body: Option<&[u8]>,
 ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
@@ -378,7 +378,7 @@ impl http_body::Body for Slices {
 
 /// The request, its status and its body up to `cap` bytes (`None` past it or for a non-2xx status).
 async fn fetch(
-    req: reqwest::RequestBuilder,
+    req: crate::egress::RequestBuilder,
     cap: usize,
 ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
     let mut resp = req.send().await.map_err(transport)?;

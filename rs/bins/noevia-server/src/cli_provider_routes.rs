@@ -590,6 +590,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
+    if matches!(target, Target::Turn(_)) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
     // A subscription sign-in needs a person at a browser: a session, never a device token or the legacy shared
     // token (which skips CSRF; T2 #4006 M1).
     if !crate::provider_routes::is_browser(&id.credential) {

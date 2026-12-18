@@ -18,7 +18,7 @@ pub struct Pending;
 
 #[derive(Clone)]
 pub struct Revoker {
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     base: String,
     token: Option<HeaderValue>,
     cleanup: Arc<Semaphore>,
@@ -39,7 +39,7 @@ impl Revoker {
                 t.set_sensitive(true);
                 t
             });
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(2))
