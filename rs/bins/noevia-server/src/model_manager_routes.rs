@@ -209,6 +209,10 @@ pub async fn serve(
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // R8-1: Defense-in-depth Diary taint gate (in addition to top-level lib.rs::handle_request).
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &id.user.id).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let role = if id.user.role == server_auth::Role::Admin {
         "admin"
     } else {

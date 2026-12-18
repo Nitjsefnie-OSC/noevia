@@ -1467,6 +1467,23 @@ async fn handle_request_inner(
 }
 
 async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
+    // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
+    // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
+    // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical
+    // paths on `TAINTED_LOCAL_ONLY_ALLOWLIST` or Rust-owned per-request-gated routes
+    // (`TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`: OpenAI gateway + Rust `/api/providers/test`)
+    // may proceed. Runs right after `service_scope_check` so SQLite auth-store 500 fail-closed
+    // semantics stay intact, and BEFORE every route dispatch.
+    let top_raw_path = req.uri().path();
+    let allow_conditional_rust = gateway::owns(&app, top_raw_path)
+        || (top_raw_path == "/api/providers/test"
+            && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
+                == Some(routes::Native::ProviderTest));
+    if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
+        && egress::check_external_egress_allowed_async().await.is_err()
+    {
+        return hermes_diary_bridge::diary_tainted_refused_response();
+    }
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {

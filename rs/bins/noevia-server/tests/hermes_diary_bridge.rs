@@ -3999,7 +3999,7 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
     // R6-2(a): Scoped legacy_proxy allows tainted local-only routes & signed-out routes,
     //          while refusing external-egress legacy routes (/api/web-search)
     // -----------------------------------------------------------------------
-    for (method, path) in [("POST", "/api/chat"), ("GET", "/api/workspace")] {
+    for (method, path) in [("GET", "/api/workspace"), ("GET", "/api/health")] {
         let req = axum::http::Request::builder()
             .method(method)
             .uri(path)
@@ -4015,10 +4015,10 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
         assert_eq!(
             res.status().as_u16(),
             200,
-            "R6-2(a): tainted OWNER_A local route {method} {path} must NOT be refused by legacy_proxy"
+            "R8-2: tainted OWNER_A canonical local-only route {method} {path} must remain allowed by legacy_proxy"
         );
     }
-    // Signed-out / Credential::Legacy caller on non-egress route MUST still work while OWNER_A is tainted.
+    // Signed-out / Credential::Legacy caller on canonical non-egress route MUST still work while OWNER_A is tainted.
     let auth_req = axum::http::Request::builder()
         .method("GET")
         .uri("/api/auth/status")
@@ -4034,16 +4034,24 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
     assert_eq!(
         auth_res.status().as_u16(),
         200,
-        "R6-2(a): signed-out /api/auth/status must NOT be refused by legacy_proxy when another tenant is tainted"
+        "R8-2: signed-out canonical /api/auth/status must remain allowed when another tenant is tainted"
     );
     let hits_before_blocked = legacy_hits.load(Ordering::SeqCst);
     assert_eq!(hits_before_blocked, 3);
 
-    // R7-1: Normalized local-only variants (/api/./chat, //api/chat) MUST still work for tainted OWNER_A.
-    for local_norm in ["/api/./chat", "//api/chat"] {
+    // R8-2: Non-canonical paths (raw != norm: /api/./workspace, //api/workspace, %2f%2e%2e tricks)
+    // AND /api/chat MUST be refused by legacy_proxy with 0 upstream hits (zero parser differential).
+    for (method, trick_uri) in [
+        ("POST", "/api/chat"),
+        ("GET", "/api/./workspace"),
+        ("GET", "//api/workspace"),
+        ("POST", "/api/models/x%2f%2e%2e%2f%2e%2e%2fworkspace"),
+        ("GET", "/api/model-manager/status%2f%2e%2e%2f%2e%2e%2fauth"),
+        ("POST", "/api/models/x%2f%2e%2e%2f%2e%2e%2fchat"),
+    ] {
         let req = axum::http::Request::builder()
-            .method("POST")
-            .uri(local_norm)
+            .method(method)
+            .uri(trick_uri)
             .body(axum::body::Body::empty())
             .unwrap();
         let res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
@@ -4055,11 +4063,10 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
         .await;
         assert_eq!(
             res.status().as_u16(),
-            200,
-            "R7-1: normalized local route {local_norm} must remain allowed for tainted OWNER_A"
+            403,
+            "R8-2: non-canonical or non-allowlisted {method} {trick_uri} MUST be refused by legacy_proxy"
         );
     }
-    let hits_before_blocked = legacy_hits.load(Ordering::SeqCst);
 
     // R7-1: Deny-by-default — external-egress & unknown Node routes (including mtp-artifact,
     // browser/*, models/machines, model-manager/*, and dot/slash/percent-encoding bypass tricks)
@@ -4279,4 +4286,245 @@ async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_mid
     let resp = sender.send_request(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
     conn_task.abort();
+}
+
+// ===========================================================================
+// R9 Structural Closure Test:
+//   1. Walks EVERY registered route in `noevia_server::routes::ROUTES` as
+//      tainted OWNER_A against a live server with `NOEVIA_RUST_MODEL_MANAGER=rust`,
+//      `NOEVIA_RUST_MODEL_WRITES=rust`, and `NOEVIA_RUST_BROWSER=1`, asserting
+//      that EVERY SINGLE route is either explicitly allowlisted (with a one-line
+//      reason and zero external egress) OR returns `403 diary_tainted_external_refused`.
+//   2. Proves R8-1: `/api/model-manager/*` and `POST /api/models/pull` under
+//      `NOEVIA_RUST_MODEL_MANAGER=rust` / `NOEVIA_RUST_MODEL_WRITES=rust` return
+//      403 with 0 hits to mock `MODEL_LOADER_URL`.
+//   3. Proves R8-2: `%2f%2e%2e` and `//` parser-differential tricks against live
+//      HTTP routing return 403 `diary_tainted_external_refused` with 0 upstream hits.
+// ===========================================================================
+#[tokio::test]
+async fn r9_exhaustive_route_walk_and_r8_1_r8_2_structural_gate() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Mock Node upstream + mock MODEL_LOADER_URL (noevia-model-manager stand-in)
+    let legacy_hits = Arc::new(AtomicUsize::new(0));
+    let legacy_hits_s = Arc::clone(&legacy_hits);
+    let legacy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let legacy_addr = legacy_listener.local_addr().unwrap();
+    let legacy_router = Router::new().fallback(move || {
+        let h = Arc::clone(&legacy_hits_s);
+        async move {
+            h.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "legacy": "ok" }))
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(legacy_listener, legacy_router).await;
+    });
+
+    let mm_hits = Arc::new(AtomicUsize::new(0));
+    let mm_hits_s = Arc::clone(&mm_hits);
+    let mm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mm_addr = mm_listener.local_addr().unwrap();
+    let mm_router = Router::new().fallback(move || {
+        let h = Arc::clone(&mm_hits_s);
+        async move {
+            h.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "model_manager": "should_never_be_reached" }))
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(mm_listener, mm_router).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let legacy_upstream = format!("http://{legacy_addr}");
+    let mm_upstream = format!("http://{mm_addr}");
+    let b = boot_with_env(
+        dir.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", legacy_upstream.as_str()),
+            ("MODEL_LOADER_URL", mm_upstream.as_str()),
+            ("NOEVIA_RUST_MODEL_MANAGER", "rust"),
+            ("NOEVIA_RUST_MODEL_WRITES", "rust"),
+            ("NOEVIA_RUST_BROWSER", "1"),
+        ],
+    )
+    .await;
+
+    // Taint OWNER_A (OWNER_B remains untainted).
+    let n = now_ms();
+    b.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(dir.path(), OWNER_A, n, n + 3_600_000);
+
+    // -----------------------------------------------------------------------
+    // 1. R8-1: Rust-owned model-manager & model-pull routes MUST be refused
+    //    with 403 diary_tainted_external_refused and 0 hits to MODEL_LOADER_URL!
+    // -----------------------------------------------------------------------
+    for (method, path, body) in [
+        (
+            "GET",
+            "/api/model-manager/card?repo=secret/repo&file=README.md",
+            "",
+        ),
+        (
+            "POST",
+            "/api/model-manager/downloads",
+            r#"{"repo":"secret/repo"}"#,
+        ),
+        ("POST", "/api/model-manager/token-test", r#"{"token":"x"}"#),
+        ("POST", "/api/models/pull", r#"{"model":"secret/repo"}"#),
+        ("GET", "/api/models/mtp-artifact?repo=secret/repo", ""),
+    ] {
+        let r = send(
+            b.public_addr,
+            method,
+            path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            body,
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "R8-1: tainted OWNER_A {method} {path} must be refused under NOEVIA_RUST_MODEL_MANAGER/WRITES=rust: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+    assert_eq!(
+        mm_hits.load(Ordering::SeqCst),
+        0,
+        "R8-1: tainted requests must NEVER reach MODEL_LOADER_URL (noevia-model-manager)"
+    );
+
+    // -----------------------------------------------------------------------
+    // 2. R8-2: Live HTTP %2f%2e%2e and // parser-differential tricks MUST be
+    //    refused with 403 diary_tainted_external_refused and 0 upstream hits!
+    // -----------------------------------------------------------------------
+    let legacy_before_tricks = legacy_hits.load(Ordering::SeqCst);
+    for (method, trick_path) in [
+        ("POST", "/api/models/x%2f%2e%2e%2f%2e%2e%2fworkspace"),
+        ("GET", "/api/model-manager/status%2f%2e%2e%2f%2e%2e%2fauth"),
+        ("POST", "/api/models/x%2f%2e%2e%2f%2e%2e%2fchat"),
+        ("GET", "//api/workspace"),
+        ("GET", "/api/./workspace"),
+        ("GET", "/API/Workspace"),
+        ("POST", "/api/chat"),
+    ] {
+        let r = send(
+            b.public_addr,
+            method,
+            trick_path,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            r.status, 403,
+            "R8-2: live HTTP {method} {trick_path} must be refused when tainted: {}",
+            r.body
+        );
+        assert_eq!(r.json()["code"], "diary_tainted_external_refused");
+    }
+    assert_eq!(
+        legacy_hits.load(Ordering::SeqCst),
+        legacy_before_tricks,
+        "R8-2: parser-differential tricks must never reach Node upstream"
+    );
+
+    // -----------------------------------------------------------------------
+    // 3. Exhaustive walk of EVERY registered route in `routes::ROUTES`:
+    //    every route is either explicitly allowlisted (with justification) OR
+    //    refused with 403 `diary_tainted_external_refused`!
+    // -----------------------------------------------------------------------
+    let mut walked = 0usize;
+    let mut refused_count = 0usize;
+    let mut allowlisted_count = 0usize;
+    for route in noevia_server::routes::ROUTES {
+        if route.catch_all {
+            continue;
+        }
+        walked += 1;
+        let concrete = if route.path.ends_with('/') {
+            format!("{}qa-item", route.path)
+        } else {
+            route.path.to_owned()
+        };
+        let concrete: String = concrete
+            .split('/')
+            .map(|seg| {
+                if (seg.starts_with('{') && seg.ends_with('}')) || seg.starts_with(':') {
+                    "qa-seg"
+                } else {
+                    seg
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let method = route.methods.first().copied().unwrap_or("GET");
+        let allow_conditional = concrete == "/api/providers/test" || concrete.starts_with("/v1/");
+        let allowed = noevia_server::legacy_proxy::is_canonical_tainted_path_allowed(
+            &concrete,
+            allow_conditional,
+        );
+        let body = if matches!(method, "POST" | "PUT" | "PATCH") {
+            "{}"
+        } else {
+            ""
+        };
+        let r = send(
+            b.public_addr,
+            method,
+            &concrete,
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            body,
+        )
+        .await;
+        if allowed {
+            allowlisted_count += 1;
+            if !allow_conditional {
+                assert_ne!(
+                    r.json().get("code").and_then(Value::as_str),
+                    Some("diary_tainted_external_refused"),
+                    "allowlisted local-only route {method} {concrete} unexpectedly returned diary_tainted_external_refused"
+                );
+            }
+        } else {
+            refused_count += 1;
+            assert_eq!(
+                r.status, 403,
+                "R9 exhaustive route walk: non-allowlisted registered route {method} {concrete} (pattern={}) MUST return 403 when tainted, got {} {}",
+                route.path, r.status, r.body
+            );
+            assert_eq!(
+                r.json()["code"],
+                "diary_tainted_external_refused",
+                "R9 exhaustive route walk: {method} {concrete} must return diary_tainted_external_refused, got {}",
+                r.body
+            );
+        }
+    }
+    assert!(
+        walked >= 50,
+        "expected exhaustive walk of >=50 registered routes, walked {walked}"
+    );
+    assert!(
+        refused_count >= 30,
+        "expected >=30 non-allowlisted routes refused by default, got {refused_count}"
+    );
+    assert!(
+        allowlisted_count >= 5,
+        "expected >=5 allowlisted local-only routes verified, got {allowlisted_count}"
+    );
+    assert_eq!(
+        mm_hits.load(Ordering::SeqCst),
+        0,
+        "exhaustive route walk as tainted OWNER_A must produce 0 hits on MODEL_LOADER_URL"
+    );
 }

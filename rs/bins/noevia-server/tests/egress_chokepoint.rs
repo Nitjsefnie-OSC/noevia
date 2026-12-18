@@ -680,10 +680,41 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
                 rule: "socket2",
             });
         }
-        if t.kind == TokKind::Ident && t.text == "libc" && next1 == "::" && next2 == "connect" {
+        if t.kind == TokKind::Ident && t.text == "libc" && next1 == "::" {
+            if next2 == "connect" {
+                out.push(Finding {
+                    line: t.line,
+                    rule: "libc::connect",
+                });
+            } else if matches!(
+                next2,
+                "socket"
+                    | "getaddrinfo"
+                    | "sendto"
+                    | "sendmsg"
+                    | "recvfrom"
+                    | "system"
+                    | "popen"
+                    | "execve"
+                    | "execvp"
+                    | "fork"
+            ) {
+                out.push(Finding {
+                    line: t.line,
+                    rule: "libc network/exec FFI",
+                });
+            }
+        }
+        // R8-3: Raw `extern "C" { ... }` (and other ABI) FFI blocks can declare `connect` /
+        // `getaddrinfo` / `sendto` / `system` directly without importing `libc`.
+        if t.kind == TokKind::Ident
+            && t.text == "extern"
+            && tokens.get(i + 1).is_some_and(|x| x.kind == TokKind::Str)
+            && tokens.get(i + 2).is_some_and(|x| x.text == "{")
+        {
             out.push(Finding {
                 line: t.line,
-                rule: "libc::connect",
+                rule: "extern ABI FFI",
             });
         }
 
@@ -1551,7 +1582,7 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
             ("bins/code-verify-native/", "Standalone code-verify native runner; gated upfront by code_routes"),
             ("bins/egress-proxy/", "Standalone sandbox egress-proxy binary (policy-enforcing proxy container)"),
             ("bins/noevia-diary/", "Standalone isolated Diary reader service (loopback-only container)"),
-            ("bins/noevia-model-manager/", "Standalone model-manager admin service (separate container; legacy_proxy denies when tainted)"),
+            ("bins/noevia-model-manager/", "Standalone model-manager admin service (separate container; denied upfront by top-level lib.rs::handle_request deny-by-default gate + model_manager_routes/model_pull_post taint checks whenever tainted, R8-1/R9)"),
             ("bins/noevia-ocr/", "Standalone local OCR worker binary (loopback-only service)"),
             ("bins/sandbox-keeper/", "Standalone sandbox lifecycle keeper daemon"),
             ("bins/web-supervisor/", "Standalone web process supervisor launcher"),
@@ -1828,6 +1859,30 @@ fn sneaked_after_test() {
         (r#"use libc as l;"#, "renamed libc import"),
         (r#"use hyper as h;"#, "renamed hyper import"),
         (r#"use hyper_util as hu;"#, "renamed hyper_util import"),
+        (
+            r#"extern "C" { fn getaddrinfo(n: *const u8) -> i32; }"#,
+            "extern ABI FFI",
+        ),
+        (
+            r#"unsafe extern "C" { fn connect(fd: i32) -> i32; }"#,
+            "extern ABI FFI",
+        ),
+        (
+            r#"unsafe fn f() { let _ = libc::socket(2, 1, 0); }"#,
+            "libc network/exec FFI",
+        ),
+        (
+            r#"unsafe fn f() { let _ = libc::getaddrinfo(a, b, c, d); }"#,
+            "libc network/exec FFI",
+        ),
+        (
+            r#"unsafe fn f() { let _ = libc::sendto(fd, buf, len, 0, a, al); }"#,
+            "libc network/exec FFI",
+        ),
+        (
+            r#"unsafe fn f() { let _ = libc::system(cmd); }"#,
+            "libc network/exec FFI",
+        ),
     ] {
         let hits = scan_source(snippet, false);
         assert!(
