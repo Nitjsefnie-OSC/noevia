@@ -1454,6 +1454,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::EngineDevices
                     | routes::Native::CodePolicy
                     | routes::Native::CodeHarnesses
+                    | routes::Native::CodeEgressStatus
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1611,6 +1612,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::EngineDevices
             | routes::Native::CodePolicy
             | routes::Native::CodeHarnesses
+            | routes::Native::CodeEgressStatus
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1861,6 +1863,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             code_harness_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodeEgressStatus) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_egress::serve_status(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {

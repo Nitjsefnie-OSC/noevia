@@ -37,7 +37,8 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -1388,10 +1389,47 @@ def _reindex_today(st: AppState, day) -> None:
 # ---------------- API ----------------
 
 
+_TZ_OFFSET_RE = re.compile(r"^([+-])(\d{2})(?::?(\d{2}))?$")
+_TZ_LOWER_MAP: Optional[Dict[str, str]] = None
+
+
+def _resolve_today_zone(tz: Optional[str]):
+    """Resolve an optional IANA name (case-insensitive) or fixed UTC offset (±HH, ±HHMM, ±HH:MM)
+    matching chat-prepare/src/time.rs. Returns None when absent, empty or unknown so callers fall
+    back to the server's local clock (#3601)."""
+    global _TZ_LOWER_MAP
+    if not isinstance(tz, str):
+        return None
+    name = tz.strip()
+    if not name or len(name) > 64:
+        return None
+    m = _TZ_OFFSET_RE.fullmatch(name)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        hours, mins = int(m.group(2)), int(m.group(3) or "0")
+        if hours <= 23 and mins <= 59:
+            return timezone(timedelta(minutes=sign * (hours * 60 + mins)))
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        pass
+    if _TZ_LOWER_MAP is None:
+        _TZ_LOWER_MAP = {z.lower(): z for z in available_timezones()}
+    canonical = _TZ_LOWER_MAP.get(name.lower())
+    if canonical:
+        try:
+            return ZoneInfo(canonical)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            return None
+    return None
+
+
 @app.get("/api/day")
-def api_day(request: Request, month: Optional[str] = None) -> JSONResponse:
-    """Today's log (no params — unchanged behavior for existing callers), or a
-    whole month's display text when ?month=YYYY-MM is given."""
+def api_day(request: Request, month: Optional[str] = None, tz: Optional[str] = None) -> JSONResponse:
+    """Today's log (no params — unchanged behavior for existing callers; optional ?tz=<zone>
+    uses that zone for 'today' with server clock fallback, #3601), or a whole month's display
+    text when ?month=YYYY-MM is given."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     st = _tenant_state(request)
@@ -1407,7 +1445,8 @@ def api_day(request: Request, month: Optional[str] = None) -> JSONResponse:
             "log": st.store.read_month_text(year, mon, include_xids=True),
             "standing": "",
         })
-    day = datetime.now().date()
+    zone = _resolve_today_zone(tz)
+    day = datetime.now(zone).date() if zone is not None else datetime.now().date()
     return JSONResponse({
         "day": day.isoformat(),
         "today_log": st.store.get_day_text(day, max_chars=12000, include_markers=True),

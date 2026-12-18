@@ -277,8 +277,9 @@ function createInternalTools(ports) {
     diary_read_today: {
       description: "Read today's diary entries.",
       schema: { type: 'object', properties: {}, required: [] },
-      handler: async () => {
-        const day = await ports.diary('/day');
+      handler: async (_args, ctx) => {
+        const tz = typeof ctx?.timeZone === 'string' && ctx.timeZone.trim() ? ctx.timeZone.trim() : '';
+        const day = await ports.diary(tz ? `/day?tz=${encodeURIComponent(tz)}` : '/day');
         const parts = [];
         if (day.standing) parts.push(`Standing notes:\n${day.standing}`);
         parts.push(`${day.day || 'Today'}:\n${day.today_log || '(nothing written yet today)'}`);
@@ -315,12 +316,14 @@ function createInternalTools(ports) {
           title: { type: 'string', description: 'short one-line heading' },
           timezone: { type: 'string', description: "IANA timezone for today's date" },
         }, required: ['text'] },
-        handler: async (args) => {
+        handler: async (args, ctx) => {
           const text = String(args.text == null ? '' : args.text).trim();
           if (!text) throw new Error('there is nothing to add');
           if (text.length > 8000) throw new Error('that note is too long; keep it under 8000 characters');
           const title = args.title == null ? undefined : String(args.title).trim().slice(0, 80) || undefined;
-          const out = await ports.diaryAppend({ text, title, timezone: args.timezone ? String(args.timezone) : undefined });
+          const turnTz = typeof ctx?.timeZone === 'string' && ctx.timeZone.trim() ? ctx.timeZone.trim() : undefined;
+          const timezone = args.timezone ? String(args.timezone) : turnTz;
+          const out = await ports.diaryAppend({ text, title, timezone });
           return out.queued
             ? `The note for ${out.day} is saved in the Diary's write queue and will be added when storage accepts writes.`
             : `Added a note to the diary for ${out.day}.`;

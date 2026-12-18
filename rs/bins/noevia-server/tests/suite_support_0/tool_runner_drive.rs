@@ -175,6 +175,7 @@ impl World {
             }),
             stopped: Arc::new(|| false),
             diary_turn: false,
+            time_zone: None,
         }
     }
 

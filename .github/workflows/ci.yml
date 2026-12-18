@@ -499,8 +499,11 @@ jobs:
           for k in NOEVIA_RS_SHA256 DAV_PARSE_WASM_SHA256; do
             [[ "$(sed -n "s/^$k=//p" "$lock")" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::dav-parse.lock $k is not a sha256"; exit 1; }
           done
+          sub=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' "$lock")
+          [[ -z "$sub" || "$sub" == "rs" ]] || { echo "::error::dav-parse.lock NOEVIA_RS_SUBTREE '$sub' is unsupported"; exit 1; }
           git merge-base --is-ancestor "$ref" HEAD || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not in this repo's history"; exit 1; }
-          git cat-file -e "$ref:Cargo.toml" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not a noevia-rs commit"; exit 1; }
+          cargo_blob="${ref}:${sub:+${sub}/}Cargo.toml"
+          git cat-file -e "$cargo_blob" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref has no $cargo_blob"; exit 1; }
           echo "dav-parse NOEVIA_RS_REF $ref: in this repo's history"
       # #999: core pins a second noevia-rs ref, for the code-sandbox image's sandbox-bridge.wasm
       # (core/code-sandbox/sandbox-bridge.lock). Same rule: on noevia-rs main before a release ships it.
@@ -833,9 +836,12 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          NOEVIA_RS_SUBTREE=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
+          [[ -z "$NOEVIA_RS_SUBTREE" || "$NOEVIA_RS_SUBTREE" == "rs" ]] || { echo "::error::unsupported NOEVIA_RS_SUBTREE"; exit 1; }
           git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
           rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
-          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          archive_spec="${NOEVIA_RS_REF}${NOEVIA_RS_SUBTREE:+:${NOEVIA_RS_SUBTREE}}"
+          git archive "$archive_spec" | tar -x -C "$rs"
           docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
             sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
           # The module's bytes must hash to the lock's DAV_PARSE_WASM_SHA256 (the Dockerfile's dav-parse stage checks the same).
@@ -921,9 +927,12 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          NOEVIA_RS_SUBTREE=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
+          [[ -z "$NOEVIA_RS_SUBTREE" || "$NOEVIA_RS_SUBTREE" == "rs" ]] || { echo "::error::unsupported NOEVIA_RS_SUBTREE"; exit 1; }
           git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
           rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
-          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          archive_spec="${NOEVIA_RS_REF}${NOEVIA_RS_SUBTREE:+:${NOEVIA_RS_SUBTREE}}"
+          git archive "$archive_spec" | tar -x -C "$rs"
           docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
             sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
           echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' core/server/dav-parse.lock)  $RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" | sha256sum -c -
