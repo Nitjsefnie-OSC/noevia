@@ -40,7 +40,9 @@ health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bo
   local p="${UI_PORT:-8021}"
   if [ "$(strict_switch NOEVIA_RUST_SUPERVISOR 2>/dev/null || echo bad)" = 1 ] || ! command -v node >/dev/null 2>&1; then
     if command -v curl >/dev/null 2>&1; then
-      curl -fsS -o /dev/null -m 5 "http://127.0.0.1:$p/api/setup/status"; return
+      local code
+      code="$(curl -sS -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$p/api/setup/status")" || return 1
+      [[ "$code" =~ ^2[0-9][0-9]$ ]]; return
     fi
     # No curl either: a bare HTTP/1.0 GET over bash's /dev/tcp, 2xx only.
     local line

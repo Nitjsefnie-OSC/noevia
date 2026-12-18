@@ -82,13 +82,19 @@ if grep -qF "SECRET_INVALID_SENTINEL" <<<"$bad_err"; then
   exit 1
 fi
 
-# 4 (#4250 L2): NOEVIA_WEB_SUPERVISOR_BIN must be unset in the image's default env AND refused at runtime
+# 4 (#4250 L2): NOEVIA_WEB_SUPERVISOR_BIN and NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE must be unset in
+#    the image's default Config.Env AND NOEVIA_WEB_SUPERVISOR_BIN must be refused at runtime
 #    (even if NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 is passed), because the shipped binary is present.
-img_env="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" 2>/dev/null || true)"
-if grep -q '^NOEVIA_WEB_SUPERVISOR_BIN=' <<<"$img_env"; then
-  echo "error: $image: image Config.Env must not set NOEVIA_WEB_SUPERVISOR_BIN" >&2
+img_env="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image")" || {
+  echo "error: $image: docker image inspect failed" >&2
   exit 1
-fi
+}
+for forbidden_env in NOEVIA_WEB_SUPERVISOR_BIN NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE; do
+  if grep -q "^${forbidden_env}=" <<<"$img_env"; then
+    echo "error: $image: image Config.Env must not set ${forbidden_env}" >&2
+    exit 1
+  fi
+done
 for extra_flag in "" "1"; do
   set +e
   if [ -n "$extra_flag" ]; then

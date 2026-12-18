@@ -108,7 +108,7 @@ fn decode_hex_char(chars: &[char], pos: usize, count: usize) -> Option<char> {
     char::from_u32(decode_hex_u32(chars, pos, count)?)
 }
 
-fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String) -> bool {
+fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String, allow_octal: bool) -> bool {
     let Some(&esc) = chars.get(*i) else {
         return false;
     };
@@ -124,7 +124,15 @@ fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String) -> bool {
         '"' => out.push('"'),
         '\'' => out.push('\''),
         '`' => out.push('`'),
-        // #4250 L4: ES Annex B legacy octal escapes (\0..\377), e.g. `\163` -> 's'.
+        // #4250 L4: ES Annex B legacy octal escapes (\0..\377) in quoted strings; template literals
+        // forbid legacy octal escapes and \8/\9, allowing only \0 not followed by an ASCII digit.
+        '0'..='9' if !allow_octal => {
+            if esc == '0' && !chars.get(*i).is_some_and(char::is_ascii_digit) {
+                out.push('\0');
+            } else {
+                return false;
+            }
+        }
         '0'..='7' => {
             let d0 = u32::from(esc as u8 - b'0');
             let mut val = d0;
@@ -223,7 +231,7 @@ fn scan_js_template(
         };
         if c == '\\' {
             *i += 1;
-            if !scan_js_escape(chars, i, &mut cooked) {
+            if !scan_js_escape(chars, i, &mut cooked, false) {
                 return false;
             }
             continue;
@@ -328,7 +336,7 @@ fn scan_js_requires(source: &str, want: &str) -> RequireScan {
                 }
                 if d == '\\' {
                     i += 1;
-                    if !scan_js_escape(&chars, &mut i, &mut cooked) {
+                    if !scan_js_escape(&chars, &mut i, &mut cooked, true) {
                         return RequireScan::Invalid;
                     }
                     continue;
@@ -1637,7 +1645,10 @@ mod js_escape_tests_4250 {
             while let Some(&ch) = chars.get(i) {
                 if ch == '\\' {
                     i += 1;
-                    assert!(scan_js_escape(&chars, &mut i, &mut out), "failed on {raw}");
+                    assert!(
+                        scan_js_escape(&chars, &mut i, &mut out, true),
+                        "failed on {raw}"
+                    );
                 } else {
                     out.push(ch);
                     i += 1;
@@ -1653,6 +1664,37 @@ mod js_escape_tests_4250 {
         let bad: Vec<char> = "uD83D".chars().collect();
         let mut idx = 0;
         let mut out = String::new();
-        assert!(!scan_js_escape(&bad, &mut idx, &mut out));
+        assert!(!scan_js_escape(&bad, &mut idx, &mut out, true));
+
+        // #4250 r2: template literals reject legacy octal escapes, \0<digit>, and \8/\9,
+        // allowing only \0 not followed by an ASCII decimal digit (matches Node).
+        for bad_tpl in [
+            "require(`./rust-project-\\163torage.cjs`);",
+            "require(`a\\00b`);",
+            "require(`a\\08b`);",
+            "require(`a\\8b`);",
+            "require(`a\\9b`);",
+        ] {
+            assert_eq!(
+                scan_js_requires(bad_tpl, "./rust-project-storage.cjs"),
+                RequireScan::Invalid,
+                "template literal must reject {bad_tpl}"
+            );
+        }
+        assert_eq!(
+            scan_js_requires(
+                "require(`./rust-project-storage.cjs`);",
+                "./rust-project-storage.cjs"
+            ),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0b`);", "a\0b"),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0`);", "a\0"),
+            RequireScan::Yes
+        );
     }
 }

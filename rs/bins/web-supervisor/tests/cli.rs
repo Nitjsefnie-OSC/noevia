@@ -740,12 +740,16 @@ fn health_probe_redirect_parity_rejects_302_to_200_4250() {
         "Rust --health must reject 302 redirect to 200"
     );
 
-    // 2. Shell --health (with node on PATH) also rejects 302->200 (exit 1)
-    if Command::new("node")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    let have_bin = |name: &str| {
+        Command::new(name)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let in_ci = std::env::var_os("CI").is_some();
+
+    // 2. Shell --health (node fetch path) also rejects 302->200 (exit 1).
+    if have_bin("node") {
         let sh_out = Command::new("bash")
             .arg(&live_script)
             .arg("--health")
@@ -757,11 +761,95 @@ fn health_probe_redirect_parity_rejects_302_to_200_4250() {
         assert_eq!(
             sh_out.status.code(),
             Some(1),
-            "Shell --health must reject 302 redirect to 200 (parity with Rust): stderr={}",
+            "Shell --health (node) must reject 302 redirect to 200 (parity with Rust): stderr={}",
             String::from_utf8_lossy(&sh_out.stderr)
+        );
+    } else {
+        assert!(
+            !in_ci,
+            "node is required under CI to verify shell --health redirect parity"
+        );
+    }
+
+    // 3. Shell --health (curl path, reached when NOEVIA_RUST_SUPERVISOR=1) also rejects 302->200 (exit 1).
+    if have_bin("curl") {
+        let sh_curl = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", port.to_string())
+            .env("NOEVIA_RUST_SUPERVISOR", "1")
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            sh_curl.status.code(),
+            Some(1),
+            "Shell --health (curl) must reject 302 redirect to 200 (parity with Rust): stderr={}",
+            String::from_utf8_lossy(&sh_curl.stderr)
+        );
+    } else {
+        assert!(
+            !in_ci,
+            "curl is required under CI to verify shell --health redirect parity"
         );
     }
 
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = handle.join();
+
+    // Positive 200 check for both shell paths (node and curl) so status parsing accepts 2xx.
+    let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+    let ok_port = ok_listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .port();
+    let ok_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ok_stop_srv = std::sync::Arc::clone(&ok_stop);
+    let ok_handle = std::thread::spawn(move || {
+        let _ = ok_listener.set_nonblocking(true);
+        while !ok_stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((mut conn, _)) = ok_listener.accept() {
+                let _ = conn.set_nonblocking(false);
+                let mut req = [0u8; 512];
+                let _ = conn.read(&mut req);
+                let _ = conn.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    if have_bin("node") {
+        let out = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", ok_port.to_string())
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .env_remove("NOEVIA_RUST_SUPERVISOR")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "Shell --health (node) must pass on 200"
+        );
+    }
+    if have_bin("curl") {
+        let out = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", ok_port.to_string())
+            .env("NOEVIA_RUST_SUPERVISOR", "1")
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "Shell --health (curl) must pass on 200"
+        );
+    }
+    ok_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = ok_handle.join();
 }
