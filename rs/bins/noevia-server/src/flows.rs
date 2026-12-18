@@ -346,6 +346,7 @@ impl Service {
         Ok(run_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         self: Arc<Self>,
         user: String,
