@@ -894,6 +894,10 @@ impl Service {
         let _ = self.egress_source.set(source);
     }
 
+    pub(crate) fn egress_source(&self) -> Option<Arc<crate::egress::TaintSource>> {
+        self.egress_source.get().cloned()
+    }
+
     pub fn set_loader(&self, loader: Arc<dyn Loader>) {
         let _ = self.loader.set(loader);
     }

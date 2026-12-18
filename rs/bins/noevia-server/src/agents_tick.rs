@@ -1505,8 +1505,13 @@ pub fn start_rhythm_tick_scheduler(
                 break;
             };
             let now_i64 = crate::identity::now_ms();
-            let _ =
-                run_scheduler_tick_once(&svc_live, &harness_live, &cfg, &user, tz, now_i64).await;
+            let tick_fut =
+                run_scheduler_tick_once(&svc_live, &harness_live, &cfg, &user, tz, now_i64);
+            if let Some(src) = svc_live.egress_source() {
+                let _ = crate::egress::scope_source(src, Some(user.clone()), tick_fut).await;
+            } else {
+                let _ = tick_fut.await;
+            }
         }
     });
     Ok(TickSchedulerHandle(jh))
