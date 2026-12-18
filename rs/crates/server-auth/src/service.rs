@@ -635,7 +635,11 @@ mod tests {
         for p in ["/api/web/search", "/api/web/fetch"] {
             assert_eq!(route_scope("POST", p), Some(WebSearch), "POST {p}");
             for held in Scope::ALL {
-                assert_eq!(allows(&[held], "POST", p), held == WebSearch, "POST {p} {held:?}");
+                assert_eq!(
+                    allows(&[held], "POST", p),
+                    held == WebSearch,
+                    "POST {p} {held:?}"
+                );
             }
             for m in ["GET", "HEAD", "PUT", "DELETE"] {
                 assert_eq!(route_scope(m, p), None, "{m} {p}");
@@ -644,15 +648,15 @@ mod tests {
         }
         // WebSearch is standalone: combined with another scope it yields no scopes.
         assert_eq!(
-            parse_client_name("service:hermes-web:web_search").unwrap().scopes,
+            parse_client_name("service:hermes-web:web_search")
+                .unwrap()
+                .scopes,
             vec![WebSearch]
         );
-        assert!(
-            parse_client_name("service:mix:chat+web_search")
-                .unwrap()
-                .scopes
-                .is_empty()
-        );
+        assert!(parse_client_name("service:mix:chat+web_search")
+            .unwrap()
+            .scopes
+            .is_empty());
         // Inference alone allows nothing generic.
         for p in ["/v1/chat/completions", "/v1/models", "/v1/embeddings"] {
             for m in ["GET", "POST"] {
