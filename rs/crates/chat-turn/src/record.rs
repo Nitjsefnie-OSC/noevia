@@ -287,7 +287,7 @@ impl TurnRecord {
             }
             "error" => {
                 if ev.get("code").as_str() == Some("repetition_loop") {
-                    self.content = crate::repetition::trim_repeated_tail(&self.content);
+                    self.trim_repeated_content(ev.get("trimmedContent").as_str());
                 }
                 self.failed = true;
             }
@@ -416,6 +416,79 @@ impl TurnRecord {
             self.tools.insert(i, slot);
             self.len = self.len.max(u64::from(i) + 1);
         }
+    }
+
+    /// #4160: replace `self.content` with the repetition-cut trimmed text (`trimmedContent` from
+    /// the server's terminal event when present, else `trim_repeated_tail(&self.content)`).
+    pub fn trim_repeated_content(&mut self, trimmed_override: Option<&str>) {
+        self.content = match trimmed_override {
+            Some(t) => t.to_owned(),
+            None => crate::repetition::trim_repeated_tail(&self.content),
+        };
+    }
+
+    /// #4160: the reply saved when the repetition guard cuts a looping turn — trimmed content
+    /// (prefix plus at most one copy of the repeated unit) alongside `error: true` and the
+    /// "stopped repeating" `failure` note, matching what the web client shows live.
+    pub fn repetition_entry(&self, failure: &JValue) -> JValue {
+        let calls = self.settled();
+        let applied = calls.iter().filter(|c| c.applied).count();
+        let text = if js_trim(&self.content).is_empty() {
+            self.narration.as_str()
+        } else {
+            js_trim_start(&self.content)
+        };
+        let content = if js_trim(text).is_empty() { "" } else { text };
+        let mut entry = vec![
+            ("role".to_owned(), JValue::from("assistant")),
+            ("content".to_owned(), str_value(content)),
+        ];
+        if let Some(model) = self.model.as_deref() {
+            entry.push(("model".into(), str_value(model)));
+        }
+        if self.routing_decision.truthy() && !content.is_empty() {
+            entry.push(("routingDecision".into(), self.routing_decision.clone()));
+        }
+        if let Some(target) = &self.route_target {
+            entry.push(("routeTarget".into(), target.clone()));
+        }
+        if let Some(list) = self
+            .route_fallbacks
+            .as_ref()
+            .filter(|_| !content.is_empty())
+        {
+            entry.push(("routeFallbacks".into(), JValue::Arr(list.clone())));
+        }
+        if !self.reasoning.is_empty() && !content.is_empty() {
+            entry.push(("reasoning".into(), str_value(&self.reasoning)));
+        }
+        if !calls.is_empty() {
+            let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
+            entry.push(("toolCalls".into(), JValue::Arr(list)));
+        }
+        if let Some(stats) = &self.stats {
+            entry.push(("stats".into(), stats.clone()));
+        }
+        if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
+            if !content.is_empty() {
+                entry.push(("sources".into(), JValue::Arr(sources.clone())));
+            }
+        }
+        let note = match &self.paused {
+            Some(p) => Some(p.to_value()),
+            None => (applied > 0).then(|| {
+                JValue::obj([
+                    ("reason", JValue::from("stopped")),
+                    ("applied", JValue::Num(applied as f64)),
+                ])
+            }),
+        };
+        if let Some(note) = note {
+            entry.push(("paused".into(), note));
+        }
+        entry.push(("error".into(), JValue::Bool(true)));
+        entry.push(("failure".into(), failure.clone()));
+        JValue::Obj(entry)
     }
 
     /// The names of the tools this reply has called so far.

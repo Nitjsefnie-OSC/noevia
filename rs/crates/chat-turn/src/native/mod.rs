@@ -1034,6 +1034,7 @@ impl<H: Host> Turn<'_, H> {
                         vec![
                             ("text", js::s(REPETITION_STOP_WARNING)),
                             ("code", js::s("repetition_loop")),
+                            ("trimmedContent", js::s(current.content.clone())),
                         ],
                     ));
                     return Ended::Error;

@@ -55,6 +55,9 @@ pub struct Saving {
     pub record: TurnRecord,
     /// #3603: why a kept detached turn failed ([`Saving::note_error`]).
     failure: Option<JValue>,
+    /// #4160: true when the turn ended with a `repetition_loop` cut, so server-recorded saves
+    /// keep the trimmed reply plus the "stopped repeating" note on every path.
+    repetition_cut: bool,
 }
 
 impl Saving {
@@ -62,12 +65,27 @@ impl Saving {
         Saving {
             record,
             failure: None,
+            repetition_cut: false,
         }
     }
 
     /// chat.cjs `send`: every event, except an error once the client has left.
+    /// #4160: a `repetition_loop` error always trims the recorded content and records the
+    /// "stopped repeating" failure note, even on kept/detached or left turns.
     pub fn observe(&mut self, event: &JValue, left: bool) {
-        if !(left && event.get("type").as_str() == Some("error")) {
+        let is_error = event.get("type").as_str() == Some("error");
+        if is_error && event.get("code").as_str() == Some("repetition_loop") {
+            self.record
+                .trim_repeated_content(event.get("trimmedContent").as_str());
+            self.repetition_cut = true;
+            let text = event.get("text");
+            self.failure = Some(if text.truthy() {
+                text.clone()
+            } else {
+                JValue::from(crate::native::text::REPETITION_STOP_WARNING)
+            });
+        }
+        if !(left && is_error) {
             self.record.observe(event);
         }
     }
@@ -120,6 +138,12 @@ impl Saving {
                     .record
                     .stopped_entry()
                     .or_else(|| self.record.assistant_entry()),
+                // #4160: a repetition-cut turn always stores the trimmed reply plus the
+                // "stopped repeating" failure note (matching live view and reload).
+                Client::Detached { done: false } | Client::Left if self.repetition_cut => self
+                    .failure
+                    .as_ref()
+                    .map(|f| self.record.repetition_entry(f)),
                 // #3603: a kept turn that failed with nothing to show is saved as that failure, not as an empty
                 // reply, which the client reads back over the error it had shown.
                 Client::Detached { done: false } => self
@@ -291,5 +315,68 @@ mod tests {
         assert_eq!(entry.get("reasoning").as_str(), Some("QA thinking"));
         assert_eq!(entry.get("stopped"), &JValue::Bool(true));
         assert_eq!(entry.get("interrupted"), &JValue::Undefined);
+    }
+
+    /// #4160: a repetition-cut turn saves the trimmed reply plus the "stopped repeating" failure
+    /// note on every server-recorded path (kept detached web chat and left client), with or
+    /// without `trimmedContent` on the error event.
+    #[test]
+    fn repetition_cut_saves_trimmed_reply_and_note_on_detached_and_left_paths() {
+        let unit = "The quick brown fox jumps over the lazy dog. ";
+        let looped = format!("Summary:\n{}", unit.repeat(96));
+        let expected = format!("Summary:\n{}", unit.trim_end());
+        for (client, send_trimmed) in [
+            (Client::Detached { done: false }, true),
+            (Client::Detached { done: false }, false),
+            (Client::Left, true),
+            (Client::Left, false),
+        ] {
+            let mut saving = Saving::new(TurnRecord::at(1));
+            saving.observe(
+                &JValue::obj([
+                    ("type", JValue::from("delta")),
+                    ("text", JValue::from(looped.as_str())),
+                ]),
+                false,
+            );
+            let mut err_fields = vec![
+                ("type", JValue::from("error")),
+                ("code", JValue::from("repetition_loop")),
+                (
+                    "text",
+                    JValue::from(crate::native::text::REPETITION_STOP_WARNING),
+                ),
+            ];
+            if send_trimmed {
+                err_fields.push(("trimmedContent", JValue::from(expected.as_str())));
+            }
+            let err = JValue::obj(err_fields);
+            // Kept detached turns observe errors with left=true (chat_native.rs `observe`).
+            saving.observe(&err, true);
+            saving.note_error(&err);
+            let store = Store::default();
+            saving.finish(&store, Some("qa-4160"), true, "QA prompt", client, 2);
+            let appended = store.appended.borrow();
+            assert_eq!(appended.len(), 1, "{client:?} send_trimmed={send_trimmed}");
+            let entry = &appended[0];
+            let content = entry.get("content").as_str().unwrap();
+            assert!(
+                content.starts_with("Summary:\n"),
+                "prefix must survive: {content:?}"
+            );
+            assert!(
+                content
+                    .matches("The quick brown fox jumps over the lazy dog.")
+                    .count()
+                    <= 2,
+                "stored message must be trimmed to <=2 copies: {content:?}"
+            );
+            assert_eq!(entry.get("error"), &JValue::Bool(true));
+            assert_eq!(
+                entry.get("failure").as_str(),
+                Some(crate::native::text::REPETITION_STOP_WARNING)
+            );
+            assert_eq!(entry.get("interrupted"), &JValue::Undefined);
+        }
     }
 }

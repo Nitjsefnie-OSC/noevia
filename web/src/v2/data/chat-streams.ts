@@ -719,6 +719,12 @@ export async function startChatStream(opts: {
           }).catch(() => undefined);
         }
       } else if (ev.type === 'error') {
+        // #4160: when the server cuts a repetition loop, switch the live streamed reply to the
+        // trimmed text so live view and saved/reloaded history match.
+        if (ev.code === 'repetition_loop' && typeof ev.trimmedContent === 'string') {
+          acc = ev.trimmedContent;
+          patchEntryReply(entry, replyId, { content: acc });
+        }
         // web#301 review: the server ended a kept turn and said so while this tab was still connected. It may save nothing (no
         // text yet), so the short wait applies, not the long one for a turn still running elsewhere.
         if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
