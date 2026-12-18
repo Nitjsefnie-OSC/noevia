@@ -483,21 +483,90 @@ const KV_SECRET_KEYS: &[&str] = &[
     "token",
 ];
 
+const URL_SECRET_QUERY_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "access-token",
+    "auth_token",
+    "auth-token",
+    "private_key",
+    "private-key",
+    "client_secret",
+    "client-secret",
+    "token",
+    "key",
+    "sig",
+    "signature",
+    "auth",
+    "authorization",
+    "bearer",
+    "credential",
+    "session_token",
+    "refresh_token",
+];
+
+const URL_SCHEMES: &[&str] = &[
+    "http://", "https://", "ftp://", "ws://", "wss://", "ssh://", "git://", "file://",
+];
+
+const NON_SECRET_FILE_EXTS: &[&str] = &[
+    ".md", ".rs", ".py", ".json", ".txt", ".toml", ".ts", ".js", ".yml", ".yaml", ".html", ".css",
+];
+
+fn is_wrapper_char(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+    )
+}
+
+fn split_wrappers(word: &str) -> (&str, &str, &str) {
+    let mut start = 0_usize;
+    for (idx, ch) in word.char_indices() {
+        if is_wrapper_char(ch) {
+            start = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let rest = word.get(start..).unwrap_or("");
+    let mut end = rest.len();
+    for (idx, ch) in rest.char_indices().rev() {
+        if is_wrapper_char(ch) {
+            end = idx;
+        } else {
+            break;
+        }
+    }
+    let abs_end = start + end;
+    (
+        word.get(..start).unwrap_or(""),
+        word.get(start..abs_end).unwrap_or(""),
+        word.get(abs_end..).unwrap_or(""),
+    )
+}
+
+/// Shared opaque character set (identical to Python `_OPAQUE_RUN_RE`):
+/// strictly excludes `/` and `.` so paths, URLs, and dotted identifiers are never mangled.
 fn is_opaque_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'/' | b'=' | b'-' | b'.')
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'=' | b'-')
 }
 
 fn is_high_entropy_blob(tok: &str) -> bool {
     let bytes = tok.as_bytes();
-    if bytes.len() < 24 {
+    if bytes.len() < 32 {
         return false;
     }
     let has_upper = bytes.iter().any(u8::is_ascii_uppercase);
     let has_lower = bytes.iter().any(u8::is_ascii_lowercase);
-    let has_digit = bytes.iter().any(u8::is_ascii_digit);
-    let classes = u8::from(has_upper) + u8::from(has_lower) + u8::from(has_digit);
-    let is_hex32 = bytes.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit);
-    if !(is_hex32 || classes >= 2) {
+    let digit_count = bytes.iter().filter(|b| b.is_ascii_digit()).count();
+    if !(has_upper && has_lower && digit_count >= 4) {
         return false;
     }
     let mut counts = [0_u32; 128];
@@ -505,6 +574,10 @@ fn is_high_entropy_blob(tok: &str) -> bool {
         if let Some(slot) = counts.get_mut(usize::from(b)) {
             *slot = slot.saturating_add(1);
         }
+    }
+    let distinct = counts.iter().filter(|&&c| c > 0).count();
+    if distinct < 12 {
+        return false;
     }
     let n = bytes.len() as f64;
     let mut ent = 0.0_f64;
@@ -514,7 +587,7 @@ fn is_high_entropy_blob(tok: &str) -> bool {
             ent -= p * p.log2();
         }
     }
-    ent >= 3.3
+    ent >= 3.8
 }
 
 fn contains_pem_header(text: &str) -> bool {
@@ -524,12 +597,7 @@ fn contains_pem_header(text: &str) -> bool {
 }
 
 fn is_kv_secret_word(word: &str) -> bool {
-    let trimmed = word.trim_matches(|c: char| {
-        matches!(
-            c,
-            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-        )
-    });
+    let (_, trimmed, _) = split_wrappers(word);
     let low = trimmed.to_ascii_lowercase();
     for sep in ['=', ':'] {
         if let Some((k, v)) = low.split_once(sep) {
@@ -542,12 +610,8 @@ fn is_kv_secret_word(word: &str) -> bool {
 }
 
 fn has_known_secret_prefix(word: &str) -> bool {
-    let trimmed = word.trim_matches(|c: char| {
-        matches!(
-            c,
-            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-        )
-    });
+    let (_, trimmed, _) = split_wrappers(word);
+    let trimmed = trimmed.trim_end_matches('.');
     if trimmed.len() < 10 {
         return false;
     }
@@ -555,6 +619,109 @@ fn has_known_secret_prefix(word: &str) -> bool {
     KNOWN_SECRET_PREFIXES
         .iter()
         .any(|pref| low.starts_with(pref))
+}
+
+fn is_token_shaped_auth_value(word: &str) -> bool {
+    let (_, trimmed, _) = split_wrappers(word);
+    let trimmed = trimmed.trim_end_matches('.');
+    if trimmed.len() < 16 || trimmed.contains("://") {
+        return false;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    if has_known_secret_prefix(trimmed) {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if NON_SECRET_FILE_EXTS.iter().any(|ext| low.ends_with(ext)) {
+        return false;
+    }
+    let has_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = trimmed.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+    let has_b64_sym = trimmed.contains('+') || trimmed.contains('=');
+    let classes = u8::from(has_upper) + u8::from(has_lower) + u8::from(has_digit);
+    if !(classes >= 2 || has_b64_sym) {
+        return false;
+    }
+    if trimmed.contains('/') && !((has_upper && has_lower) || has_b64_sym) {
+        return false;
+    }
+    true
+}
+
+fn scrub_query_params(query: &str) -> String {
+    let mut out_parts = Vec::new();
+    for part in query.split('&') {
+        if let Some((k, v)) = part.split_once('=') {
+            let k_low = k.to_ascii_lowercase();
+            if (URL_SECRET_QUERY_KEYS.contains(&k_low.as_str()) && !v.trim().is_empty())
+                || has_known_secret_prefix(v)
+            {
+                out_parts.push(format!("{k}=[redacted]"));
+                continue;
+            }
+        }
+        out_parts.push(part.to_owned());
+    }
+    out_parts.join("&")
+}
+
+fn scrub_url_or_path_with_query(word: &str) -> Option<String> {
+    let (prefix, core, suffix) = split_wrappers(word);
+    let low = core.to_ascii_lowercase();
+    if let Some(scheme) = URL_SCHEMES.iter().find(|&&s| low.starts_with(s)) {
+        let scheme_orig = core.get(..scheme.len()).unwrap_or("");
+        let mut rest = core.get(scheme.len()..).unwrap_or("");
+        let mut frag_part = String::new();
+        if let Some((before_frag, frag)) = rest.split_once('#') {
+            rest = before_frag;
+            frag_part = format!("#{frag}");
+        }
+        let mut query_part = String::new();
+        if let Some((before_q, query)) = rest.split_once('?') {
+            rest = before_q;
+            query_part = format!("?{}", scrub_query_params(query));
+        }
+        let (auth_raw, path_part) = match rest.find('/') {
+            Some(idx) => (rest.get(..idx).unwrap_or(""), rest.get(idx..).unwrap_or("")),
+            None => (rest, ""),
+        };
+        let authority = if let Some((userinfo, host)) = auth_raw.rsplit_once('@') {
+            if let Some((u, p)) = userinfo.split_once(':') {
+                if !p.is_empty() {
+                    format!("{u}:[redacted]@{host}")
+                } else {
+                    auth_raw.to_owned()
+                }
+            } else {
+                auth_raw.to_owned()
+            }
+        } else {
+            auth_raw.to_owned()
+        };
+        return Some(format!(
+            "{prefix}{scheme_orig}{authority}{path_part}{query_part}{frag_part}{suffix}"
+        ));
+    }
+    if core.contains('/') {
+        if let Some((base, rest)) = core.split_once('?') {
+            let (query, frag_part) = match rest.split_once('#') {
+                Some((q, f)) => (q, format!("#{f}")),
+                None => (rest, String::new()),
+            };
+            return Some(format!(
+                "{prefix}{base}?{}{frag_part}{suffix}",
+                scrub_query_params(query)
+            ));
+        }
+        return Some(word.to_owned());
+    }
+    None
 }
 
 fn scrub_opaque_runs_in_word(word: &str) -> String {
@@ -585,57 +752,150 @@ fn scrub_opaque_runs_in_word(word: &str) -> String {
     out
 }
 
-/// Detect and redact credentials, Bearer/Basic headers, API keys, passwords, PEM headers, and
-/// high-entropy opaque token blobs (`HIGH-4`). Never lets a secret persist to SQLite or API views.
+fn split_ws_tokens(text: &str) -> Vec<(bool, &str)> {
+    let mut tokens = Vec::new();
+    let mut start = 0_usize;
+    let mut cur_ws: Option<bool> = None;
+    for (idx, ch) in text.char_indices() {
+        let is_ws = ch.is_whitespace();
+        match cur_ws {
+            None => {
+                cur_ws = Some(is_ws);
+                start = idx;
+            }
+            Some(prev_ws) if prev_ws != is_ws => {
+                if let Some(seg) = text.get(start..idx) {
+                    tokens.push((prev_ws, seg));
+                }
+                cur_ws = Some(is_ws);
+                start = idx;
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(prev_ws) = cur_ws {
+        if let Some(seg) = text.get(start..) {
+            tokens.push((prev_ws, seg));
+        }
+    }
+    tokens
+}
+
+/// Detect and redact credentials, Authorization/token-shaped Bearer/Basic headers, API keys,
+/// passwords, PEM headers, URL secret query params, and high-entropy opaque token blobs (`HIGH-4`).
+/// Preserves ordinary prose ("basic morning"), paths, URLs, CamelCase identifiers, and whitespace.
 #[must_use]
 pub fn scrub_secrets(text: &str) -> String {
     if contains_pem_header(text) {
         return "[redacted]".to_owned();
     }
-    let mut out = String::with_capacity(text.len());
-    let mut after_auth_scheme = false;
-    let mut after_kv_key = false;
-    let mut first = true;
-    for raw_word in text.split(' ') {
-        if !first {
-            out.push(' ');
-        }
-        first = false;
-        if raw_word.is_empty() {
+    let tokens = split_ws_tokens(text);
+    let word_indices: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (is_ws, seg))| (!*is_ws && !seg.is_empty()).then_some(i))
+        .collect();
+    let mut out_tokens: Vec<String> = tokens.iter().map(|(_, s)| (*s).to_owned()).collect();
+    let mut after_auth_header = false;
+    let mut redact_next_word = false;
+
+    for (wi, &tok_idx) in word_indices.iter().enumerate() {
+        let Some(&(_, raw_word)) = tokens.get(tok_idx) else {
+            continue;
+        };
+        if redact_next_word {
+            redact_next_word = false;
+            if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                *slot = "[redacted]".to_owned();
+            }
             continue;
         }
-        if after_auth_scheme {
-            after_auth_scheme = false;
-            out.push_str("[redacted]");
+        let (_, trimmed, _) = split_wrappers(raw_word);
+        let low = trimmed.to_ascii_lowercase();
+        if after_auth_header {
+            after_auth_header = false;
+            if matches!(low.as_str(), "bearer" | "basic") {
+                if wi + 1 < word_indices.len() {
+                    redact_next_word = true;
+                }
+                continue;
+            }
+            if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                *slot = "[redacted]".to_owned();
+            }
             continue;
         }
-        if after_kv_key {
-            after_kv_key = false;
-            out.push_str("[redacted]");
+        if matches!(low.as_str(), "authorization:" | "proxy-authorization:") {
+            if wi + 1 < word_indices.len() {
+                after_auth_header = true;
+            }
             continue;
         }
-        let low = raw_word
-            .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'))
-            .to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "authorization:bearer"
+                | "authorization:basic"
+                | "proxy-authorization:bearer"
+                | "proxy-authorization:basic"
+        ) {
+            if wi + 1 < word_indices.len() {
+                redact_next_word = true;
+            }
+            continue;
+        }
+        if (low.starts_with("authorization:") && low.len() > "authorization:".len())
+            || (low.starts_with("proxy-authorization:") && low.len() > "proxy-authorization:".len())
+        {
+            if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                *slot = "[redacted]".to_owned();
+            }
+            continue;
+        }
         if matches!(low.as_str(), "bearer" | "basic") {
-            after_auth_scheme = true;
-            out.push_str("[redacted]");
+            let next_is_token = word_indices
+                .get(wi + 1)
+                .and_then(|&next_idx| tokens.get(next_idx))
+                .is_some_and(|&(_, next_word)| is_token_shaped_auth_value(next_word));
+            if next_is_token {
+                redact_next_word = true;
+            }
             continue;
         }
         if let Some(stripped_colon) = low.strip_suffix(':') {
-            if KV_SECRET_KEYS.contains(&stripped_colon) || stripped_colon == "authorization" {
-                after_kv_key = true;
-                out.push_str("[redacted]");
+            if KV_SECRET_KEYS.contains(&stripped_colon) {
+                if wi + 1 < word_indices.len() {
+                    redact_next_word = true;
+                }
                 continue;
             }
         }
-        if is_kv_secret_word(raw_word) || has_known_secret_prefix(raw_word) {
-            out.push_str("[redacted]");
+        if URL_SCHEMES.iter().any(|&s| low.starts_with(s)) {
+            if let Some(scrubbed) = scrub_url_or_path_with_query(raw_word) {
+                if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                    *slot = scrubbed;
+                }
+            }
             continue;
         }
-        out.push_str(&scrub_opaque_runs_in_word(raw_word));
+        if is_kv_secret_word(raw_word) || has_known_secret_prefix(raw_word) {
+            if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                *slot = "[redacted]".to_owned();
+            }
+            continue;
+        }
+        if trimmed.contains('/') {
+            if let Some(scrubbed) = scrub_url_or_path_with_query(raw_word) {
+                if let Some(slot) = out_tokens.get_mut(tok_idx) {
+                    *slot = scrubbed;
+                }
+            }
+            continue;
+        }
+        if let Some(slot) = out_tokens.get_mut(tok_idx) {
+            *slot = scrub_opaque_runs_in_word(raw_word);
+        }
     }
-    out
+    out_tokens.concat()
 }
 
 /// Returns `true` if `text` contains any detected secret or high-entropy credential blob (`HIGH-4`).
@@ -1721,6 +1981,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc.locked_invariants.len(), 4);
+
+        for v in fixture["scrub_secrets_vectors"].as_array().unwrap() {
+            let name = v["name"].as_str().unwrap();
+            let input = v["input"].as_str().unwrap();
+            let expected = v["expected"].as_str().unwrap();
+            let exp_secret = v["contains_secret"].as_bool().unwrap();
+            assert_eq!(
+                scrub_secrets(input),
+                expected,
+                "scrub_secrets parity failed on {name}"
+            );
+            assert_eq!(
+                contains_secret(input),
+                exp_secret,
+                "contains_secret parity failed on {name}"
+            );
+        }
     }
 
     #[test]
@@ -2151,5 +2428,60 @@ MIIEowIBAAKCAQEA",
             .unwrap();
         assert!(!b.text.contains("VerySecretValue123"));
         assert!(b.text.contains("[redacted]"));
+    }
+
+    #[test]
+    fn test_r3_scrub_secrets_no_false_positives_and_whitespace_splitting() {
+        // MED: ordinary prose, paths, URLs, and CamelCase MUST stay 100% unchanged!
+        for safe in [
+            "Keep basic morning summaries concise and clear.",
+            "docs/spec-autonomy-wave4-memory-identity.md",
+            "https://github.com/sbstndalton/noevia/pull/4306",
+            "NightConsolidationRequest",
+        ] {
+            assert_eq!(
+                scrub_secrets(safe),
+                safe,
+                "false positive redaction on {safe}"
+            );
+            assert!(
+                !contains_secret(safe),
+                "contains_secret false positive on {safe}"
+            );
+        }
+
+        // MED + LOW: real secrets, Authorization: Bearer <32-char>, password=, tabs/newlines MUST redact!
+        for (raw, needle) in [
+            (
+                "Key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 worked",
+                "sk-proj-",
+            ),
+            (
+                "Token ghp_1234567890abcdefABCDEF1234567890abcd leaked",
+                "ghp_123456",
+            ),
+            (
+                "JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ok",
+                "eyJhbGci",
+            ),
+            (
+                "Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+                "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            ),
+            ("Login password=hunter2xyz failed", "hunter2xyz"),
+            (
+                "Authorization:\tBearer\tAbCdEfGhIjKlMnOpQrStUvWxYz012345\npassword=hunter2xyz",
+                "hunter2xyz",
+            ),
+            (
+                "https://example.com/hook?token=AbCdEfGhIjKl123456&env=local",
+                "AbCdEfGhIjKl123456",
+            ),
+        ] {
+            let scrubbed = scrub_secrets(raw);
+            assert!(scrubbed.contains("[redacted]"), "must scrub: {raw}");
+            assert!(!scrubbed.contains(needle), "leaked {needle} in {scrubbed}");
+            assert!(contains_secret(raw), "contains_secret must be true: {raw}");
+        }
     }
 }

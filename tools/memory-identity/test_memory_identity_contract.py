@@ -68,6 +68,15 @@ class MemoryIdentityContractTests(unittest.TestCase):
         doc = mic.verify_locked_core_bytes(lc["raw_json"].encode("utf-8"), lc["expected_sha256"])
         self.assertEqual(len(doc["locked_invariants"]), 4)
 
+        for v in fixture["scrub_secrets_vectors"]:
+            got = mic.scrub_secrets(v["input"])
+            self.assertEqual(got, v["expected"], msg=f"scrub_secrets parity {v['name']}")
+            self.assertEqual(
+                mic.contains_secret(v["input"]),
+                v["contains_secret"],
+                msg=f"contains_secret parity {v['name']}",
+            )
+
     def test_competitive_eviction_liminal_immutability_and_locked_core_tamper(self) -> None:
         now_ms = 1_766_500_000_000
         # 1. Fill 48/48 short_term; weaker entry rejected; recalled weakest survives!
@@ -206,6 +215,36 @@ class MemoryIdentityContractTests(unittest.TestCase):
         picked, _ = mic.select_night_trait_proposal([], cands)
         self.assertIsNone(picked)
 
+
+    def test_r3_scrub_secrets_no_false_positives_and_whitespace_splitting(self) -> None:
+        # MED: ordinary prose, paths, URLs, and CamelCase MUST stay 100% unchanged!
+        for safe in (
+            "Keep basic morning summaries concise and clear.",
+            "docs/spec-autonomy-wave4-memory-identity.md",
+            "https://github.com/sbstndalton/noevia/pull/4306",
+            "NightConsolidationRequest",
+        ):
+            self.assertEqual(mic.scrub_secrets(safe), safe, msg=f"false positive on {safe!r}")
+            self.assertFalse(mic.contains_secret(safe), msg=f"contains_secret false positive on {safe!r}")
+
+        # MED + LOW: real secrets, Authorization: Bearer <32-char>, password=, tabs/newlines MUST redact!
+        cases = [
+            ("Key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 worked", "sk-proj-"),
+            ("Token ghp_1234567890abcdefABCDEF1234567890abcd leaked", "ghp_123456"),
+            (
+                "JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ok",
+                "eyJhbGci",
+            ),
+            ("Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWxYz012345", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"),
+            ("Login password=hunter2xyz failed", "hunter2xyz"),
+            ("Authorization:\tBearer\tAbCdEfGhIjKlMnOpQrStUvWxYz012345\npassword=hunter2xyz", "hunter2xyz"),
+            ("https://example.com/hook?token=AbCdEfGhIjKl123456&env=local", "AbCdEfGhIjKl123456"),
+        ]
+        for raw, needle in cases:
+            out = mic.scrub_secrets(raw)
+            self.assertIn("[redacted]", out, msg=raw)
+            self.assertNotIn(needle, out, msg=raw)
+            self.assertTrue(mic.contains_secret(raw), msg=raw)
 
 if __name__ == "__main__":
     unittest.main()

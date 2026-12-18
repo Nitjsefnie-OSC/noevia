@@ -104,60 +104,231 @@ _STOPWORDS: frozenset[str] = frozenset({
 
 
 
-_PEM_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----")
-_BEARER_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+[^\s,;]+")
-_KV_SECRET_RE = re.compile(
-    r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|token)\s*[:=]\s*[^\s,;]+"
-)
+_WRAPPER_CHARS: str = "\"'()[]{},;"
 _KNOWN_SECRET_PREFIXES: tuple[str, ...] = (
     "sk-", "sk_live_", "sk_test_", "pk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
     "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "aiza", "akia", "asia",
     "eyj", "npm_", "hf_", "nvapi-", "ngr1.",
 )
-_OPAQUE_RUN_RE = re.compile(r"[A-Za-z0-9_+/=-]{24,}")
+_KV_SECRET_KEYS: tuple[str, ...] = (
+    "password", "passwd", "pwd", "secret", "api_key", "api-key", "apikey",
+    "access_token", "access-token", "auth_token", "auth-token",
+    "private_key", "private-key", "client_secret", "client-secret", "token",
+)
+_URL_SECRET_QUERY_KEYS: tuple[str, ...] = _KV_SECRET_KEYS + (
+    "key", "sig", "signature", "auth", "authorization", "bearer",
+    "credential", "session_token", "refresh_token",
+)
+_URL_SCHEMES: tuple[str, ...] = (
+    "http://", "https://", "ftp://", "ws://", "wss://", "ssh://", "git://", "file://",
+)
+_NON_SECRET_FILE_EXTS: tuple[str, ...] = (
+    ".md", ".rs", ".py", ".json", ".txt", ".toml", ".ts", ".js", ".yml", ".yaml", ".html", ".css",
+)
+# Shared opaque character set (identical to Rust `is_opaque_token_byte`):
+# strictly excludes `/` and `.` so paths, URLs, and dotted identifiers are never mangled.
+_OPAQUE_RUN_RE = re.compile(r"[A-Za-z0-9_+=-]+")
+_WS_SPLIT_RE = re.compile(r"(\s+)")
+
+
+def _contains_pem_header(text: str) -> bool:
+    up = text.upper()
+    return "-----BEGIN " in up and ("PRIVATE KEY-----" in up or "CERTIFICATE-----" in up)
+
+
+def _split_wrappers(word: str) -> tuple[str, str, str]:
+    start = 0
+    end = len(word)
+    while start < end and word[start] in _WRAPPER_CHARS:
+        start += 1
+    while end > start and word[end - 1] in _WRAPPER_CHARS:
+        end -= 1
+    return word[:start], word[start:end], word[end:]
+
+
+def _has_known_secret_prefix(word: str) -> bool:
+    _, trimmed, _ = _split_wrappers(word)
+    trimmed = trimmed.rstrip(".")
+    if len(trimmed) < 10:
+        return False
+    low = trimmed.lower()
+    return any(low.startswith(pref) for pref in _KNOWN_SECRET_PREFIXES)
+
+
+def _is_kv_secret_word(word: str) -> bool:
+    _, trimmed, _ = _split_wrappers(word)
+    low = trimmed.lower()
+    for sep in ("=", ":"):
+        if sep in low:
+            k, v = low.split(sep, 1)
+            if k in _KV_SECRET_KEYS and v.strip():
+                return True
+    return False
+
+
+def _is_token_shaped_auth_value(word: str) -> bool:
+    _, trimmed, _ = _split_wrappers(word)
+    trimmed = trimmed.rstrip(".")
+    if len(trimmed) < 16 or "://" in trimmed:
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "+/=._-") for c in trimmed):
+        return False
+    if _has_known_secret_prefix(trimmed):
+        return True
+    low = trimmed.lower()
+    if any(low.endswith(ext) for ext in _NON_SECRET_FILE_EXTS):
+        return False
+    has_upper = any(c.isupper() for c in trimmed)
+    has_lower = any(c.islower() for c in trimmed)
+    has_digit = any(c.isdigit() for c in trimmed)
+    has_b64_sym = ("+" in trimmed) or ("=" in trimmed)
+    classes = int(has_upper) + int(has_lower) + int(has_digit)
+    if not (classes >= 2 or has_b64_sym):
+        return False
+    if "/" in trimmed and not ((has_upper and has_lower) or has_b64_sym):
+        return False
+    return True
+
+
+def _scrub_query_params(query: str) -> str:
+    out_parts: list[str] = []
+    for part in query.split("&"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if (k.lower() in _URL_SECRET_QUERY_KEYS and v.strip()) or _has_known_secret_prefix(v):
+                out_parts.append(f"{k}=[redacted]")
+                continue
+        out_parts.append(part)
+    return "&".join(out_parts)
+
+
+def _scrub_url_or_path_with_query(word: str) -> str | None:
+    prefix, core, suffix = _split_wrappers(word)
+    low = core.lower()
+    matched_scheme = next((s for s in _URL_SCHEMES if low.startswith(s)), None)
+    if matched_scheme is not None:
+        rest = core[len(matched_scheme):]
+        frag_part = ""
+        if "#" in rest:
+            rest, frag = rest.split("#", 1)
+            frag_part = "#" + frag
+        query_part = ""
+        if "?" in rest:
+            rest, query = rest.split("?", 1)
+            query_part = "?" + _scrub_query_params(query)
+        slash_idx = rest.find("/")
+        authority = rest if slash_idx == -1 else rest[:slash_idx]
+        path_part = "" if slash_idx == -1 else rest[slash_idx:]
+        if "@" in authority:
+            userinfo, host = authority.rsplit("@", 1)
+            if ":" in userinfo:
+                u, p = userinfo.split(":", 1)
+                if p:
+                    authority = f"{u}:[redacted]@{host}"
+        rebuilt = core[:len(matched_scheme)] + authority + path_part + query_part + frag_part
+        return prefix + rebuilt + suffix
+    if "/" in core:
+        if "?" in core:
+            base, rest = core.split("?", 1)
+            frag_part = ""
+            if "#" in rest:
+                query, frag = rest.split("#", 1)
+                frag_part = "#" + frag
+            else:
+                query = rest
+            return prefix + base + "?" + _scrub_query_params(query) + frag_part + suffix
+        return word
+    return None
 
 
 def _is_high_entropy_blob(tok: str) -> bool:
-    if len(tok) < 24:
+    if len(tok) < 32:
         return False
     has_upper = any(c.isupper() for c in tok)
     has_lower = any(c.islower() for c in tok)
-    has_digit = any(c.isdigit() for c in tok)
-    classes = int(has_upper) + int(has_lower) + int(has_digit)
-    is_hex32 = len(tok) >= 32 and all(c in "0123456789abcdefABCDEF" for c in tok)
-    if not (is_hex32 or classes >= 2):
+    digit_count = sum(1 for c in tok if c.isdigit())
+    if not (has_upper and has_lower and digit_count >= 4):
         return False
     freq: dict[str, int] = {}
     for ch in tok:
         freq[ch] = freq.get(ch, 0) + 1
+    if len(freq) < 12:
+        return False
     n = float(len(tok))
     ent = -sum((c / n) * math.log2(c / n) for c in freq.values())
-    return ent >= 3.3
+    return ent >= 3.8
 
 
 def scrub_secrets(text: str) -> str:
     if not isinstance(text, str):
         return ""
-    if _PEM_RE.search(text):
+    if _contains_pem_header(text):
         return "[redacted]"
-    out = _BEARER_RE.sub("[redacted]", text)
-    out = _KV_SECRET_RE.sub("[redacted]", out)
-    parts: list[str] = []
-    for word in out.split(" "):
-        trimmed = word.strip("\"\'()[]{},;")
+    tokens = _WS_SPLIT_RE.split(text)
+    word_indices = [i for i, tok in enumerate(tokens) if tok and not tok.isspace()]
+    out_tokens = list(tokens)
+    after_auth_header = False
+    redact_next_word = False
+
+    for wi, tok_idx in enumerate(word_indices):
+        raw_word = tokens[tok_idx]
+        if redact_next_word:
+            redact_next_word = False
+            out_tokens[tok_idx] = "[redacted]"
+            continue
+        _, trimmed, _ = _split_wrappers(raw_word)
         low = trimmed.lower()
-        if any(low.startswith(pref) for pref in _KNOWN_SECRET_PREFIXES) and len(trimmed) >= 10:
-            parts.append("[redacted]")
+        if after_auth_header:
+            after_auth_header = False
+            if low in ("bearer", "basic"):
+                if wi + 1 < len(word_indices):
+                    redact_next_word = True
+                continue
+            out_tokens[tok_idx] = "[redacted]"
+            continue
+        if low in ("authorization:", "proxy-authorization:"):
+            if wi + 1 < len(word_indices):
+                after_auth_header = True
+            continue
+        if low in ("authorization:bearer", "authorization:basic", "proxy-authorization:bearer", "proxy-authorization:basic"):
+            if wi + 1 < len(word_indices):
+                redact_next_word = True
+            continue
+        if (low.startswith("authorization:") and len(low) > len("authorization:")) or (
+            low.startswith("proxy-authorization:") and len(low) > len("proxy-authorization:")
+        ):
+            out_tokens[tok_idx] = "[redacted]"
+            continue
+        if low in ("bearer", "basic"):
+            if wi + 1 < len(word_indices) and _is_token_shaped_auth_value(tokens[word_indices[wi + 1]]):
+                redact_next_word = True
+            continue
+        if low.endswith(":") and low[:-1] in _KV_SECRET_KEYS:
+            if wi + 1 < len(word_indices):
+                redact_next_word = True
+            continue
+        if any(low.startswith(s) for s in _URL_SCHEMES):
+            scrubbed = _scrub_url_or_path_with_query(raw_word)
+            if scrubbed is not None:
+                out_tokens[tok_idx] = scrubbed
+            continue
+        if _is_kv_secret_word(raw_word) or _has_known_secret_prefix(raw_word):
+            out_tokens[tok_idx] = "[redacted]"
+            continue
+        if "/" in trimmed:
+            scrubbed = _scrub_url_or_path_with_query(raw_word)
+            if scrubbed is not None:
+                out_tokens[tok_idx] = scrubbed
             continue
         def _repl(m: re.Match[str]) -> str:
             s = m.group(0)
             return "[redacted]" if _is_high_entropy_blob(s) else s
-        parts.append(_OPAQUE_RUN_RE.sub(_repl, word))
-    return " ".join(parts)
+        out_tokens[tok_idx] = _OPAQUE_RUN_RE.sub(_repl, raw_word)
+    return "".join(out_tokens)
 
 
 def contains_secret(text: str) -> bool:
-    return scrub_secrets(text) != text
+    return isinstance(text, str) and scrub_secrets(text) != text
 
 
 class ContractError(ValueError):

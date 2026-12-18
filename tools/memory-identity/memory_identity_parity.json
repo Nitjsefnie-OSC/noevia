@@ -158,6 +158,116 @@
       "strength": 6.0
     }
   ],
+  "scrub_secrets_vectors": [
+    {
+      "contains_secret": false,
+      "expected": "Keep basic morning summaries concise and clear.",
+      "input": "Keep basic morning summaries concise and clear.",
+      "name": "fp_bare_basic_sentence"
+    },
+    {
+      "contains_secret": false,
+      "expected": "The bearer of good news brought fresh coffee.",
+      "input": "The bearer of good news brought fresh coffee.",
+      "name": "fp_bare_bearer_sentence"
+    },
+    {
+      "contains_secret": false,
+      "expected": "Keep basic internationalization notes brief.",
+      "input": "Keep basic internationalization notes brief.",
+      "name": "fp_basic_long_lowercase_word"
+    },
+    {
+      "contains_secret": false,
+      "expected": "docs/spec-autonomy-wave4-memory-identity.md",
+      "input": "docs/spec-autonomy-wave4-memory-identity.md",
+      "name": "fp_repo_doc_path"
+    },
+    {
+      "contains_secret": false,
+      "expected": "https://github.com/sbstndalton/noevia/pull/4306",
+      "input": "https://github.com/sbstndalton/noevia/pull/4306",
+      "name": "fp_github_pr_url"
+    },
+    {
+      "contains_secret": false,
+      "expected": "NightConsolidationRequest",
+      "input": "NightConsolidationRequest",
+      "name": "fp_camelcase_identifier"
+    },
+    {
+      "contains_secret": false,
+      "expected": "Review docs/spec-autonomy-wave4-memory-identity.md and https://github.com/sbstndalton/noevia/pull/4306 for NightConsolidationRequest.",
+      "input": "Review docs/spec-autonomy-wave4-memory-identity.md and https://github.com/sbstndalton/noevia/pull/4306 for NightConsolidationRequest.",
+      "name": "fp_combined_sentence_path_url_camelcase"
+    },
+    {
+      "contains_secret": false,
+      "expected": "Commit 804bf906a7fb06a41bbb35709028b223f06b1b18 updated NOEVIA_MEMORY_IDENTITY_V1_ENABLED_FLAG.",
+      "input": "Commit 804bf906a7fb06a41bbb35709028b223f06b1b18 updated NOEVIA_MEMORY_IDENTITY_V1_ENABLED_FLAG.",
+      "name": "fp_git_sha_and_snake_identifier"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Key [redacted] worked",
+      "input": "Key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 worked",
+      "name": "tp_sk_key"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Token [redacted] leaked",
+      "input": "Token ghp_1234567890abcdefABCDEF1234567890abcd leaked",
+      "name": "tp_ghp_key"
+    },
+    {
+      "contains_secret": true,
+      "expected": "JWT [redacted] ok",
+      "input": "JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ok",
+      "name": "tp_jwt"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Authorization: Bearer [redacted]",
+      "input": "Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "name": "tp_authorization_bearer_32char"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Basic [redacted]",
+      "input": "Basic dXNlcjpwYXNzMTIzNDU2==",
+      "name": "tp_standalone_basic_base64_ge16"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Login [redacted] failed",
+      "input": "Login password=hunter2xyz failed",
+      "name": "tp_password_kv"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Hook https://example.com/callback?token=[redacted]&mode=fast ok",
+      "input": "Hook https://example.com/callback?token=AbCdEfGhIjKl123456&mode=fast ok",
+      "name": "tp_url_with_token_query_param"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Opaque [redacted] worked",
+      "input": "Opaque aB9kL2mN5pQ8rS1tU4vW7xY0zC3dE6fG worked",
+      "name": "tp_high_entropy_32char_blob"
+    },
+    {
+      "contains_secret": true,
+      "expected": "Authorization:\tBearer\t[redacted]\n[redacted]\tplain",
+      "input": "Authorization:\tBearer\tAbCdEfGhIjKlMnOpQrStUvWxYz012345\npassword=hunter2xyz\tplain",
+      "name": "tp_tabs_and_newlines_whitespace"
+    },
+    {
+      "contains_secret": true,
+      "expected": "[redacted]",
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+      "name": "tp_pem_private_key"
+    }
+  ],
   "wilson_vectors": [
     {
       "expected": 0.0,
