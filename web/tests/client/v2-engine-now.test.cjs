@@ -90,6 +90,18 @@ test('busy: the model says so, its speed shows only once a reply finishes, its d
   });
 });
 
+test('loading: says Loading without motion or unknown markers (#3619)', async () => {
+  await run(() => reading(busy('loading')), async (d) => {
+    const row = now(d).querySelector('[data-activity="loading"]');
+    assert.ok(row);
+    assert.match(row.textContent, /synth-chat-big/);
+    assert.match(row.textContent, /Loading/);
+    assert.equal(d.qa('[data-engine-flow]').length, 0);
+    assert.ok(!d.q('[data-working]'));
+    assert.ok(!d.q('[data-unknown]'));
+  });
+});
+
 test('idle stays still; a speed that arrives with it is said as the last reply', async () => {
   await run(() => reading(busy('idle', 42.25)), async (d) => {
     assert.match(now(d).textContent, /Idle · just finished at 42\.[23] tok\/s/);

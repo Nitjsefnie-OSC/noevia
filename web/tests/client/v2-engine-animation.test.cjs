@@ -25,6 +25,7 @@ const reading = (activity, devices) => ({
 });
 const busy = [{ model: 'synth-chat-big', machineId: 'local', state: 'busy', tokensPerSecond: 41.2 }];
 const idle = [{ model: 'synth-chat-big', machineId: 'local', state: 'idle', tokensPerSecond: null }];
+const loading = [{ model: 'synth-chat-big', machineId: 'local', state: 'loading', tokensPerSecond: null }];
 const unknown = [{ model: 'synth-chat-big', machineId: 'local', state: 'unknown', tokensPerSecond: null }];
 
 test('the frame follows the server: busy / idle / unknown, speeds, cards, null stays null', async () => {
@@ -39,6 +40,16 @@ test('the frame follows the server: busy / idle / unknown, speeds, cards, null s
   assert.equal(S.isMoving(S.siliconFrame(reading(busy), false)), false, 'an old reading never moves');
   assert.equal(S.siliconFrame(reading(idle), true).state, 'idle');
   assert.equal(S.isMoving(S.siliconFrame(reading(idle), true)), false);
+  assert.equal(S.siliconFrame(reading(loading), true).state, 'loading');
+  assert.equal(S.isMoving(S.siliconFrame(reading(loading), true)), false);
+  // Precedence across mixed model states (#3619): busy > loading > unknown > idle.
+  const entry = (model, state, tokensPerSecond = null) => ({ model, machineId: 'local', state, tokensPerSecond });
+  assert.equal(S.siliconFrame(reading([entry('synth-a', 'busy', 30), entry('synth-b', 'loading')]), true).state, 'busy');
+  assert.equal(S.siliconFrame(reading([entry('synth-b', 'loading'), entry('synth-a', 'busy', 30)]), true).state, 'busy');
+  assert.equal(S.siliconFrame(reading([entry('synth-a', 'loading'), entry('synth-b', 'unknown')]), true).state, 'loading');
+  assert.equal(S.siliconFrame(reading([entry('synth-b', 'unknown'), entry('synth-a', 'loading')]), true).state, 'loading');
+  assert.equal(S.siliconFrame(reading([entry('synth-a', 'loading'), entry('synth-b', 'idle')]), true).state, 'loading');
+  assert.equal(S.siliconFrame(reading([entry('synth-b', 'idle'), entry('synth-a', 'loading')]), true).state, 'loading');
   assert.equal(S.siliconFrame(reading(unknown), true).state, 'unknown');
   assert.equal(S.siliconFrame(reading(null), true).state, 'unknown', 'no activity list says nothing: unknown, not idle');
   assert.equal(S.siliconFrame(null, true).state, 'none');
@@ -111,6 +122,13 @@ test('idle, unknown and an old reading are still; unknown is drawn as outlines a
     await mount(d, { available: true, reading: reading(idle), live: true });
     assert.equal(svg(d).getAttribute('data-silicon-motion'), 'still');
     assert.match(d.q('[data-anim-state]').textContent, /Idle/);
+  });
+  await run(null, async (d) => {
+    await mount(d, { available: true, reading: reading(loading), live: true });
+    assert.equal(svg(d).getAttribute('data-silicon'), 'loading');
+    assert.equal(svg(d).getAttribute('data-silicon-motion'), 'still');
+    assert.equal(d.q('[data-silicon] rect[stroke-dasharray]'), null, 'loading outlines are solid, not dashed');
+    assert.match(d.q('[data-anim-state]').textContent, /Loading/);
   });
   await run(null, async (d) => {
     await mount(d, { available: true, reading: reading(unknown), live: true });

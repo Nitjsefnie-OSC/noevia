@@ -425,6 +425,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.anim.paused": "Pausad",
   "engine.now.idle": "Vilande",
   "engine.now.busy": "Upptagen",
+  "engine.now.loading": "Laddar",
   "engine.now.finished": "nyss klar: {speed}",
   "engine.now.activityUnknown": "Aktivitet inte uppmätt",
   "engine.now.unavailable": "Servern rapporterar ännu inga realtidsvärden för grafikkort eller processor.",

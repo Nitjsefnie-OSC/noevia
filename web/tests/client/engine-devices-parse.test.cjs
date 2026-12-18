@@ -109,11 +109,13 @@ test('activity: idle and busy are kept, any other state is unknown, speed only a
   const r = P.parseDevices({ machines: [], activity: [
     { model: 'a', machineId: 'local', state: 'busy', tokensPerSecond: 12.5 },
     { model: 'b', state: 'idle', tokensPerSecond: 'fast' },
+    { model: 'l', machineId: 'local', state: 'loading', tokensPerSecond: null },
     { model: 'c', state: 'unknown' }, { model: 'd', state: 'dreaming' }, { state: 'idle' }, null,
   ] });
   assert.deepEqual(plain(r.activity), [
     { model: 'a', machineId: 'local', state: 'busy', tokensPerSecond: 12.5 },
     { model: 'b', machineId: null, state: 'idle', tokensPerSecond: null },
+    { model: 'l', machineId: 'local', state: 'loading', tokensPerSecond: null },
     { model: 'c', machineId: null, state: 'unknown', tokensPerSecond: null },
     { model: 'd', machineId: null, state: 'unknown', tokensPerSecond: null },
   ]);
