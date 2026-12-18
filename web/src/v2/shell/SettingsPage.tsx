@@ -218,10 +218,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
   const issues = custom ? contrastIssues(custom) : [];
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;
-    if (base) {
-      const trueBlack = key === 'bg' || key === 'surface' ? false : appearance.trueBlack;
-      setAppearance({ ...appearance, trueBlack, custom: { ...base, [key]: hex } });
-    }
+    if (base) setAppearance({ ...appearance, custom: { ...base, [key]: hex } });
   };
 
   return (

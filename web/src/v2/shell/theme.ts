@@ -80,9 +80,14 @@ export function parseHex(value: string): [number, number, number] | null {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-export function toHex([r, g, b]: [number, number, number]): string {
+export function toHex([r, g, b]: [number, number, number]): string | null {
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
   return '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
 }
+
+const BLACK_HEX = toHex([0, 0, 0])!;
+const DARK_FG_HEX = toHex([17, 17, 17])!;
+const LIGHT_FG_HEX = toHex([255, 255, 255])!;
 
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
@@ -124,36 +129,69 @@ function splitTopLevelCommas(s: string): string[] {
   return out;
 }
 
-/** A computed colour (`#rrggbb`, `rgb()`, `color(srgb ...)`, `oklab()`, or `color-mix(in oklab, ...)`) as `#rrggbb`, or null. */
-export function normalizeColor(value: string, resolveVar?: (name: string) => string, seen: readonly string[] = []): string | null {
+const CSS_NUM = '([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?)';
+const RGB_COMMA_RE = new RegExp(`^rgba?\\(\\s*${CSS_NUM}(%?)\\s*,\\s*${CSS_NUM}(%?)\\s*,\\s*${CSS_NUM}(%?)(?:\\s*,\\s*${CSS_NUM}(%?))?\\s*\\)$`, 'i');
+const RGB_SPACE_RE = new RegExp(`^rgba?\\(\\s*${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)(?:\\s*\\/\\s*${CSS_NUM}(%?))?\\s*\\)$`, 'i');
+const SRGB_RE = new RegExp(`^color\\(\\s*srgb\\s+${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)(?:\\s*\\/\\s*${CSS_NUM}(%?))?\\s*\\)$`, 'i');
+const OKLAB_RE = new RegExp(`^oklab\\(\\s*${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)\\s+${CSS_NUM}(%?)(?:\\s*\\/\\s*${CSS_NUM}(%?))?\\s*\\)$`, 'i');
+const MIX_PCT_FIRST_RE = new RegExp(`^${CSS_NUM}%\\s+(.+)$`, 's');
+const MIX_PCT_LAST_RE = new RegExp(`^(.+?)\\s+${CSS_NUM}%$`, 's');
+
+function parseAlpha(raw: string | undefined, pct: string | undefined): number | null {
+  if (raw == null) return 1;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const a = pct ? n / 100 : n;
+  return Math.max(0, Math.min(1, a));
+}
+
+function parseColorRgba(
+  value: string,
+  resolveVar?: (name: string) => string,
+  seen: readonly string[] = [],
+): { rgb: [number, number, number]; alpha: number } | null {
   const v = value.trim();
   if (!v) return null;
-  if (parseHex(v)) return (v.startsWith('#') ? v : `#${v}`).toLowerCase();
+  if (v.toLowerCase() === 'transparent') return { rgb: [0, 0, 0], alpha: 0 };
+  const parsedHex = parseHex(v);
+  if (parsedHex) return { rgb: parsedHex, alpha: 1 };
 
-  const rgbMatch = /^rgba?\(\s*([\d.]+)(%?)[,\s]+([\d.]+)(%?)[,\s]+([\d.]+)(%?)/i.exec(v);
+  const rgbMatch = RGB_COMMA_RE.exec(v) ?? RGB_SPACE_RE.exec(v);
   if (rgbMatch) {
     const ch = (raw: string, pct: string) => (pct ? Number(raw) * 2.55 : Number(raw));
-    return toHex([ch(rgbMatch[1], rgbMatch[2]), ch(rgbMatch[3], rgbMatch[4]), ch(rgbMatch[5], rgbMatch[6])]);
+    const rgb: [number, number, number] = [ch(rgbMatch[1], rgbMatch[2]), ch(rgbMatch[3], rgbMatch[4]), ch(rgbMatch[5], rgbMatch[6])];
+    const alpha = parseAlpha(rgbMatch[7], rgbMatch[8]);
+    if (alpha === null || !rgb.every(Number.isFinite)) return null;
+    return { rgb, alpha };
   }
 
-  const srgbMatch = /^color\(\s*srgb\s+([\d.eE+-]+)(%?)\s+([\d.eE+-]+)(%?)\s+([\d.eE+-]+)(%?)/i.exec(v);
+  const srgbMatch = SRGB_RE.exec(v);
   if (srgbMatch) {
     const ch = (raw: string, pct: string) => (pct ? Number(raw) * 2.55 : Number(raw) * 255);
-    return toHex([ch(srgbMatch[1], srgbMatch[2]), ch(srgbMatch[3], srgbMatch[4]), ch(srgbMatch[5], srgbMatch[6])]);
+    const rgb: [number, number, number] = [ch(srgbMatch[1], srgbMatch[2]), ch(srgbMatch[3], srgbMatch[4]), ch(srgbMatch[5], srgbMatch[6])];
+    const alpha = parseAlpha(srgbMatch[7], srgbMatch[8]);
+    if (alpha === null || !rgb.every(Number.isFinite)) return null;
+    return { rgb, alpha };
   }
 
-  const oklabMatch = /^oklab\(\s*([\d.eE+-]+)(%?)\s+([\d.eE+-]+)(%?)\s+([\d.eE+-]+)(%?)/i.exec(v);
+  const oklabMatch = OKLAB_RE.exec(v);
   if (oklabMatch) {
     const L = oklabMatch[2] ? Number(oklabMatch[1]) / 100 : Number(oklabMatch[1]);
     const a = oklabMatch[4] ? (Number(oklabMatch[3]) / 100) * 0.4 : Number(oklabMatch[3]);
     const b = oklabMatch[6] ? (Number(oklabMatch[5]) / 100) * 0.4 : Number(oklabMatch[5]);
-    return toHex(oklabToRgb([L, a, b]));
+    const alpha = parseAlpha(oklabMatch[7], oklabMatch[8]);
+    if (alpha === null || !Number.isFinite(L) || !Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return { rgb: oklabToRgb([L, a, b]), alpha };
   }
 
   const varMatch = /^var\(\s*(--[\w-]+)\s*(?:,\s*(.+))?\)$/s.exec(v);
-  if (varMatch && resolveVar && !seen.includes(varMatch[1])) {
-    const resolved = resolveVar(varMatch[1]);
-    return normalizeColor(resolved || varMatch[2] || '', resolveVar, [...seen, varMatch[1]]);
+  if (varMatch) {
+    const name = varMatch[1];
+    const fallback = varMatch[2] ?? '';
+    if (seen.includes(name)) return null;
+    const resolved = resolveVar ? resolveVar(name).trim() : '';
+    if (resolved) return parseColorRgba(resolved, resolveVar, [...seen, name]);
+    return fallback ? parseColorRgba(fallback, resolveVar, [...seen, name]) : null;
   }
 
   const mixMatch = /^color-mix\((.*)\)$/is.exec(v);
@@ -161,11 +199,21 @@ export function normalizeColor(value: string, resolveVar?: (name: string) => str
     const [space, ...stops] = splitTopLevelCommas(mixMatch[1]);
     if (space.toLowerCase() !== 'in oklab' || stops.length !== 2) return null;
     const parsed = stops.map((st) => {
-      const pm = /^(.*?)(?:\s+([\d.]+)%)?$/s.exec(st.trim());
-      if (!pm) return null;
-      const hex = normalizeColor(pm[1], resolveVar, seen);
-      const rgb = hex ? parseHex(hex) : null;
-      return rgb ? { rgb, pct: pm[2] == null ? null : Number(pm[2]) } : null;
+      const s = st.trim();
+      let colorRaw = s;
+      let pct: number | null = null;
+      const first = MIX_PCT_FIRST_RE.exec(s);
+      const last = !first ? MIX_PCT_LAST_RE.exec(s) : null;
+      if (first) {
+        pct = Number(first[1]);
+        colorRaw = first[2];
+      } else if (last) {
+        colorRaw = last[1];
+        pct = Number(last[2]);
+      }
+      if (pct !== null && (!Number.isFinite(pct) || pct < 0 || pct > 100)) return null;
+      const col = parseColorRgba(colorRaw, resolveVar, seen);
+      return col ? { ...col, pct } : null;
     });
     if (!parsed[0] || !parsed[1]) return null;
     const rawP1 = parsed[0].pct;
@@ -173,13 +221,30 @@ export function normalizeColor(value: string, resolveVar?: (name: string) => str
     const p1 = rawP1 ?? (rawP2 == null ? 50 : 100 - rawP2);
     const p2 = rawP2 ?? (rawP1 == null ? 50 : 100 - rawP1);
     const sum = p1 + p2;
-    if (sum <= 0) return null;
+    if (!Number.isFinite(sum) || sum <= 0) return null;
+    const alphaMultiplier = sum < 100 ? sum / 100 : 1;
     const [w1, w2] = [p1 / sum, p2 / sum];
+    const a1 = parsed[0].alpha * w1;
+    const a2 = parsed[1].alpha * w2;
+    const premulAlpha = a1 + a2;
+    const finalAlpha = premulAlpha * alphaMultiplier;
+    if (finalAlpha <= 0) return { rgb: [0, 0, 0], alpha: 0 };
     const [lab1, lab2] = [rgbToOklab(parsed[0].rgb), rgbToOklab(parsed[1].rgb)];
-    return toHex(oklabToRgb([lab1[0] * w1 + lab2[0] * w2, lab1[1] * w1 + lab2[1] * w2, lab1[2] * w1 + lab2[2] * w2]));
+    const [k1, k2] = [a1 / premulAlpha, a2 / premulAlpha];
+    return {
+      rgb: oklabToRgb([lab1[0] * k1 + lab2[0] * k2, lab1[1] * k1 + lab2[1] * k2, lab1[2] * k1 + lab2[2] * k2]),
+      alpha: finalAlpha,
+    };
   }
 
   return null;
+}
+
+/** A computed colour (`#rrggbb`, `rgb()`, `color(srgb ...)`, `oklab()`, or `color-mix(in oklab, ...)`) as `#rrggbb`, or null. */
+export function normalizeColor(value: string, resolveVar?: (name: string) => string, seen: readonly string[] = []): string | null {
+  const parsed = parseColorRgba(value, resolveVar, seen);
+  if (!parsed || parsed.alpha <= 0) return null;
+  return toHex(parsed.rgb);
 }
 
 export function luminance(hex: string): number {
@@ -196,7 +261,7 @@ export function contrast(a: string, b: string): number {
 /** sRGB mix, close enough to the oklab color-mix in tokens.css for a warning. */
 export function mix(a: string, b: string, weightA: number): string {
   const [x, y] = [parseHex(a) ?? [0, 0, 0], parseHex(b) ?? [0, 0, 0]];
-  return toHex([0, 1, 2].map((i) => x[i] * weightA + y[i] * (1 - weightA)) as [number, number, number]);
+  return toHex([0, 1, 2].map((i) => x[i] * weightA + y[i] * (1 - weightA)) as [number, number, number]) ?? BLACK_HEX;
 }
 
 export type ContrastIssue = { label: string; ratio: number; floor: number };
@@ -241,18 +306,20 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
   const cs = getComputedStyle(probe);
   const resolveVar = (name: string) => cs.getPropertyValue(name);
   const oled = mode === 'dark' && trueBlack;
-  const black = toHex([0, 0, 0]);
   const out = Object.fromEntries(CUSTOM_KEYS.map((k) => {
     const raw = oled && k === 'bg'
-      ? black
+      ? BLACK_HEX
       : oled && k === 'surface'
-        ? `color-mix(in oklab, ${black} 80%, var(--text))`
+        ? `color-mix(in oklab, ${BLACK_HEX} 80%, var(--text))`
         : cs.getPropertyValue(`--${k}`);
-    let hex = normalizeColor(raw, resolveVar);
-    if (!hex) {
-      probe.style.color = `var(--${k})`;
-      hex = normalizeColor(getComputedStyle(probe).color);
-      probe.style.removeProperty('color');
+    const trimmed = raw.trim();
+    let hex = trimmed ? normalizeColor(trimmed, resolveVar) : null;
+    if (!hex && trimmed && trimmed.toLowerCase() !== 'transparent') {
+      // backgroundColor does not inherit from ancestors (defaults to rgba(0, 0, 0, 0)), so unset/transparent tokens yield null.
+      probe.style.removeProperty('background-color');
+      probe.style.backgroundColor = trimmed;
+      hex = normalizeColor(getComputedStyle(probe).backgroundColor);
+      probe.style.removeProperty('background-color');
     }
     return [k, hex];
   }));
@@ -269,7 +336,7 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
 export function customRootState(custom: CustomColors, trueBlack: boolean) {
   const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
   const oled = trueBlack && mode === 'dark';
-  const accentFg: 'dark' | 'light' = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+  const accentFg: 'dark' | 'light' = contrast(DARK_FG_HEX, custom.accent) >= contrast(LIGHT_FG_HEX, custom.accent) ? 'dark' : 'light';
   const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const devices = segDeviceTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const vars: Record<string, string | null> = {
@@ -344,9 +411,9 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
         if (modOverrides.text) root.style.setProperty('--text', modOverrides.text);
         if (modOverrides.accent) {
           root.style.setProperty('--accent', modOverrides.accent);
-          const fg = contrast(toHex([17, 17, 17]), modOverrides.accent) >= contrast(toHex([255, 255, 255]), modOverrides.accent)
-            ? toHex([17, 17, 17])
-            : toHex([255, 255, 255]);
+          const fg = contrast(DARK_FG_HEX, modOverrides.accent) >= contrast(LIGHT_FG_HEX, modOverrides.accent)
+            ? DARK_FG_HEX
+            : LIGHT_FG_HEX;
           root.style.setProperty('--accent-fg', fg);
         }
         if (modOverrides.radius) ds.radius = modOverrides.radius;
