@@ -468,7 +468,7 @@ pub fn try_tool_prefs(dir: &Path) -> Option<ToolPrefs> {
         return None;
     }
     let t = d.get("tools");
-    if t.is_null() || matches!(t, JValue::Undefined) {
+    if t.is_nullish() {
         return Some(ToolPrefs::default());
     }
     if !is_object_like(t) {
