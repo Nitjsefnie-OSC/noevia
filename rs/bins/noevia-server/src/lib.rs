@@ -7,6 +7,7 @@ pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
@@ -925,6 +926,9 @@ pub struct App {
     /// GET /api/engine/devices: its shared one-second answer (Engine Live).
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness state (default OFF via NOEVIA_BRAIN_HANDOVER_V1).
     pub brain_harness: Arc<brain_harness::BrainHarnessState>,
+    /// Abort-on-drop JoinHandle for the Wave 4 zero-LLM rhythm tick scheduler when enabled (R6-4).
+    #[cfg(unix)]
+    pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
@@ -1139,6 +1143,8 @@ impl App {
             brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
                 config.brain_handover_v1,
             )),
+            #[cfg(unix)]
+            rhythm_tick_task: std::sync::Mutex::new(None),
             engine_live: engine_devices_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
@@ -1180,6 +1186,7 @@ impl App {
             agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
+            agents.set_tick_harness(Arc::clone(&app.brain_harness));
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);
@@ -1216,6 +1223,21 @@ impl App {
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
+                #[cfg(unix)]
+                if let Some(rt) = app.config.rhythm_tick.clone() {
+                    if let Ok(handle) = agents_tick::start_rhythm_tick_scheduler(
+                        Arc::downgrade(agents),
+                        Arc::downgrade(&app.brain_harness),
+                        rt.runner,
+                        rt.user,
+                        rt.tz,
+                        rt.interval,
+                    ) {
+                        if let Ok(mut slot) = app.rhythm_tick_task.lock() {
+                            *slot = Some(handle);
+                        }
+                    }
+                }
             }
         }
         app
