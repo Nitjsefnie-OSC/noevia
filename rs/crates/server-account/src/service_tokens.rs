@@ -198,7 +198,7 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
-            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, workspace:hermes",
+            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, web_search, workspace:hermes",
         ));
     };
     scopes.sort_unstable();
@@ -207,6 +207,12 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
         return reply(Reply::error(
             400,
             "workspace:hermes cannot be combined with other scopes",
+        ));
+    }
+    if scopes.contains(&Scope::WebSearch) && scopes.len() != 1 {
+        return reply(Reply::error(
+            400,
+            "web_search cannot be combined with other scopes",
         ));
     }
     if scopes.contains(&Scope::InferenceOwner)
