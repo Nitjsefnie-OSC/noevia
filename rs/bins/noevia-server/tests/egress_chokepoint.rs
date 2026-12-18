@@ -9,7 +9,7 @@
 //!    - ALL path-dependency binaries (`noevia-browser-sidecar`, `cli-runner`,
 //!      `noevia-inference-gate`, `sandbox-model-proxy`), and
 //!    - ALL `build.rs` files under `rs/`
-//!    MUST live in `egress.rs` or an explicitly audited, per-entry-justified allowlist entry.
+//!      MUST live in `egress.rs` or an explicitly audited, per-entry-justified allowlist entry.
 //! 2. Full-`src/` bare `tokio::spawn(` guard across ALL of `rs/bins/noevia-server/src/` (not a
 //!    hand-picked file list!): every request-handling file MUST use
 //!    `crate::egress::spawn_in_context` / `spawn_for_tenant` / `spawn_for_source`; only explicitly
