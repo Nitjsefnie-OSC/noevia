@@ -3006,7 +3006,7 @@ async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embe
 
     // 6. Flow HTTP step (R4-2) via real `flows::Service` + unauthenticated webhook `POST /api/flows/hooks/{id}`!
     {
-        let flows = b.app.flows.as_ref().expect("native workflows enabled");
+        let flows = b.app.flows.as_ref().unwrap();
         let hook_secret = "qa-hook-secret-0123456789abcdef";
         let def = server_workflows::Definition {
             name: "QA External HTTP Flow".into(),
