@@ -25,7 +25,7 @@ const SMART_EFFORT_RE = /\b(step[- ]by[- ]step|in detail|detailed|thoroughly|com
 // thinking") stay on the Fast path. Apostrophes are normalized (curly -> straight) before match.
 const EXPLICIT_THINKING_RE = /\b(think\s+(?:(?:it|this|that|things)\s+)?through|think\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|hard|critically)|think\s+(?:out\s+loud|step[- ]by[- ]step|before\s+(?:you\s+)?answer(?:ing)?)|let'?s\s+think|reason\s+(?:(?:it|this|that)\s+)?through|reason\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|critically)|reason\s+(?:out\s+loud|step[- ]by[- ]step)|(?:show|explain|walk\s+(?:me\s+)?through|use)\s+(?:your\s+)?(?:thinking|reasoning))\b/gi;
 
-const NEGATION_LEAD_RE = /(?:^|\s)(?:(?:please\s+)?(?:don't|do\s+not|dont)(?:\s+(?:need|have)\s+to)?|never|no\s+need\s+(?:to|for)|without|skip|stop|avoid|not\s+to|no)\s+$/i;
+const NEGATION_LEAD_RE = /(?:^|\s)(?:(?:please\s+)?(?:don't|do\s+not|dont|cannot|(?:can|could|should|would|wo|does|did|must|need)n't)|never|no\s+need(?:\s+(?:to|for))?|without|skip|stop|avoid|not|no)(?:\s+(?:even|really))?(?:\s+(?:need|have|having|bother|bothering|try|trying|want|attempt|attempting|rush|start|begin))?(?:\s+(?:to|for))?\s+$/i;
 const THINK_OF_TAIL_RE = /^\s+of\b/i;
 
 function heuristicWantsReasoning(message) {

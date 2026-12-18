@@ -6545,6 +6545,7 @@ mod engine_metrics_captured_fixture_tests {
             egress: false,
             local_turn: true,
             diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),

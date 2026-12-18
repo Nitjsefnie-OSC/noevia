@@ -52,7 +52,7 @@ use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
-use stream::StreamEnd;
+use stream::{RepetitionSource, StreamEnd};
 pub use text::*;
 
 /// State the executor keeps per process, as Node keeps it per module (see rust-chat-native.cjs).
@@ -1013,10 +1013,17 @@ impl<H: Host> Turn<'_, H> {
                 // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
                 // error (so detached/Diary turns are not saved as complete and no title is generated),
                 // and return Ended::Error without running retries/needs_final or close().
-                StreamEnd::Repetition => {
+                StreamEnd::Repetition(source) => {
                     self.settle_markup(&mut current);
-                    current.content = crate::repetition::trim_repeated_tail(&current.content);
-                    current.has_content = js::has_text(&current.content);
+                    let source_tag = match source {
+                        RepetitionSource::Content => {
+                            current.content =
+                                crate::repetition::trim_repeated_content_tail(&current.content);
+                            current.has_content = js::has_text(&current.content);
+                            "content"
+                        }
+                        RepetitionSource::Reasoning => "reasoning",
+                    };
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -1033,13 +1040,15 @@ impl<H: Host> Turn<'_, H> {
                             ],
                         ));
                     }
-                    host.emit(&event(
-                        "error",
-                        vec![
-                            ("text", js::s(REPETITION_STOP_WARNING)),
-                            ("code", js::s("repetition_loop")),
-                        ],
-                    ));
+                    let mut fields = vec![
+                        ("text", js::s(REPETITION_STOP_WARNING)),
+                        ("code", js::s("repetition_loop")),
+                        ("repetitionSource", js::s(source_tag)),
+                    ];
+                    if source == RepetitionSource::Content {
+                        fields.push(("trimmedContent", js::s(current.content.clone())));
+                    }
+                    host.emit(&event("error", fields));
                     return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,

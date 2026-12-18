@@ -79,7 +79,7 @@ fn patterns() -> Option<&'static Patterns> {
                 ){b}"
             ))?,
             negation_lead: re(format!(
-                "(?:^|{s})(?:(?:please{s}+)?(?:don't|do{s}+not|dont)(?:{s}+(?:need|have){s}+to)?|never|no{s}+need{s}+(?:to|for)|without|skip|stop|avoid|not{s}+to|no){s}+$"
+                "(?:^|{s})(?:(?:please{s}+)?(?:don't|do{s}+not|dont|cannot|(?:can|could|should|would|wo|does|did|must|need)n't)|never|no{s}+need(?:{s}+(?:to|for))?|without|skip|stop|avoid|not|no)(?:{s}+(?:even|really))?(?:{s}+(?:need|have|having|bother|bothering|try|trying|want|attempt|attempting|rush|start|begin))?(?:{s}+(?:to|for))?{s}+$"
             ))?,
             think_of_tail: re(format!("^{s}+of{b}"))?,
             verdict: re(format!("{b}(SMART|FAST){b}"))?,

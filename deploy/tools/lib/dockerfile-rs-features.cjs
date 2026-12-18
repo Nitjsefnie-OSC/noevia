@@ -216,7 +216,7 @@ function frontRun(text, cargo) {
   // CI restores). They may sit only on cargo's registry and this stage's target directory; any other flag, mount type
   // or target is refused. The build below touches every source file first, so cargo can reuse a cached dependency but
   // never a cached artifact of this workspace's own code: the binary always comes from the sources of this tree.
-  const mountFlag = /^--mount=type=cache,id=[A-Za-z0-9_.-]+,target=(?:\/usr\/local\/cargo\/registry|\/src\/target)\s+/;
+  const mountFlag = /^--mount=type=cache,id=[A-Za-z0-9_.-]+,target=(?:\/usr\/local\/cargo\/registry|\/src\/target)(?:,sharing=locked)?\s+/;
   for (let m; (m = mountFlag.exec(text));) text = text.slice(m[0].length);
   if (/^\s*(--|\[)/.test(text) || /<</.test(text)) fail('unsupported RUN form');
   let command;
@@ -233,7 +233,7 @@ function frontRun(text, cargo) {
       if (cargo.split('\n').some(line => exact ? line === m[3] + ' = []' : line.startsWith(m[3] + ' = '))) features.add(m[3]);
       tail = tail.slice(m[0].length);
     }
-    const m = /^(cargo[\s\S]*?);\s*cp target\/release\/noevia-server \/out\/noevia-server;\s*\/out\/noevia-server 2>&1 \| grep -q NOEVIA_LEGACY_UPSTREAM;\s*else\s*echo "noevia-rs in this tree has no bins\/noevia-server: the image ships without the Rust front";\s*fi$/.exec(tail);
+    const m = /^(cargo[\s\S]*?);\s*cp target\/release\/noevia-server \/out\/noevia-server;\s*(?:rm -f target\/release\/noevia-server;\s*)?\/out\/noevia-server 2>&1 \| grep -q NOEVIA_LEGACY_UPSTREAM;\s*else\s*echo "noevia-rs in this tree has no bins\/noevia-server: the image ships without the Rust front";\s*fi$/.exec(tail);
     if (!m) fail('unsupported complete front build/output program');
     command = m[1].replace('"$features"', [...features].join(','));
   } else {

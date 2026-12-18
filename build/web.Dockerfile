@@ -35,7 +35,7 @@ COPY rs/ /src/
 WORKDIR /src
 # Cache mounts: the crates and the compiled third-party dependencies are kept between builds (CI restores them). The find
 # touches every source first, so cargo reuses only dependencies, never an artifact of this tree's own code.
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
     find /src -path /src/target -prune -o -type f -exec touch {} +; \
@@ -65,7 +65,7 @@ FROM rust:1.99-slim-bookworm AS web-supervisor
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-web-supervisor-target,target=/src/target \
     set -e; mkdir -p /out; \
     find /src -path /src/target -prune -o -type f -exec touch {} +; \
@@ -80,7 +80,7 @@ FROM rust:1.99-slim-bookworm AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-planner-target,target=/src/vendor/ae-plan/target \
     set -e; mkdir -p /opt/autoengine/share; \
     find /src -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \

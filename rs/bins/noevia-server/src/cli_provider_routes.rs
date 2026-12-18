@@ -27,7 +27,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, Stat
 use axum::response::IntoResponse;
 use cli_runner_proto::{
     Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
-    TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
+    RevokeFailure, TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -39,6 +39,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub const PREFIX: &str = "/api/cli-providers";
 /// The runner's answer limit (contract §9: 504 `runner_timeout`).
 const RUNNER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Logout answer limit: above cli-runner's 20 s logout timeout so a timed-out provider revoke still
+/// deletes the local home and returns `revokeConfirmed: false` rather than 504 (#4110).
+const LOGOUT_RUNNER_TIMEOUT: Duration = Duration::from_secs(25);
+/// Account wipe answer limit: covers up to three signed-in CLIs each timing out at 20 s (#4110).
+const WIPE_RUNNER_TIMEOUT: Duration = Duration::from_secs(70);
 /// SSE keep-alive (contract §5.1).
 const PING: Duration = Duration::from_secs(20);
 /// A capability's life: long enough for one request.
@@ -387,6 +392,39 @@ pub fn provider(f: &Facts) -> Value {
     })
 }
 
+/// Static plain-English revoke warning for `POST /api/cli-providers/{cli}/logout` when the runner
+/// could not confirm remote revocation (#4110). Never includes CLI stdout/stderr or token text.
+pub fn revoke_warning_text(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => "Signed out on this device; the provider did not confirm the revoke. Claude may still have access until you revoke it in your Claude account settings (claude.ai).",
+        Cli::Codex => "Signed out on this device; the provider did not confirm the revoke. OpenAI may still have access until you revoke it in your OpenAI account settings (chatgpt.com).",
+        Cli::Agy => "Signed out on this device; the provider did not confirm the revoke. Google may still have access until you revoke it in your Google Account security settings (myaccount.google.com).",
+        Cli::Freebuff => "Signed out on this device; the provider did not confirm the revoke. The provider may still have access until you revoke this app in your provider account settings.",
+    }
+}
+
+/// Attaches `#4110` revoke confirmation metadata to a logout response. Fails closed (`false`) if an
+/// older runner answer omitted `revoke_confirmed`.
+pub fn apply_logout_revoke(v: &mut Value, cli: Cli, answer: &Answer) {
+    let confirmed = answer.revoke_confirmed.unwrap_or(false);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("revokeConfirmed".into(), Value::Bool(confirmed));
+        if !confirmed {
+            let reason = answer.revoke_failure.unwrap_or(RevokeFailure::Failed);
+            let reason_str = match reason {
+                RevokeFailure::Failed => "failed",
+                RevokeFailure::TimedOut => "timed_out",
+                RevokeFailure::Unavailable => "unavailable",
+            };
+            o.insert("revokeFailure".into(), Value::String(reason_str.into()));
+            o.insert(
+                "revokeWarning".into(),
+                Value::String(revoke_warning_text(cli).into()),
+            );
+        }
+    }
+}
+
 #[cfg(feature = "rust-chatgpt-status")]
 fn mask(email: &str) -> Option<String> {
     server_chatgpt_status::mask_email(&js_json::JValue::from(email))
@@ -592,18 +630,31 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if let Err(res) = json_body(body).await {
                 return *res;
             }
-            let op = if matches!(target, Target::Refresh(_)) {
-                Op::Refresh
+            let is_logout = matches!(target, Target::Logout(_));
+            let (op, limit) = if is_logout {
+                (Op::Logout, LOGOUT_RUNNER_TIMEOUT)
             } else {
-                Op::Logout
+                (Op::Refresh, RUNNER_TIMEOUT)
             };
-            match call(&paths, &user, op, Some(cli), RunnerRequest::default()).await {
+            match call_within(
+                limit,
+                &paths,
+                &user,
+                op,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
                 Ok(c) if c.answer.ok => {
                     match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
-                        Some(f) => ok_json(
-                            StatusCode::OK,
-                            with_enabled(provider(f), &switches(app, &user)),
-                        ),
+                        Some(f) => {
+                            let mut v = with_enabled(provider(f), &switches(app, &user));
+                            if is_logout {
+                                apply_logout_revoke(&mut v, cli, &c.answer);
+                            }
+                            ok_json(StatusCode::OK, v)
+                        }
                         None => refused(Refusal::Internal),
                     }
                 }
@@ -1230,15 +1281,43 @@ pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;
 
+/// Result of a completed CLI account wipe (#4110): local homes are always deleted and the uid is
+/// retired, while `revoke_confirmed` / `unconfirmed_revokes` report whether any provider logout failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WipeOutcome {
+    pub revoke_confirmed: bool,
+    pub unconfirmed_revokes: Vec<Cli>,
+}
+
 /// Account deletion (admin_user_routes.rs `cleanup`): every login cancelled, every CLI's own logout,
 /// the account's homes deleted and its uid retired. Runs whenever a runner is configured, flag or
 /// not, so a flag turned off later cannot leave a deleted account's sign-ins behind.
-pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
+pub async fn wipe(app: &App, user: &str) -> Result<WipeOutcome, WipeFailed> {
     let Some(paths) = app.config.cli_runner.as_ref() else {
-        return Ok(());
+        return Ok(WipeOutcome {
+            revoke_confirmed: true,
+            unconfirmed_revokes: Vec::new(),
+        });
     };
-    match call(paths, user, Op::Wipe, None, RunnerRequest::default()).await {
-        Ok(c) if c.answer.ok => Ok(()),
+    match call_within(
+        WIPE_RUNNER_TIMEOUT,
+        paths,
+        user,
+        Op::Wipe,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => {
+            let unconfirmed_revokes = c.answer.unconfirmed_revokes.unwrap_or_default();
+            let revoke_confirmed =
+                c.answer.revoke_confirmed.unwrap_or(false) && unconfirmed_revokes.is_empty();
+            Ok(WipeOutcome {
+                revoke_confirmed,
+                unconfirmed_revokes,
+            })
+        }
         _ => Err(WipeFailed),
     }
 }
@@ -1463,5 +1542,68 @@ mod tests {
         })
         .unwrap();
         assert!(s.contains("\"replay\":true"));
+    }
+
+    #[test]
+    fn apply_logout_revoke_maps_ok_failures_and_fails_closed_when_omitted_4110() {
+        let facts = Facts {
+            cli: Cli::Claude,
+            installed: true,
+            version: Some("9.9.9".into()),
+            state: "signed_out".into(),
+            plan: None,
+            email: None,
+            checked_at: Some(1),
+            login_id: None,
+            turns: true,
+        };
+        // Confirmed -> revokeConfirmed=true, no warning/failure keys.
+        let mut ok_v = provider(&facts);
+        apply_logout_revoke(
+            &mut ok_v,
+            Cli::Claude,
+            &Answer {
+                revoke_confirmed: Some(true),
+                ..Answer::ok()
+            },
+        );
+        assert_eq!(ok_v["revokeConfirmed"], json!(true));
+        assert!(ok_v.get("revokeWarning").is_none());
+        assert!(ok_v.get("revokeFailure").is_none());
+
+        // Each failure kind -> revokeConfirmed=false, exact revokeFailure, plain warning with revoke hint.
+        for (kind, expect) in [
+            (RevokeFailure::Failed, "failed"),
+            (RevokeFailure::TimedOut, "timed_out"),
+            (RevokeFailure::Unavailable, "unavailable"),
+        ] {
+            let mut v = provider(&facts);
+            apply_logout_revoke(
+                &mut v,
+                Cli::Claude,
+                &Answer {
+                    revoke_confirmed: Some(false),
+                    revoke_failure: Some(kind),
+                    ..Answer::ok()
+                },
+            );
+            assert_eq!(v["revokeConfirmed"], json!(false));
+            assert_eq!(v["revokeFailure"], json!(expect));
+            let warn = v["revokeWarning"].as_str().expect("warning string");
+            assert!(
+                warn.contains("Signed out on this device; the provider did not confirm the revoke")
+            );
+            assert!(warn.contains("claude.ai"));
+        }
+
+        // Legacy runner answer omitting revoke_confirmed -> fails closed to false.
+        let mut legacy = provider(&facts);
+        apply_logout_revoke(&mut legacy, Cli::Codex, &Answer::ok());
+        assert_eq!(legacy["revokeConfirmed"], json!(false));
+        assert_eq!(legacy["revokeFailure"], json!("failed"));
+        assert!(legacy["revokeWarning"]
+            .as_str()
+            .unwrap()
+            .contains("chatgpt.com"));
     }
 }

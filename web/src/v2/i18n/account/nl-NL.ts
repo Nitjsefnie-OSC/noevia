@@ -288,6 +288,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) wordt afgemeld en kan niet meer inloggen totdat je het account weer aanzet. Er wordt niets verwijderd.",
   "account.admin.typeToConfirm": "Typ {username} om te bevestigen",
   "account.admin.removed": "{name} is verwijderd.",
+  "account.admin.removedRevokeUnconfirmed": "{name} verwijderd op dit apparaat; de aanbieder heeft de intrekking niet bevestigd ({providers}). Trek de toegang in via de accountinstellingen van die aanbieders.",
   "account.admin.removeFailed": "Die persoon kon niet worden verwijderd. Probeer het opnieuw.",
   "account.admin.isOff": "{name} staat uit.",
   "account.admin.removeForGood": "Voorgoed verwijderen",

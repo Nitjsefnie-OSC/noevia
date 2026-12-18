@@ -3374,7 +3374,8 @@ async fn native_downloads(
                         "placement must be single-gpu or all-gpus",
                     );
                 }
-                let keep = (!mode.is_empty() && section.is_none()).then_some(mode);
+                let is_main_download = section.is_none();
+                let keep = (!mode.is_empty() && is_main_download).then_some(mode);
                 return match planner.plan(section, body).await {
                     Ok(plan) => {
                         let now = std::time::SystemTime::now()
@@ -3383,11 +3384,25 @@ async fn native_downloads(
                         let records = keep
                             .map(|mode| setup::records(&plan.jobs, &mode, now))
                             .unwrap_or_default();
+                        let dl_paths: Vec<String> = if is_main_download {
+                            plan.jobs.iter().map(|j| j.filename.clone()).collect()
+                        } else {
+                            Vec::new()
+                        };
                         let response = download_plan_response(table, plan);
                         if response.status() == StatusCode::OK {
                             if let Some(cards) = table.cards() {
                                 for record in &records {
                                     cards.setups().save(record);
+                                }
+                            }
+                            #[cfg(feature = "native-section-writes")]
+                            if is_main_download && !dl_paths.is_empty() {
+                                if let Some(writes) = state.section_writes.clone() {
+                                    let _guard = writes.lock().await;
+                                    for path in &dl_paths {
+                                        writes.clear_removed_for_download(path);
+                                    }
                                 }
                             }
                         }

@@ -228,7 +228,25 @@ pub fn spawn(app: &std::sync::Arc<crate::App>) {
                     move |id| account_exists(&probe, id),
                     |id| {
                         let app = std::sync::Arc::clone(&app2);
-                        async move { crate::cli_provider_routes::wipe(&app, &id).await.is_ok() }
+                        async move {
+                            match crate::cli_provider_routes::wipe(&app, &id).await {
+                                Ok(outcome) => {
+                                    if !outcome.revoke_confirmed {
+                                        let names: Vec<&str> = outcome
+                                            .unconfirmed_revokes
+                                            .iter()
+                                            .map(|c| c.as_str())
+                                            .collect();
+                                        eprintln!(
+                                            "noevia-server: warning: background wipe provider revoke unconfirmed for: {}",
+                                            if names.is_empty() { "cli".to_owned() } else { names.join(", ") }
+                                        );
+                                    }
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        }
                     },
                 )
                 .await;

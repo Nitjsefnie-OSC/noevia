@@ -60,6 +60,15 @@ case "$1 $2" in
     esac
     ;;
   "auth logout")
+    if [ -f "$CLAUDE_CONFIG_DIR/../hang-logout" ]; then
+      echo "sk-ant-oat01-SECRETTOKEN4110" >&2
+      sleep 30
+    fi
+    if [ -f "$CLAUDE_CONFIG_DIR/../fail-logout" ]; then
+      echo "revoke failed 503 sk-ant-oat01-SECRETTOKEN4110"
+      echo "revoke stderr sk-ant-oat01-SECRETTOKEN4110" >&2
+      exit 1
+    fi
     rm -f "$TOKEN"
     echo "Logged out."
     ;;
