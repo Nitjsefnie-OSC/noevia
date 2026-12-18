@@ -301,36 +301,12 @@ impl Sizing {
 
 // ── models.ini (llamacpp-presets.cjs, read only) ─────────────────────────────────────────────
 
-/// llamacpp-presets.cjs `fields`: canonical names and aliases, in their order.
-const FIELDS: &[(&str, &[&str])] = &[
-    ("ctx-size", &["c", "LLAMA_ARG_CTX_SIZE"]),
-    ("parallel", &["np", "LLAMA_ARG_N_PARALLEL"]),
-    (
-        "n-gpu-layers",
-        &["ngl", "gpu-layers", "LLAMA_ARG_N_GPU_LAYERS"],
-    ),
-    ("cache-type-k", &["ctk", "LLAMA_ARG_CACHE_TYPE_K"]),
-    ("cache-type-v", &["ctv", "LLAMA_ARG_CACHE_TYPE_V"]),
-    ("flash-attn", &["fa", "LLAMA_ARG_FLASH_ATTN"]),
-    ("batch-size", &["b", "LLAMA_ARG_BATCH"]),
-    ("ubatch-size", &["ub", "LLAMA_ARG_UBATCH"]),
-    ("cache-ram", &["cram", "LLAMA_ARG_CACHE_RAM"]),
-    ("image-max-tokens", &["LLAMA_ARG_IMAGE_MAX_TOKENS"]),
-    ("spec-type", &["LLAMA_ARG_SPEC_TYPE"]),
-    ("spec-draft-n-max", &["LLAMA_ARG_SPEC_DRAFT_N_MAX"]),
-    ("spec-draft-p-min", &["LLAMA_ARG_SPEC_DRAFT_P_MIN"]),
-    ("temp", &[]),
-    ("top-p", &[]),
-    ("top-k", &["LLAMA_ARG_TOP_K"]),
-    ("min-p", &[]),
-    ("repeat-penalty", &[]),
-];
-
+/// Canonical field name from `llamacpp_presets::FIELDS`, in its order (single source of truth).
 pub(crate) fn canonical(key: &str) -> Option<&'static str> {
-    FIELDS
+    llamacpp_presets::FIELDS
         .iter()
-        .find(|(k, aliases)| *k == key || aliases.contains(&key))
-        .map(|(k, _)| *k)
+        .find(|f| f.name == key || f.aliases.contains(&key))
+        .map(|f| f.name)
 }
 
 /// ECMAScript `\s`.
@@ -611,9 +587,9 @@ impl Presets {
             .map(|s| (s.start, s.end, s.options.as_slice()))
     }
 
-    /// `get(model).fields`: every editable field name, in `fields` order.
+    /// `get(model).fields`: every editable field name, in `llamacpp_presets::FIELDS` order.
     pub fn field_names() -> Vec<&'static str> {
-        FIELDS.iter().map(|(k, _)| *k).collect()
+        llamacpp_presets::FIELDS.iter().map(|f| f.name).collect()
     }
 
     /// `{...profile.defaults, ...profile.options}` of `get(model)`.
@@ -1639,5 +1615,44 @@ mod tests {
             )))
             .unwrap();
         assert_eq!(plain_total, 77);
+    }
+
+    #[test]
+    fn preset_table_derives_from_llamacpp_presets_and_parses_placement_levers() {
+        let want: Vec<&str> = llamacpp_presets::FIELDS.iter().map(|f| f.name).collect();
+        assert_eq!(Presets::field_names(), want);
+        for f in llamacpp_presets::FIELDS {
+            assert_eq!(canonical(f.name), Some(f.name), "{}", f.name);
+            for alias in f.aliases {
+                assert_eq!(canonical(alias), Some(f.name), "{alias} -> {}", f.name);
+            }
+        }
+        let ini = concat!(
+            "version = 1\n",
+            "[*]\n",
+            "t = 8\n",
+            "sm = row\n",
+            "[placed]\n",
+            "model = /models/placed.gguf\n",
+            "c = 8192\n",
+            "ncmoe = 13\n",
+            "ts = 49,33\n",
+            "mg = 1\n",
+            "LLAMA_ARG_THREADS = 16\n",
+        );
+        let parsed = parse_presets(ini.to_owned()).unwrap();
+        let current = parsed.current("placed");
+        let get = |k: &str| {
+            current
+                .iter()
+                .find(|(ck, _)| *ck == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("ctx-size"), Some("8192"));
+        assert_eq!(get("n-cpu-moe"), Some("13"));
+        assert_eq!(get("tensor-split"), Some("49,33"));
+        assert_eq!(get("main-gpu"), Some("1"));
+        assert_eq!(get("split-mode"), Some("row"));
+        assert_eq!(get("threads"), Some("16"));
     }
 }
