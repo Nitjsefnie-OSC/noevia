@@ -23,3 +23,4 @@ mod web_chip_912;
 mod web_chip_924;
 mod web_chip_963;
 mod web_chip_972;
+mod web_mode_footer_3992;

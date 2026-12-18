@@ -571,6 +571,17 @@ impl From<NameNotText> for Refused {
 pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Offer, Refused> {
     let mut routing = routing(t, sel, o.ranked.as_deref());
     let mut pinned = sel.added.clone();
+    // #3992: an explicit web-on turn keeps web-search past tool routing, just as Automatic additions do.
+    if t.policy.personal_gate
+        && t.web_chip == Some(true)
+        && sel
+            .selected
+            .iter()
+            .any(|id| id == tools_mode::WEB_SEARCH_BOX)
+        && !pinned.iter().any(|id| id == tools_mode::WEB_SEARCH_BOX)
+    {
+        pinned.push(tools_mode::WEB_SEARCH_BOX.to_string());
+    }
     // chat.cjs (`selectedBoxes.includes('diary') && !pinned.includes('diary') &&
     // (automaticBoxesFor(message).includes('diary') || (automaticLocal &&
     // carriedPublicBoxes(...).includes('diary')))`): no Automatic or compact guard, and only the
@@ -654,20 +665,41 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    // chat.cjs `scopeIds`: a turn whose boxes Automatic or the composer's chips added names them
-    // (the routed ids when routing ran, else the selection); otherwise only a narrowed route does.
-    let scope_ids = if routing.narrowed {
-        Some(&routing.ids)
-    } else if !sel.added.is_empty() || chip_added(t, sel) {
-        Some(if routing.routed {
-            &routing.ids
-        } else {
-            &sel.selected
+    // #3992: derive the turn footer (`tools_scope`) from the real per-turn enabled tool set (`resolved.tools`),
+    // so a box that was turned off, blocked by account policy, or dropped by budget is never listed.
+    let resolved_names: Vec<&str> = resolved
+        .tools
+        .iter()
+        .filter_map(|tool| tool.get("function").get("name").as_str())
+        .collect();
+    let enabled_ids: Vec<String> = ids
+        .iter()
+        .filter(|id| match t.boxes.iter().find(|b| &b.id == *id) {
+            Some(b) => b.tools.iter().any(|tool| {
+                tool.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(|n| resolved_names.contains(&n))
+            }),
+            None => !t.policy.personal_gate,
         })
+        .cloned()
+        .collect();
+    let added_enabled = sel.added.iter().any(|id| enabled_ids.contains(id));
+    let chip_enabled = chip_added(t, sel, &enabled_ids);
+    let personal_enabled = t.policy.personal_gate
+        && !t.policy.diary_context
+        && enabled_ids
+            .iter()
+            .any(|id| chat_egress::is_personal_box(id) && t.policy.personal_on.contains(id));
+    let scope_ids = if !enabled_ids.is_empty()
+        && (routing.narrowed || added_enabled || chip_enabled || personal_enabled)
+    {
+        Some(enabled_ids.as_slice())
     } else {
         None
     };
-    let scope = scope_event(t.boxes, scope_ids.map(Vec::as_slice));
+    let scope = scope_event(t.boxes, scope_ids);
     let names: Vec<&str> = active_tools
         .iter()
         .filter_map(|tool| tool.get("function").get("name").as_str())
@@ -722,14 +754,14 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
 /// Whether the composer's chips (`body.turnToolboxes`, or `webChip: true` for the web search box,
 /// #924) added a box [`request_toolboxes`] kept: one of the turn's boxes that neither the
 /// project's list nor Automatic's additions already carried (noevia-web#284).
-fn chip_added(t: &ToolTurn<'_>, sel: &Selection) -> bool {
+fn chip_added(t: &ToolTurn<'_>, sel: &Selection, enabled_ids: &[String]) -> bool {
     let picked = |id: &str| {
         (t.web_chip == Some(true) && id == tools_mode::WEB_SEARCH_BOX)
             || matches!(t.turn_toolboxes, JValue::Arr(chips)
                 if chips.iter().any(|c| c.as_str() == Some(id)))
     };
     let base = selected_toolbox_ids(t.project, t.connected);
-    sel.selected
+    enabled_ids
         .iter()
         .any(|id| !base.contains(id) && !sel.added.contains(id) && picked(id))
 }

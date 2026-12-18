@@ -434,7 +434,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     // noevia-rs#963 (privacy): a web egress tool of an account whose relayed turn has the Web chip OFF is
     // never sent (web_chip_turns.rs); core and the native executor both call through here.
     if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
-        eprintln!("[tools] {name} not run: the Web chip is off for this turn");
+        eprintln!("[tools] {name} not run: web search is off for this turn");
         return Answer::plain(text);
     }
     // Default-deny for a turn that is not provably local: no tool argument may name the account's Brain or

@@ -1478,6 +1478,10 @@ function createChatHandler({
     // Routing ranks and may narrow the rest, but never drops a box this message asked for; the default boxes stay
     // ahead of the additions, as in requestToolboxes.
     const pinned = [...automaticAdded];
+    // #3992: an explicit webMode "on" keeps web-search past tool routing.
+    if (webChoice === 'on' && selectedBoxes.includes('web-search') && !pinned.includes('web-search')) {
+      pinned.push('web-search');
+    }
     if (selectedBoxes.includes('diary') && !pinned.includes('diary') && (toolModes.automaticBoxesFor(message).includes('diary') || (automaticLocal && toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() }).includes('diary')))) {
       pinned.push('diary');
     }
@@ -1844,8 +1848,31 @@ function createChatHandler({
     const boxInfo = (id) => { const b = allToolboxes().find((x) => x.id === id); return { id, label: b?.label || id, inApp: isInAppBox(b) }; };
     // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given; so does a turn
     // whose composer chips (body.turnToolboxes) added a box neither the project nor Automatic carried (noevia-web#284).
-    const chipAdded = Array.isArray(body.turnToolboxes) && (() => { const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) }); return selectedBoxes.some((id) => !base.includes(id) && !automaticAdded.includes(id) && body.turnToolboxes.includes(id)); })();
-    const scopeIds = routing.narrowed ? routing.ids : (automaticAdded.length || chipAdded) ? (routing.routed ? routing.ids : selectedBoxes) : null;
+    // #3992: derive the turn footer (`tools_scope`) from the real per-turn enabled tool set (`resolved.tools`),
+    // so a toolbox that is off, blocked by account policy, or dropped by budget is never listed.
+    const resolvedToolNames = new Set(resolved.tools.map((t) => t?.function?.name).filter(Boolean));
+    const availableBoxes = allToolboxes();
+    const availableToolNames = new Set(availableBoxes.flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter(Boolean));
+    const resolvedMatchesCatalogue = resolvedToolNames.size === 0 || [...resolvedToolNames].some((n) => availableToolNames.has(n));
+    const boxEnabled = (id) => {
+      const b = availableBoxes.find((x) => x.id === id);
+      if (!b || !Array.isArray(b.tools) || !b.tools.length) return false;
+      if (resolvedMatchesCatalogue) return b.tools.some((t) => resolvedToolNames.has(t?.function?.name));
+      return b.tools.some((t) => t?.function?.name && !blocked(t.function.name));
+    };
+    const candidateScopeIds = routing.routed ? routing.ids : selectedBoxes;
+    const enabledScopeIds = candidateScopeIds.filter(boxEnabled);
+    const chipAdded = (() => {
+      const hasTurnPick = Array.isArray(body.turnToolboxes) && body.turnToolboxes.length > 0;
+      const webPinnedOn = webChoice === 'on';
+      if (!hasTurnPick && !webPinnedOn) return false;
+      const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) });
+      return enabledScopeIds.some((id) => !base.includes(id) && !automaticAdded.includes(id)
+        && ((webPinnedOn && id === 'web-search') || (hasTurnPick && body.turnToolboxes.includes(id))));
+    })();
+    const addedEnabled = automaticAdded.some((id) => enabledScopeIds.includes(id));
+    const personalEnabled = !inDiary() && enabledScopeIds.some((id) => tm.isPersonalBox(id) && toolPrefs.personal.includes(id));
+    const scopeIds = enabledScopeIds.length && (routing.narrowed || addedEnabled || chipAdded || personalEnabled) ? enabledScopeIds : null;
     send({ type: 'tools_scope', text: scopeIds ? scopeIds.map(boxLabel).join(', ') : '', ...(scopeIds ? { boxes: scopeIds.map(boxInfo) } : {}) });
     if (pinnedSkill) send({ type: 'skills_scope', text: pinnedSkill.record.name });
     else if (autoSkills.length) send({ type: 'skills_scope', text: autoSkills.map((s) => s.name).join(', ') });

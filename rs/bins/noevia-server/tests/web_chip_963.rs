@@ -37,7 +37,7 @@ const MESSAGE: &str = "QA pb45 r3 repro: search the web for the latest news abou
 const ADMISSION: &str = "/internal/inference-admission/lease";
 const ANSWER: &str = "qa web answer";
 /// What the front answers a web call it refuses (web_chip_turns.rs `refused`).
-const REFUSED: &str = "ERROR: tavily_search was not run: Web search is off for this message (the Web chip), so nothing was sent to the web.";
+const REFUSED: &str = "ERROR: tavily_search was not run: Web search is off for this message, so nothing was sent to the web. Ask the user to set Web search to On or Auto in the Tools sheet.";
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
@@ -1039,4 +1039,138 @@ async fn an_api_clients_web_chip_false_is_off() {
         web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
         "a browser's chip false stays automatic: {text}"
     );
+}
+
+/// #3992: `webMode: "on"` (with no `webChip` field) enables web search on both deferred and native chat paths,
+/// and `webMode: "off"` refuses even when a stray `webChip: true` is present, with Tools-sheet wording (no "Web chip").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_mode_on_and_off_on_deferred_and_native_paths_3992() {
+    let _serial = SERIAL.lock().await;
+    // 1. Deferred path (Rust relay -> Node core).
+    let s = setup(A, ADMIN, "native").await;
+    let on_body = serde_json::json!({ "message": MESSAGE, "history": [], "webMode": "on" });
+    let (status, answer) = deferred(&s, on_body.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(answer["text"], ANSWER);
+    assert_eq!(tool_calls(&s.up), 1);
+    assert_eq!(
+        s.core.turns.lock().unwrap()[0]["webMode"],
+        serde_json::json!("on"),
+        "webMode must be relayed unchanged to core"
+    );
+
+    let off_body = serde_json::json!({
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "off",
+        "webChip": true
+    });
+    let (status, answer) = deferred(&s, off_body).await;
+    assert_eq!(status, 200);
+    let refused_text = answer["text"].as_str().unwrap_or("");
+    assert_eq!(refused_text, REFUSED);
+    assert!(
+        !refused_text.to_lowercase().contains("web chip"),
+        "refusal must not mention removed Web chip: {refused_text}"
+    );
+    assert!(
+        refused_text.contains("Tools sheet"),
+        "refusal must direct the user to the Tools sheet: {refused_text}"
+    );
+    assert_eq!(tool_calls(&s.up), 1, "off turn must not call upstream web");
+
+    // 2. Rust-native path: `webMode: "on"` without `webChip` offers tavily_search even on a plain prompt.
+    let (ns, engine) = native_setup(A, ADMIN).await;
+    let plain_on = serde_json::json!({
+        "mode": "chat",
+        "spaceId": "chat",
+        "message": "Write a haiku about cedar trees.",
+        "history": [],
+        "webMode": "on"
+    });
+    let (status, text) = chat(&ns, &plain_on).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        ns.core.turns.lock().unwrap().is_empty(),
+        "prepared natively: {text}"
+    );
+    assert!(
+        web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
+        "webMode=on must offer tavily_search natively: {text}"
+    );
+
+    // Rust-native `webMode: "off"` even with stray `webChip: true` offers no web tools.
+    let off_native = serde_json::json!({
+        "mode": "chat",
+        "spaceId": "chat",
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "off",
+        "webChip": true
+    });
+    let (status, text) = chat(&ns, &off_native).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(web_tools_offered(&engine, &text), Vec::<String>::new());
+    assert_eq!(tool_calls(&ns.up), 0);
+}
+
+/// #3992: Admin/account permissions always win over `webMode: "on"`.
+/// When all curated web-search tools are blocked in `tool_policies`, `webMode: "on"` must not enable web search
+/// on either the deferred relay path or the Rust-native path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_without_web_permission_plus_web_mode_on_stays_off_3992() {
+    let _serial = SERIAL.lock().await;
+    let block_web = |dir: &std::path::Path| {
+        let db = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
+        for tool in ["tavily_search", "tavily_extract", "tavily_research"] {
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,block,1)",
+                (A, tool),
+            )
+            .unwrap();
+        }
+    };
+
+    // 1. Deferred relay path: even with webMode=on, front refuses the web tool call.
+    let s = setup(A, ADMIN, "native").await;
+    block_web(s._dir.path());
+    let on_body = serde_json::json!({
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "on"
+    });
+    let (status, answer) = deferred(&s, on_body.clone()).await;
+    assert_eq!(status, 200);
+    let refused_text = answer["text"].as_str().unwrap_or("");
+    assert!(
+        refused_text.contains("not allowed for this account"),
+        "expected account-blocked refusal, got: {refused_text}"
+    );
+    assert!(
+        !refused_text.to_lowercase().contains("web chip"),
+        "refusal must not mention removed Web chip: {refused_text}"
+    );
+    assert_eq!(tool_calls(&s.up), 0, "blocked account must never reach web");
+
+    // 2. Rust-native path: even with webMode=on, no tavily_* tools are offered and nothing reaches web.
+    let (ns, engine) = native_setup(A, ADMIN).await;
+    block_web(ns._dir.path());
+    let (status, text) = chat(
+        &ns,
+        &serde_json::json!({
+            "mode": "chat",
+            "spaceId": "chat",
+            "message": MESSAGE,
+            "history": [],
+            "webMode": "on"
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        web_tools_offered(&engine, &text),
+        Vec::<String>::new(),
+        "blocked account must not be offered web tools even with webMode=on: {text}"
+    );
+    assert_eq!(tool_calls(&ns.up), 0);
 }

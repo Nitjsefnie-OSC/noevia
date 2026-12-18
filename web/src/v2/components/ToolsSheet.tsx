@@ -13,12 +13,12 @@ import '../i18n/chat';
 import { useT } from '../i18n';
 
 /** A row of choices where exactly one is picked (web search for this chat). */
-function Choice<V extends string>({ label, value, options, onChange }: { label: string; value: V; options: { id: V; text: string }[]; onChange: (v: V) => void }) {
+function Choice<V extends string>({ label, value, options, onChange, disabled = false }: { label: string; value: V; options: { id: V; text: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-full bg-selected p-0.5 text-xs">
+    <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} className={cn('inline-flex shrink-0 rounded-full bg-selected p-0.5 text-xs', disabled && 'opacity-60')}>
       {options.map((o) => (
-        <button key={o.id} type="button" role="radio" aria-checked={o.id === value} data-choice={o.id} onClick={() => onChange(o.id)}
-          className={cn('h-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch', o.id === value ? 'bg-surface font-medium shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
+        <button key={o.id} type="button" role="radio" aria-checked={o.id === value} data-choice={o.id} disabled={disabled} onClick={() => !disabled && onChange(o.id)}
+          className={cn('h-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch disabled:cursor-not-allowed', o.id === value ? 'bg-surface font-medium shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
       ))}
     </div>
   );
@@ -60,9 +60,10 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
       <div data-tools-scroll className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-2.5">
         <section aria-label={t('chat.tools.thisChat')}>
           <h3 className="text-xs font-semibold text-fg">{t('chat.tools.thisChat')}</h3>
-          <Row title={t('chat.tools.web')} hint={t('chat.tools.webHint')}>
-            <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} />
+          <Row title={t('chat.tools.web')} hint={tools.webUnavailable ? undefined : t('chat.tools.webHint')}>
+            <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} disabled={tools.webUnavailable !== null} />
           </Row>
+          {tools.webUnavailable && <p data-web-blocked-note className="text-xs text-fg-muted">{t(tools.webUnavailable === 'blocked' ? 'chat.tools.webBlocked' : 'chat.tools.webUnavailable')}</p>}
           {tools.savedWebOff && <button type="button" data-web-back-on className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={tools.webBackOn}>{t('chat.tools.webBackOn')}</button>}
         </section>
         {(tools.loading || tools.failed || tools.standard.length > 0 || tools.personal.length > 0) && (

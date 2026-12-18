@@ -185,6 +185,7 @@ const WEB_EGRESS_BOXES = ['web-search', 'web-crawl'];
 function webChoice({ webMode, webChip, userOff } = {}) {
   if (webMode === 'on') return 'on';
   if (webMode === 'off') return 'off';
+  if (webMode === 'auto') return userOff === true ? 'off' : 'auto';
   if (webChip === true) return 'on';
   if (userOff === true) return 'off';
   return 'auto';

@@ -206,6 +206,7 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
                 <ChevronRight className="size-3.5 shrink-0 transition-transform duration-fast group-data-[state=open]/tool:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
+                {c.notRunReason === 'webOff' && <p data-web-off-hint className="mb-1.5 text-xs text-fg-muted">{t('chat.tool.notRunWebOffHint')}</p>}
                 {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
                 {c.result && <ToolResult call={c} result={c.result} />}
               </CollapsibleContent>
