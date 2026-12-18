@@ -8,6 +8,34 @@ fail() {
     exit 2
 }
 
+# Scrub loader and runtime injection variables before either supervisor branch runs.
+# Keep the `case` pipeline in a top-level helper so older POSIX /bin/sh parsers
+# (including macOS bash 3.2) never see an unparenthesised `case` inside `$(...)`.
+_list_scrub_vars() {
+    export -p | while IFS= read -r _line; do
+        case "$_line" in
+            ("export "*)
+                _name=${_line#export }
+                _name=${_name%%=*}
+                case "$_name" in
+                    (""|[0-9]*|*[!A-Za-z0-9_]*) continue ;;
+                    (LD_*|NODE_*|PYTHON*|OPENSSL_*|SSL_*) printf '%s\n' "$_name" ;;
+                esac
+                ;;
+        esac
+    done
+}
+
+scrub_startup_env() {
+    unset GCONV_PATH LOCPATH NLSPATH HOSTALIASES RES_OPTIONS GETCONF_DIR
+    _vars=$(_list_scrub_vars)
+    for _var in $_vars; do
+        unset "$_var"
+    done
+    unset _vars _var
+}
+scrub_startup_env
+
 case "${CODE_SANDBOX_SUPERVISOR_IMPL-node}" in
     node)
         reaper=/srv/session-reaper.py
@@ -19,7 +47,6 @@ case "${CODE_SANDBOX_SUPERVISOR_IMPL-node}" in
             fail "nondumpable addon is unavailable"
         [ -f "$python" ] && [ -x "$python" ] ||
             fail "python3 is unavailable"
-        unset NODE_OPTIONS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
         exec "$python" -I -S "$reaper" --supervise-node /usr/local/bin/node /srv/supervisor.cjs
         ;;
     rust)
