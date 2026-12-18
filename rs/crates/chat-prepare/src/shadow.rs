@@ -214,7 +214,7 @@ fn covered(
     if space.as_str().is_some_and(crate::retrieval::is_diary_space) {
         return Err("diary");
     }
-    // `spaceId?.startsWith(...)` throws for a truthy value that is not text (core refuses it first).
+    // core/server/chat.cjs refuses any non-nullish, non-string `spaceId` with 400 before turn preparation (#4222).
     if !space.is_nullish() && space.as_str().is_none() {
         return Err("space");
     }

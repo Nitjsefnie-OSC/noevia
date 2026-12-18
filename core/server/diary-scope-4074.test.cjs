@@ -8,16 +8,24 @@ const { createToolboxes } = require('./toolboxes.cjs');
 
 const tmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-scope-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
-test('isDiarySpace: case-insensitive, trimmed, Unicode case-folded, fail-closed (#4222)', () => {
-  for (const yes of [
-    'diary', 'Diary', 'DIARY', 'Diary-notes', 'diary-extras', 'diaryX', 'dIaRy-1',
-    ' diary', 'diary ', '  Diary  ', '\tDiary-notes\n', '\u00A0DIARY\u2003', '\uFEFFDiary',
-    'D\u0130ARY', 'D\u0130ary-notes', '  D\u0130ARY  ',
-  ]) assert.equal(scope.isDiarySpace(yes), true, JSON.stringify(yes));
-  for (const no of [
-    '', '   ', 'free', 'work-notes', 'my-diary', 'not-diary', 'dia', 'diar', 'diar\u00FD',
-    null, undefined, 7, {}, [],
-  ]) assert.equal(scope.isDiarySpace(no), false, JSON.stringify(no));
+test('shared parity table (Node + Rust): space, chatId and tool vectors (#4222)', () => {
+  const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/diary-scope-parity.v1.vectors.json'), 'utf8'));
+  assert.ok(vectors.space.length >= 50, `expected full space table, got ${vectors.space.length}`);
+  for (const { input, want } of vectors.space) {
+    assert.equal(scope.isDiarySpace(input), want, `space ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: input }), want, `isDiaryScope(space) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.chatId) {
+    assert.equal(scope.isDiaryChatId(input), want, `chatId ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: 'free', chatId: input }), want, `isDiaryScope(chatId) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.tool) {
+    assert.equal(scope.isDiaryTool(input), want, `tool ${JSON.stringify(input)}`);
+  }
+  for (const bad of [null, undefined, 7, {}, []]) {
+    assert.equal(scope.isDiarySpace(bad), false, `non-string space ${JSON.stringify(bad)}`);
+    assert.equal(scope.isDiaryChatId(bad), false, `non-string chatId ${JSON.stringify(bad)}`);
+  }
 });
 
 test('isDiaryScope: the space, the Diary project by either name, or a diary chat id', () => {

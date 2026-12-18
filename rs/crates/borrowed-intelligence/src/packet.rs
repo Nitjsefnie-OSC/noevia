@@ -366,27 +366,6 @@ impl std::fmt::Debug for Packet {
     }
 }
 
-/// Same normalisation as `diary-scope.cjs` `isDiarySpace` / `chat_prepare::retrieval::is_diary_space`:
-/// trim Unicode whitespace + BOM, Unicode case-fold (incl. U+0130 `İ` -> `i`), prefix `"diary"`.
-fn is_diary_space(s: &str) -> bool {
-    let trimmed = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-    let mut chars = trimmed.chars();
-    let mut folded = String::with_capacity(5);
-    for _ in 0..5 {
-        let Some(c) = chars.next() else {
-            return false;
-        };
-        if c == '\u{0130}' {
-            folded.push('i');
-        } else {
-            for lc in c.to_lowercase() {
-                folded.push(lc);
-            }
-        }
-    }
-    folded == "diary"
-}
-
 /// Diary data by origin: the declared source, the same rule the chat uses for external providers
 /// (`provider_egress::egress_refusal`), the private toolbox names, and a case-insensitive space
 /// check so `Diary-…` cannot slip past the lower-case test.
@@ -405,7 +384,7 @@ fn is_diary(o: &Origin, policy: &Policy) -> bool {
             &diary_project,
         )
         .is_some()
-        || is_diary_space(&o.space_id)
+        || policy_leaves::diary_scope::is_diary_space(&o.space_id)
         || o.toolbox.as_deref().is_some_and(|t| {
             PRIVATE_TOOLBOXES
                 .iter()

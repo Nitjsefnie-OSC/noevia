@@ -414,6 +414,7 @@ function createChatHandler({
     // provider prefill, not only the final upstream request's network time.
     const exchangeStartedAt = Date.now();
     const { spaceId, message, history } = body || {};
+    if (spaceId !== undefined && spaceId !== null && typeof spaceId !== 'string') return json(res, 400, { error: 'spaceId must be a string' });
     const diarySpace = require('./diary-scope.cjs').isDiarySpace(spaceId);
     try { recordChatPath({ path: 'node', diary: spaceId === 'diary' || spaceId === 'diary-extras', compact: body?.compactOnly === true }); } catch { /* never fails a turn */ }
     if (spaceId === 'diary-extras') {

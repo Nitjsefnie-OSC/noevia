@@ -25,8 +25,14 @@ const DIARY_VARIANTS = [
   '  diary  ',
   '  Diary-notes  ',
   '\tDIARY\n',
+  '\u0085Diary-notes',
   '\u00A0Diary-notes\u2003',
   '\uFEFFDiary',
+  '\u200BDiary',
+  'D\u200Biary',
+  'Di\u00ADary',
+  '\uFF24\uFF29\uFF21\uFF32\uFF39',
+  '\uFF44iary',
   'D\u0130ARY',
   'D\u0130ary-notes',
 ];
@@ -238,13 +244,17 @@ test('Node path sites (:690 multimodal, :782 record, :2171 declineEndsReply, :30
     files: [{ name: 'note.txt', content: 'synthetic project note' }],
   };
 
-  // :690 multimodal + :3181 title + :782 record
-  for (const spaceId of ['Diary', 'DIARY', 'Diary-notes', '  Diary-notes  ', '\uFEFFDiary', 'D\u0130ARY']) {
-    const { state } = await runNodeTurn(t, { spaceId, project: projectWithFiles, multimodalOn: true });
+  // :690 multimodal + :3181 title + :782 record (partial-replies)
+  for (const spaceId of [
+    'Diary', 'DIARY', 'Diary-notes', '  Diary-notes  ', '\u0085Diary-notes',
+    '\uFEFFDiary', '\u200BDiary', 'D\u200Biary', '\uFF24\uFF29\uFF21\uFF32\uFF39', '\uFF44iary', 'D\u0130ARY',
+  ]) {
+    const { dir, state } = await runNodeTurn(t, { spaceId, project: projectWithFiles, multimodalOn: true });
     assert.equal(state.ragCalls.length, 1, `${JSON.stringify(spaceId)} ran text rag`);
     assert.equal(Boolean(state.ragCalls[0]?.images), false, `${JSON.stringify(spaceId)}: multimodal images must be off`);
     assert.equal(state.titlesSaved.length, 0, `${JSON.stringify(spaceId)}: title must not be saved`);
     assert.equal(state.events.some((e) => e.type === 'title'), false, `${JSON.stringify(spaceId)}: no title event`);
+    assert.equal(fs.existsSync(path.join(dir, 'partial-replies')), false, `${JSON.stringify(spaceId)}: no partial-replies record written`);
   }
 
   // Control: non-Diary space gets multimodal, title, and record.
@@ -298,6 +308,24 @@ test('Node path sites (:690 multimodal, :782 record, :2171 declineEndsReply, :30
   });
   assert.equal(declinedControl.state.events.some((e) => e.type === 'paused' && e.reason === 'declined'), true, 'work-notes: declineEndsReply ends reply');
   assert.equal(declinedControl.state.requests.filter((r) => r.stream !== false).length, 1, 'work-notes: no second round after decline');
+});
+
+test('non-string non-nullish spaceId is refused early with 400 (fail closed, #4222)', { skip: skipWasm }, async (t) => {
+  for (const bad of [1, 0, true, false, {}, ['diary']]) {
+    const { dir, state } = await runNodeTurn(t, { spaceId: bad });
+    assert.equal(state.json?.code, 400, `${JSON.stringify(bad)} must return 400`);
+    assert.equal(state.json?.payload?.error, 'spaceId must be a string', `${JSON.stringify(bad)} error wording`);
+    assert.equal(state.requests.length, 0, `${JSON.stringify(bad)}: no upstream request`);
+    assert.equal(state.ragCalls.length, 0, `${JSON.stringify(bad)}: no rag`);
+    assert.equal(state.titlesSaved.length, 0, `${JSON.stringify(bad)}: no title`);
+    assert.equal(fs.existsSync(path.join(dir, 'partial-replies')), false, `${JSON.stringify(bad)}: no partial-replies`);
+  }
+  // Nullish spaceId remains valid (ordinary project/free chat).
+  for (const ok of [undefined, null]) {
+    const { state } = await runNodeTurn(t, { spaceId: ok });
+    assert.equal(state.json, undefined, `${String(ok)} must not be refused`);
+    assert.equal(state.titlesSaved.length, 1, `${String(ok)} still titles normally`);
+  }
 });
 
 test('real lowercase "diary" space still routes to the Diary companion without recording or titling', { skip: skipWasm }, async (t) => {

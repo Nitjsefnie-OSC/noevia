@@ -4,27 +4,56 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-/** Whether `spaceId` names a Diary space (`diary`, `Diary`, `DIARY`, `Diary-notes`, leading/trailing
- *  whitespace / BOM, Unicode case-fold incl. U+0130 `İ` -> `i`): fails closed so anything that could be
- *  a Diary space is treated as Diary everywhere (noevia#4222). Non-string values (e.g. omitted `spaceId`)
- *  return false. */
+// Explicit Unicode White_Space (all 25 code points, incl. U+0085 NEL and U+3000) and invisible /
+// default-ignorable strip set, matching rs/crates/policy-leaves/src/diary_scope.rs byte for byte
+// (pinned by core/contracts/diary-scope-parity.v1.vectors.json, noevia#4222).
+const INVISIBLE_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+const EDGE_WS_RE = /^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
+const FULLWIDTH_ASCII_RE = /[\uFF01-\uFF5E]/g;
+
+/** Normalise a Diary identifier identically to Rust `policy_leaves::diary_scope::normalise`:
+ *  1. strip invisibles, 2. trim explicit Unicode White_Space (incl. NEL), 3. fold full-width ASCII,
+ *  4. map U+0130 `İ` -> `i` and Unicode-lowercase. */
+function normaliseDiaryId(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(INVISIBLE_RE, '')
+    .replace(EDGE_WS_RE, '')
+    .replace(FULLWIDTH_ASCII_RE, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\u0130/g, 'i')
+    .toLowerCase();
+}
+
+/** Whether `spaceId` names a Diary space (`diary`, `Diary`, `DIARY`, `Diary-notes`, `\u0085Diary`,
+ *  `ＤＩＡＲＹ`, `\u200BDiary`, ...): fails closed everywhere (noevia#4222). Non-string values
+ *  (e.g. omitted `spaceId`) return false here; HTTP chat endpoints refuse non-nullish non-string
+ *  `spaceId` with 400 before turn preparation. */
 function isDiarySpace(spaceId) {
-  if (typeof spaceId !== 'string') return false;
-  return spaceId.trim().replace(/\u0130/g, 'i').toLowerCase().startsWith('diary');
+  return normaliseDiaryId(spaceId).startsWith('diary');
+}
+
+/** Whether `chatId` names a Diary chat (`diary-...` or `diary_...` after normalisation). */
+function isDiaryChatId(chatId) {
+  const norm = normaliseDiaryId(chatId);
+  return norm.startsWith('diary-') || norm.startsWith('diary_');
 }
 
 /** The turn belongs to the Diary: its space or a `diary…` one, its extras chats, or the Diary project by either
  *  name (the fixed project, or a chat's context project of a `diary…` chat). */
 function isDiaryScope({ spaceId, projectId, chatId } = {}) {
-  const starts = (value, re) => typeof value === 'string' && re.test(value);
-  return isDiarySpace(spaceId) || require('./multimodal-rag.cjs').diaryProject(projectId) || starts(chatId, /^diary[-_]/i);
+  return isDiarySpace(spaceId) || require('./multimodal-rag.cjs').diaryProject(projectId) || isDiaryChatId(chatId);
 }
 
-/** `diary`, `diary_*`, `diary-*` or the Diary's MCP server, in any segment of a namespaced tool name. The rule
- *  of the Rust front's chat_graph.rs `is_diary_tool`. */
+/** `diary`, `diary_*`, `diary-*` or the Diary's MCP server, in any segment of a namespaced tool name.
+ *  Identical to Rust `policy_leaves::diary_scope::is_diary_tool`. */
 function isDiaryTool(name) {
-  return String(name || '').split('__').flatMap((part) => part.split(/[./:]/))
-    .some((segment) => /^diary($|[_-])/i.test(segment) || /^noevia[_-]diary/i.test(segment));
+  const norm = normaliseDiaryId(String(name || ''));
+  return norm.split('__').flatMap((part) => part.split(/[./:]/))
+    .some((raw) => {
+      const seg = raw.replace(EDGE_WS_RE, '');
+      return seg === 'diary' || seg.startsWith('diary_') || seg.startsWith('diary-')
+        || seg.startsWith('noevia_diary') || seg.startsWith('noevia-diary');
+    });
 }
 
 const CALL_LISTS = new Set(['toolCalls', 'tool_calls', 'tools', 'toolInvocations', 'content']);
@@ -84,4 +113,4 @@ function remoteServer(server) {
 /** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
 const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
 
-module.exports = { remoteServer, REMOTE_TOOL_TEXT, isDiarySpace, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };

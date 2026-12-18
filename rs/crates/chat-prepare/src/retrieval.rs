@@ -183,27 +183,9 @@ pub fn loads_project(project_id: &JValue, body: &JValue) -> bool {
     project_id.truthy() && body.get("spaceId").as_str() != Some("diary")
 }
 
-/// `diary-scope.cjs` `isDiarySpace(spaceId)`: whether `s` names a Diary space after trimming
-/// Unicode whitespace / BOM and Unicode case-folding (incl. U+0130 `İ` -> `i`), matching the
-/// `"diary"` prefix fail-closed (noevia#4222).
-pub fn is_diary_space(s: &str) -> bool {
-    let trimmed = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-    let mut chars = trimmed.chars();
-    let mut folded = String::with_capacity(5);
-    for _ in 0..5 {
-        let Some(c) = chars.next() else {
-            return false;
-        };
-        if c == '\u{0130}' {
-            folded.push('i');
-        } else {
-            for lc in c.to_lowercase() {
-                folded.push(lc);
-            }
-        }
-    }
-    folded == "diary"
-}
+/// `diary-scope.cjs` `isDiarySpace(spaceId)`: re-exported from the single shared normaliser in
+/// `policy_leaves::diary_scope` (noevia#4222).
+pub use policy_leaves::diary_scope::is_diary_space;
 
 /// `multimodal-rag.cjs` `diaryProject(projectId)`: the Diary's extras project or a Diary chat's
 /// attachments project (`/^cowork-chat-context-diary[-_]/i`).

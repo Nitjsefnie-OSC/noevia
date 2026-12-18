@@ -247,31 +247,16 @@ fn place_for<'a>(
     }
 }
 
-/// Whether `s` starts with "diary" after trimming Unicode whitespace / BOM and Unicode case-folding
-/// (the Diary's spaces: "diary", "Diary", "DIARY-notes", "  Diary  ", "D\u{0130}ARY", "diaryX"):
-/// delegates to `chat_prepare::retrieval::is_diary_space`, matching `diary-scope.cjs` `isDiarySpace`
-/// (noevia#4166, noevia#4222).
+/// Whether `s` names a Diary space: delegates to the single shared normaliser in
+/// `policy_leaves::diary_scope`, matching `diary-scope.cjs` `isDiarySpace` (noevia#4166, noevia#4222).
 pub(crate) fn is_diary_space(s: &str) -> bool {
-    chat_prepare::retrieval::is_diary_space(s)
+    policy_leaves::diary_scope::is_diary_space(s)
 }
 
-/// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`), also when a
-/// namespace is put in front of it: any segment of the name, split on `__`, `.`, `/` and `:`, that is `diary`,
-/// starts `diary_` / `diary-`, or names the Diary's MCP server (`noevia_diary...`, as in hermes-gateway
-/// `mcp__<server>__<tool>`). The in-app Diary box stores bare `diary_*` names (core mcp-toolbox-manifest.cjs);
-/// the prefixed forms come from the agent paths (hermes-gateway egress.rs, the code harness's `mcp__*`).
+/// A Diary tool's name: delegates to the single shared normaliser in `policy_leaves::diary_scope`,
+/// matching `diary-scope.cjs` `isDiaryTool` (noevia#4222).
 pub(crate) fn is_diary_tool(name: &str) -> bool {
-    name.split("__")
-        .flat_map(|part| part.split(['.', '/', ':']))
-        .any(|seg| {
-            let seg = seg.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-            let b = seg.as_bytes();
-            let word = is_diary_space(seg) && matches!(seg.chars().nth(5), None | Some('_' | '-'));
-            let server = b.get(..12).is_some_and(|h| {
-                h.eq_ignore_ascii_case(b"noevia_diary") || h.eq_ignore_ascii_case(b"noevia-diary")
-            });
-            word || server
-        })
+    policy_leaves::diary_scope::is_diary_tool(name)
 }
 
 /// The name of a tool call entry (`name`, or OpenAI-style `function.name`).
