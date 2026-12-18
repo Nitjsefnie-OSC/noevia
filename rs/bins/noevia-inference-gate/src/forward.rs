@@ -138,8 +138,11 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
         }
         Class::Model {
-            model, autoload, ..
+            mut model,
+            mut autoload,
+            ..
         } => {
+            let mut outgoing = outgoing;
             let lease = match lease_from_headers(&gate, &parts.headers) {
                 Ok(lease) => lease,
                 Err(refusal) => return refuse(&gate, refusal),
@@ -160,6 +163,59 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     ],
                 );
             }
+            // Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold)
+            // must never load a side model or evict the active GPU model. Exempt/resident models
+            // pass through; otherwise reroute to the already-loaded GPU model without autoload,
+            // or refuse with 409 AutomatedLoadDenied when no GPU model is loaded.
+            let automated_no_load = gate.cfg.automated_no_load
+                && by_hold.is_none()
+                && autoload
+                && (matches!(
+                    lane,
+                    crate::queue::Lane::Agent | crate::queue::Lane::Unproven
+                ) || meta.class == inference_admission::Priority::Background);
+            if automated_no_load {
+                let (is_exempt, canon_req, active_gpu) = gate.with(|inner, _| {
+                    let canon = inner.sched.canon(&model);
+                    let exempt = inner.sched.exempt(&canon);
+                    let active = inner
+                        .sched
+                        .holder()
+                        .or_else(|| inner.sched.switch_model())
+                        .map(str::to_owned);
+                    (exempt, canon, active)
+                });
+                if !is_exempt {
+                    let Some(active) = active_gpu else {
+                        gate.emit_log(
+                            "gate.automated_load_denied",
+                            &[
+                                ("requested", model.as_str().into()),
+                                ("lane", lane.label().into()),
+                                ("class", meta.class.as_str().into()),
+                            ],
+                        );
+                        return refuse(&gate, Refusal::AutomatedLoadDenied);
+                    };
+                    if canon_req != active {
+                        let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
+                            return refuse(&gate, Refusal::AutomatedLoadDenied);
+                        };
+                        outgoing = rewritten;
+                        gate.emit_log(
+                            "gate.automated_reroute",
+                            &[
+                                ("requested", model.as_str().into()),
+                                ("routed_to", active.as_str().into()),
+                                ("lane", lane.label().into()),
+                                ("class", meta.class.as_str().into()),
+                            ],
+                        );
+                        model = active;
+                    }
+                    autoload = false;
+                }
+            }
             match admit_request(
                 &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
             )
@@ -178,6 +234,11 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         .await
                 }
                 Ok(None) => {
+                    // Fail closed: an automated request that reached Arrival::Pass (e.g. model
+                    // unloaded mid-flight) must never forward to upstream where autoload could fire.
+                    if automated_no_load && !autoload {
+                        return refuse(&gate, Refusal::AutomatedLoadDenied);
+                    }
                     send_model_request(&gate, &parts, &path, &model, outgoing, None, permit).await
                 }
                 Err(refusal) => refuse(&gate, refusal),
@@ -465,6 +526,9 @@ async fn send_model_request(
     let Ok(mut body_val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) else {
         return send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
     };
+    // Normalize OpenRouter/Hermes `reasoning: {enabled, effort}` object into top-level
+    // `reasoning_effort` so llama-server and the capability mapper honour it identically.
+    normalize_reasoning_object(&mut body_val);
     let Some(requested_effort) = body_val
         .get("reasoning_effort")
         .and_then(serde_json::Value::as_str)
@@ -480,10 +544,15 @@ async fn send_model_request(
     let mut effort_header: Option<String> = None;
     let mut effective_requested = requested_effort.clone();
 
+    let mut thinking_disabled = false;
     if let Some(ref c) = caps {
         if let Some(rw) = rewrite_top_level_effort(&mut body_val, c, allow_above_high) {
+            let disable_thinking = matches!(
+                rw.mapped,
+                MappedEffort::DisableThinking | MappedEffort::DisableWithBudgetZero(_)
+            );
+            thinking_disabled = disable_thinking;
             if rw.mapped.was_changed() {
-                let disable_thinking = matches!(rw.mapped, MappedEffort::DisableThinking);
                 log(
                     "gate.reasoning_effort_remap",
                     &[
@@ -529,6 +598,23 @@ async fn send_model_request(
             effective_requested = new_lvl.clone();
         }
         effort_header = Some(clamped.header_value().to_owned());
+    }
+
+    // Apply configured small reasoning token budget when effective effort is "low" and caller
+    // did not explicitly supply a reasoning/thinking token budget.
+    if !thinking_disabled && effective_requested == "low" {
+        if let Some(budget) = gate.cfg.low_reasoning_budget_tokens {
+            if let Some(obj) = body_val.as_object_mut() {
+                if !obj.contains_key("reasoning_budget_tokens")
+                    && !obj.contains_key("thinking_budget_tokens")
+                {
+                    obj.insert(
+                        "reasoning_budget_tokens".to_owned(),
+                        serde_json::Value::Number(budget.into()),
+                    );
+                }
+            }
+        }
     }
 
     let send_bytes = match serde_json::to_vec(&body_val) {
@@ -787,5 +873,59 @@ impl HttpBody for GuardedBody {
 
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
+    }
+}
+
+/// Rewrite the top-level `"model"` field of a buffered JSON request body to `target_model`.
+fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing, ()> {
+    let Outgoing::Buffered(raw) = outgoing else {
+        return Err(());
+    };
+    let mut val = serde_json::from_slice::<serde_json::Value>(&raw).map_err(|_| ())?;
+    let obj = val.as_object_mut().ok_or(())?;
+    if !obj.contains_key("model") {
+        return Err(());
+    }
+    obj.insert(
+        "model".to_owned(),
+        serde_json::Value::String(target_model.to_owned()),
+    );
+    let encoded = serde_json::to_vec(&val).map_err(|_| ())?;
+    Ok(Outgoing::Buffered(Bytes::from(encoded)))
+}
+
+/// Normalize OpenRouter/Hermes `reasoning: {enabled, effort}` into top-level `reasoning_effort`
+/// when `reasoning_effort` is absent, removing the nested `reasoning` object so upstream
+/// llama-server cannot ignore it.
+fn normalize_reasoning_object(body: &mut serde_json::Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key("reasoning_effort") {
+        return;
+    }
+    let Some(reasoning_val) = obj.get("reasoning").and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let enabled = reasoning_val
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool);
+    let effort = reasoning_val
+        .get("effort")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let normalized = if enabled == Some(false) {
+        Some("none".to_owned())
+    } else {
+        effort
+    };
+    if let Some(lvl) = normalized {
+        obj.insert(
+            "reasoning_effort".to_owned(),
+            serde_json::Value::String(lvl),
+        );
+        obj.remove("reasoning");
     }
 }

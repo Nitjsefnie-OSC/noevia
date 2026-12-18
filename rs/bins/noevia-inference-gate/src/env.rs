@@ -201,6 +201,29 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         slots,
         max_background_wait_ms,
     };
+    let automated_no_load = match read("INFERENCE_GATE_AUTOMATED_NO_LOAD") {
+        None => user_token.is_some() || hermes_agent_token.is_some(),
+        Some(v) => match v.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => {
+                return Err(
+                    "INFERENCE_GATE_AUTOMATED_NO_LOAD must be a boolean (0/1/true/false)".into(),
+                )
+            }
+        },
+    };
+    let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
+        None => None,
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) if (1..=8192).contains(&n) => Some(n),
+            _ => {
+                return Err(
+                    "GATE_LOW_REASONING_BUDGET_TOKENS must be a whole number from 1 to 8192".into(),
+                )
+            }
+        },
+    };
     Ok(GateConfig {
         listen,
         upstream,
@@ -229,6 +252,8 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         agent_token,
         hermes_agent_token,
         require_token,
+        automated_no_load,
+        low_reasoning_budget_tokens,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })

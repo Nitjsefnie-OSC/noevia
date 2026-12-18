@@ -61,6 +61,8 @@ pub enum Refusal {
     PathNotAllowed,
     /// Strict lane-token mode (`INFERENCE_GATE_REQUIRE_TOKEN`) refused a request without a valid token.
     TokenRequired,
+    /// Automated or background caller cannot trigger a GPU model load when no GPU model is loaded.
+    AutomatedLoadDenied,
 }
 
 impl Refusal {
@@ -91,6 +93,7 @@ impl Refusal {
             Self::InvalidHold => "invalid_hold",
             Self::PathNotAllowed => "path_not_allowed",
             Self::TokenRequired => "token_required",
+            Self::AutomatedLoadDenied => "automated_load_denied",
         }
     }
 
@@ -117,6 +120,7 @@ impl Refusal {
             Self::BodyTimeout => 408,
             Self::AdminRequired | Self::PathNotAllowed => 403,
             Self::TokenRequired => 401,
+            Self::AutomatedLoadDenied => 409,
         }
     }
 
@@ -163,6 +167,7 @@ impl Refusal {
             Self::InvalidHold => "The maintenance hold header is not valid.",
             Self::PathNotAllowed => "This endpoint is not exposed through the inference gate.",
             Self::TokenRequired => "A valid inference lane token is required.",
+            Self::AutomatedLoadDenied => "Automated callers cannot load or switch GPU models when no GPU model is resident.",
         }
     }
 }

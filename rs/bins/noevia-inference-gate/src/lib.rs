@@ -167,6 +167,12 @@ pub struct GateConfig {
     /// lease, resume, stop, or run a model must carry a valid lane token (`x-noevia-class-token`)
     /// or the admin token (`x-noevia-gate-admin`), else 401 `token_required` (noevia#4178).
     pub require_token: bool,
+    /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
+    /// never trigger a GPU model load or evict the active GPU model.
+    pub automated_no_load: bool,
+    /// Optional sampler reasoning token budget applied when effective effort is `"low"` and the
+    /// caller did not explicitly specify `reasoning_budget_tokens` (`GATE_LOW_REASONING_BUDGET_TOKENS`).
+    pub low_reasoning_budget_tokens: Option<u32>,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -218,6 +224,8 @@ impl GateConfig {
             agent_token: None,
             hermes_agent_token: None,
             require_token: false,
+            automated_no_load: false,
+            low_reasoning_budget_tokens: None,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
