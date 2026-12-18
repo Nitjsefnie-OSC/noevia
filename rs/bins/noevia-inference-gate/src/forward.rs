@@ -483,12 +483,14 @@ async fn send_model_request(
     if let Some(ref c) = caps {
         if let Some(rw) = rewrite_top_level_effort(&mut body_val, c, allow_above_high) {
             if rw.mapped.was_changed() {
+                let disable_thinking = matches!(rw.mapped, MappedEffort::DisableThinking);
                 log(
                     "gate.reasoning_effort_remap",
                     &[
                         ("model", canon.as_str().into()),
                         ("requested", rw.requested.as_str().into()),
                         ("applied", rw.mapped.header_value().into()),
+                        ("enable_thinking", (!disable_thinking).into()),
                     ],
                 );
             }
