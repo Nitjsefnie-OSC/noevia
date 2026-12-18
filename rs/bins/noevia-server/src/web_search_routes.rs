@@ -5,9 +5,11 @@
 //! 1. **Dedicated least-privilege service token only** (`Scope::WebSearch`, held alone): never
 //!    accepts session cookies, legacy tokens, device tokens, or service tokens carrying other scopes.
 //!    Incoming `Cookie` headers are ignored; responses never set `Set-Cookie`.
-//! 2. **Honours the account's Noevia web policy**: refuses (`403`, zero outbound requests) when the
-//!    account has `"web-search"` turned off in `account-preferences.json` (`server_account::tool_prefs`)
-//!    or when the specific tool (`tavily_search` / `tavily_extract`) is blocked in `tool_policies`
+//! 2. **Honours the account's Noevia web policy (fail closed)**: refuses (`403`, zero outbound
+//!    requests) when `app.config.data_dir` is unset, `user_dir` cannot be resolved,
+//!    `account-preferences.json` is unreadable or corrupt (`server_account::try_tool_prefs` returns
+//!    `None`), the account has `"web-search"` turned off in `account-preferences.json`, or the
+//!    specific tool (`tavily_search` / `tavily_extract`) is blocked in `tool_policies`
 //!    (`connector_routes::mode_of`).
 //! 3. **Diary egress gate**: refuses (`403`, zero outbound requests, never logs the query/URL) any
 //!    query or URL that matches Noevia's shared Rung-0 Diary/private-egress detector
@@ -93,20 +95,31 @@ fn take_rate_slot(token_id: &str) -> Result<(), u64> {
     // Prune stale buckets if the map grows.
     if map.len() > 256 {
         map.retain(|_, q| {
-            while q.front().is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW) {
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW)
+            {
                 q.pop_front();
             }
             !q.is_empty()
         });
     }
     let q = map.entry(token_id.to_owned()).or_default();
-    while q.front().is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW) {
+    while q
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW)
+    {
         q.pop_front();
     }
     if q.len() >= MAX_RPM_PER_TOKEN {
         let retry_after = q
             .front()
-            .map(|t| RATE_WINDOW.saturating_sub(now.duration_since(*t)).as_secs().max(1))
+            .map(|t| {
+                RATE_WINDOW
+                    .saturating_sub(now.duration_since(*t))
+                    .as_secs()
+                    .max(1)
+            })
             .unwrap_or(1);
         return Err(retry_after);
     }
@@ -171,10 +184,8 @@ fn json_response(status: StatusCode, body: &Value) -> Response<Body> {
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    res.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res.headers_mut().insert(
         header::HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
@@ -195,7 +206,10 @@ fn denied_response(why: ServiceTokenDenied) -> Response<Body> {
     json_response(status, &json!({ "error": msg }))
 }
 
-async fn authenticate(app: &Arc<App>, bearer: String) -> Result<ServiceTokenInfo, ServiceTokenDenied> {
+async fn authenticate(
+    app: &Arc<App>,
+    bearer: String,
+) -> Result<ServiceTokenInfo, ServiceTokenDenied> {
     let app = Arc::clone(app);
     tokio::task::spawn_blocking(move || {
         let store = app
@@ -225,23 +239,26 @@ async fn authenticate(app: &Arc<App>, bearer: String) -> Result<ServiceTokenInfo
 
 /// Checks whether `user_id` is allowed to run `tool_name` (`tavily_search` or `tavily_extract`)
 /// according to the exact same account preferences and per-tool policy chat enforces.
-pub fn account_web_allowed(
-    app: &App,
-    user_id: &str,
-    tool_name: &str,
-) -> Result<(), PolicyRefusal> {
-    if let Some(data_dir) = app.config.data_dir.as_deref() {
-        let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
-            return Err(PolicyRefusal::WebSearchDisabled);
-        };
-        let prefs = server_account::tool_prefs(&user_dir);
-        if prefs
-            .off
-            .iter()
-            .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
-        {
-            return Err(PolicyRefusal::WebSearchDisabled);
-        }
+///
+/// Fails closed: if `app.config.data_dir` is unset, `user_dir` cannot be resolved, or
+/// `account-preferences.json` is unreadable/corrupt (`try_tool_prefs` returns `None`), refuses
+/// with [`PolicyRefusal::WebSearchDisabled`].
+pub fn account_web_allowed(app: &App, user_id: &str, tool_name: &str) -> Result<(), PolicyRefusal> {
+    let Some(data_dir) = app.config.data_dir.as_deref() else {
+        return Err(PolicyRefusal::WebSearchDisabled);
+    };
+    let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
+        return Err(PolicyRefusal::WebSearchDisabled);
+    };
+    let Some(prefs) = server_account::try_tool_prefs(&user_dir) else {
+        return Err(PolicyRefusal::WebSearchDisabled);
+    };
+    if prefs
+        .off
+        .iter()
+        .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
+    {
+        return Err(PolicyRefusal::WebSearchDisabled);
     }
     if crate::connector_routes::mode_of(app, user_id, tool_name, false) == "block" {
         return Err(PolicyRefusal::ToolBlocked);
@@ -449,12 +466,7 @@ enum BackendOutcome {
     Failed(String),
 }
 
-async fn execute_backend(
-    app: &Arc<App>,
-    user_id: &str,
-    op: Op,
-    args: Value,
-) -> BackendOutcome {
+async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> BackendOutcome {
     let tool_name = op.tool_name();
     let max_bytes = op.max_text_bytes();
 
@@ -466,7 +478,9 @@ async fn execute_backend(
     ) {
         if let Some(snap) = crate::mcp_discovery::discovered(handle).await {
             if let Ok(server_id) = crate::tool_runner::route_mcp_tool(&snap, tool_name, None) {
-                let j_args = js_json::parse(&args.to_string()).unwrap_or_else(|_| js_json::JValue::obj(std::iter::empty::<(&str, js_json::JValue)>()));
+                let j_args = js_json::parse(&args.to_string()).unwrap_or_else(|_| {
+                    js_json::JValue::obj(std::iter::empty::<(&str, js_json::JValue)>())
+                });
                 let req = crate::mcp_call::Request {
                     user: user_id.to_owned(),
                     workspace_user: Some(user_id.to_owned()),
@@ -637,7 +651,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
                 "This web search tool is blocked for this account.",
             ),
         };
-        return json_response(StatusCode::FORBIDDEN, &json!({ "error": msg, "code": code }));
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({ "error": msg, "code": code }),
+        );
     }
 
     let args = match op {
@@ -804,7 +821,7 @@ mod tests {
             "ftp://example.com/a",
             "http://127.0.0.1:8080/secret",
             "http://10.0.0.1/admin", // host-hygiene: allow private-ipv4 -- SSRF test fixture
-            "http://192.168.1.1/", // host-hygiene: allow private-ipv4 -- SSRF test fixture
+            "http://192.168.1.1/",   // host-hygiene: allow private-ipv4 -- SSRF test fixture
             "http://169.254.169.254/latest/meta-data/", // host-hygiene: allow link-local-ula -- SSRF metadata test fixture
             "http://[::1]/",
             "http://user:pass@93.184.216.34/",

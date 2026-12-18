@@ -496,7 +496,14 @@ async fn size_caps_ssrf_and_plain_text_sanitization_hold() {
 
     // Oversized body (> 8 KiB) -> 413, 0 backend calls.
     let huge_body = format!(r#"{{"query":"{}"}}"#, "a".repeat(9000));
-    let r_big = send(addr, "POST", "/api/web/search", &bearer(&web_tok), &huge_body).await;
+    let r_big = send(
+        addr,
+        "POST",
+        "/api/web/search",
+        &bearer(&web_tok),
+        &huge_body,
+    )
+    .await;
     assert_eq!(r_big.status, 413);
 
     // Oversized query (> 500 chars) -> 400, 0 backend calls.
@@ -555,7 +562,9 @@ async fn size_caps_ssrf_and_plain_text_sanitization_hold() {
     let stext = sj["text"].as_str().unwrap();
     assert_eq!(sj["truncated"], true);
     assert!(stext.len() <= MAX_SEARCH_TEXT_BYTES);
-    assert!(!stext.contains("<script") && !stext.contains("stealCookies") && !stext.contains("<p>"));
+    assert!(
+        !stext.contains("<script") && !stext.contains("stealCookies") && !stext.contains("<p>")
+    );
 
     let r_fetch = send(
         addr,
@@ -571,4 +580,116 @@ async fn size_caps_ssrf_and_plain_text_sanitization_hold() {
     assert_eq!(fj["truncated"], true);
     assert!(ftext.len() <= MAX_FETCH_TEXT_BYTES);
     assert!(!ftext.contains("<script") && !ftext.contains("stealCookies"));
+}
+
+#[tokio::test]
+async fn corrupt_prefs_and_missing_data_dir_fail_closed_with_zero_backend_calls() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let (addr, stub, _stop) = boot(d.path()).await;
+
+    let r_web = issue(addr, "hermes-web", &["web_search"]).await;
+    assert_eq!(r_web.status, 201, "{}", r_web.body);
+    let web_tok = r_web.json()["token"].as_str().unwrap().to_owned();
+
+    // 1. Corrupt JSON in account-preferences.json -> 403 web_search_disabled, 0 backend calls.
+    let user_dir = server_projects::store::user_dir(d.path(), ADMIN).unwrap();
+    std::fs::create_dir_all(&user_dir).unwrap();
+    for bad in [
+        "{not valid json",
+        r#"{"version":1,"tools":"not-an-object"}"#,
+        "[]",
+    ] {
+        std::fs::write(user_dir.join("account-preferences.json"), bad).unwrap();
+        let rs = send(
+            addr,
+            "POST",
+            "/api/web/search",
+            &bearer(&web_tok),
+            r#"{"query":"rust docs"}"#,
+        )
+        .await;
+        assert_eq!(rs.status, 403, "corrupt prefs {bad}: {}", rs.body);
+        assert_eq!(rs.json()["code"], "web_search_disabled");
+
+        let rf = send(
+            addr,
+            "POST",
+            "/api/web/fetch",
+            &bearer(&web_tok),
+            r#"{"url":"https://93.184.216.34/doc"}"#,
+        )
+        .await;
+        assert_eq!(rf.status, 403, "corrupt prefs {bad}: {}", rf.body);
+        assert_eq!(rf.json()["code"], "web_search_disabled");
+    }
+    assert_eq!(
+        stub.calls.lock().unwrap().len(),
+        0,
+        "corrupt prefs must produce zero backend calls"
+    );
+
+    // 2. Missing app.config.data_dir (None) -> HTTP 403 web_search_disabled, 0 backend calls.
+    // Remove the corrupt prefs file first so only `data_dir = None` can trigger refusal.
+    std::fs::remove_file(user_dir.join("account-preferences.json")).unwrap();
+    let stub2 = StubState {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        reply_text: Arc::new(Mutex::new("should never be returned".to_owned())),
+    };
+    let stub2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stub2_addr = stub2_listener.local_addr().unwrap();
+    let stub2_router = Router::new()
+        .route("/internal/research/tool", post(stub_tool))
+        .with_state(stub2.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(stub2_listener, stub2_router).await;
+    });
+
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let env2: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", format!("http://{stub2_addr}")),
+        ("NOEVIA_PROJECT_STORE_TOKEN", BRIDGE_SECRET.into()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+        ("TRUST_PROXY", "true".into()),
+        ("PUBLIC_ORIGIN", format!("http://{addr2}")),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
+    ]);
+    let mut app2 = App::new(Config::from_lookup(|k| env2.get(k).cloned()).unwrap());
+    Arc::get_mut(&mut app2)
+        .expect("fresh App Arc must be unique")
+        .config
+        .data_dir = None;
+    let (stop2, rx2) = oneshot::channel::<()>();
+    tokio::spawn(serve(listener2, app2, Limits::default(), async {
+        let _ = rx2.await;
+    }));
+
+    let r_nodir_s = send(
+        addr2,
+        "POST",
+        "/api/web/search",
+        &bearer(&web_tok),
+        r#"{"query":"rust docs"}"#,
+    )
+    .await;
+    assert_eq!(r_nodir_s.status, 403, "no data_dir: {}", r_nodir_s.body);
+    assert_eq!(r_nodir_s.json()["code"], "web_search_disabled");
+
+    let r_nodir_f = send(
+        addr2,
+        "POST",
+        "/api/web/fetch",
+        &bearer(&web_tok),
+        r#"{"url":"https://93.184.216.34/doc"}"#,
+    )
+    .await;
+    assert_eq!(r_nodir_f.status, 403, "no data_dir: {}", r_nodir_f.body);
+    assert_eq!(r_nodir_f.json()["code"], "web_search_disabled");
+    assert_eq!(
+        stub2.calls.lock().unwrap().len(),
+        0,
+        "missing data_dir must produce zero backend calls"
+    );
+    drop(stop2);
 }
