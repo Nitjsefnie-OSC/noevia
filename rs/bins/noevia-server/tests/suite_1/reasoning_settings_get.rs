@@ -1342,7 +1342,7 @@ async fn agents_store_error_queued_high_fails_closed_to_low_4202() {
     assert_eq!(st, 202, "queue member high task: {raw}");
 
     // Break the settings table in SQLite so read_member_max_effort hits a real store error.
-    let conn = rusqlite::Connection::open(d.path().join("cowork.db")).unwrap();
+    let conn = Connection::open(d.path().join("cowork.db")).unwrap();
     conn.execute("DROP TABLE settings", []).unwrap();
     drop(conn);
 
