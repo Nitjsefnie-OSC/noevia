@@ -115,13 +115,7 @@ const VIEWPORTS = [
       const effortCol = p.locator('[data-effort-column]');
       await effortCol.waitFor({ state: 'visible', timeout: 10000 });
 
-      if (vp.mobile) {
-        const trig = effortCol.locator('[data-mobile-effort-trigger]');
-        if (await trig.count()) {
-          const isDis = await trig.isDisabled();
-          if (!isDis) await trig.click();
-        }
-      }
+      // Strictly <=2 clicks from composer on both desktop and phone: do NOT click any accordion trigger first.
       await p.waitForTimeout(200);
 
       const lowBtn = effortCol.locator('[data-effort-option="low"]');
@@ -170,8 +164,7 @@ const VIEWPORTS = [
       await p.locator('.composer [data-control="model"]').click();
       const effortCol = p.locator('[data-effort-column]');
       await effortCol.waitFor({ state: 'visible', timeout: 10000 });
-      const trig = effortCol.locator('[data-mobile-effort-trigger]');
-      if ((await trig.count()) && !(await trig.isDisabled())) await trig.click();
+      // Effort buttons must already be visible on phone without an extra tap.
       const search = p.locator('[data-model-search]').first();
       if (await search.isVisible().catch(() => false)) await search.focus();
       await p.waitForTimeout(200);

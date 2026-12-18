@@ -237,7 +237,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const canToggleScope = !!project && !!chatModel;
   const readOnlyFree = !project && !chatModel;
   const [scope, setScope] = useState<'chat' | 'project'>(chatModel ? 'chat' : 'project');
-  const [mobileEffortOpen, setMobileEffortOpen] = useState(false);
+  // Expanded by default so changing Thinking level on phone takes <=2 taps from the composer (#4202).
+  const [mobileEffortOpen, setMobileEffortOpen] = useState(true);
   const effectiveScope: 'chat' | 'project' = canToggleScope ? scope : chatModel ? 'chat' : 'project';
   const useMenuRoles = effectiveScope === 'chat' && !!chatModel;
 
@@ -356,7 +357,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           next = { routing: 'auto', effort: value };
         }
         chatModel.onChoose(next);
-        setMobileEffortOpen(false);
         return;
       }
       if (project) {
@@ -370,7 +370,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         }
         invalidateReasoningSettings();
         setEffort((cur) => (cur ? { ...cur, value } : { value, maxEffort: 'high', mode: 'real', admin: true }));
-        setMobileEffortOpen(false);
         return;
       }
       const r = await apiFetch('/api/reasoning-settings', {
@@ -381,7 +380,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (!r.ok) throw new Error(t('chat.model.effortAdminOnly'));
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
-      setMobileEffortOpen(false);
     } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
   };
 
@@ -1264,6 +1262,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               data-effort-option={e.id}
               aria-pressed={active}
               disabled={optDisabled}
+              aria-describedby={optDisabled && showCapNote ? 'model-picker-effort-cap-desktop' : undefined}
               title={optDisabled && showCapNote ? t('chat.model.effortCapped', { max: capLabel }) : t(e.hint)}
               onClick={() => void pickEffort(e.id)}
               className={cn(
@@ -1276,7 +1275,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             </button>
           );
         })}
-        {showCapNote && <p data-effort-cap-note className="px-2 pt-1 text-xs text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
+        {showCapNote && <p id="model-picker-effort-cap-desktop" data-effort-cap-note className="mt-1 border-t border-border/50 px-2 pt-2 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
         {!project && effort && !effort.admin && !chatModel && <p className="px-2 pt-1 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
         {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
       </div>
@@ -1407,7 +1406,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                           ))}
                         </span>
                         <span className="inline-flex items-center gap-1 text-sm text-fg-muted">
-                          <span>{effortHeaderValue}</span>
+                          {!mobileEffortOpen && <span>{effortHeaderValue}</span>}
                           <ChevronsUpDown aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
                         </span>
                       </button>
@@ -1423,6 +1422,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                                 data-effort-option={e.id}
                                 aria-pressed={active}
                                 disabled={optDisabled}
+                                aria-describedby={optDisabled && showCapNote ? 'model-picker-effort-cap-mobile' : undefined}
                                 title={optDisabled && showCapNote ? t('chat.model.effortCapped', { max: capLabel }) : undefined}
                                 onClick={() => void pickEffort(e.id)}
                                 className={cn(
@@ -1437,7 +1437,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                           })}
                         </div>
                       )}
-                      {showCapNote && <p data-effort-cap-note className="px-3.5 pb-2 text-xs text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
+                      {showCapNote && <p id="model-picker-effort-cap-mobile" data-effort-cap-note className="model-picker-options-note px-3.5 pb-2 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
                       {!project && effort && !effort.admin && !chatModel && <p className="px-3.5 pb-2 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
                       {effortFailed && <p role="alert" className="px-3.5 pb-2 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
                     </div>

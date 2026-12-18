@@ -309,9 +309,13 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
     assert.equal(opts.querySelector('[data-mobile-scope-trigger]'), null, 'project scope switch omitted outside project chats');
     const effTrigger = opts.querySelector('[data-mobile-effort-trigger]');
     assert.ok(effTrigger, 'Thinking level trigger renders inside Options card');
+    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, '3 effort options are immediately visible on mobile open (<=2 taps from composer)');
     await d.click(effTrigger);
     await d.settle(50);
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, 'tapping Thinking level opens 3 effort options');
+    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 0, 'tapping Thinking level collapses options');
+    await d.click(effTrigger);
+    await d.settle(50);
+    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, 'tapping Thinking level again re-opens 3 effort options');
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.ok(items.length >= 4 && items.every((r) => /min-h-11/.test(r.className)), '44px touch targets on mobile rows');
   });
@@ -1544,6 +1548,21 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     await d.settle(80);
     assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
     assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
+  });
+
+  // Phone: <=2 taps from composer (open picker -> tap Low directly, no extra accordion click)
+  const mobilePicks = [];
+  await withDom(server, { role: 'member', hash: '#/chat', handler: wCapAuto.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => mobilePicks.push(c), mobile: true });
+    const col = d.q('[data-mobile-options] [data-effort-column]');
+    assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'phone shows This chat tag for member');
+    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'phone Low immediately enabled on open');
+    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'phone Auto immediately enabled on open');
+    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'phone High disabled when capped at Auto');
+    await d.click(col.querySelector('[data-effort-option="low"]'));
+    await d.settle(80);
+    assert.deepEqual(mobilePicks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'phone member sets per-chat effort in 2 taps');
+    assert.equal(wCapAuto.puts.length, 0, 'phone member pick never calls PUT /api/reasoning-settings');
   });
 
   const wCapLow = world({ reasoning: { default: 'high', maxEffort: 'low', effort: 'low', mode: 'real', admin: false } });

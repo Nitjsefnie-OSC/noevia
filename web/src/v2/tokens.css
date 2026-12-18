@@ -1361,20 +1361,47 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     padding: 2px 10px 2px;
   }
   .model-picker-options-wrap {
-    padding: 6px 10px 2px;
+    padding: 4px 10px 2px;
   }
   .model-picker-options-label {
-    padding-bottom: 3px;
+    display: none;
+  }
+  .model-picker-options-row {
+    min-height: 32px;
+    padding: 0 12px;
+  }
+  .model-picker-options-effort-bar {
+    padding-bottom: 4px;
+  }
+  .model-picker-options-effort-bar .model-picker-effort-btn {
+    min-height: 36px;
+  }
+  .model-picker-options-note {
+    padding-bottom: 4px;
   }
   .model-picker-mobile-search-wrap {
-    padding: 4px 10px 6px;
+    padding: 4px 10px 4px;
+  }
+  .model-picker-mobile-search {
+    min-height: 38px;
   }
 }
 [data-keyboard-open="true"] .model-picker-pane-head {
   padding: 2px 10px 2px;
 }
+[data-keyboard-open="true"] .model-picker-options-wrap {
+  padding: 6px 10px 2px;
+}
+[data-keyboard-open="true"] .model-picker-options-label {
+  display: none;
+}
 [data-keyboard-open="true"] .model-picker-mobile-search-wrap {
   padding: 6px 10px 6px;
+}
+@media (pointer: coarse) {
+  .model-picker-effort .model-picker-effort-btn {
+    min-height: 44px;
+  }
 }
 
 .model-picker-footer {
