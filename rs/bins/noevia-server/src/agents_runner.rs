@@ -4015,6 +4015,10 @@ mod task_tests {
     async fn unregistered_effort_cap_fails_closed_to_low_4202() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("member_u".to_owned());
+        });
         let eng = Arc::new(CapturingEngine {
             ready: AtomicBool::new(true),
             calls: StdMutex::new(Vec::new()),
