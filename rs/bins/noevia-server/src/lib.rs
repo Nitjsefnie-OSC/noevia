@@ -284,6 +284,7 @@ pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
+pub mod web_search_routes;
 pub mod workflows_routes;
 pub mod write_fence;
 
@@ -1380,6 +1381,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             bytes::Bytes::new()
         };
         return gateway::serve(&app, &info, method, path, body).await;
+    }
+    // Scoped read-only web search & fetch for isolated assistants (`/api/web/search`, `/api/web/fetch`):
+    // requires a live `web_search` service token, honours account web policy and Diary egress gate.
+    if web_search_routes::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(web_search_routes::owns)
+    {
+        return web_search_routes::serve(&app, req).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only; `/app/hermes/` below): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
