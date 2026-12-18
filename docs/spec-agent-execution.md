@@ -960,6 +960,15 @@ Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed
 - **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
   Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked
   before every tool call and re-checked after Approve before execution.
+- **On-demand tool loading (`find_tools`, decision 10b):** Each task run starts with only the small
+  `core` tool set (`get_current_time`, `read_project_file`) plus the built-in `find_tools` discovery
+  tool. `find_tools` searches by keyword (name/description) strictly over that run's resolved allowlist
+  re-filtered through the live policy snapshot (never Diary, never write/unlisted tools, never
+  `prefs.off` boxes, never `web-search`/`storage-files` when `account-preferences.json` is unreadable;
+  empty, wildcard, Diary, and non-printable queries return 0 matches). Matched tools are appended to
+  the active tool list for the remainder of the run (preserving Seam 3 prompt-prefix order), and every
+  call to an added tool still goes through the full live policy check, printable-text approval card,
+  and post-approve re-check.
 - **Diary isolation:** Diary tools, Diary spaces/projects, and Diary/Brain paths remain unreachable using
   the shared tool-bridge guards (`chat_graph::is_diary_tool`, `chat_graph::is_diary_space`,
   `chat_prepare::retrieval::diary_project`, `brain_path_deny::brain_path_refusal`,
