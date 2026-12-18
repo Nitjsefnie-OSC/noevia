@@ -40,7 +40,7 @@ struct ToolOpRequest {
     arguments: Value,
     #[serde(default)]
     cap: Option<usize>,
-    #[serde(default, alias = "userId")]
+    #[serde(default, alias = "userId", alias = "user")]
     user_id: Option<String>,
 }
 
@@ -203,6 +203,31 @@ pub async fn run_with_provider(provider: &LocalSearchProvider, raw: &[u8]) -> (S
     }
 }
 
+/// Returns the shared [`LocalSearchProvider`] cached in `app.local_search`, ALWAYS installing the
+/// structural [`::local_search::EgressGuard`] regardless of whether `local_search::internal_op` or
+/// `web_search_routes` initializes the cell first (R6-5(2)).
+pub fn shared_provider(app: &Arc<App>) -> Option<Arc<LocalSearchProvider>> {
+    let config = &app.config.local_search.config;
+    if !config.enabled {
+        return None;
+    }
+    let egress_source = Arc::clone(&app.egress_source);
+    app.local_search
+        .get_or_init(|| {
+            let guard: ::local_search::EgressGuard = Arc::new(move |_url: &str| {
+                if let Some(ctx) = crate::egress::current_context() {
+                    !egress_source.is_tainted_ram_only(ctx.tenant().as_deref())
+                } else {
+                    !egress_source.is_tainted_ram_only(None)
+                }
+            });
+            LocalSearchProvider::new(config.clone())
+                .ok()
+                .map(|p| Arc::new(p.with_egress_guard(guard)))
+        })
+        .clone()
+}
+
 /// Internal store-authenticated entry point for `POST /v1/local-search/tool`.
 /// Reuses one `LocalSearchProvider` (and its `reqwest::Client`) cached in `app.local_search`.
 ///
@@ -231,20 +256,7 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
     if app.egress_source.is_tainted_async(req_uid.clone()).await {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
-    let egress_source = Arc::clone(&app.egress_source);
-    let provider = app.local_search.get_or_init(|| {
-        let guard: ::local_search::EgressGuard = Arc::new(move |_url: &str| {
-            if let Some(ctx) = crate::egress::current_context() {
-                !egress_source.is_tainted_ram_only(ctx.tenant().as_deref())
-            } else {
-                !egress_source.is_tainted_ram_only(None)
-            }
-        });
-        LocalSearchProvider::new(config.clone())
-            .ok()
-            .map(|p| Arc::new(p.with_egress_guard(guard)))
-    });
-    let Some(provider) = provider.as_ref() else {
+    let Some(provider) = shared_provider(&app) else {
         return json_reply(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
@@ -256,7 +268,7 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
     let (status, body) = crate::egress::scope_source(
         Arc::clone(&app.egress_source),
         req_uid,
-        run_with_provider(provider, raw),
+        run_with_provider(&provider, raw),
     )
     .await;
     json_reply(status, body)

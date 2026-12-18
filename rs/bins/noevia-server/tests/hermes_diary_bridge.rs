@@ -460,7 +460,10 @@ async fn boot_with_env(
         env.insert((*k).to_owned(), (*v).to_owned());
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
-    let app = noevia_server::App::new(config);
+    let mut app = noevia_server::App::new(config);
+    if let Some(m) = Arc::get_mut(&mut app) {
+        m.storage_child = Some(env!("CARGO_BIN_EXE_noevia-server").into());
+    }
     let pub_router = noevia_server::router(Arc::clone(&app));
     let int_router = hermes_diary_bridge::internal_router(Arc::clone(&app));
 
@@ -3599,7 +3602,7 @@ async fn r6_all_r5_findings_storage_local_search_cli_hermes_dns_imds_spawn_and_l
     // 2h. legacy_proxy refuses /api/* fallback to Node when tainted (tenant or unbound)
     let legacy_req = axum::http::Request::builder()
         .method("POST")
-        .uri("/api/unported-legacy-egress")
+        .uri("/api/web-search")
         .body(axum::body::Body::empty())
         .unwrap();
     let legacy_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
@@ -3753,4 +3756,480 @@ async fn r6_all_r5_findings_storage_local_search_cli_hermes_dns_imds_spawn_and_l
         legacy_dec.body
     );
     assert_eq!(legacy_dec.json()["code"], "diary_tainted_external_refused");
+}
+
+// ===========================================================================
+// R7 regression & security proof for R6-1, R6-2, R6-5:
+//   - R6-1: real `noevia-server --storage-request-child --allow-external` HTTP
+//           WebDAV browse succeeds for untainted owner with bridge flag OFF AND
+//           with flag ON (surviving isolated.rs env_clear()), while tainted
+//           owner is refused with 403 and 0 hits.
+//   - R6-2(a): scoped legacy_proxy allows tainted owner's local-only routes
+//           (/api/chat, /api/workspace) and signed-out/legacy /api/auth/status
+//           while still refusing external-egress legacy routes (/api/web-search).
+//   - R6-2(b): project_store internal ops (/v1/local-search/tool) scope egress
+//           to the `user` in the body (untainted MEMBER succeeds while OWNER_A
+//           is tainted; OWNER_A and missing-user fail closed).
+//   - R6-5(1): project_storage_io re-checks taint dynamically per operation
+//           (mid-session taint blocks an already-open RemoteStorage handle).
+//   - R6-5(2): local_search::shared_provider installs EgressGuard regardless
+//           of whether web_search_routes or local_search initializes first.
+//   - R6-5(3): egress::http1_connect_and_handshake tries all resolved addresses
+//           (succeeds connecting to an IPv4-only server via "localhost").
+// ===========================================================================
+#[tokio::test]
+async fn r7_all_r6_findings_real_child_legacy_local_oauth_mcp_extraction_and_midsession() {
+    use server_projects::project_storage::ProjectStorage;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // -----------------------------------------------------------------------
+    // 1. Mock IPv6 WebDAV server (reached via external-classified `ip6-localhost`)
+    // -----------------------------------------------------------------------
+    let webdav_hits = Arc::new(AtomicUsize::new(0));
+    let webdav_hits_s = Arc::clone(&webdav_hits);
+    let dav_listener = TcpListener::bind("[::1]:0").await.unwrap();
+    let dav_port = dav_listener.local_addr().unwrap().port();
+    let dav_url = format!("http://ip6-localhost:{dav_port}/dav");
+    tokio::spawn(async move {
+        let xml = concat!(
+            r#"<?xml version="1.0" encoding="utf-8"?>"#,
+            r#"<d:multistatus xmlns:d="DAV:">"#,
+            r#"<d:response><d:href>/dav/</d:href><d:propstat><d:prop>"#,
+            r#"<d:resourcetype><d:collection/></d:resourcetype>"#,
+            r#"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#,
+            r#"<d:response><d:href>/dav/qa-doc.txt</d:href><d:propstat><d:prop>"#,
+            r#"<d:getcontentlength>12</d:getcontentlength>"#,
+            r#"<d:getcontenttype>text/plain</d:getcontenttype>"#,
+            r#"<d:getlastmodified>Thu, 18 Dec 2026 12:00:00 GMT</d:getlastmodified>"#,
+            r#"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#,
+            r#"</d:multistatus>"#
+        );
+        loop {
+            let Ok((mut s, _)) = dav_listener.accept().await else {
+                break;
+            };
+            let hits = Arc::clone(&webdav_hits_s);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                hits.fetch_add(1, Ordering::SeqCst);
+                let resp = format!(
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    xml.len(),
+                    xml
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // -----------------------------------------------------------------------
+    // R6-1 (Case A): Bridge flag OFF — untainted OWNER_B WebDAV browse MUST
+    // succeed through real `noevia-server --storage-request-child --allow-external`
+    // -----------------------------------------------------------------------
+    let dir_off = tempfile::tempdir().unwrap();
+    seed(dir_off.path());
+    {
+        let db = Connection::open(dir_off.path().join("cowork.db")).unwrap();
+        db.execute(
+            "INSERT INTO storage_connections(user_id,kind,base_url,bucket,region,username,secret,corpus_root,updated_at) VALUES(?1,'webdav',?2,'','','u','p','',1)",
+            (OWNER_B, &dav_url),
+        )
+        .unwrap();
+    }
+    let b_off = boot_with_env(
+        dir_off.path(),
+        false,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        false,
+        &[("NOEVIA_RUST_STORAGE_BROWSE", "1")],
+    )
+    .await;
+    let off_res = send(
+        b_off.public_addr,
+        "GET",
+        "/api/integrations/storage/files",
+        &cookie_hdrs(b_off.public_addr, COOKIE_B),
+        "",
+    )
+    .await;
+    assert_eq!(
+        off_res.status, 200,
+        "R6-1: untainted OWNER_B WebDAV browse must succeed with bridge flag OFF (surviving env_clear): {}",
+        off_res.body
+    );
+    assert!(
+        off_res.body.contains("qa-doc.txt"),
+        "R6-1: expected qa-doc.txt in WebDAV listing: {}",
+        off_res.body
+    );
+    assert!(
+        webdav_hits.load(Ordering::SeqCst) >= 1,
+        "R6-1: real child must have reached mock WebDAV server"
+    );
+
+    // -----------------------------------------------------------------------
+    // 2. Mock local Node upstream (for R6-2(a)) and IPv6 SearXNG (for R6-2(b) & R6-5(2))
+    // -----------------------------------------------------------------------
+    let legacy_hits = Arc::new(AtomicUsize::new(0));
+    let legacy_hits_s = Arc::clone(&legacy_hits);
+    let legacy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let legacy_addr = legacy_listener.local_addr().unwrap();
+    let legacy_router = Router::new().fallback(move || {
+        let h = Arc::clone(&legacy_hits_s);
+        async move {
+            h.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "legacy": "ok" }))
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(legacy_listener, legacy_router).await;
+    });
+
+    let searx_hits = Arc::new(AtomicUsize::new(0));
+    let searx_hits_s = Arc::clone(&searx_hits);
+    let searx_listener = TcpListener::bind("[::1]:0").await.unwrap();
+    let searx_port = searx_listener.local_addr().unwrap().port();
+    let searx_url = format!("http://ip6-localhost:{searx_port}");
+    let searx_router = Router::new().route(
+        "/search",
+        post(move || {
+            let h = Arc::clone(&searx_hits_s);
+            async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                Json(json!({
+                    "results": [
+                        { "title": "QA result", "url": "https://docs.example/qa", "content": "synthetic snippet" }
+                    ]
+                }))
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(searx_listener, searx_router).await;
+    });
+
+    // -----------------------------------------------------------------------
+    // Boot bridge-ON server with real storage child, mock Node upstream, and mock SearXNG
+    // -----------------------------------------------------------------------
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    {
+        let db = Connection::open(dir.path().join("cowork.db")).unwrap();
+        for uid in [OWNER_A, OWNER_B] {
+            db.execute(
+                "INSERT INTO storage_connections(user_id,kind,base_url,bucket,region,username,secret,corpus_root,updated_at) VALUES(?1,'webdav',?2,'','','u','p','',1)",
+                (uid, &dav_url),
+            )
+            .unwrap();
+        }
+    }
+    let legacy_upstream = format!("http://{legacy_addr}");
+    let b = boot_with_env(
+        dir.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_RUST_STORAGE_BROWSE", "1"),
+            ("NOEVIA_LEGACY_UPSTREAM", legacy_upstream.as_str()),
+            ("NOEVIA_FEATURE_LOCAL_SEARCH", "1"),
+            ("LOCAL_SEARCH_SEARXNG_URL", searx_url.as_str()),
+        ],
+    )
+    .await;
+
+    // Taint OWNER_A (OWNER_B and MEMBER remain untainted).
+    let n = now_ms();
+    b.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(dir.path(), OWNER_A, n, n + 3_600_000);
+
+    // -----------------------------------------------------------------------
+    // R6-1 (Case B): Bridge flag ON — untainted OWNER_B succeeds, tainted OWNER_A 403 (0 hits)
+    // -----------------------------------------------------------------------
+    let hits_before_b = webdav_hits.load(Ordering::SeqCst);
+    let on_b = send(
+        b.public_addr,
+        "GET",
+        "/api/integrations/storage/files",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        "",
+    )
+    .await;
+    assert_eq!(
+        on_b.status, 200,
+        "R6-1: untainted OWNER_B must succeed while OWNER_A is tainted: {}",
+        on_b.body
+    );
+    assert!(on_b.body.contains("qa-doc.txt"));
+    let hits_after_b = webdav_hits.load(Ordering::SeqCst);
+    assert!(hits_after_b > hits_before_b);
+
+    let on_a = send(
+        b.public_addr,
+        "GET",
+        "/api/integrations/storage/files",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(
+        on_a.status, 403,
+        "R6-1: tainted OWNER_A must be refused on external WebDAV: {}",
+        on_a.body
+    );
+    assert_eq!(on_a.json()["code"], "diary_tainted_external_refused");
+    assert_eq!(
+        webdav_hits.load(Ordering::SeqCst),
+        hits_after_b,
+        "R6-1: tainted OWNER_A must not touch mock WebDAV server"
+    );
+
+    // -----------------------------------------------------------------------
+    // R6-2(a): Scoped legacy_proxy allows tainted local-only routes & signed-out routes,
+    //          while refusing external-egress legacy routes (/api/web-search)
+    // -----------------------------------------------------------------------
+    for (method, path) in [("POST", "/api/chat"), ("GET", "/api/workspace")] {
+        let req = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+            b.app
+                .proxy
+                .forward(SocketAddr::from(([127, 0, 0, 1], 12345)), req)
+                .await
+        })
+        .await;
+        assert_eq!(
+            res.status().as_u16(),
+            200,
+            "R6-2(a): tainted OWNER_A local route {method} {path} must NOT be refused by legacy_proxy"
+        );
+    }
+    // Signed-out / Credential::Legacy caller on non-egress route MUST still work while OWNER_A is tainted.
+    let auth_req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/auth/status")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let auth_res = noevia_server::egress::scope_app(&b.app, async {
+        b.app
+            .proxy
+            .forward(SocketAddr::from(([127, 0, 0, 1], 12346)), auth_req)
+            .await
+    })
+    .await;
+    assert_eq!(
+        auth_res.status().as_u16(),
+        200,
+        "R6-2(a): signed-out /api/auth/status must NOT be refused by legacy_proxy when another tenant is tainted"
+    );
+    let hits_before_blocked = legacy_hits.load(Ordering::SeqCst);
+    assert_eq!(hits_before_blocked, 3);
+
+    // External-egress legacy route MUST be refused for tainted OWNER_A with 0 upstream hits.
+    let ext_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/web-search")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let ext_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+        b.app
+            .proxy
+            .forward(SocketAddr::from(([127, 0, 0, 1], 12347)), ext_req)
+            .await
+    })
+    .await;
+    assert_eq!(ext_res.status().as_u16(), 403);
+    let ext_bytes = axum::body::to_bytes(ext_res.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let ext_json: Value = serde_json::from_slice(&ext_bytes).unwrap();
+    assert_eq!(ext_json["code"], "diary_tainted_external_refused");
+    assert_eq!(
+        legacy_hits.load(Ordering::SeqCst),
+        hits_before_blocked,
+        "R6-2(a): tainted /api/web-search must not reach legacy upstream"
+    );
+
+    // -----------------------------------------------------------------------
+    // R6-5(2) + R6-2(b): Order-independent local_search EgressGuard AND
+    //                    project_store internal_op per-user scoping
+    // -----------------------------------------------------------------------
+    // Initialize `b.app.local_search` FIRST via `shared_provider` (the web_search_routes path),
+    // BEFORE `local_search::internal_op` has ever been called.
+    let provider = noevia_server::local_search::shared_provider(&b.app)
+        .expect("local_search shared_provider enabled");
+    let tainted_search_res = noevia_server::egress::scope_tenant(&b.app, OWNER_A, async {
+        noevia_server::local_search::run_with_provider(
+            &provider,
+            br#"{"name":"web_search","arguments":{"query":"diary test"}}"#,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        tainted_search_res.0.as_u16(),
+        403,
+        "R6-5(2): shared_provider initialized first must still install EgressGuard and refuse tainted OWNER_A: {:?}",
+        tainted_search_res
+    );
+    assert_eq!(
+        searx_hits.load(Ordering::SeqCst),
+        0,
+        "R6-5(2): tainted local_search must not hit SearXNG"
+    );
+
+    // Now drive the real `project_store::router_with_app` `/v1/local-search/tool` endpoint:
+    let store_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store_addr = store_listener.local_addr().unwrap();
+    let store = noevia_server::project_store::Store {
+        data_dir: dir.path().to_path_buf(),
+        token: Arc::from("qa-store-secret"),
+        switch: server_store::RustProjects::owned(),
+        start_id: Arc::from("qa-start"),
+    };
+    let store_router =
+        noevia_server::project_store::router_with_app(store, None, Some(Arc::clone(&b.app)));
+    tokio::spawn(async move {
+        let _ = axum::serve(store_listener, store_router).await;
+    });
+    let store_hdrs = vec![
+        "x-noevia-store-token: qa-store-secret".to_owned(),
+        "Content-Type: application/json".to_owned(),
+    ];
+
+    // Missing `user` in body -> fails closed when OWNER_A is tainted.
+    let missing_u = send(
+        store_addr,
+        "POST",
+        "/v1/local-search/tool",
+        &store_hdrs,
+        r#"{"name":"web_search","arguments":{"query":"no user"}}"#,
+    )
+    .await;
+    assert_eq!(
+        missing_u.status, 403,
+        "R6-2(b): missing user in internal_op must fail closed when any tenant is tainted: {}",
+        missing_u.body
+    );
+    assert_eq!(searx_hits.load(Ordering::SeqCst), 0);
+
+    // Tainted OWNER_A in body -> 403 refused, 0 hits.
+    let owner_u = send(
+        store_addr,
+        "POST",
+        "/v1/local-search/tool",
+        &store_hdrs,
+        &json!({ "user": OWNER_A, "name": "web_search", "arguments": { "query": "tainted" } })
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        owner_u.status, 403,
+        "R6-2(b): tainted user in internal_op must be refused: {}",
+        owner_u.body
+    );
+    assert_eq!(searx_hits.load(Ordering::SeqCst), 0);
+
+    // Untainted MEMBER in body -> 200 OK, reaches mock SearXNG!
+    let member_u = send(
+        store_addr,
+        "POST",
+        "/v1/local-search/tool",
+        &store_hdrs,
+        &json!({ "user": MEMBER, "name": "web_search", "arguments": { "query": "untainted" } })
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        member_u.status, 200,
+        "R6-2(b): untainted MEMBER internal_op must succeed while OWNER_A is tainted: {}",
+        member_u.body
+    );
+    assert_eq!(
+        member_u.json()["provider"],
+        "local-search",
+        "R6-2(b): expected local-search response from mock SearXNG: {}",
+        member_u.body
+    );
+    assert_eq!(searx_hits.load(Ordering::SeqCst), 1);
+
+    // -----------------------------------------------------------------------
+    // R6-5(1): Mid-session taint invalidates an ALREADY-OPEN project_storage_io handle
+    // -----------------------------------------------------------------------
+    let owner_b_identity = server_auth::Identity {
+        user: server_auth::PublicUser {
+            id: OWNER_B.to_owned(),
+            username: OWNER_B.to_owned(),
+            display_name: "Owner B".to_owned(),
+            role: server_auth::Role::Admin,
+            disabled: false,
+            diary_enabled: true,
+            onboarded: true,
+        },
+        account_role: server_auth::Role::Admin,
+        credential: server_auth::Credential::Legacy,
+    };
+    let opened = noevia_server::project_storage_io::open(&b.app, &owner_b_identity);
+    let remote = match opened {
+        noevia_server::project_storage_io::Opened::Dav(r) => r,
+        _ => panic!("R6-5(1): expected untainted OWNER_B project_storage_io::open -> Opened::Dav"),
+    };
+    // Taint OWNER_B mid-session AFTER `open` succeeded!
+    let hits_before_mid = webdav_hits.load(Ordering::SeqCst);
+    b.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(dir.path(), OWNER_B, n, n + 3_600_000);
+    let mid_err = remote
+        .create_folder("mid-session-taint-folder")
+        .expect_err("R6-5(1): mid-session tainted RemoteStorage must refuse create_folder");
+    assert_eq!(
+        mid_err, "diary_tainted_external_refused",
+        "R6-5(1): expected diary_tainted_external_refused, got {mid_err}"
+    );
+    assert_eq!(
+        webdav_hits.load(Ordering::SeqCst),
+        hits_before_mid,
+        "R6-5(1): mid-session tainted handle must not hit WebDAV server"
+    );
+
+    // -----------------------------------------------------------------------
+    // R6-5(3): Multi-address egress::http1_connect_and_handshake succeeds on
+    //          IPv4-only server via "localhost" (even if ::1 resolves first)
+    // -----------------------------------------------------------------------
+    let v4_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v4_port = v4_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = v4_listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong")
+                .await;
+        }
+    });
+    let (mut sender, conn) =
+        noevia_server::egress::http1_connect_and_handshake("localhost", v4_port, false)
+            .await
+            .expect("R6-5(3): http1_connect_and_handshake must fall through to IPv4 127.0.0.1");
+    let conn_task = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/ping")
+        .header("host", format!("localhost:{v4_port}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    conn_task.abort();
 }

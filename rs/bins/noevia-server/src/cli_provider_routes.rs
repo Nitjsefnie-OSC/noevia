@@ -845,7 +845,7 @@ async fn turn_stream(
     let turn_id = conn.answer.turn_id;
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
     let (paths, user) = (paths.clone(), user.to_owned());
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let how = relay(&mut lines, &tx, TURN_LIMITS).await;
         drop(lines);
@@ -1029,7 +1029,7 @@ async fn events(
         Err(e) => return call_failed(e),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let mut ping = tokio::time::interval(PING);
         ping.tick().await;

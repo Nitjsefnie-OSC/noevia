@@ -606,9 +606,7 @@ async fn refused_reqwest_error() -> reqwest::Error {
             let _ = req;
             match reqwest::Client::new().get("").build() {
                 Err(e) => e,
-                Ok(_) => loop {
-                    tokio::task::yield_now().await;
-                },
+                Ok(_) => unreachable!("reqwest::RequestBuilder::build on empty URL always fails"),
             }
         }
     }
@@ -1066,15 +1064,29 @@ where
             Http1ConnectError::Connect(e)
         }
     })?;
-    let Some(first) = addrs.first().copied() else {
+    if addrs.is_empty() {
         return Err(Http1ConnectError::Connect(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             "no resolved addresses",
         )));
+    }
+    let mut last_err = None;
+    let mut connected = None;
+    for addr in addrs {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                connected = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let Some(stream) = connected else {
+        return Err(Http1ConnectError::Connect(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "connect failed")
+        })));
     };
-    let stream = tokio::net::TcpStream::connect(first)
-        .await
-        .map_err(Http1ConnectError::Connect)?;
     hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
         .await
         .map_err(Http1ConnectError::Handshake)

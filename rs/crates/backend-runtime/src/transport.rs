@@ -1,8 +1,12 @@
 //! Bounded native HTTP exchanges. Destinations come from operator-owned configurations.
 use crate::{Control, Fault, Result};
+#[cfg(target_os = "linux")]
+use noevia_server::egress::Client;
+#[cfg(not(target_os = "linux"))]
+use reqwest::Client;
 use reqwest::{
     header::{HeaderMap, HeaderValue, CONTENT_TYPE},
-    Client, Method,
+    Method,
 };
 use std::time::Duration;
 use url::Url;
@@ -48,14 +52,21 @@ pub struct Response {
 }
 impl Transport {
     pub fn new() -> Result<Self> {
-        Ok(Self {
-            client: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|_| Fault::Transport)?,
-        })
+        #[cfg(target_os = "linux")]
+        let client = Client::builder()
+            .no_redirects()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| Fault::Transport)?;
+        #[cfg(not(target_os = "linux"))]
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| Fault::Transport)?;
+        Ok(Self { client })
     }
     /// Incremental bounded provider SSE. The caller's callback can stop disclosure and
     /// cancel the underlying response immediately; no body task outlives this future.

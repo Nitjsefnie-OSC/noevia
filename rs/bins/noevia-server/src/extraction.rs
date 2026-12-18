@@ -15,7 +15,7 @@
 use js_json::{wtf16, JValue};
 use server_projects::extract::{Engine, EngineError, Limits, OcrCaps};
 use server_projects::Ctx;
-use std::net::{IpAddr, ToSocketAddrs};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -210,7 +210,7 @@ impl HttpEngine {
         cap: usize,
         body: Option<&[u8]>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !on_this_network(url) {
+        if machine && !self.rt.block_on(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         if self.cancelled() {
@@ -246,7 +246,7 @@ impl HttpEngine {
         body: Option<&[u8]>,
         health_auth: Option<String>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !on_this_network(url) {
+        if machine && !self.rt.block_on(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         let (every, limit) = self.liveness;
@@ -467,36 +467,26 @@ fn assigned_url(raw: &str, kind: &str) -> Option<String> {
     Some(format!("{address}:{}", js_json::number_to_string(port)))
 }
 
-fn private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-        }
-        IpAddr::V6(v) => {
-            let s = v.segments();
-            v.is_loopback() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// service-endpoint.cjs: every answer for the host is on this network.
-fn on_this_network(url: &str) -> bool {
+/// R6-4: Check destination via `egress::lookup_host` (enforcing pre-DNS Diary taint before any
+/// OS DNS query) and shared [`crate::provider_deployment::ip_is_local`] (excluding IMDS/CGNAT).
+async fn on_this_network_async(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return false;
     };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
     let Some(host) = u.host_str() else {
         return false;
     };
     let port = u.port_or_known_default().unwrap_or(80);
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => {
-            let all: Vec<_> = addrs.collect();
-            !all.is_empty() && all.iter().all(|a| private(a.ip()))
+    match crate::egress::lookup_host(host, port).await {
+        Ok(all) => {
+            !all.is_empty()
+                && all
+                    .iter()
+                    .all(|a| crate::provider_deployment::ip_is_local(a.ip()))
         }
         Err(_) => false,
     }
@@ -897,7 +887,7 @@ pub fn spawn(app: &Arc<crate::App>) {
         return;
     };
     let switch = app.config.rust_projects;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let dir = data_dir.clone();
         let recovered = tokio::task::spawn_blocking(move || recover(&dir))
             .await
@@ -999,13 +989,56 @@ mod tests {
         assert_eq!(header_safe_name("a\nb.pdf").to_str().unwrap(), "a%0Ab.pdf");
     }
 
-    #[test]
-    fn only_this_network_is_reached_for_a_machine() {
-        assert!(on_this_network("http://127.0.0.1:5001"));
-        // IP literal on purpose: on_this_network does a real DNS lookup; hostnames make this test environment-dependent.
-        assert!(on_this_network("http://10.0.0.5:5001")); // host-hygiene: allow private-ipv4 -- synthetic fixture address, not a real host
-        assert!(on_this_network("http://100.100.1.1:5001"));
-        assert!(!on_this_network("http://8.8.8.8:5001"));
-        assert!(!on_this_network("not a url"));
+    #[tokio::test]
+    async fn only_this_network_is_reached_for_a_machine() {
+        assert!(on_this_network_async("http://127.0.0.1:5001").await);
+        assert!(on_this_network_async("http://10.0.0.5:5001").await); // host-hygiene: allow private-ipv4 -- synthetic fixture address, not a real host
+                                                                      // R6-4: CGNAT, link-local IMDS, IPv6 IMDS, and public IPs are NOT local under shared ip_is_local.
+        assert!(!on_this_network_async("http://100.100.1.1:5001").await); // host-hygiene: allow cgnat-tailnet -- R6-4 CGNAT refusal test vector
+        assert!(!on_this_network_async("http://169.254.169.254:5001").await); // host-hygiene: allow link-local-ula -- R6-4 IMDS refusal test vector
+        assert!(!on_this_network_async("http://[fd00:ec2::254]:5001").await); // host-hygiene: allow link-local-ula -- R6-4 IPv6 IMDS refusal test vector
+        assert!(!on_this_network_async("http://8.8.8.8:5001").await);
+        assert!(!on_this_network_async("not a url").await);
+    }
+
+    #[tokio::test]
+    async fn on_this_network_async_refuses_hostnames_pre_dns_when_tainted() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = std::sync::Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            dir.path(),
+            "owner-tainted",
+            now_ms,
+            now_ms + 3_600_000,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            bridge,
+            Some(dir.path().to_path_buf()),
+            "local".to_owned(),
+            None,
+            Vec::new(),
+        );
+        let ctx = crate::egress::EgressContext::for_source(src, Some("owner-tainted".to_owned()));
+        crate::egress::scope_context(ctx.clone(), async {
+            assert!(
+                !on_this_network_async("http://secret.local:5001").await, // host-hygiene: allow local-hostname -- R6-4 tainted pre-DNS negative vector
+                "tainted on_this_network_async must refuse .local pre-DNS"
+            );
+            assert!(
+                !on_this_network_async("http://diary-leak.attacker.example:5001").await,
+                "tainted on_this_network_async must refuse external hostname pre-DNS"
+            );
+            // Loopback literal remains allowed even while tainted.
+            assert!(on_this_network_async("http://127.0.0.1:5001").await);
+        })
+        .await;
+        assert!(
+            ctx.was_taint_refused(),
+            "tainted hostname probe must record taint refusal in EgressContext"
+        );
     }
 }

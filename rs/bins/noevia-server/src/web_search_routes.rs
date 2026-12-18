@@ -524,12 +524,7 @@ async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> 
 
     // 2. Secondary path: self-hosted local-search sidecar when enabled.
     if app.config.local_search.config.enabled {
-        let provider = app.local_search.get_or_init(|| {
-            crate::local_search::LocalSearchProvider::new(app.config.local_search.config.clone())
-                .ok()
-                .map(Arc::new)
-        });
-        if let Some(provider) = provider.as_ref() {
+        if let Some(provider) = crate::local_search::shared_provider(app) {
             let payload = json!({
                 "name": tool_name,
                 "arguments": args,
@@ -538,7 +533,7 @@ async fn execute_backend(app: &Arc<App>, user_id: &str, op: Op, args: Value) -> 
             let raw = serde_json::to_vec(&payload).unwrap_or_default();
             match tokio::time::timeout(
                 WEB_TIMEOUT,
-                crate::local_search::run_with_provider(provider, &raw),
+                crate::local_search::run_with_provider(&provider, &raw),
             )
             .await
             {

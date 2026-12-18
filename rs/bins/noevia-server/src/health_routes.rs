@@ -226,7 +226,7 @@ pub async fn serve(
         let app = Arc::clone(app);
         (
             None,
-            Some(tokio::spawn(async move {
+            Some(crate::egress::spawn_in_context(async move {
                 crate::retrieval_health::status(&app).await
             })),
         )
@@ -240,11 +240,12 @@ pub async fn serve(
         )
     };
     let (url, bearer) = default_provider_probe(&|k| std::env::var(k).ok());
-    let inference = tokio::spawn(provider_up(url, bearer));
-    let egress = egress_target(&|k| std::env::var(k).ok()).map(|t| tokio::spawn(egress_up(t)));
+    let inference = crate::egress::spawn_in_context(provider_up(url, bearer));
+    let egress = egress_target(&|k| std::env::var(k).ok())
+        .map(|t| crate::egress::spawn_in_context(egress_up(t)));
     let diary = if diary_on {
         let sidecar = app.diary.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let _counted = Counted::new();
             let Some(diary) = sidecar else {
                 return false;

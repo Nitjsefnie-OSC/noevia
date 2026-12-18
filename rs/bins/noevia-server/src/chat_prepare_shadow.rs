@@ -121,7 +121,7 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
         eprintln!("chat prepare shadow: skip busy");
         return;
     }
-    drop(tokio::spawn(async move {
+    drop(crate::egress::spawn_in_context(async move {
         // Resolve last_loaded from the front's maint cache, adopting from `/v1/models` on fresh
         // boot so Manual-default turns are compared rather than skipped.
         let cat_engine = if app.config.maint.last_loaded().is_none()

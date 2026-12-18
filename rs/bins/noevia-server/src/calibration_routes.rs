@@ -114,7 +114,7 @@ async fn call(app: &App, op: Op<'_>) -> Option<JValue> {
                 plan.clone(),
                 inference,
             );
-            tokio::time::timeout(DEADLINE, tokio::spawn(task))
+            tokio::time::timeout(DEADLINE, crate::egress::spawn_in_context(task))
                 .await
                 .ok()?
                 .ok()?

@@ -747,7 +747,7 @@ impl Release for FrontRelease {
     fn set_reason(&self, reason: &str) {
         if let Some(hold) = self.hold.lock().ok().and_then(|h| h.clone()) {
             let reason = reason.to_owned();
-            tokio::spawn(async move { hold.set_reason(&reason).await });
+            crate::egress::spawn_in_context(async move { hold.set_reason(&reason).await });
         }
     }
 
@@ -765,7 +765,7 @@ impl Release for FrontRelease {
             }
             // The run holds the only other reference until it is told to let go; dropping the last
             // one gives the hold back (and its Drop does so if the task dies first).
-            tokio::spawn(async move {
+            crate::egress::spawn_in_context(async move {
                 if let Ok(hold) = Arc::try_unwrap(hold) {
                     hold.release().await;
                 }
@@ -1222,7 +1222,7 @@ impl Deps for FrontDeps {
     }
 
     fn spawn(&self, _kind: Spawn, task: impl Future<Output = ()> + Send + 'static) {
-        tokio::spawn(task);
+        crate::egress::spawn_in_context(task);
     }
 
     fn random_uuid(&self) -> String {

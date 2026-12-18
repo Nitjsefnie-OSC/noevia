@@ -923,7 +923,7 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         json!({"machine":target["machine"]["id"],"model":target["model"]}),
     )
     .await;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _guard = guard;
         execute(app, id, target, receiver).await;
     });

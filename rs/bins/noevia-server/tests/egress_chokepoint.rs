@@ -1,18 +1,26 @@
-//! Workspace-wide structural CI guard (R5-3 + R5-6):
+//! Workspace-wide structural CI guard (R5-3 + R5-6 + R6-2 + R6-3):
 //!
-//! 1. Every outbound HTTP/WS/S3 client, DNS lookup, raw socket connect, and network child transport
-//!    across `rs/bins/noevia-server/src/` AND `rs/crates/*/src/` MUST live in `egress.rs` or an
-//!    explicitly audited, per-entry-justified allowlist entry.
-//! 2. Request-handling modules in `rs/bins/noevia-server/src/` MUST NOT call bare `tokio::spawn(`
-//!    (which drops task-local `EGRESS_CTX` and breaks per-tenant isolation); they MUST use
-//!    `crate::egress::spawn_in_context` / `spawn_for_tenant` / `spawn_for_source`.
-//! 3. Uses a proper Rust tokenizer (handling `//`, nested `/* ... */`, strings, byte strings,
-//!    raw strings `r#"..."#`/`br#"..."#`, char/byte literals `'"'`/`b'"'`, lifetimes `'a`, and
-//!    precise `#[cfg(test)]`-item skipping) so comment-stripper traps and import aliases cannot
-//!    bypass detection.
+//! 1. Every outbound HTTP/WS/S3/H2 client, DNS lookup (`lookup_host`, `to_socket_addrs`), raw
+//!    socket primitive (`TcpStream::connect`, `connect_timeout`, `TcpSocket`, `UdpSocket`,
+//!    `UnixStream::connect`, `socket2`, `libc::connect`), and subprocess transport
+//!    (`ChildTransport`, `Command::new`) across:
+//!    - `rs/bins/noevia-server/src/`,
+//!    - ALL `rs/crates/*/src/`,
+//!    - ALL path-dependency binaries (`noevia-browser-sidecar`, `cli-runner`,
+//!      `noevia-inference-gate`, `sandbox-model-proxy`), and
+//!    - ALL `build.rs` files under `rs/`
+//!    MUST live in `egress.rs` or an explicitly audited, per-entry-justified allowlist entry.
+//! 2. Full-`src/` bare `tokio::spawn(` guard across ALL of `rs/bins/noevia-server/src/` (not a
+//!    hand-picked file list!): every request-handling file MUST use
+//!    `crate::egress::spawn_in_context` / `spawn_for_tenant` / `spawn_for_source`; only explicitly
+//!    justified background daemon/startup/hyper-driver/test modules are allowlisted.
+//! 3. Uses a proper Rust tokenizer (line comments, nested `/* ... */`, strings, byte/C strings,
+//!    raw strings `r#"..."#`/`br#"..."#`, char/byte literals `'"'`/`b'"'`, lifetimes `'a`), skips
+//!    ONLY exact `#[cfg(test)]` (never `#[cfg(any(test, ...))]`), catches `extern crate`, and
+//!    resolves renamed `use ... as <Alias>` imports for watched primitives.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +40,7 @@ struct Tok {
 }
 
 /// Proper Rust lexer producing identifier, punctuation, and literal tokens with exact 1-based line
-/// numbers. Correctly handles nested `/* ... */` block comments, `//` line comments, raw strings
+/// numbers. Handles nested `/* ... */` block comments, `//` line comments, raw strings
 /// (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`), normal/byte/C strings with escapes, and
 /// char/byte literals (`'"'`, `'\''`, `b'"'`) without confusing them with lifetimes (`'a`).
 fn tokenize_rust(src: &str) -> Vec<Tok> {
@@ -127,7 +135,7 @@ fn tokenize_rust(src: &str) -> Vec<Tok> {
                 i = j;
                 continue;
             }
-            // Raw identifier r#ident (only when plen == 1 and hashes == 1 and next is ident start)
+            // Raw identifier r#ident
             if plen == 1
                 && hashes == 1
                 && j < len
@@ -195,7 +203,6 @@ fn tokenize_rust(src: &str) -> Vec<Tok> {
         if let Some(plen) = char_prefix {
             let q = i + plen;
             if q + 1 < len && bytes[q + 1] == b'\\' {
-                // Escaped char/byte literal: '\'', '\n', '\x7f', '\u{1234}'
                 let mut j = q + 2;
                 while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
                     if bytes[j] == b'\\' && j + 1 < len {
@@ -214,7 +221,6 @@ fn tokenize_rust(src: &str) -> Vec<Tok> {
                     continue;
                 }
             } else if q + 1 < len && bytes[q + 1] != b'\n' {
-                // Decode one UTF-8 scalar after opening quote and check for immediate closing quote.
                 if let Some(ch) = src[q + 1..].chars().next() {
                     let after = q + 1 + ch.len_utf8();
                     if after < len && bytes[after] == b'\'' {
@@ -228,7 +234,6 @@ fn tokenize_rust(src: &str) -> Vec<Tok> {
                     }
                 }
             }
-            // Otherwise it is a lifetime ('a, 'static, '_): skip quote and let ident follow.
             if plen == 0 {
                 out.push(Tok {
                     kind: TokKind::Punct,
@@ -277,77 +282,62 @@ fn tokenize_rust(src: &str) -> Vec<Tok> {
     out
 }
 
-/// Removes ONLY items annotated with `#[cfg(test)]` (or `#[cfg(all(..., test, ...))]`) by skipping
-/// their exact balanced `{ ... }` body or `;`-terminated statement. Production code appearing
-/// AFTER an inline `#[cfg(test)] mod tests { ... }` block is STILL scanned.
-fn strip_cfg_test_items(tokens: &[Tok]) -> Vec<Tok> {
+/// Removes ONLY items annotated with an **EXACT** `#[cfg(test)]` attribute (R6-3: never skips
+/// `#[cfg(any(test, unix))]` or `#[cfg(all(test, ...))]` which can compile into production!).
+/// Production code appearing AFTER an inline `#[cfg(test)] mod tests { ... }` block is STILL scanned.
+fn strip_exact_cfg_test_items(tokens: &[Tok]) -> Vec<Tok> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0usize;
     let n = tokens.len();
 
     while i < n {
-        // Detect `#[cfg(test)]`
-        if tokens[i].text == "#"
-            && i + 6 < n
+        // Exact 7-token match: `#` `[` `cfg` `(` `test` `)` `]`
+        let is_exact_cfg_test = i + 6 < n
+            && tokens[i].text == "#"
             && tokens[i + 1].text == "["
+            && tokens[i + 2].kind == TokKind::Ident
             && tokens[i + 2].text == "cfg"
             && tokens[i + 3].text == "("
-        {
-            // Find matching `]` for this attribute.
-            let mut j = i + 2;
-            let mut bracket_depth = 1usize;
-            let mut has_test = false;
-            while j < n && bracket_depth > 0 {
-                if tokens[j].text == "[" {
-                    bracket_depth += 1;
-                } else if tokens[j].text == "]" {
-                    bracket_depth -= 1;
-                } else if tokens[j].kind == TokKind::Ident && tokens[j].text == "test" {
-                    // Exclude `not(test)`
-                    let prev_not =
-                        j >= 2 && tokens[j - 1].text == "(" && tokens[j - 2].text == "not";
-                    if !prev_not {
-                        has_test = true;
-                    }
-                }
-                j += 1;
-            }
-            if has_test {
-                // Skip any stacked attributes `#[...]` right after `#[cfg(test)]`.
-                while j < n && tokens[j].text == "#" && j + 1 < n && tokens[j + 1].text == "[" {
-                    j += 2;
-                    let mut bd = 1usize;
-                    while j < n && bd > 0 {
-                        if tokens[j].text == "[" {
-                            bd += 1;
-                        } else if tokens[j].text == "]" {
-                            bd -= 1;
-                        }
-                        j += 1;
-                    }
-                }
-                // Skip the single annotated item up to its matching `{ ... }` or `;`.
-                let mut brace_depth = 0usize;
-                let mut entered_brace = false;
-                while j < n {
-                    if tokens[j].text == "{" {
-                        brace_depth += 1;
-                        entered_brace = true;
-                    } else if tokens[j].text == "}" {
-                        brace_depth = brace_depth.saturating_sub(1);
-                        if entered_brace && brace_depth == 0 {
-                            j += 1;
-                            break;
-                        }
-                    } else if !entered_brace && tokens[j].text == ";" {
-                        j += 1;
-                        break;
+            && tokens[i + 4].kind == TokKind::Ident
+            && tokens[i + 4].text == "test"
+            && tokens[i + 5].text == ")"
+            && tokens[i + 6].text == "]";
+        if is_exact_cfg_test {
+            let mut j = i + 7;
+            // Skip any stacked attributes `#[...]` right after `#[cfg(test)]`.
+            while j < n && tokens[j].text == "#" && j + 1 < n && tokens[j + 1].text == "[" {
+                j += 2;
+                let mut bd = 1usize;
+                while j < n && bd > 0 {
+                    if tokens[j].text == "[" {
+                        bd += 1;
+                    } else if tokens[j].text == "]" {
+                        bd = bd.saturating_sub(1);
                     }
                     j += 1;
                 }
-                i = j;
-                continue;
             }
+            // Skip the single annotated item up to its matching `{ ... }` or `;`.
+            let mut brace_depth = 0usize;
+            let mut entered_brace = false;
+            while j < n {
+                if tokens[j].text == "{" {
+                    brace_depth += 1;
+                    entered_brace = true;
+                } else if tokens[j].text == "}" {
+                    brace_depth = brace_depth.saturating_sub(1);
+                    if entered_brace && brace_depth == 0 {
+                        j += 1;
+                        break;
+                    }
+                } else if !entered_brace && tokens[j].text == ";" {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
         }
         out.push(tokens[i].clone());
         i += 1;
@@ -375,8 +365,37 @@ const ALLOWED_REQWEST_ITEMS: &[&str] = &[
     "redirect",
 ];
 
+const FORBIDDEN_EXTERN_CRATES: &[&str] = &[
+    "reqwest",
+    "hyper",
+    "hyper_util",
+    "ureq",
+    "surf",
+    "tokio_tungstenite",
+    "socket2",
+    "h2",
+    "object_store",
+];
+
+/// Watched primitives whose renamed `use ... as <Alias>` imports must be flagged (R6-3).
+const WATCHED_ALIAS_TARGETS: &[(&str, &str)] = &[
+    ("TcpStream", "renamed TcpStream import"),
+    ("TcpSocket", "renamed TcpSocket import"),
+    ("UdpSocket", "renamed UdpSocket import"),
+    ("UnixStream", "renamed UnixStream import"),
+    ("Command", "renamed Command import"),
+    ("lookup_host", "renamed lookup_host import"),
+    ("ToSocketAddrs", "renamed ToSocketAddrs import"),
+    ("ChildTransport", "renamed ChildTransport import"),
+    ("AmazonS3Builder", "renamed AmazonS3Builder import"),
+    ("Client", "renamed Client import"),
+    ("ClientBuilder", "renamed ClientBuilder import"),
+    ("reqwest", "renamed reqwest import"),
+    ("socket2", "renamed socket2 import"),
+    ("h2", "renamed h2 import"),
+];
+
 /// Inspects a `use reqwest ... ;` statement starting at `start` (where `tokens[start]` is `"use"`).
-/// Returns `Some(reason)` if the import brings in a client/request constructor or aliases `reqwest`.
 fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
     let n = tokens.len();
     let mut k = start + 1;
@@ -386,7 +405,6 @@ fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
     if k >= n || tokens[k].text != "reqwest" {
         return None;
     }
-    // Collect tokens up to `;`.
     let mut end = k + 1;
     while end < n && tokens[end].text != ";" {
         end += 1;
@@ -395,7 +413,6 @@ fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
     if slice.is_empty() {
         return Some("use reqwest; (bare crate import)");
     }
-    // `use reqwest as r;`
     if slice[0].text == "as" {
         return Some("use reqwest as <alias> (crate alias bypass)");
     }
@@ -406,7 +423,6 @@ fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
     if rest.is_empty() {
         return Some("use reqwest::");
     }
-    // Single item: `use reqwest::Item;` or `use reqwest::Item::Sub;` or `use reqwest::*;`
     if rest[0].text != "{" {
         let item = rest[0].text.as_str();
         if item == "*" {
@@ -417,8 +433,6 @@ fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
         }
         return None;
     }
-    // Grouped import: `use reqwest::{A, B::C, ...};`
-    // Walk top-level items inside `{ ... }` (depth 1).
     let mut depth = 0usize;
     let mut at_item_start = true;
     for tok in rest {
@@ -451,6 +465,53 @@ fn check_use_reqwest(tokens: &[Tok], start: usize) -> Option<&'static str> {
     None
 }
 
+/// Inspects a `use ...;` statement for renamed aliases of watched network/process primitives (R6-3),
+/// e.g. `use tokio::net::TcpStream as T;` or `use std::process::{Command as C};`.
+fn check_use_renamed_primitives(tokens: &[Tok], start: usize) -> Vec<Finding> {
+    let n = tokens.len();
+    let mut end = start + 1;
+    while end < n && tokens[end].text != ";" {
+        end += 1;
+    }
+    let slice = &tokens[start + 1..end];
+    // Skip `use crate::egress::...` and `use noevia_server::egress::...`
+    let is_egress_use = slice
+        .iter()
+        .any(|t| t.kind == TokKind::Ident && t.text == "egress");
+    if is_egress_use {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for j in 1..slice.len() {
+        if slice[j].kind == TokKind::Ident && slice[j].text == "as" {
+            let orig = &slice[j - 1];
+            if orig.kind == TokKind::Ident {
+                for &(watched, rule) in WATCHED_ALIAS_TARGETS {
+                    if orig.text == watched {
+                        // Ignore `use crate::...::Client as ...` when importing an internal struct
+                        // NOT from reqwest/hyper/net/process/etc.; flag when from known network/std/tokio
+                        // crates OR any socket/process/DNS type directly.
+                        let is_client_name = watched == "Client" || watched == "ClientBuilder";
+                        let from_network_crate = slice.first().is_some_and(|first| {
+                            matches!(
+                                first.text.as_str(),
+                                "reqwest" | "hyper" | "hyper_util" | "h2" | "ureq" | "surf"
+                            )
+                        });
+                        if !is_client_name || from_network_crate {
+                            hits.push(Finding {
+                                line: orig.line,
+                                rule,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hits
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Finding {
     line: usize,
@@ -459,7 +520,7 @@ struct Finding {
 
 fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
     let raw_tokens = tokenize_rust(src);
-    let tokens = strip_cfg_test_items(&raw_tokens);
+    let tokens = strip_exact_cfg_test_items(&raw_tokens);
     let n = tokens.len();
     let mut out = Vec::new();
 
@@ -487,11 +548,24 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             ""
         };
 
-        // 1. `use reqwest ...;`
+        // 0. `extern crate <forbidden>` (R6-3)
+        if t.kind == TokKind::Ident
+            && t.text == "extern"
+            && next1 == "crate"
+            && FORBIDDEN_EXTERN_CRATES.contains(&next2)
+        {
+            out.push(Finding {
+                line: t.line,
+                rule: "extern crate <network crate>",
+            });
+        }
+
+        // 1. `use reqwest ...;` and renamed imports of watched primitives (`use ... as ...;`)
         if t.kind == TokKind::Ident && t.text == "use" {
             if let Some(rule) = check_use_reqwest(&tokens, i) {
                 out.push(Finding { line: t.line, rule });
             }
+            out.extend(check_use_renamed_primitives(&tokens, i));
         }
 
         // 2. Direct reqwest client/request paths
@@ -529,15 +603,15 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             });
         }
 
-        // 4. `hyper::client` / `hyper_util::client`
+        // 4. `hyper::client` / `hyper_util::client` / `h2::client`
         if t.kind == TokKind::Ident
-            && (t.text == "hyper" || t.text == "hyper_util")
+            && (t.text == "hyper" || t.text == "hyper_util" || t.text == "h2")
             && next1 == "::"
             && next2 == "client"
         {
             out.push(Finding {
                 line: t.line,
-                rule: "hyper client",
+                rule: "hyper/h2 client",
             });
         }
 
@@ -559,12 +633,28 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             });
         }
 
-        // 6. Raw sockets: `TcpStream::connect`, `UdpSocket`, `UnixStream::connect`
-        if t.kind == TokKind::Ident && t.text == "TcpStream" && next1 == "::" && next2 == "connect"
+        // 6. Raw sockets: `TcpStream::connect`, `TcpStream::connect_timeout`, `TcpSocket`,
+        //    `UdpSocket`, `UnixStream::connect`, `socket2`, `libc::connect` (R6-3)
+        if t.kind == TokKind::Ident
+            && t.text == "TcpStream"
+            && next1 == "::"
+            && (next2 == "connect" || next2 == "connect_timeout")
         {
             out.push(Finding {
                 line: t.line,
                 rule: "TcpStream::connect",
+            });
+        }
+        if t.kind == TokKind::Ident && t.text == "connect_timeout" && prev_text == "::" {
+            out.push(Finding {
+                line: t.line,
+                rule: "TcpStream::connect_timeout",
+            });
+        }
+        if t.kind == TokKind::Ident && t.text == "TcpSocket" {
+            out.push(Finding {
+                line: t.line,
+                rule: "TcpSocket",
             });
         }
         if t.kind == TokKind::Ident && t.text == "UdpSocket" {
@@ -580,16 +670,36 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
                 rule: "UnixStream::connect",
             });
         }
+        if t.kind == TokKind::Ident && t.text == "socket2" && (next1 == "::" || prev_text == "use")
+        {
+            out.push(Finding {
+                line: t.line,
+                rule: "socket2",
+            });
+        }
+        if t.kind == TokKind::Ident && t.text == "libc" && next1 == "::" && next2 == "connect" {
+            out.push(Finding {
+                line: t.line,
+                rule: "libc::connect",
+            });
+        }
 
-        // 7. Raw DNS `lookup_host` not qualified by `egress::`
-        if t.kind == TokKind::Ident && t.text == "lookup_host" && !prev_is_egress {
-            // Skip method definitions `fn lookup_host` on traits if any; flag all calls/imports.
-            if prev_text != "fn" {
-                out.push(Finding {
-                    line: t.line,
-                    rule: "lookup_host",
-                });
-            }
+        // 7. Raw DNS: `lookup_host` not qualified by `egress::`, and `to_socket_addrs` (R6-3 + R6-4)
+        if t.kind == TokKind::Ident
+            && t.text == "lookup_host"
+            && !prev_is_egress
+            && prev_text != "fn"
+        {
+            out.push(Finding {
+                line: t.line,
+                rule: "lookup_host",
+            });
+        }
+        if t.kind == TokKind::Ident && t.text == "to_socket_addrs" && prev_text != "fn" {
+            out.push(Finding {
+                line: t.line,
+                rule: "to_socket_addrs",
+            });
         }
 
         // 8. Subprocess transports: `ChildTransport`, `Command::new`
@@ -606,7 +716,7 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             });
         }
 
-        // 9. Alternate HTTP/WS/S3 crates (matched as exact crate/type path tokens!)
+        // 9. Alternate HTTP/WS/S3 crates
         if t.kind == TokKind::Ident
             && matches!(t.text.as_str(), "tokio_tungstenite" | "ureq" | "surf")
             && (next1 == "::" || prev_text == "use" || prev_text == "crate")
@@ -625,7 +735,7 @@ fn scan_source(src: &str, check_bare_spawn: bool) -> Vec<Finding> {
             });
         }
 
-        // 10. Optional R5-6 bare `tokio::spawn(` check for request-handling files
+        // 10. Optional R5-6 + R6-2(b) bare `tokio::spawn(` check across ALL of `src/`
         if check_bare_spawn
             && t.kind == TokKind::Ident
             && t.text == "tokio"
@@ -657,9 +767,8 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Per-file auditable allowlist for workspace-wide network/transport primitives (R5-3).
-/// Every entry MUST state the exact allowed rules AND the security justification why it cannot
-/// bypass Diary egress taint.
+/// Per-file auditable allowlist for workspace-wide network/transport primitives (R5-3 + R6-3).
+/// Every entry states the exact allowed rules AND the verified security rationale.
 fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'static str)> {
     BTreeMap::from([
         // Primary chokepoint in noevia-server
@@ -670,7 +779,7 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                     "reqwest::Client",
                     "reqwest::ClientBuilder",
                     "ClientBuilder",
-                    "hyper client",
+                    "hyper/h2 client",
                     "TcpStream::connect",
                     "lookup_host",
                     "model_stream::client",
@@ -691,21 +800,21 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             "bins/noevia-server/src/storage_browse_routes.rs",
             (
                 &["ChildTransport"][..],
-                "Connected storage browse; gated pre-spawn by url_allowed_for_source + ChildTransport::with_external_egress(!tainted) (R5-1)",
+                "Connected storage browse; gated pre-spawn by url_allowed_for_source + ChildTransport::with_external_egress(!tainted) (R5-1/R6-1)",
             ),
         ),
         (
             "bins/noevia-server/src/project_storage_io.rs",
             (
                 &["ChildTransport"][..],
-                "Connected project storage; gated pre-open by url_allowed_for_source + ChildTransport::with_external_egress(!tainted) (R5-1)",
+                "Connected project storage; re-checks url_allowed_for_source + ChildTransport::with_external_egress(!tainted) per operation (R5-1/R6-1/R6-5)",
             ),
         ),
         (
             "bins/noevia-server/src/source_storage_io.rs",
             (
                 &["ChildTransport"][..],
-                "Connected source/tool storage; gated pre-open by url_allowed_for_source + ChildTransport::with_external_egress(!tainted) (R5-1)",
+                "Connected source/tool storage; re-checks url_allowed_for_source + ChildTransport::with_external_egress(!tainted) per attempt/chunk (R5-1/R6-1/R6-5)",
             ),
         ),
         (
@@ -715,19 +824,83 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                 "Local system process probe (non-network rhythm tick helper)",
             ),
         ),
+        // Path-dependency binaries of noevia-server (R6-3)
+        (
+            "bins/noevia-browser-sidecar/src/lib.rs",
+            (
+                &["TcpStream::connect", "lookup_host", "Command::new"][..],
+                "Headless browser sidecar spawned only when NOEVIA_RUST_BROWSER=1; gated upfront by research_routes diary_egress_tainted",
+            ),
+        ),
+        (
+            "bins/cli-runner/src/main.rs",
+            (
+                &["Command::new", "UnixStream::connect"][..],
+                "Standalone cli-runner daemon behind local Unix socket; all callers gated by cli_provider_routes diary_egress_tainted (R5-2)",
+            ),
+        ),
+        (
+            "bins/cli-runner/src/turn.rs",
+            (
+                &["Command::new"][..],
+                "Standalone cli-runner turn child; gated by cli_provider_routes::serve and internal_turn (R5-2)",
+            ),
+        ),
+        (
+            "bins/cli-runner/src/login.rs",
+            (
+                &["Command::new"][..],
+                "Standalone cli-runner login child; gated by cli_provider_routes::serve Login/Input/Refresh (R5-2)",
+            ),
+        ),
+        (
+            "bins/cli-runner/src/probe.rs",
+            (
+                &["Command::new"][..],
+                "Standalone cli-runner local CLI version probe; gated by cli_provider_routes (R5-2)",
+            ),
+        ),
+        (
+            "bins/noevia-inference-gate/src/main.rs",
+            (
+                &["reqwest::Client", "TcpStream::connect"][..],
+                "Local inference gate daemon forwarding only to operator-configured local inference engines",
+            ),
+        ),
+        (
+            "bins/noevia-inference-gate/src/engine.rs",
+            (
+                &["reqwest::Client"][..],
+                "Local inference gate engine client (local inference engines only)",
+            ),
+        ),
+        (
+            "bins/sandbox-model-proxy/src/main.rs",
+            (
+                &["reqwest::Client", "TcpStream::connect"][..],
+                "Code-sandbox model proxy forwarding only to local gateway; gated by code_routes diary_egress_tainted",
+            ),
+        ),
         // Audited workspace crates (guarded or strictly local-only)
+        (
+            "crates/backend-runtime/src/transport.rs",
+            (
+                &["use reqwest::<forbidden client item>"][..],
+                "Linux production builds route through noevia_server::egress::Client; reqwest::Client is #[cfg(not(target_os = \"linux\"))] fallback only (R6-3)",
+            ),
+        ),
         (
             "crates/server-storage-reads/src/transport.rs",
             (
                 &["ChildTransport", "Command::new"][..],
-                "Spawns fixed --storage-request-child with fail-closed NOEVIA_STORAGE_CHILD_ALLOW_EXTERNAL (R5-1)",
+                "Spawns fixed --storage-request-child with explicit --allow-external CLI arg surviving env_clear() (R5-1/R6-1)",
             ),
         ),
         (
             "crates/server-storage-reads/src/child_http.rs",
             (
-                &["TcpStream::connect"][..],
-                "Storage child TCP connect; enforces fail-closed local-only pre/post-DNS check unless ALLOW_EXTERNAL_ENV=1 (R5-1)",
+                &["TcpStream::connect", "to_socket_addrs"][..],
+                "Storage child DNS+TCP connect; enforces fail-closed local-only pre/post-DNS check unless --allow-external CLI arg is passed (R5-1/R6-1)",
             ),
         ),
         (
@@ -755,7 +928,7 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             "crates/local-search/src/client.rs",
             (
                 &["reqwest::Client", "lookup_host"][..],
-                "Guarded by .no_proxy() + EgressGuard callback + internal_op taint refusal (R5-2)",
+                "Guarded by .no_proxy() + order-independent EgressGuard via local_search::shared_provider + internal_op taint refusal (R5-2/R6-5)",
             ),
         ),
         (
@@ -843,59 +1016,79 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
-            "crates/backend-runtime/src/mcp.rs",
+            "crates/autorouter/src/gate_adapter.rs",
             (
-                &["use reqwest::{<forbidden client item>}"][..],
-                "Standalone backend runtime crate (not linked into noevia-server request paths)",
+                &[
+                    "TcpStream::connect",
+                    "TcpStream::connect_timeout",
+                    "to_socket_addrs",
+                ][..],
+                "Local inference gate TCP probe",
             ),
         ),
         (
             "crates/backend-runtime/src/transport.rs",
             (
-                &["use reqwest::{<forbidden client item>}"][..],
-                "Standalone backend runtime crate (not linked into noevia-server request paths)",
-            ),
-        ),
-        (
-            "crates/autorouter/src/gate_adapter.rs",
-            (
-                &["TcpStream::connect"][..],
-                "Local inference gate TCP probe",
+                &[
+                    "reqwest::Client",
+                    "use reqwest::<forbidden client item>",
+                ][..],
+                "Linux production builds route through noevia_server::egress::Client; reqwest::Client is #[cfg(not(target_os = \"linux\"))] dev fallback only (R6-3)",
             ),
         ),
         (
             "crates/borrowed-intelligence/src/boundary.rs",
             (
-                &["TcpStream::connect"][..],
-                "Local boundary probe",
+                &["TcpStream::connect", "TcpStream::connect_timeout"][..],
+                "Loopback-enforced (`addr.ip().is_loopback()`) boundary probe",
             ),
         ),
         (
             "crates/browser-cdp/src/http.rs",
             (
-                &["TcpStream::connect"][..],
+                &[
+                    "TcpStream::connect",
+                    "TcpStream::connect_timeout",
+                    "to_socket_addrs",
+                ][..],
                 "Loopback CDP transport; gated upfront by research_routes diary_egress_tainted",
             ),
         ),
         (
             "crates/browser-cdp/src/lib.rs",
             (
-                &["TcpStream::connect"][..],
+                &["TcpStream::connect", "TcpStream::connect_timeout"][..],
                 "Loopback CDP transport; gated upfront by research_routes diary_egress_tainted",
             ),
         ),
         (
             "crates/code-acp/src/lib.rs",
             (
-                &["TcpStream::connect", "Command::new"][..],
+                &[
+                    "TcpStream::connect",
+                    "TcpStream::connect_timeout",
+                    "to_socket_addrs",
+                    "Command::new",
+                ][..],
                 "Code sandbox ACP helper; gated upfront by code_routes & code_egress diary_egress_tainted",
             ),
         ),
         (
             "crates/code-verify/src/net.rs",
             (
-                &["TcpStream::connect"][..],
+                &[
+                    "TcpStream::connect",
+                    "TcpStream::connect_timeout",
+                    "to_socket_addrs",
+                ][..],
                 "Code verify sandbox loopback probe; gated upfront by code_routes diary_egress_tainted",
+            ),
+        ),
+        (
+            "crates/diary-retrieval/src/embedding/address.rs",
+            (
+                &["to_socket_addrs"][..],
+                "Isolated diary-retrieval embedding host resolver (separate service, not wired into noevia-server egress)",
             ),
         ),
         (
@@ -908,15 +1101,48 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
         (
             "crates/hermes-gateway/src/serve.rs",
             (
-                &["hyper client"][..],
-                "Standalone hermes-gateway proxy binary (separate local gateway)",
+                &["hyper/h2 client", "TcpSocket"][..],
+                "Standalone hermes-gateway proxy binary (loopback local gateway)",
             ),
         ),
         (
             "crates/urlopen-probe/src/lib.rs",
             (
-                &["TcpStream::connect"][..],
-                "Standalone CLI probe crate (not linked into noevia-server)",
+                &[
+                    "TcpStream::connect",
+                    "TcpStream::connect_timeout",
+                    "to_socket_addrs",
+                ][..],
+                "Local health-probe crate for docling-service / noevia-laya (not linked into noevia-server)",
+            ),
+        ),
+        // Path-dependency binaries scanned under R6-3 (separate processes, gated upfront by noevia-server)
+        (
+            "bins/cli-runner/src/sidecar.rs",
+            (
+                &["Command::new", "UnixStream::connect"][..],
+                "Standalone cli-runner daemon spawning per-uid local sidecar over peercred-verified Unix socket; gated upfront by cli_provider_routes",
+            ),
+        ),
+        (
+            "bins/cli-runner/src/spawn.rs",
+            (
+                &["Command::new"][..],
+                "Standalone cli-runner exec helper; gated upfront by cli_provider_routes",
+            ),
+        ),
+        (
+            "bins/noevia-inference-gate/src/lib.rs",
+            (
+                &["hyper/h2 client"][..],
+                "Standalone local inference scheduler gate talking only to local llama-server backends",
+            ),
+        ),
+        (
+            "bins/sandbox-model-proxy/src/lib.rs",
+            (
+                &["TcpStream::connect", "hyper/h2 client", "lookup_host"][..],
+                "Standalone loopback sandbox-model-proxy forwarding only to operator-configured local inference upstream",
             ),
         ),
         // Local non-network subprocess helpers in workspace crates
@@ -993,13 +1219,71 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
     ])
 }
 
+/// Auditable allowlist of NON-request-handler files in `rs/bins/noevia-server/src/` permitted to
+/// call bare `tokio::spawn(` (startup listeners, daemon loops, hyper connection drivers, and
+/// separate `*_tests.rs` / `tests.rs` test modules). Request handlers MUST NEVER appear here (R6-2).
+fn bare_spawn_daemon_allowlist() -> HashSet<&'static str> {
+    HashSet::from([
+        // Primary chokepoint helper itself
+        "egress.rs",
+        // Process startup / HTTP listener / hyper connection drivers (non-egress I/O pumps)
+        "main.rs",
+        "serve.rs",
+        "health.rs",
+        "legacy_proxy.rs",
+        "workspace_proxy.rs",
+        "node_presence.rs",
+        "mcp_internal_server.rs",
+        "code_relay.rs",
+        // Non-tenant background maintenance / local inference / admission / storage daemons
+        "agents_tick.rs",
+        "autoengine_tune.rs",
+        "autotune_runner.rs",
+        "chat_admission.rs",
+        "chat_grants.rs",
+        "cli_wipe_pending.rs",
+        "dav.rs",
+        "diary_backup.rs",
+        "hermes_diary_bridge.rs",
+        "inference_budget.rs",
+        "load_model.rs",
+        "model_decider.rs",
+        "model_manager_scan.rs",
+        "snapshot.rs",
+        "sweep_host.rs",
+        "model_maint/autotune_context.rs",
+        "model_maint/budget_watch.rs",
+        "model_maint/evidence_live.rs",
+        "model_maint/evidence_recheck.rs",
+        "model_maint/gate.rs",
+        "model_maint/load_advisor.rs",
+        "model_maint/load_refusal.rs",
+        "model_maint/mod.rs",
+        "model_maint/preset.rs",
+        // Dedicated test-only modules compiled under #[cfg(test)] from their parent mod.rs
+        "agents_runner/tests.rs",
+        "chat_provider_tests.rs",
+        "flows/tests.rs",
+        "model_maint/budget_watch/tests.rs",
+        "model_maint/load_refusal_tests.rs",
+        "model_maint/machine_turns_tests.rs",
+        "model_maint/native_latch_tests.rs",
+    ])
+}
+
 #[test]
 fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowlist() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let rs_root = manifest_dir.parent().and_then(Path::parent).unwrap();
     let allowlist = workspace_allowlist();
 
-    let mut dirs = vec![rs_root.join("bins/noevia-server/src")];
+    let mut dirs = vec![
+        rs_root.join("bins/noevia-server/src"),
+        rs_root.join("bins/noevia-browser-sidecar/src"),
+        rs_root.join("bins/cli-runner/src"),
+        rs_root.join("bins/noevia-inference-gate/src"),
+        rs_root.join("bins/sandbox-model-proxy/src"),
+    ];
     if let Ok(entries) = fs::read_dir(rs_root.join("crates")) {
         for entry in entries.flatten() {
             let src_dir = entry.path().join("src");
@@ -1013,10 +1297,22 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
     for d in &dirs {
         collect_rs_files(d, &mut files);
     }
+    // Also scan every `build.rs` under `rs/` (R6-3).
+    for base in [rs_root.join("bins"), rs_root.join("crates")] {
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let build_rs = entry.path().join("build.rs");
+                if build_rs.is_file() {
+                    files.push(build_rs);
+                }
+            }
+        }
+    }
     files.sort();
+    files.dedup();
     assert!(
-        files.len() >= 100,
-        "expected full workspace scan (>=100 files), found {}",
+        files.len() >= 110,
+        "expected full workspace + path-dep + build.rs scan (>=110 files), found {}",
         files.len()
     );
 
@@ -1041,7 +1337,7 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
 
     assert!(
         violations.is_empty(),
-        "WORKSPACE EGRESS CHOKEPOINT VIOLATION (R5-3) — route outbound HTTP/DNS/socket/subprocess \
+        "WORKSPACE EGRESS CHOKEPOINT VIOLATION (R5-3/R6-3) — route outbound HTTP/DNS/socket/subprocess \
          primitives through `egress.rs` or add a reviewed, justified allowlist entry:\n{}",
         violations.join("\n")
     );
@@ -1050,38 +1346,31 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
 #[test]
 fn request_handlers_use_egress_spawn_in_context_not_bare_tokio_spawn() {
     let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let guarded_request_files = [
-        "chat_native.rs",
-        "chat_detach.rs",
-        "research_routes.rs",
-        "specialists_routes.rs",
-        "source_job_routes.rs",
-        "gateway_chat.rs",
-        "flows.rs",
-        "flows_routes.rs",
-        "chat_decision_native.rs",
-        "feature_context_native.rs",
-        "tool_runner.rs",
-        "provider_routes.rs",
-        "mcp_directory_routes.rs",
-        "gdrive.rs",
-        "project_config_routes.rs",
-        "model_prefs_routes.rs",
-        "secrets_rotate_routes.rs",
-        "admin_user_routes.rs",
-        "auto_roles_routes.rs",
-        "model_writes_routes.rs",
-        "slot_routes.rs",
-        "model_state_routes.rs",
-    ];
+    let daemon_allowlist = bare_spawn_daemon_allowlist();
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    files.sort();
+    assert!(
+        files.len() >= 80,
+        "expected full noevia-server/src scan (>=80 files), found {}",
+        files.len()
+    );
+
     let mut violations = Vec::new();
-    for rel in guarded_request_files {
-        let path = src_dir.join(rel);
+    for path in files {
+        let rel = path
+            .strip_prefix(&src_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if daemon_allowlist.contains(rel.as_str()) {
+            continue;
+        }
         let content = fs::read_to_string(&path).unwrap();
         for f in scan_source(&content, true) {
             if f.rule == "bare tokio::spawn" {
                 violations.push(format!(
-                    "bins/noevia-server/src/{rel}:{}: bare `tokio::spawn(` drops EGRESS_CTX; use `crate::egress::spawn_in_context`",
+                    "bins/noevia-server/src/{rel}:{}: bare `tokio::spawn(` drops EGRESS_CTX; use `crate::egress::spawn_in_context` or `spawn_for_tenant`",
                     f.line
                 ));
             }
@@ -1089,14 +1378,14 @@ fn request_handlers_use_egress_spawn_in_context_not_bare_tokio_spawn() {
     }
     assert!(
         violations.is_empty(),
-        "R5-6 EGRESS CONTEXT PROPAGATION VIOLATION:\n{}",
+        "R5-6/R6-2 EGRESS CONTEXT PROPAGATION VIOLATION:\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
-fn negative_tests_prove_tokenizer_and_rules_catch_all_r5_3_and_r5_6_bypass_patterns() {
-    // 1. Raw-string comment trap (previously bypassed naive in_str toggle!)
+fn negative_tests_prove_tokenizer_and_rules_catch_all_r5_3_r5_6_and_r6_3_bypass_patterns() {
+    // 1. Raw-string comment trap
     let raw_str_trap = r##"
 fn sneaky() {
     let _s = r#" "/* "#;
@@ -1110,41 +1399,51 @@ fn sneaky() {
         "raw-string comment trap MUST be caught"
     );
 
-    // 2. Char literal `'"'` quote trap
-    let char_lit_trap = r#"
-fn sneaky_char() {
-    let _q = '"';
+    // 2. Char & byte literal quote traps
+    for trap in [
+        "fn s() { let _q = '\"'; let _c = reqwest::Client::new(); }",
+        "fn s() { let _q = b'\"'; let _c = reqwest::Client::new(); }",
+    ] {
+        assert!(
+            scan_source(trap, false)
+                .iter()
+                .any(|f| f.rule == "reqwest::Client"),
+            "char/byte quote trap MUST be caught: {trap}"
+        );
+    }
+
+    // 3. R6-3: #[cfg(any(test, unix))] MUST NOT be skipped!
+    let cfg_any_bypass = r#"
+#[cfg(any(test, unix))]
+fn sneaky_cfg_any() {
     let _c = reqwest::Client::new();
 }
 "#;
     assert!(
-        scan_source(char_lit_trap, false)
+        scan_source(cfg_any_bypass, false)
             .iter()
             .any(|f| f.rule == "reqwest::Client"),
-        "char literal quote trap MUST be caught"
+        "#[cfg(any(test, unix))] MUST be scanned and caught (R6-3)"
     );
 
-    // 3. Byte literal `b'"'` quote trap
-    let byte_lit_trap = r#"
-fn sneaky_byte() {
-    let _q = b'"';
-    let _c = reqwest::Client::new();
-}
-"#;
+    // 4. R6-3: `extern crate reqwest as r;` MUST be caught!
+    let extern_crate_bypass = "extern crate reqwest as r;\nfn f() { let _ = r::Client::new(); }";
     assert!(
-        scan_source(byte_lit_trap, false)
+        scan_source(extern_crate_bypass, false)
             .iter()
-            .any(|f| f.rule == "reqwest::Client"),
-        "byte literal quote trap MUST be caught"
+            .any(|f| f.rule == "extern crate <network crate>"),
+        "extern crate reqwest as r MUST be caught (R6-3)"
     );
 
-    // 4. Import aliases: `use reqwest as r;`, `use reqwest::{Client};`, `use reqwest::*;`
+    // 5. Import aliases: `use reqwest as r;`, `use reqwest::{Client};`, renamed TcpStream & Command!
     for alias_case in [
         "use reqwest as r;\nfn f() { let _ = r::Client::new(); }",
         "use reqwest::{Client};\nfn f() { let _ = Client::new(); }",
         "use reqwest::Client;\nfn f() { let _ = Client::new(); }",
         "use reqwest::*;\nfn f() {}",
         "use reqwest::{self, StatusCode};\nfn f() {}",
+        "use tokio::net::TcpStream as T;\nasync fn f() { let _ = T::connect(\"1.1.1.1:80\").await; }",
+        "use std::process::Command as C;\nfn f() { let _ = C::new(\"curl\"); }",
     ] {
         assert!(
             !scan_source(alias_case, false).is_empty(),
@@ -1161,7 +1460,9 @@ fn sneaky_byte() {
         scan_source(allowed_import, false)
     );
 
-    // 5. Direct `reqwest::get`, raw sockets, `lookup_host`, subprocess, and alt HTTP/WS/S3 crates
+    // 6. R5-3 + R6-3 primitives: reqwest::get, TcpStream::connect/connect_timeout, TcpSocket,
+    //    UdpSocket, UnixStream, lookup_host, to_socket_addrs, socket2, libc::connect, h2::client,
+    //    ChildTransport, Command::new, ureq, surf, tokio_tungstenite, AmazonS3Builder
     for (snippet, expected_rule) in [
         (
             r#"async fn f() { let _ = reqwest::get("https://a.example").await; }"#,
@@ -1170,6 +1471,14 @@ fn sneaky_byte() {
         (
             r#"async fn f() { let _ = tokio::net::TcpStream::connect("1.1.1.1:80").await; }"#,
             "TcpStream::connect",
+        ),
+        (
+            r#"fn f(a: SocketAddr, d: Duration) { let _ = std::net::TcpStream::connect_timeout(&a, d); }"#,
+            "TcpStream::connect",
+        ),
+        (
+            r#"fn f() { let _ = tokio::net::TcpSocket::new_v4(); }"#,
+            "TcpSocket",
         ),
         (
             r#"fn f() { let _ = std::net::UdpSocket::bind("0.0.0.0:0"); }"#,
@@ -1182,6 +1491,22 @@ fn sneaky_byte() {
         (
             r#"async fn f() { let _ = tokio::net::lookup_host(("evil.example", 80)).await; }"#,
             "lookup_host",
+        ),
+        (
+            r#"fn f() { let _ = ("evil.example", 80).to_socket_addrs(); }"#,
+            "to_socket_addrs",
+        ),
+        (
+            r#"fn f() { let _ = socket2::Socket::new(d, t, p); }"#,
+            "socket2",
+        ),
+        (
+            r#"unsafe fn f() { let _ = libc::connect(fd, addr, len); }"#,
+            "libc::connect",
+        ),
+        (
+            r#"async fn f(io: T) { let _ = h2::client::handshake(io).await; }"#,
+            "hyper/h2 client",
         ),
         (
             r#"fn f() { let _ = ChildTransport::new(p, &[], &c); }"#,
@@ -1215,7 +1540,7 @@ fn sneaky_byte() {
         );
     }
 
-    // 6. Production code placed AFTER an inline `#[cfg(test)] mod t {}` MUST still be caught!
+    // 7. Production code placed AFTER an exact `#[cfg(test)] mod t {}` MUST still be caught!
     let after_cfg_test = r#"
 #[cfg(test)]
 mod t {
@@ -1229,10 +1554,10 @@ fn sneaked_after_test() {
         scan_source(after_cfg_test, false)
             .iter()
             .any(|f| f.rule == "reqwest::Client"),
-        "production code after inline #[cfg(test)] mod MUST be caught"
+        "production code after exact #[cfg(test)] mod MUST be caught"
     );
 
-    // 7. Bare `tokio::spawn(` in request handler MUST be caught; `egress::spawn_in_context` passes.
+    // 8. Bare `tokio::spawn(` in non-allowlisted file MUST be caught; `egress::spawn_in_context` passes.
     assert!(
         scan_source("fn h() { tokio::spawn(async {}); }", true)
             .iter()

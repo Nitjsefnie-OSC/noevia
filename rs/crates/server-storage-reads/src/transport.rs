@@ -25,7 +25,7 @@ use std::{
 /// The fixed child mode argument of `noevia-server`.
 pub const CHILD_ARG: &str = "--storage-request-child";
 
-pub use crate::child_http::ALLOW_EXTERNAL_ENV;
+pub use crate::child_http::ALLOW_EXTERNAL_ARG;
 
 pub struct ChildTransport<'a> {
     program: PathBuf,
@@ -57,11 +57,9 @@ impl<'a> ChildTransport<'a> {
         self
     }
 
-    fn apply_egress_env(&self, command: &mut Command) {
+    fn apply_egress_arg(&self, command: &mut Command) {
         if self.allow_external {
-            command.env(ALLOW_EXTERNAL_ENV, "1");
-        } else {
-            command.env_remove(ALLOW_EXTERNAL_ENV);
+            command.arg(ALLOW_EXTERNAL_ARG);
         }
     }
 }
@@ -87,7 +85,7 @@ impl Transport for ChildTransport<'_> {
         let budget = request.attempt_timeout;
         let mut command = Command::new(&self.program);
         command.args(self.args);
-        self.apply_egress_env(&mut command);
+        self.apply_egress_arg(&mut command);
         let reply = isolated::attempt_dns(command, request, budget, self.cancelled, None).map_err(
             |error| match error {
                 isolated::Error::Deadline => TransportFailure::Timeout,
@@ -150,7 +148,7 @@ impl Transport for ChildTransport<'_> {
         // this transport, and the caller's permit (one per account, four overall) covers them all.
         let mut command = Command::new(&self.program);
         command.args(self.args);
-        self.apply_egress_env(&mut command);
+        self.apply_egress_arg(&mut command);
         let reply = isolated::attempt_dns(command, request, budget, self.cancelled, None).map_err(
             |error| match error {
                 isolated::Error::Deadline => TransportFailure::Timeout,

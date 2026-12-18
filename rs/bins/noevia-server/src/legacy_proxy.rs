@@ -36,6 +36,44 @@ use std::task::{Context, Poll};
 pub const BODY_CAP: u64 = 33 * 1024 * 1024;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// API path prefixes forwarded to Node that are known to initiate external outbound egress (R6-2).
+/// Local-only routes (such as local-model `/api/chat`, `/api/ready`, `/api/health`, `/api/auth/*`,
+/// `/api/workspace`, `/api/projects/*`) MUST NOT be listed here so tainted owners and signed-out /
+/// legacy callers keep full local availability.
+pub(crate) fn is_legacy_external_egress_path(path: &str) -> bool {
+    const EXTERNAL_PREFIXES: &[&str] = &[
+        "/api/web/",
+        "/api/web-search",
+        "/api/providers",
+        "/api/mcp",
+        "/api/connectors",
+        "/api/integrations",
+        "/api/offsite-backup",
+        "/api/admin/offsite-backup",
+        "/api/admin/mcp-directory",
+        "/api/admin/decision-settings/test",
+        "/api/admin/embeddings",
+        "/api/plugins",
+        "/api/research",
+        "/api/workflows",
+        "/api/flows",
+        "/api/cli-providers",
+        "/api/chatgpt",
+        "/api/agents",
+        "/api/specialists",
+        "/api/code",
+        "/api/missions",
+        "/api/models/pull",
+        "/api/chat-framing/suggest",
+    ];
+    EXTERNAL_PREFIXES.iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'))
+    })
+}
+
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -257,16 +295,6 @@ impl LegacyProxy {
                 );
             }
         }
-        let req_path = req.uri().path();
-        if req_path.starts_with("/api/")
-            && req_path != "/api/ready"
-            && req_path != "/api/health"
-            && crate::egress::check_external_egress_allowed_async()
-                .await
-                .is_err()
-        {
-            return crate::hermes_diary_bridge::diary_tainted_refused_response();
-        }
         if let Some(native) = &self.native {
             crate::owner_loop::strip_owner_loop_headers(req.headers_mut());
             for (name, value) in extra {
@@ -277,7 +305,17 @@ impl LegacyProxy {
                 .unwrap_or(peer.ip());
             return native(SocketAddr::new(address, peer.port()), req).await;
         }
-        let api = req.uri().path().starts_with("/api/");
+        let req_path = req.uri().path();
+        let api = req_path.starts_with("/api/");
+        // R6-2(a): Only refuse Node-forwarded routes known to perform external egress; never
+        // blanket-refuse local-only /api/* (e.g., local /api/chat, auth, workspace, projects).
+        if is_legacy_external_egress_path(req_path)
+            && crate::egress::check_external_egress_allowed_async()
+                .await
+                .is_err()
+        {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
         let too_large = || {
             reply::error(
                 StatusCode::PAYLOAD_TOO_LARGE,

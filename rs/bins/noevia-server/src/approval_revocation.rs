@@ -125,7 +125,7 @@ impl crate::App {
             return;
         };
         let registry = Arc::clone(&self.approvals);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _permit = permit;
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 let Ok(cover) = registry.covering_fence() else {

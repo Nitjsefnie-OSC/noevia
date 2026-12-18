@@ -1470,7 +1470,7 @@ impl Service {
             }
         };
         if let Some(src) = src_opt {
-            tokio::spawn(crate::egress::scope_source(src, Some(owner_for_ctx), fut));
+            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
         } else {
             crate::egress::spawn_in_context(fut);
         }

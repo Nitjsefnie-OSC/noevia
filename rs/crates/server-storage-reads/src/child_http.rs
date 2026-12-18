@@ -180,10 +180,19 @@ mod tls_wire_tests {
         )
         .unwrap_or_else(|_| unreachable!());
         assert!(matches!(local.0, OwnedDnsState::Ready { .. }));
-        // Absent env var fails closed in child_allows_external().
-        if std::env::var_os(ALLOW_EXTERNAL_ENV).is_none() {
-            assert!(!child_allows_external());
-        }
+        // Environment-independent CLI arg parser tests (R6-1): absent/other args fail closed;
+        // explicit ALLOW_EXTERNAL_ARG enables external egress.
+        assert!(!child_allows_external_from_args(std::iter::empty::<&str>()));
+        assert!(!child_allows_external_from_args([
+            "--storage-request-child"
+        ]));
+        assert!(!child_allows_external_from_args(["--allow-external=true"]));
+        assert!(child_allows_external_from_args([
+            "--storage-request-child",
+            ALLOW_EXTERNAL_ARG,
+        ]));
+        // Current test binary was not spawned with ALLOW_EXTERNAL_ARG -> fails closed.
+        assert!(!child_allows_external());
     }
 }
 const STEP: usize = 4096;
@@ -483,21 +492,32 @@ fn child_domain_is_strictly_local(host: &str) -> bool {
     h == "localhost" || h == "host.docker.internal" // host-hygiene: allow local-hostname -- standard Docker Desktop host alias
 }
 
-/// Explicit child-boundary external egress permission passed from parent to child (R5-1).
-/// Absent or any value other than `"1"` fails CLOSED to local-only addresses inside the child.
-pub const ALLOW_EXTERNAL_ENV: &str = "NOEVIA_STORAGE_CHILD_ALLOW_EXTERNAL";
+/// Explicit child-boundary CLI flag passed from parent to child (R6-1).
+/// Survives `isolated.rs::pump` `command.env_clear()` and cannot be accidentally inherited from
+/// parent environment variables. Absent flag fails CLOSED to local-only addresses inside the child.
+pub const ALLOW_EXTERNAL_ARG: &str = "--allow-external";
 
-/// Returns `true` ONLY when the parent explicitly certified external egress via
-/// [`ALLOW_EXTERNAL_ENV`] == `"1"`. Absent/other values fail CLOSED (`false`).
+/// Returns `true` ONLY when an explicit [`ALLOW_EXTERNAL_ARG`] CLI argument is present.
+/// Absent/other values fail CLOSED (`false`), completely independent of process environment.
+pub fn child_allows_external_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .any(|a| a.as_ref() == std::ffi::OsStr::new(ALLOW_EXTERNAL_ARG))
+}
+
+/// Returns `true` ONLY when the parent spawned the child with [`ALLOW_EXTERNAL_ARG`].
 pub fn child_allows_external() -> bool {
-    std::env::var(ALLOW_EXTERNAL_ENV).ok().as_deref() == Some("1")
+    child_allows_external_from_args(std::env::args_os().skip(1))
 }
 
 /// Resolve synchronously on the calling owned main thread, outside the runtime.
 /// Std/libc internal allocation is not bounded by our fixed retained slots.
 ///
-/// Enforces child-boundary external egress policy (R5-1): fails closed to local-only addresses
-/// whenever [`crate::transport::ALLOW_EXTERNAL_ENV`] is absent or not `"1"`.
+/// Enforces child-boundary external egress policy (R5-1 + R6-1): fails closed to local-only
+/// addresses whenever [`ALLOW_EXTERNAL_ARG`] was not explicitly passed by the parent.
 pub fn prepare_owned_dns(
     request: Request,
     policy: &ProductionTls,

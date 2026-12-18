@@ -284,7 +284,7 @@ impl Issuer {
     /// front: until it succeeds every request is refused.
     pub fn start(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             loop {
                 let attempt = Arc::clone(&me);
                 let opened = tokio::task::spawn_blocking(move || attempt.open_once()).await;

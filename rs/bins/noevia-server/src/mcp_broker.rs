@@ -1315,7 +1315,9 @@ impl Mcp {
             purpose.to_owned(),
         );
         // Registering an app is not undone by a client that goes away.
-        tokio::spawn(async move {
+        let app_for_egress = Arc::clone(&app);
+        let user_for_egress = user.clone();
+        crate::egress::spawn_for_tenant(&app_for_egress, user_for_egress, async move {
             let redirect = {
                 let (m, a) = (Arc::clone(&me), Arc::clone(&app));
                 tokio::task::spawn_blocking(move || m.redirect_uri(&a))
@@ -1509,7 +1511,9 @@ impl Mcp {
         );
         // The code is spent once the exchange starts: the tokens must be kept even if the browser
         // tab is closed meanwhile.
-        tokio::spawn(async move {
+        let app_for_egress = Arc::clone(&app);
+        let user_for_egress = user.clone();
+        crate::egress::spawn_for_tenant(&app_for_egress, user_for_egress, async move {
             let server = p.server.clone();
             let known = me
                 .blocking(&app, move |m, a| m.read_client_row(a, &server))
@@ -1626,7 +1630,9 @@ impl Mcp {
             rejected.map(str::to_owned),
         );
         // A refresh spends a (rotating) refresh token: it finishes, and is stored, whatever the caller does.
-        tokio::spawn(async move {
+        let app_for_egress = Arc::clone(&app);
+        let user_for_egress = user.clone();
+        crate::egress::spawn_for_tenant(&app_for_egress, user_for_egress, async move {
             me.refresh_task(&app, &user, &server, rejected.as_deref())
                 .await
         })
@@ -2046,7 +2052,9 @@ impl Mcp {
         // Once the row is gone the service is asked to drop the grant; a failure changes nothing.
         if let (Some(tokens), Some(client)) = revoke {
             let me = Arc::clone(self);
-            tokio::spawn(async move { me.revoke_after_disconnect(client, tokens).await });
+            crate::egress::spawn_for_tenant(app, user, async move {
+                me.revoke_after_disconnect(client, tokens).await
+            });
         }
         Ok(())
     }
@@ -2186,7 +2194,7 @@ impl Mcp {
             id.to_owned(),
             secret.to_owned(),
         );
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             // The same lock as a registration (`client_for`): a sign-in that is registering noevia
             // at the service must not finish after this and replace the hand-registered app with
             // its own. Refreshes and re-seals that race the delete below are compare-and-swaps,
@@ -2285,14 +2293,15 @@ impl Mcp {
         // The check is work the client cannot abandon, so the slot is held by the task itself and
         // freed when it ends, not when the caller goes away.
         let slot = KeyCheckSlot::take(&self.key_checks, user)?;
-        let (me, app, user, server, values) = (
+        let (me, app_c, user_c, server, values) = (
             Arc::clone(self),
             Arc::clone(app),
             user.to_owned(),
             server.clone(),
             values.clone(),
         );
-        tokio::spawn(async move {
+        crate::egress::spawn_for_tenant(app, user, async move {
+            let (app, user) = (app_c, user_c);
             let _slot = slot;
             // Proven against the server first: a key it refuses is never kept.
             let checked =
@@ -3020,5 +3029,173 @@ mod tests {
         assert_eq!(uri_component("a b/c:d~!'()*-_."), "a%20b%2Fc%3Ad~!'()*-_.");
         assert_eq!(generation_of("x").len(), 32);
         assert_ne!(generation_of("x"), generation_of("y"));
+    }
+
+    #[tokio::test]
+    async fn r7_untainted_member_signin_succeeds_while_owner_a_tainted() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_r = Arc::clone(&hits);
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://ip6-localhost:{port}");
+        let origin_prm = origin.clone();
+        let origin_as = origin.clone();
+        let router = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get({
+                    let h = Arc::clone(&hits_r);
+                    move || {
+                        let o = origin_prm.clone();
+                        let h = Arc::clone(&h);
+                        async move {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "resource": format!("{o}/mcp"),
+                                "authorization_servers": [o]
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get({
+                    let h = Arc::clone(&hits_r);
+                    move || {
+                        let o = origin_as.clone();
+                        let h = Arc::clone(&h);
+                        async move {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "issuer": o,
+                                "authorization_endpoint": format!("{o}/authorize"),
+                                "token_endpoint": format!("{o}/token"),
+                                "registration_endpoint": format!("{o}/register"),
+                                "code_challenge_methods_supported": ["S256"]
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post({
+                    let h = Arc::clone(&hits_r);
+                    move || {
+                        let h = Arc::clone(&h);
+                        async move {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "client_id": "qa-mcp-client",
+                                "token_endpoint_auth_method": "none"
+                            }))
+                        }
+                    }
+                }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [0x42u8; 32]).unwrap();
+        let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mcp_oauth_clients(server_id TEXT PRIMARY KEY, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS mcp_oauth_tokens(user_id TEXT NOT NULL, server_id TEXT NOT NULL, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, server_id));",
+        )
+        .unwrap();
+        drop(db);
+
+        let env = std::collections::HashMap::from([
+            ("UI_DATA_DIR".to_owned(), dir.path().display().to_string()),
+            (
+                "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+                "http://127.0.0.1:9".to_owned(),
+            ),
+            (
+                "PUBLIC_ORIGIN".to_owned(),
+                "http://127.0.0.1:8021".to_owned(),
+            ),
+            ("NOEVIA_HERMES_DIARY_BRIDGE".to_owned(), "1".to_owned()),
+            (
+                "NOEVIA_HERMES_DIARY_ALLOWED_IPS".to_owned(),
+                "127.0.0.1/32,::1/128".to_owned(),
+            ),
+            (
+                "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK".to_owned(),
+                "1".to_owned(),
+            ),
+            ("NOEVIA_RUST_MCP_OAUTH".to_owned(), "1".to_owned()),
+        ]);
+        let cfg = crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        let app = crate::App::new(cfg);
+
+        let now = now_ms();
+        app.hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(
+                dir.path(),
+                "owner-a-tainted",
+                now,
+                now + 3_600_000,
+            );
+
+        let mut mcp = Mcp::new(&app.config).expect("mcp enabled");
+        mcp.egress = Egress::operator(4).expect("operator egress");
+        let mcp = Arc::new(mcp);
+        let server_url = format!("{origin}/mcp");
+
+        // Tainted owner-a MUST fail closed (0 hits to external ip6-localhost MCP server).
+        let tainted_res = mcp
+            .start(
+                &app,
+                "owner-a-tainted",
+                "qa-mcp",
+                &server_url,
+                "",
+                "connect",
+            )
+            .await;
+        assert!(
+            tainted_res.is_err(),
+            "tainted owner-a MCP sign-in must be refused"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "tainted owner-a must not hit external MCP server"
+        );
+
+        // Untainted member MUST succeed even without an outer EGRESS_CTX while owner-a is tainted!
+        let member_res = mcp
+            .start(
+                &app,
+                "member-untainted",
+                "qa-mcp",
+                &server_url,
+                "",
+                "connect",
+            )
+            .await;
+        assert!(
+            member_res.is_ok(),
+            "untainted member MCP sign-in must succeed while owner-a is tainted: {member_res:?}"
+        );
+        assert!(
+            hits.load(Ordering::SeqCst) >= 2,
+            "untainted member must reach mock MCP discovery & registration"
+        );
+        srv.abort();
     }
 }

@@ -1209,7 +1209,7 @@ pub fn after_turn_with(
     if !claim(&key) {
         return;
     }
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         loop {
             tokio::time::sleep(timing.settle).await;
             let (d, u, c, l) = (
