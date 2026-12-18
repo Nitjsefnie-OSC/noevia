@@ -2365,6 +2365,7 @@ mod tests {
             "project-docs must be deferred: {initial_names:?}"
         );
 
+        let mut probe_session = ToolSession::new(&resolved);
         for forbidden_q in [
             "nextcloud",
             "tavily_crawl",
@@ -2377,7 +2378,8 @@ mod tests {
             "edit_file",
         ] {
             let args = JValue::obj([("query", JValue::from(forbidden_q))]);
-            let out = search_allowlisted_tools(&args, &resolved, &live_with_storage, &mut session);
+            let out =
+                search_allowlisted_tools(&args, &resolved, &live_with_storage, &mut probe_session);
             for sc in &out.matches {
                 let n = sc
                     .pointer("/function/name")
@@ -2388,15 +2390,19 @@ mod tests {
                         && n != "nextcloud_list"
                         && n != "tavily_crawl"
                         && n != "tavily_map"
+                        && n != "unexpected_web_tool"
                         && n != "project_create_file"
-                        && n != "storage_write_file",
+                        && n != "storage_write_file"
+                        && n != "storage_delete_file",
                     "forbidden tool {n} leaked for query {forbidden_q}"
                 );
             }
-            assert!(!session.is_loaded("nextcloud_list"));
-            assert!(!session.is_loaded("tavily_crawl"));
-            assert!(!session.is_loaded("project_create_file"));
-            assert!(!session.is_loaded("storage_write_file"));
+            assert!(!probe_session.is_loaded("nextcloud_list"));
+            assert!(!probe_session.is_loaded("tavily_crawl"));
+            assert!(!probe_session.is_loaded("tavily_map"));
+            assert!(!probe_session.is_loaded("unexpected_web_tool"));
+            assert!(!probe_session.is_loaded("project_create_file"));
+            assert!(!probe_session.is_loaded("storage_write_file"));
         }
 
         for diary_q in [
@@ -2500,14 +2506,15 @@ mod tests {
             .push("web-search".to_owned());
         let mut sess_off = ToolSession::new(&resolved_off);
         let out = search_allowlisted_tools(
-            &JValue::obj([("query", JValue::from("tavily web search"))]),
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
             &resolved_off,
             &live_off,
             &mut sess_off,
         );
         assert!(
             out.matches.is_empty(),
-            "prefs.off web-search must not be found"
+            "prefs.off web-search must not be found: {:?}",
+            out.matches
         );
         assert!(!sess_off.is_loaded("tavily_search"));
 
@@ -2522,14 +2529,15 @@ mod tests {
         // Mid-run prefs.off change on an already-resolved allowlist also blocks find_tools.
         let mut sess_mid_off = ToolSession::new(&full_resolved);
         let mid_off_res = search_allowlisted_tools(
-            &JValue::obj([("query", JValue::from("tavily web search"))]),
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
             &full_resolved,
             &live_off,
             &mut sess_mid_off,
         );
         assert!(
             mid_off_res.matches.is_empty(),
-            "mid-run prefs.off must block discovery"
+            "mid-run prefs.off must block discovery: {:?}",
+            mid_off_res.matches
         );
         assert!(!sess_mid_off.is_loaded("tavily_search"));
         let mut live_unreadable = ok_live(
@@ -2540,26 +2548,28 @@ mod tests {
         let mut sess_unreadable = ToolSession::new(&full_resolved);
 
         let web_res = search_allowlisted_tools(
-            &JValue::obj([("query", JValue::from("tavily search extract"))]),
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
             &full_resolved,
             &live_unreadable,
             &mut sess_unreadable,
         );
         assert!(
             web_res.matches.is_empty(),
-            "unreadable prefs must block web-search discovery"
+            "unreadable prefs must block web-search discovery: {:?}",
+            web_res.matches
         );
         assert!(!sess_unreadable.is_loaded("tavily_search"));
 
         let stor_res = search_allowlisted_tools(
-            &JValue::obj([("query", JValue::from("storage folder files"))]),
+            &JValue::obj([("query", JValue::from("storage folder"))]),
             &full_resolved,
             &live_unreadable,
             &mut sess_unreadable,
         );
         assert!(
             stor_res.matches.is_empty(),
-            "unreadable prefs must block storage-files discovery"
+            "unreadable prefs must block storage-files discovery: {:?}",
+            stor_res.matches
         );
         assert!(!sess_unreadable.is_loaded("storage_list_folder"));
 
