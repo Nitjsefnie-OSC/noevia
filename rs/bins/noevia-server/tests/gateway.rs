@@ -3580,7 +3580,6 @@ async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
     use std::sync::{Arc, Mutex};
 
@@ -3658,12 +3657,14 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
         "{}",
         r_stream.body
     );
-    let sa = seen_a.lock().unwrap();
-    assert_eq!(sa.len(), 2, "stream fallback must retry once: {:?}", *sa);
-    assert_eq!(
-        sa[1]["chat_template_kwargs"],
-        json!({"enable_thinking": false, "reasoning_effort": "low"})
-    );
+    {
+        let sa = seen_a.lock().unwrap();
+        assert_eq!(sa.len(), 2, "stream fallback must retry once: {:?}", *sa);
+        assert_eq!(
+            sa[1]["chat_template_kwargs"],
+            json!({"enable_thinking": false, "reasoning_effort": "low"})
+        );
+    }
 
     // Part B: double-400 (retry also returns 400) stops at exactly 2 upstream calls and returns 400 (kills M5b).
     let dir_b = tempfile::tempdir().unwrap();
@@ -3734,7 +3735,6 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn chat_effort_negative_cache_and_partial_merge() {
     use std::sync::{Arc, Mutex};
 
@@ -3803,18 +3803,20 @@ async fn chat_effort_negative_cache_and_partial_merge() {
         .await;
         assert_eq!(r.status, 200, "{}", r.body);
     }
-    let pa = props_a.lock().unwrap();
-    assert_eq!(
-        pa.len(),
-        1,
-        "expected 1 /props probe due to negative cache: {:?}",
-        *pa
-    );
-    assert!(
-        pa[0].contains("autoload=false"),
-        "missing autoload=false: {:?}",
-        *pa
-    );
+    {
+        let pa = props_a.lock().unwrap();
+        assert_eq!(
+            pa.len(),
+            1,
+            "expected 1 /props probe due to negative cache: {:?}",
+            *pa
+        );
+        assert!(
+            pa[0].contains("autoload=false"),
+            "missing autoload=false: {:?}",
+            *pa
+        );
+    }
 
     // Part B: partial 400-derived caps allow retrying a second rejected level and merge it (kills N4b).
     let dir_b = tempfile::tempdir().unwrap();
