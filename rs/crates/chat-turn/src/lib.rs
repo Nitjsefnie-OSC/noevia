@@ -28,6 +28,7 @@
 pub mod after;
 pub mod cap;
 pub mod client_result;
+pub mod echo;
 pub mod effort;
 pub mod egress;
 pub mod event;
