@@ -937,3 +937,29 @@ the project route's administrator check), through a session or a device token. `
   with `signedIn: false` and the runner is not asked. A login the account switched off (its per-CLI switch) is `false` too: the
   sign-in stays, but the Agents chooser does not offer it as ready.
 - Not yet in the registry: goose and gemini-cli (the plan's PR4 adds them with their pins).
+
+
+## Agents tab task tools & approval semantics (#4238)
+
+Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed/reply`, `kind: "task"`,
+`harness: "auto"`) receive a governed read-only tool set via `agents_tools.rs` when the admin switch
+`taskToolsEnabled` (`GET`/`PUT /api/admin/agents`, default **ON**, admin-toggleable) is enabled.
+
+- **Task approval setting (`ask` vs `auto`):** intended behaviour is the same as chat — read-only reads
+  follow their Code policy / `tool_policies` category defaults (`read_workspace` is allowed unless set
+  to `ask`/`never`; `network` always asks unless `never`), and `auto` never skips a required approval.
+- **Approval cards:** every approval card (`needs-input`, answered via `POST /api/agents/approvals/{id}`)
+  shows the owning account the full pretty-printed call arguments (Diary-checked, printable, capped at
+  2,048 characters). If the arguments cannot be displayed in full, the call is denied without opening a
+  card; run logs and steps stay redacted.
+- **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
+  Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked
+  before every tool call and re-checked after Approve before execution.
+- **Diary isolation:** Diary tools, Diary spaces/projects, and Diary/Brain paths remain unreachable using
+  the shared tool-bridge guards (`chat_graph::is_diary_tool`, `chat_graph::is_diary_space`,
+  `chat_prepare::retrieval::diary_project`, `brain_path_deny::brain_path_refusal`,
+  `storage_tools_call::answer` `corpus_root` skip).
+- **Rollback note:** `agent_admin.task_tools_enabled` is an additive column (keeping `SCHEMA = 4`).
+  Rolling back to an older binary and then rolling forward again preserves the stored column value; if
+  the intent of a rollback is to keep task tools disabled, set `PUT /api/admin/agents {"taskToolsEnabled": false}`
+  explicitly during rollback/rollforward.

@@ -747,7 +747,7 @@ fn touches_diary_text(s: &str) -> bool {
         .any(|needle| contains_ascii_ci_bounded(s, needle, REDACT_SCAN_MAX_BYTES))
 }
 
-fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
+pub(crate) fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
     if let Some(t) = tool {
         if contains_ascii_ci_bounded(t, b"diary", REDACT_SCAN_MAX_BYTES) {
             return true;

@@ -2,12 +2,12 @@
 //! (noevia#4238).
 //!
 //! Security boundaries enforced here (all fail-closed):
-//! - **Admin flag gate**: callers invoke this bridge ONLY when `server_agents::Admin::task_tools_enabled`
-//!   is `true` (default OFF).
-//! - **Strict read-only allowlist**: only explicitly classified read-only tools from `core`,
+//! - **Admin switch**: callers invoke this bridge ONLY when `server_agents::Admin::task_tools_enabled`
+//!   is `true` (default ON per owner decision on #4245; admin can disable at any time).
+//! - **Strict read-only allowlist**: only explicitly named read-only tools from `core`,
 //!   `project-docs`, opt-in `storage-files` (when `storage_tools_call::offered()`), and
-//!   account-permitted `web-search` are ever offered or executed. No write tools are ever offered
-//!   or executed (`write = false` everywhere).
+//!   account-permitted `web-search` (`tavily_search`, `tavily_extract`, `tavily_research`) are ever
+//!   offered or executed. No write tools are ever offered or executed (`write = false` everywhere).
 //! - **Diary unreachable (copied from existing tool bridge rules, never invented)**:
 //!   - Diary tool names: [`crate::chat_graph::is_diary_tool`] (same rule as `tool_runner.rs`).
 //!   - Diary spaces/projects: [`crate::chat_graph::is_diary_space`] +
@@ -17,9 +17,12 @@
 //!   - Storage tools: [`crate::storage_tools_call::answer`] unconditionally passes the connection's
 //!     Diary `corpus_root` as `skip` and refuses storage-root Diary or non-WebDAV connections.
 //!   - `ToolPolicy::for_turn(false, ...)` always keeps `diary_context = false` and `diary_enabled = false`.
-//! - **Account governance**: respects `ToolPrefs` (`off` and `personal`), per-tool `tool_policies`
-//!   (`policy_leaves::mode`), Code policy (`code_actions::policy::apply`), and MCP per-account
-//!   readiness (`mcp.ready_for`).
+//! - **Fail-closed policy reads**: any failure reading `tool_policies`, `ToolPrefs`, or MCP
+//!   directory/readiness state fails closed (offers nothing on resolve; refuses the call with no
+//!   approval card on execution).
+//! - **Approval display integrity**: approval cards show the owner the FULL pretty-printed
+//!   arguments (Diary-checked, printable, capped at [`APPROVAL_ARG_MAX_CHARS`]); if arguments
+//!   cannot be shown in full, the call is DENIED instead of opening a card. Run logs stay redacted.
 //! - **Workspace scoping**: project/file tools run strictly under the owning account's own
 //!   `user_dir` and non-Diary `project_id`, after verifying the account is active.
 
@@ -48,8 +51,13 @@ pub const STORAGE_FILES_READ_TOOLS: &[&str] = &[
     "storage_read_file",
     "storage_find_files",
 ];
+/// Pinned read-only web-search tools allowed in the `web-search` box (review finding 3).
+pub const WEB_SEARCH_READ_TOOLS: &[&str] = &["tavily_search", "tavily_extract", "tavily_research"];
 /// Hard cap on tool result characters returned to the model (matches `tool_dispatch::TOOL_RESULT_CAP`).
 pub const MAX_TOOL_RESULT_CHARS: usize = tool_dispatch::TOOL_RESULT_CAP;
+/// Maximum pretty-printed argument characters shown on an owner-only approval card (review finding 1).
+/// Calls whose pretty-printed arguments exceed this cap are DENIED rather than partially displayed.
+pub const APPROVAL_ARG_MAX_CHARS: usize = 2048;
 
 /// Native schemas for the read-only in-app `project-docs` tools that Rust answers directly even
 /// when external MCP discovery is not configured.
@@ -109,6 +117,58 @@ pub fn diary_arg_refusal(user_dir: Option<&Path>, args: &JValue) -> Option<&'sta
     None
 }
 
+fn has_unsafe_display_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
+/// Formats the FULL pretty-printed JSON arguments for an owner-only approval card (review finding 1).
+///
+/// If the arguments cannot be displayed in full (Diary hit, unprintable/bidi control characters,
+/// unserializable JSON, or longer than [`APPROVAL_ARG_MAX_CHARS`]), returns `Err(...)` so the
+/// caller DENIES the tool call instead of opening a card that hides part of what is being approved.
+pub fn format_approval_card_args(
+    tool: &str,
+    args: &JValue,
+    user_dir: Option<&Path>,
+) -> Result<String, &'static str> {
+    if is_diary_tool(tool) {
+        return Err("Diary tools are not available in agent runs.");
+    }
+    if diary_arg_refusal(user_dir, args).is_some() {
+        return Err("That folder is private and cannot be used in agent runs.");
+    }
+    let Some(val) = jvalue_to_serde(args) else {
+        return Err("Tool call arguments could not be formatted for approval; tool call denied.");
+    };
+    let Ok(pretty) = serde_json::to_string_pretty(&val) else {
+        return Err("Tool call arguments could not be formatted for approval; tool call denied.");
+    };
+    if crate::agents_routes::touches_diary(Some(tool), Some(&pretty)) {
+        return Err("That folder is private and cannot be used in agent runs.");
+    }
+    if has_unsafe_display_char(&pretty) {
+        return Err(
+            "Tool call arguments contain unprintable characters and cannot be shown in full; tool call denied.",
+        );
+    }
+    if pretty.chars().count() > APPROVAL_ARG_MAX_CHARS {
+        return Err(
+            "Tool call arguments exceed the approval display limit and cannot be shown in full; tool call denied.",
+        );
+    }
+    Ok(pretty)
+}
+
 /// How a resolved task tool is executed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolExecKind {
@@ -146,18 +206,37 @@ impl ResolvedTaskTools {
     }
 }
 
-/// Live policy snapshot read right before executing each tool call.
+/// Live governance snapshot read right before each tool call AND again after an approval
+/// decision (review findings 2 and 4). Any `None` field fails closed.
 #[derive(Debug, Clone)]
 pub struct LivePolicy {
-    pub tool_policies: HashMap<String, String>,
+    /// `None` when `tool_policies` could not be read from SQLite -> refuses every call (no card).
+    pub tool_policies: Option<HashMap<String, String>>,
     pub code_policy: code_policy::Known,
+    /// `None` when the account or workspace preferences could not be read -> fails closed.
+    pub prefs: Option<server_account::ToolPrefs>,
+    /// Whether `storage-files` tools are currently offered on this front.
+    pub storage_tools_offered: bool,
+    /// `None` when MCP directory/readiness state could not be read -> fails closed for MCP boxes.
+    pub server_auth: Option<HashMap<String, bool>>,
+    pub signed_in_servers: HashSet<String>,
+    pub key_ready_servers: HashSet<String>,
+    /// Explicit toolbox list of the scoped project (empty if none or unscoped).
+    pub project_toolboxes: Vec<String>,
 }
 
 impl Default for LivePolicy {
+    /// Fails closed on every check until populated by a verified read.
     fn default() -> Self {
         Self {
-            tool_policies: HashMap::new(),
+            tool_policies: None,
             code_policy: code_policy::Known::Unreadable,
+            prefs: None,
+            storage_tools_offered: false,
+            server_auth: None,
+            signed_in_servers: HashSet::new(),
+            key_ready_servers: HashSet::new(),
+            project_toolboxes: Vec::new(),
         }
     }
 }
@@ -176,12 +255,13 @@ pub struct ResolveInput {
     pub boxes: Vec<Toolbox>,
     pub writes: HashSet<String>,
     pub prefs: server_account::ToolPrefs,
-    pub tool_policies: HashMap<String, String>,
+    /// `None` when `tool_policies` could not be read -> fails closed (offers zero tools).
+    pub tool_policies: Option<HashMap<String, String>>,
     pub code_policy: code_policy::Known,
     pub template_allows_tools: bool,
     pub storage_tools_offered: bool,
-    /// Map of server id -> `true` if OAuth sign-in is required, `false` if a personal API key is required.
-    pub server_auth: HashMap<String, bool>,
+    /// `None` when MCP directory/readiness could not be read -> fails closed for MCP boxes.
+    pub server_auth: Option<HashMap<String, bool>>,
     pub signed_in_servers: HashSet<String>,
     pub key_ready_servers: HashSet<String>,
     /// Optional project id bound to this task's channel (Diary ids are stripped).
@@ -230,9 +310,11 @@ fn exec_kind_for(box_id: &str, name: &str, server: Option<&str>) -> Option<ToolE
         ("storage-files", "storage_list_folder" | "storage_read_file" | "storage_find_files") => {
             Some(ToolExecKind::StorageRead)
         }
-        (WEB_SEARCH_BOX, _) => Some(ToolExecKind::McpRead {
-            server: server?.to_owned(),
-        }),
+        (WEB_SEARCH_BOX, name) if WEB_SEARCH_READ_TOOLS.contains(&name) => {
+            Some(ToolExecKind::McpRead {
+                server: server?.to_owned(),
+            })
+        }
         _ => None,
     }
 }
@@ -249,10 +331,45 @@ fn is_tool_allowlisted_in_box(box_id: &str, name: &str) -> bool {
         "core" => CORE_READ_TOOLS.contains(&name),
         "project-docs" => PROJECT_DOCS_READ_TOOLS.contains(&name),
         "storage-files" => STORAGE_FILES_READ_TOOLS.contains(&name),
-        // Web search tools are bounded to read-only non-Diary tools declared by the discovered box.
-        WEB_SEARCH_BOX => !name.is_empty() && !is_diary_tool(name),
+        WEB_SEARCH_BOX => WEB_SEARCH_READ_TOOLS.contains(&name),
         _ => false,
     }
+}
+
+fn server_credentials_ready(
+    box_id: &str,
+    server: Option<&str>,
+    server_auth: Option<&HashMap<String, bool>>,
+    signed_in_servers: &HashSet<String>,
+    key_ready_servers: &HashSet<String>,
+) -> bool {
+    let Some(auth) = server_auth else {
+        // Unreadable directory/readiness state fails closed for external MCP servers.
+        return false;
+    };
+    if let Some(srv) = server {
+        if let Some(&is_oauth) = auth.get(srv) {
+            let ready = if is_oauth {
+                signed_in_servers.contains(srv)
+            } else {
+                key_ready_servers.contains(srv)
+            };
+            if !ready {
+                return false;
+            }
+        }
+    }
+    if let Some(&is_oauth) = auth.get(box_id) {
+        let ready = if is_oauth {
+            signed_in_servers.contains(box_id)
+        } else {
+            key_ready_servers.contains(box_id)
+        };
+        if !ready {
+            return false;
+        }
+    }
+    true
 }
 
 fn jvalue_to_serde(v: &JValue) -> Option<Value> {
@@ -265,11 +382,15 @@ fn units(s: &str) -> Vec<u16> {
 }
 
 /// Resolves the governed read-only tool set for a task run using the same account/policy rules
-/// as chat turns, excluding all Diary tools/projects and all write tools.
+/// as chat turns, excluding all Diary tools/projects and all write tools. Fails closed when
+/// `tool_policies` cannot be read (review finding 2).
 pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
     if !input.template_allows_tools {
         return ResolvedTaskTools::default();
     }
+    let Some(tool_policies) = input.tool_policies.as_ref() else {
+        return ResolvedTaskTools::default();
+    };
     let project_id = input
         .project_id
         .as_deref()
@@ -301,29 +422,18 @@ pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
         if !policy.allows(&b.id, explicitly_picked) {
             continue;
         }
-        // Per-account MCP credential readiness check (matches toolbox_routes.rs:258).
-        if let Some(server) = b.server.as_deref() {
-            if let Some(&is_oauth) = input.server_auth.get(server) {
-                let ready = if is_oauth {
-                    input.signed_in_servers.contains(server)
-                } else {
-                    input.key_ready_servers.contains(server)
-                };
-                if !ready {
-                    continue;
-                }
-            }
-        }
-        // Also check auth keyed by box id (directory boxes often match server id, match toolbox_routes).
-        if let Some(&is_oauth) = input.server_auth.get(&b.id) {
-            let ready = if is_oauth {
-                input.signed_in_servers.contains(&b.id)
-            } else {
-                input.key_ready_servers.contains(&b.id)
-            };
-            if !ready {
-                continue;
-            }
+        // Per-account MCP credential readiness check (matches toolbox_routes.rs:258; fails closed
+        // for non-in-app MCP boxes when directory/readiness state could not be read).
+        if b.id == WEB_SEARCH_BOX
+            && !server_credentials_ready(
+                &b.id,
+                b.server.as_deref(),
+                input.server_auth.as_ref(),
+                &input.signed_in_servers,
+                &input.key_ready_servers,
+            )
+        {
+            continue;
         }
 
         for tool in &b.tools {
@@ -344,7 +454,7 @@ pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
                 continue;
             }
             // Per-tool policy: blocked tools are never offered.
-            let stored = input.tool_policies.get(name).map(|m| units(m));
+            let stored = tool_policies.get(name).map(|m| units(m));
             if policy_leaves::mode(stored.as_deref(), false) == policy_leaves::Mode::Block {
                 continue;
             }
@@ -393,7 +503,13 @@ pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
 }
 
 /// Evaluates whether a single model-requested tool call may run, must pause for approval, or
-/// must be refused. Called LIVE right before execution with fresh policy rows.
+/// must be refused. Called LIVE right before asking/executing AND again after an approval decision
+/// with a fresh [`LivePolicy`] snapshot (review findings 2 and 4).
+///
+/// Task approval setting (`ask` vs `auto`, review finding 7): intended behaviour matches chat —
+/// read-only reads follow their Code policy / `tool_policies` category defaults (`read_workspace`
+/// allowed unless set to `ask`/`never`; `network` always asks unless `never`), and `auto` never
+/// skips a required approval.
 pub fn decide_tool_call(
     name: &str,
     args: &JValue,
@@ -431,8 +547,53 @@ pub fn decide_tool_call(
         };
     };
 
-    // 3. Per-tool policy (`tool_policies` via `policy_leaves::mode`).
-    let stored = live.tool_policies.get(name).map(|m| units(m));
+    // 3. Live per-tool policy store check — FAIL CLOSED when unreadable (review finding 2).
+    let Some(tool_policies) = live.tool_policies.as_ref() else {
+        return ToolDecision::Deny {
+            message: "ERROR: tool permissions could not be read; tool call refused.".to_owned(),
+            is_diary: false,
+        };
+    };
+
+    // 4. Live account prefs, storage switch, and MCP credential readiness (review finding 4).
+    let Some(prefs) = live.prefs.as_ref() else {
+        return ToolDecision::Deny {
+            message: "ERROR: account tool settings could not be read; tool call refused."
+                .to_owned(),
+            is_diary: false,
+        };
+    };
+    if route.box_id == "storage-files" && !live.storage_tools_offered {
+        return ToolDecision::Deny {
+            message: format!("ERROR: \"{name}\" is no longer enabled."),
+            is_diary: false,
+        };
+    }
+    let live_box_policy = ToolPolicy::for_turn(false, prefs.personal.clone(), prefs.off.clone());
+    let explicitly_picked = live.project_toolboxes.iter().any(|p| p == &route.box_id);
+    if !live_box_policy.allows(&route.box_id, explicitly_picked) {
+        return ToolDecision::Deny {
+            message: format!("ERROR: \"{name}\" is disabled in your tool settings."),
+            is_diary: false,
+        };
+    }
+    if let ToolExecKind::McpRead { server } = &route.exec {
+        if !server_credentials_ready(
+            &route.box_id,
+            Some(server.as_str()),
+            live.server_auth.as_ref(),
+            &live.signed_in_servers,
+            &live.key_ready_servers,
+        ) {
+            return ToolDecision::Deny {
+                message: format!("ERROR: \"{name}\" is not connected for this account."),
+                is_diary: false,
+            };
+        }
+    }
+
+    // 5. Per-tool policy (`tool_policies` via `policy_leaves::mode`).
+    let stored = tool_policies.get(name).map(|m| units(m));
     let tool_mode = policy_leaves::mode(stored.as_deref(), false);
     if tool_mode == policy_leaves::Mode::Block {
         return ToolDecision::Deny {
@@ -442,7 +603,7 @@ pub fn decide_tool_call(
     }
     let tool_asks = tool_mode == policy_leaves::Mode::Ask;
 
-    // 4. Code policy (`code_actions::policy::apply`).
+    // 6. Code policy (`code_actions::policy::apply`).
     let (code_asks, code_reason) = match route.code_category {
         Some(cat) => {
             let base = if cat == "read_workspace" {
@@ -470,16 +631,14 @@ pub fn decide_tool_call(
         None => (false, String::new()),
     };
 
-    // 5. Approval mode ("ask" pauses whenever tool policy or Code policy requires approval).
+    // 7. Approval mode: intended behaviour matches chat; `auto` never skips a required approval.
+    let _ = approval_mode;
     if tool_asks || code_asks {
         let reason = if tool_asks {
             format!("Tool permission for {name} requires approval")
         } else {
             code_reason
         };
-        // Even if `approval_mode` were not "ask", explicit tool/Code policy `Ask` stays gated
-        // (fail-closed: never silently bypasses a user's `ask` rule).
-        let _ = approval_mode;
         return ToolDecision::Ask { reason };
     }
 
@@ -529,7 +688,11 @@ pub trait ToolHost: Send + Sync {
         project_id: Option<&'a str>,
     ) -> BoxFut<'a, ResolvedTaskTools>;
 
-    fn policy_snapshot<'a>(&'a self, user: &'a str) -> BoxFut<'a, LivePolicy>;
+    fn policy_snapshot<'a>(
+        &'a self,
+        user: &'a str,
+        project_id: Option<&'a str>,
+    ) -> BoxFut<'a, LivePolicy>;
 
     fn user_dir(&self, user: &str) -> Option<PathBuf>;
 
@@ -559,6 +722,29 @@ fn load_tool_policies_blocking(app: &crate::App, user: &str) -> Option<HashMap<S
         })
         .ok()?;
     Some(rows.into_iter().collect())
+}
+
+fn load_mcp_readiness_blocking(
+    app: &crate::App,
+    user: &str,
+) -> (Option<HashMap<String, bool>>, HashSet<String>, HashSet<String>) {
+    match &app.mcp {
+        Some(mcp) => {
+            let Ok(rows) = mcp.dir_rows(app) else {
+                return (None, HashSet::new(), HashSet::new());
+            };
+            let Ok(ready) = mcp.ready_for(app, user) else {
+                return (None, HashSet::new(), HashSet::new());
+            };
+            let auth = rows
+                .into_iter()
+                .filter(|r| r.oauth || r.personal)
+                .map(|r| (r.id, r.oauth))
+                .collect::<HashMap<_, _>>();
+            (Some(auth), ready.signed_in, ready.keys)
+        }
+        None => (Some(HashMap::new()), HashSet::new(), HashSet::new()),
+    }
 }
 
 fn read_project_toolboxes(data_dir: &Path, user: &str, project_id: &str) -> Option<Vec<String>> {
@@ -637,26 +823,11 @@ impl ToolHost for AppToolHost {
                 }
                 let user_dir = server_projects::store::user_dir(data_dir, &user_b).ok()?;
                 let prefs = server_account::tool_prefs(&user_dir);
-                let tool_policies =
-                    load_tool_policies_blocking(&app_b, &user_b).unwrap_or_default();
+                // Fail closed when `tool_policies` cannot be read (review finding 2).
+                let tool_policies = load_tool_policies_blocking(&app_b, &user_b)?;
                 let code_policy = crate::code_policy_routes::load(&app_b, &user_b);
-                let (server_auth, signed_in_servers, key_ready_servers) = match &app_b.mcp {
-                    Some(mcp) => {
-                        let auth = mcp
-                            .dir_rows(&app_b)
-                            .ok()
-                            .map(|rows| {
-                                rows.into_iter()
-                                    .filter(|r| r.oauth || r.personal)
-                                    .map(|r| (r.id, r.oauth))
-                                    .collect::<HashMap<_, _>>()
-                            })
-                            .unwrap_or_default();
-                        let ready = mcp.ready_for(&app_b, &user_b).unwrap_or_default();
-                        (auth, ready.signed_in, ready.keys)
-                    }
-                    None => (HashMap::new(), HashSet::new(), HashSet::new()),
-                };
+                let (server_auth, signed_in_servers, key_ready_servers) =
+                    load_mcp_readiness_blocking(&app_b, &user_b);
                 let (verified_pid, project_toolboxes) = match pid_b.as_deref() {
                     Some(pid) if !pid.trim().is_empty() && !is_diary_project(pid) => {
                         match read_project_toolboxes(data_dir, &user_b, pid) {
@@ -706,7 +877,7 @@ impl ToolHost for AppToolHost {
                 boxes,
                 writes,
                 prefs,
-                tool_policies,
+                tool_policies: Some(tool_policies),
                 code_policy,
                 template_allows_tools,
                 storage_tools_offered,
@@ -719,15 +890,51 @@ impl ToolHost for AppToolHost {
         })
     }
 
-    fn policy_snapshot<'a>(&'a self, user: &'a str) -> BoxFut<'a, LivePolicy> {
+    fn policy_snapshot<'a>(
+        &'a self,
+        user: &'a str,
+        project_id: Option<&'a str>,
+    ) -> BoxFut<'a, LivePolicy> {
         Box::pin(async move {
             let Some(app) = self.0.upgrade() else {
                 return LivePolicy::default();
             };
             let user_b = user.to_owned();
-            tokio::task::spawn_blocking(move || LivePolicy {
-                tool_policies: load_tool_policies_blocking(&app, &user_b).unwrap_or_default(),
-                code_policy: crate::code_policy_routes::load(&app, &user_b),
+            let pid_b = project_id.map(str::to_owned);
+            tokio::task::spawn_blocking(move || {
+                let Some(data_dir) = app.config.data_dir.as_deref() else {
+                    return LivePolicy::default();
+                };
+                if !crate::project_file_read::account_active(data_dir, &user_b) {
+                    return LivePolicy::default();
+                }
+                let prefs = server_projects::store::user_dir(data_dir, &user_b)
+                    .ok()
+                    .map(|dir| server_account::tool_prefs(&dir));
+                let tool_policies = load_tool_policies_blocking(&app, &user_b);
+                let code_policy = crate::code_policy_routes::load(&app, &user_b);
+                let (server_auth, signed_in_servers, key_ready_servers) =
+                    load_mcp_readiness_blocking(&app, &user_b);
+                let project_toolboxes = pid_b
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty() && !is_diary_project(p))
+                    .and_then(|p| read_project_toolboxes(data_dir, &user_b, p))
+                    .unwrap_or_default();
+                #[cfg(feature = "rust-storage-browse")]
+                let storage_tools_offered = crate::storage_tools_call::offered();
+                #[cfg(not(feature = "rust-storage-browse"))]
+                let storage_tools_offered = false;
+
+                LivePolicy {
+                    tool_policies,
+                    code_policy,
+                    prefs,
+                    storage_tools_offered,
+                    server_auth,
+                    signed_in_servers,
+                    key_ready_servers,
+                    project_toolboxes,
+                }
             })
             .await
             .unwrap_or_default()
@@ -996,7 +1203,7 @@ async fn execute_mcp_read(
     ToolOutput::err("ERROR: MCP tools are unavailable in this build.".to_owned())
 }
 
-/// Formats a safe, redacted summary of tool arguments for `run_events` and approval cards.
+/// Formats a safe, redacted summary of tool arguments for `run_events` and run step labels.
 /// Never leaks raw secrets or Diary strings.
 pub fn safe_tool_arg_summary(tool: &str, raw_args: &str) -> String {
     let (_, safe_arg, is_diary) =
@@ -1053,6 +1260,22 @@ mod tests {
         }
     }
 
+    fn ok_live(
+        tool_policies: HashMap<String, String>,
+        code_policy: code_policy::Known,
+    ) -> LivePolicy {
+        LivePolicy {
+            tool_policies: Some(tool_policies),
+            code_policy,
+            prefs: Some(server_account::ToolPrefs::default()),
+            storage_tools_offered: true,
+            server_auth: Some(HashMap::new()),
+            signed_in_servers: HashSet::new(),
+            key_ready_servers: HashSet::new(),
+            project_toolboxes: Vec::new(),
+        }
+    }
+
     fn base_input() -> ResolveInput {
         ResolveInput {
             boxes: vec![
@@ -1086,6 +1309,9 @@ mod tests {
                         ("tavily_search", true),
                         ("tavily_extract", true),
                         ("tavily_research", true),
+                        ("tavily_crawl", true),
+                        ("tavily_map", true),
+                        ("unexpected_web_tool", true),
                     ],
                 ),
                 mk_box(
@@ -1114,11 +1340,11 @@ mod tests {
                 "storage_delete_file".to_owned(),
             ]),
             prefs: server_account::ToolPrefs::default(),
-            tool_policies: HashMap::new(),
+            tool_policies: Some(HashMap::new()),
             code_policy: code_policy::Known::Profile(code_policy::Profile::default()),
             template_allows_tools: true,
             storage_tools_offered: true,
-            server_auth: HashMap::new(),
+            server_auth: Some(HashMap::new()),
             signed_in_servers: HashSet::new(),
             key_ready_servers: HashSet::new(),
             project_id: Some("proj-alpha".to_owned()),
@@ -1127,13 +1353,14 @@ mod tests {
     }
 
     #[test]
-    fn resolves_governed_readonly_tools_never_diary_or_writes_or_unopted_personal() {
+    fn resolves_governed_readonly_tools_pins_web_search_and_never_exposes_diary_or_writes() {
         let resolved = resolve_task_tools(&base_input());
         let names: Vec<&str> = resolved
             .schemas
             .iter()
             .filter_map(|s| s.pointer("/function/name").and_then(Value::as_str))
             .collect();
+        // Finding 3: web-search is pinned strictly to tavily_search, tavily_extract, tavily_research.
         assert_eq!(
             names,
             vec![
@@ -1147,6 +1374,9 @@ mod tests {
                 "tavily_search",
             ]
         );
+        assert!(!resolved.routes.contains_key("tavily_crawl"));
+        assert!(!resolved.routes.contains_key("tavily_map"));
+        assert!(!resolved.routes.contains_key("unexpected_web_tool"));
         assert!(!resolved.routes.contains_key("diary_read_today"));
         assert!(!resolved.routes.contains_key("diary_append"));
         assert!(!resolved.routes.contains_key("project_create_file"));
@@ -1175,13 +1405,18 @@ mod tests {
 
         // Case 3: tavily server requires a personal key and this member has none.
         let mut inp3 = base_input();
-        inp3.server_auth.insert("tavily".to_owned(), false);
+        inp3.server_auth
+            .as_mut()
+            .unwrap()
+            .insert("tavily".to_owned(), false);
         let r3 = resolve_task_tools(&inp3);
         assert!(!r3.routes.contains_key("tavily_search"));
 
         // Case 4: per-tool block in tool_policies.
         let mut inp4 = base_input();
         inp4.tool_policies
+            .as_mut()
+            .unwrap()
             .insert("tavily_search".to_owned(), "block".to_owned());
         let r4 = resolve_task_tools(&inp4);
         assert!(!r4.routes.contains_key("tavily_search"));
@@ -1189,12 +1424,116 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_tool_policies_fails_closed_at_resolve_and_decide() {
+        // Finding 2: unreadable tool_policies at resolve -> zero tools offered.
+        let mut inp = base_input();
+        inp.tool_policies = None;
+        assert!(resolve_task_tools(&inp).is_empty());
+
+        // Finding 2: unreadable tool_policies at decide -> DENY (no Ask card), even for get_current_time.
+        let resolved = resolve_task_tools(&base_input());
+        let broken_live = LivePolicy {
+            tool_policies: None,
+            code_policy: code_policy::Known::Profile(code_policy::Profile::default()),
+            prefs: Some(server_account::ToolPrefs::default()),
+            storage_tools_offered: true,
+            server_auth: Some(HashMap::new()),
+            signed_in_servers: HashSet::new(),
+            key_ready_servers: HashSet::new(),
+            project_toolboxes: Vec::new(),
+        };
+        for tool in ["get_current_time", "read_project_file", "tavily_search"] {
+            let dec = decide_tool_call(
+                tool,
+                &JValue::Obj(Vec::new()),
+                None,
+                Some("proj-alpha"),
+                &resolved,
+                &broken_live,
+                "ask",
+            );
+            assert!(
+                matches!(dec, ToolDecision::Deny { is_diary: false, .. }),
+                "unreadable tool_policies must DENY {tool}, got {dec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_prefs_and_credentials_revocation_denies_subsequent_or_approved_calls() {
+        // Finding 4: prefs.off or MCP sign-out / key removal mid-run immediately denies.
+        let resolved = resolve_task_tools(&base_input());
+        let mut live = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live.prefs.as_mut().unwrap().off.push("web-search".to_owned());
+        let dec = decide_tool_call(
+            "tavily_search",
+            &wtf16::parse(r#"{"query":"rust"}"#).unwrap(),
+            None,
+            Some("proj-alpha"),
+            &resolved,
+            &live,
+            "ask",
+        );
+        assert!(matches!(dec, ToolDecision::Deny { is_diary: false, .. }));
+
+        // Key removed / signed out from tavily mid-run.
+        let mut live2 = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live2
+            .server_auth
+            .as_mut()
+            .unwrap()
+            .insert("tavily".to_owned(), false);
+        let dec2 = decide_tool_call(
+            "tavily_search",
+            &wtf16::parse(r#"{"query":"rust"}"#).unwrap(),
+            None,
+            Some("proj-alpha"),
+            &resolved,
+            &live2,
+            "ask",
+        );
+        assert!(matches!(dec2, ToolDecision::Deny { is_diary: false, .. }));
+    }
+
+    #[test]
+    fn approval_card_formats_full_args_and_denies_over_cap_diary_or_unprintable() {
+        // Finding 1: long URL under cap is shown in FULL (never redacted to [1 hidden fields]).
+        let url = format!(
+            "https://example.org/extract?payload={}",
+            "synthetic_project_text_".repeat(18)
+        );
+        assert!(url.len() > 400 && url.len() < APPROVAL_ARG_MAX_CHARS);
+        let args = wtf16::parse(&format!(r#"{{"urls":["{url}"]}}"#)).unwrap();
+        let shown = format_approval_card_args("tavily_extract", &args, None).unwrap();
+        assert!(shown.contains(&url), "card must show full URL verbatim: {shown}");
+
+        // Over APPROVAL_ARG_MAX_CHARS -> Err (caller denies instead of opening a partial card).
+        let huge_url = format!("https://example.org/?d={}", "a".repeat(APPROVAL_ARG_MAX_CHARS + 50));
+        let huge_args = wtf16::parse(&format!(r#"{{"urls":["{huge_url}"]}}"#)).unwrap();
+        assert!(format_approval_card_args("tavily_extract", &huge_args, None).is_err());
+
+        // Bidi/control character -> Err (denied).
+        let bidi_args = wtf16::parse(r#"{"query":"safe\u202eevil"}"#).unwrap();
+        assert!(format_approval_card_args("tavily_search", &bidi_args, None).is_err());
+
+        // Diary hit -> Err (denied).
+        let diary_args = wtf16::parse(r#"{"urls":["https://example.org/?p=/var/lib/noevia-diary"]}"#).unwrap();
+        assert!(format_approval_card_args("tavily_extract", &diary_args, None).is_err());
+    }
+
+    #[test]
     fn diary_tools_and_diary_paths_and_diary_projects_are_always_refused() {
         let resolved = resolve_task_tools(&base_input());
-        let live = LivePolicy {
-            tool_policies: HashMap::new(),
-            code_policy: code_policy::Known::Profile(code_policy::Profile::default()),
-        };
+        let live = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
         for name in [
             "diary_read_today",
             "diary-read-month",
@@ -1261,11 +1600,10 @@ mod tests {
     #[test]
     fn code_policy_and_tool_policies_govern_allow_ask_and_deny() {
         let resolved = resolve_task_tools(&base_input());
-        let default_live = LivePolicy {
-            tool_policies: HashMap::new(),
-            code_policy: code_policy::Known::Profile(code_policy::Profile::default()),
-        };
-        // Default: read_workspace is Always -> Allow; network (tavily_search) is Ask -> Ask.
+        let default_live = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
         assert_eq!(
             decide_tool_call(
                 "read_project_file",
@@ -1291,13 +1629,12 @@ mod tests {
             ToolDecision::Ask { .. }
         ));
 
-        // User sets code:read_workspace = ask -> read_project_file must pause for approval.
-        let ask_read = LivePolicy {
-            tool_policies: HashMap::new(),
-            code_policy: code_policy::Known::Profile(code_policy::Profile::from_rows([
+        let ask_read = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::from_rows([
                 ("code:read_workspace", "ask"),
             ])),
-        };
+        );
         assert!(matches!(
             decide_tool_call(
                 "read_project_file",
@@ -1311,8 +1648,8 @@ mod tests {
             ToolDecision::Ask { .. }
         ));
 
-        // Unreadable Code policy fails closed to Ask for workspace reads.
-        let unreadable = LivePolicy::default();
+        // Unreadable Code policy (with readable tool_policies) fails closed to Ask for workspace reads.
+        let unreadable_code = ok_live(HashMap::new(), code_policy::Known::Unreadable);
         assert!(matches!(
             decide_tool_call(
                 "read_project_file",
@@ -1320,7 +1657,7 @@ mod tests {
                 None,
                 Some("proj-alpha"),
                 &resolved,
-                &unreadable,
+                &unreadable_code,
                 "ask",
             ),
             ToolDecision::Ask { .. }

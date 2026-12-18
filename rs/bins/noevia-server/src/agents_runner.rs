@@ -833,6 +833,30 @@ impl Service {
         let _ = self.tool_host.set(host);
     }
 
+    #[cfg(test)]
+    pub fn new_with_approval_timeout(
+        store: Arc<Store>,
+        engine: Option<Arc<dyn Engine>>,
+        timing: Timing,
+        held: Arc<dyn Fn() -> usize + Send + Sync>,
+        lock: Option<PathBuf>,
+        approval_timeout: Duration,
+    ) -> Arc<Service> {
+        let svc = Self::new(store, engine, timing, held, lock);
+        // Replace with a test-timed registry (only used before any run starts).
+        match Arc::try_unwrap(svc) {
+            Ok(mut inner) => {
+                inner.approvals = Arc::new(crate::approval_registry::Registry::with_times(
+                    None,
+                    approval_timeout,
+                    Duration::from_secs(60),
+                ));
+                Arc::new(inner)
+            }
+            Err(svc) => svc,
+        }
+    }
+
     /// Decides a pending single-use approval owned by `user` (`POST /api/agents/approvals/:id`).
     /// Returns `Some("approved" | "rejected")` when answered, `None` when missing/other user/expired.
     pub fn decide_approval(&self, user: &str, id: &str, approve: bool) -> Option<&'static str> {
@@ -2522,6 +2546,7 @@ impl Service {
 
         let mut total_tokens: i64 = 0;
         let mut round: usize = 0;
+        let mut tools_still_enabled = has_tools;
         let max_toks = if has_tools {
             TASK_TOOLS_MAX_TOKENS
         } else {
@@ -2541,12 +2566,22 @@ impl Service {
             if self.paused(user) || *cancel.borrow() {
                 return Err(Stop::Cancelled);
             }
+            // Finding 5: once the admin turns taskToolsEnabled off mid-run, stop offering tools
+            // for the rest of the run (no more tool rounds).
+            if tools_still_enabled
+                && !self
+                    .store
+                    .admin()
+                    .is_ok_and(|a| a.allows(user) && a.task_tools_enabled)
+            {
+                tools_still_enabled = false;
+            }
             let room = if round == 0 {
                 initial_room
             } else {
                 self.token_room(user)?
             };
-            let include_tools = has_tools && round < MAX_TOOL_ROUNDS;
+            let include_tools = tools_still_enabled && round < MAX_TOOL_ROUNDS;
             let mut req_body = json!({
                 "model": model,
                 "stream": false,
@@ -2710,12 +2745,14 @@ impl Service {
                     continue;
                 }
 
-                // Live re-check of the admin task-tools switch before every tool call.
-                let still_enabled = self
-                    .store
-                    .admin()
-                    .is_ok_and(|a| a.allows(user) && a.task_tools_enabled);
+                // Live re-check of the admin task-tools switch before every tool call (finding 5).
+                let still_enabled = tools_still_enabled
+                    && self
+                        .store
+                        .admin()
+                        .is_ok_and(|a| a.allows(user) && a.task_tools_enabled);
                 if !still_enabled {
+                    tools_still_enabled = false;
                     self.tool(user, run, "tool.started", tool_name, None, None);
                     self.tool(user, run, "tool.completed", tool_name, None, Some(false));
                     self.audit_tool(
@@ -2768,7 +2805,9 @@ impl Service {
 
                 let safe_arg = crate::agents_tools::safe_tool_arg_summary(tool_name, &raw_args);
                 let safe_arg_opt = (!safe_arg.is_empty()).then_some(safe_arg.as_str());
-                let live_policy = host.policy_snapshot(user).await;
+                let live_policy = host
+                    .policy_snapshot(user, resolved.project_id.as_deref())
+                    .await;
                 let user_dir = host.user_dir(user);
                 let decision = crate::agents_tools::decide_tool_call(
                     tool_name,
@@ -2806,6 +2845,43 @@ impl Service {
                         }));
                     }
                     crate::agents_tools::ToolDecision::Ask { reason } => {
+                        // Finding 1: show the owner the FULL pretty-printed arguments on the
+                        // approval card (Diary-checked, printable, capped). If they cannot be
+                        // shown in full, DENY the call immediately instead of asking.
+                        let full_card_args = match crate::agents_tools::format_approval_card_args(
+                            tool_name,
+                            &parsed_args,
+                            user_dir.as_deref(),
+                        ) {
+                            Ok(pretty) => pretty,
+                            Err(deny_msg) => {
+                                self.tool(user, run, "tool.started", tool_name, safe_arg_opt, None);
+                                self.tool(
+                                    user,
+                                    run,
+                                    "tool.completed",
+                                    tool_name,
+                                    safe_arg_opt,
+                                    Some(false),
+                                );
+                                self.audit_tool(
+                                    user,
+                                    run,
+                                    "system",
+                                    "tool.denied",
+                                    Some(tool_name),
+                                    "denied",
+                                    Some("approval-arg-undisplayable"),
+                                );
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "name": tool_name,
+                                    "content": format!("ERROR: {deny_msg}"),
+                                }));
+                                continue;
+                            }
+                        };
                         self.tool(user, run, "tool.started", tool_name, safe_arg_opt, None);
                         let approval_id = server_agents::new_id();
                         let q = crate::approval_registry::Question {
@@ -2838,7 +2914,7 @@ impl Service {
                         let approval_body = json!({
                             "agent": server_agents::AGENT_NAME,
                             "action": tool_name,
-                            "detail": if safe_arg.is_empty() { reason.clone() } else { format!("{reason}: {safe_arg}") },
+                            "detail": format!("{reason}\n\n{full_card_args}"),
                             "approval": { "id": &approval_id, "state": "open" },
                             "links": [{ "id": run, "title": &run_title }],
                         });
@@ -2942,14 +3018,70 @@ impl Service {
                                     "approved",
                                     None,
                                 );
-                                // Re-check admin flag after approval before executing.
+                                // Findings 4 & 5: re-check the FULL decision after Approve (admin
+                                // switch + per-tool rules + Code policy + web/storage prefs +
+                                // MCP credential readiness) before executing.
                                 let still_on = self
                                     .store
                                     .admin()
                                     .is_ok_and(|a| a.allows(user) && a.task_tools_enabled);
                                 if !still_on {
+                                    tools_still_enabled = false;
                                     self.tool(user, run, "tool.completed", tool_name, safe_arg_opt, Some(false));
-                                    return Err(Stop::Cancelled);
+                                    self.audit_tool(
+                                        user,
+                                        run,
+                                        "system",
+                                        "tool.denied",
+                                        Some(tool_name),
+                                        "denied",
+                                        Some("flag-off"),
+                                    );
+                                    messages.push(json!({
+                                        "role": "tool",
+                                        "tool_call_id": call_id,
+                                        "name": tool_name,
+                                        "content": "ERROR: agent task tools are disabled.",
+                                    }));
+                                    continue;
+                                }
+                                let live_after = host
+                                    .policy_snapshot(user, resolved.project_id.as_deref())
+                                    .await;
+                                let recheck = crate::agents_tools::decide_tool_call(
+                                    tool_name,
+                                    &parsed_args,
+                                    user_dir.as_deref(),
+                                    raw_project_id,
+                                    &resolved,
+                                    &live_after,
+                                    &spec.approval,
+                                );
+                                if let crate::agents_tools::ToolDecision::Deny { message, is_diary } = recheck {
+                                    self.tool(
+                                        user,
+                                        run,
+                                        "tool.completed",
+                                        tool_name,
+                                        if is_diary { Some("Diary (hidden)") } else { safe_arg_opt },
+                                        Some(false),
+                                    );
+                                    self.audit_tool(
+                                        user,
+                                        run,
+                                        "system",
+                                        "tool.denied",
+                                        Some(if is_diary { "diary" } else { tool_name }),
+                                        "denied",
+                                        Some(if is_diary { "diary" } else { "policy-changed" }),
+                                    );
+                                    messages.push(json!({
+                                        "role": "tool",
+                                        "tool_call_id": call_id,
+                                        "name": tool_name,
+                                        "content": message,
+                                    }));
+                                    continue;
                                 }
                                 let Some(route) = resolved.routes.get(tool_name) else {
                                     self.tool(user, run, "tool.completed", tool_name, safe_arg_opt, Some(false));
@@ -4602,10 +4734,16 @@ mod task_tests {
                 member_web_search_off: false,
                 include_diary_in_catalogue: true,
                 live_policy: StdMutex::new(crate::agents_tools::LivePolicy {
-                    tool_policies: HashMap::new(),
+                    tool_policies: Some(HashMap::new()),
                     code_policy: code_actions::policy::Known::Profile(
                         code_actions::policy::Profile::default(),
                     ),
+                    prefs: Some(server_account::ToolPrefs::default()),
+                    storage_tools_offered: false,
+                    server_auth: Some(HashMap::new()),
+                    signed_in_servers: std::collections::HashSet::new(),
+                    key_ready_servers: std::collections::HashSet::new(),
+                    project_toolboxes: Vec::new(),
                 }),
                 executed: Arc::new(StdMutex::new(Vec::new())),
                 workspace_files: HashMap::from([(
@@ -4686,19 +4824,30 @@ mod task_tests {
                     tool_policies: lp.tool_policies,
                     code_policy: lp.code_policy,
                     template_allows_tools: true,
-                    storage_tools_offered: false,
-                    server_auth: HashMap::new(),
-                    signed_in_servers: std::collections::HashSet::new(),
-                    key_ready_servers: std::collections::HashSet::new(),
+                    storage_tools_offered: lp.storage_tools_offered,
+                    server_auth: lp.server_auth,
+                    signed_in_servers: lp.signed_in_servers,
+                    key_ready_servers: lp.key_ready_servers,
                     project_id: project_id.map(str::to_owned),
-                    project_toolboxes: Vec::new(),
+                    project_toolboxes: lp.project_toolboxes,
                 },
             );
             Box::pin(async move { resolved })
         }
 
-        fn policy_snapshot<'a>(&'a self, _user: &'a str) -> BoxFut<'a, crate::agents_tools::LivePolicy> {
-            let lp = self.live_policy.lock().unwrap().clone();
+        fn policy_snapshot<'a>(
+            &'a self,
+            _user: &'a str,
+            _project_id: Option<&'a str>,
+        ) -> BoxFut<'a, crate::agents_tools::LivePolicy> {
+            let mut lp = self.live_policy.lock().unwrap().clone();
+            if self.member_web_search_off {
+                if let Some(prefs) = lp.prefs.as_mut() {
+                    if !prefs.off.iter().any(|x| x == "web-search") {
+                        prefs.off.push("web-search".to_owned());
+                    }
+                }
+            }
             Box::pin(async move { lp })
         }
 
@@ -4782,7 +4931,7 @@ mod task_tests {
     }
 
     #[tokio::test]
-    async fn task_tools_default_off_sends_zero_tools_and_never_executes_calls() {
+    async fn task_tools_switch_off_sends_zero_tools_and_never_executes_calls() {
         let (eng, captured) = ScriptedEngine::new(vec![json!({
             "model": "synth-model",
             "usage": { "prompt_tokens": 15, "completion_tokens": 12 },
@@ -4804,7 +4953,7 @@ mod task_tests {
         let run_id = svc
             .create_task(
                 "qa-member",
-                "Default off test",
+                "Switch off test",
                 TaskSpec {
                     prompt: "Read notes.md".into(),
                     harness: "auto".into(),
@@ -5208,5 +5357,649 @@ mod task_tests {
                     .as_str()
                     .is_some_and(|c| c.contains("not enabled"))
         }));
+    }
+
+
+    #[tokio::test]
+    async fn task_approval_card_shows_full_extract_url_and_denies_over_cap() {
+        // Finding 1 (MED): tavily_extract with a long URL carrying project text (~460 chars,
+        // under APPROVAL_ARG_MAX_CHARS but >320 chars and under non-allowlisted key `urls`).
+        let long_url = format!(
+            "https://example.org/extract?d={}",
+            "synthetic_project_leak_".repeat(18)
+        );
+        assert!(long_url.len() > 400 && long_url.len() < crate::agents_tools::APPROVAL_ARG_MAX_CHARS);
+        let over_cap_url = format!(
+            "https://example.org/huge?d={}",
+            "x".repeat(crate::agents_tools::APPROVAL_ARG_MAX_CHARS + 100)
+        );
+
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 20 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [
+                            {
+                                "id": "call_extract_ok",
+                                "type": "function",
+                                "function": {
+                                    "name": "tavily_extract",
+                                    "arguments": format!("{{\"urls\":[\"{long_url}\"]}}")
+                                }
+                            },
+                            {
+                                "id": "call_extract_huge",
+                                "type": "function",
+                                "function": {
+                                    "name": "tavily_extract",
+                                    "arguments": format!("{{\"urls\":[\"{over_cap_url}\"]}}")
+                                }
+                            }
+                        ]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 60, "completion_tokens": 20 },
+                "choices": [{ "message": { "content": "Done after extract review." } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Extract URL approval test",
+                TaskSpec {
+                    prompt: "Extract the URLs.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+
+        // First call pauses for approval; the card MUST contain the FULL URL verbatim.
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        let open = svc.open_approvals_for_run("qa-member", &run_id);
+        assert_eq!(open.len(), 1);
+        let aid = open[0].id.clone();
+
+        let feed = svc.store.feed("qa-member", None, None, 10).unwrap();
+        let card = feed
+            .iter()
+            .find(|f| f.kind == "approval" && f.body["approval"]["id"] == aid)
+            .expect("approval card present");
+        let detail = card.body["detail"].as_str().unwrap_or("");
+        assert!(
+            detail.contains(&long_url),
+            "approval card must show FULL URL verbatim (never redacted): {detail}"
+        );
+
+        // Log summary in run_events / tools stays redacted (does NOT leak the raw URL).
+        let events_while_waiting = svc.store.events("qa-member", &run_id).unwrap();
+        let tools_view = crate::agents_routes::tools(&events_while_waiting);
+        let extract_log = tools_view
+            .iter()
+            .find(|t| t["tool"] == "tavily_extract")
+            .expect("tavily_extract in tool log");
+        assert!(
+            !extract_log["arg"]
+                .as_str()
+                .unwrap_or("")
+                .contains("synthetic_project_leak_"),
+            "run tool log must stay redacted: {extract_log}"
+        );
+
+        // Owner declines the first call; the second call (over cap) must be DENIED immediately
+        // without opening a second approval card, and the run finishes done.
+        assert_eq!(svc.decide_approval("qa-member", &aid, false), Some("rejected"));
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+        assert!(executed.lock().unwrap().is_empty());
+
+        // Only 1 approval card was ever opened (the second over-cap call was denied without asking).
+        let feed_after = svc.store.feed("qa-member", None, None, 20).unwrap();
+        let approval_cards: Vec<_> = feed_after.iter().filter(|f| f.kind == "approval").collect();
+        assert_eq!(approval_cards.len(), 1, "over-cap call must NOT open an approval card");
+
+        let reqs = captured.lock().unwrap();
+        assert!(
+            reqs[1]["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "tool"
+                    && m["tool_call_id"] == "call_extract_huge"
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("display limit") && c.contains("denied"))
+            }),
+            "over-cap call must return explicit denial to model: {:?}",
+            reqs[1]["messages"]
+        );
+    }
+
+    #[tokio::test]
+    async fn task_unreadable_tool_policies_fails_closed_without_opening_approval_card() {
+        // Finding 2 (MED): resolve succeeds, then policy_snapshot returns tool_policies = None
+        // (simulated SQLite read failure) -> BOTH get_current_time and read_project_file are
+        // REFUSED immediately with ZERO approval cards and ZERO executions.
+        struct FailingSnapshotHost {
+            inner: FakeToolHost,
+        }
+        impl crate::agents_tools::ToolHost for FailingSnapshotHost {
+            fn resolve<'a>(
+                &'a self,
+                user: &'a str,
+                model: &'a str,
+                project_id: Option<&'a str>,
+            ) -> BoxFut<'a, crate::agents_tools::ResolvedTaskTools> {
+                self.inner.resolve(user, model, project_id)
+            }
+            fn policy_snapshot<'a>(
+                &'a self,
+                _user: &'a str,
+                _project_id: Option<&'a str>,
+            ) -> BoxFut<'a, crate::agents_tools::LivePolicy> {
+                Box::pin(async { crate::agents_tools::LivePolicy::default() })
+            }
+            fn user_dir(&self, user: &str) -> Option<PathBuf> {
+                self.inner.user_dir(user)
+            }
+            fn execute<'a>(
+                &'a self,
+                user: &'a str,
+                route: &'a crate::agents_tools::ToolRoute,
+                project_id: Option<&'a str>,
+                args: js_json::JValue,
+                stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+            ) -> BoxFut<'a, crate::agents_tools::ToolOutput> {
+                self.inner.execute(user, route, project_id, args, stopped)
+            }
+        }
+
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 15 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [
+                            {
+                                "id": "call_time",
+                                "type": "function",
+                                "function": { "name": "get_current_time", "arguments": "{}" }
+                            },
+                            {
+                                "id": "call_read",
+                                "type": "function",
+                                "function": { "name": "read_project_file", "arguments": "{\"name\":\"notes.md\"}" }
+                            }
+                        ]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 50, "completion_tokens": 15 },
+                "choices": [{ "message": { "content": "Policy unreadable; done." } }]
+            }),
+        ]);
+        let inner = FakeToolHost::new();
+        let executed = Arc::clone(&inner.executed);
+        let host = Arc::new(FailingSnapshotHost { inner });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(60),
+            no_model_max: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60),
+        };
+        let svc = Service::new(store, Some(eng), timing, Arc::new(|| 0), None);
+        svc.set_tool_host(host);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Unreadable policy test",
+                TaskSpec {
+                    prompt: "Check time and read notes.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+
+        assert!(executed.lock().unwrap().is_empty(), "must refuse every tool on store error");
+        let feed = svc.store.feed("qa-member", None, None, 20).unwrap();
+        assert!(
+            !feed.iter().any(|f| f.kind == "approval"),
+            "must NOT open an approval card when tool_policies is unreadable"
+        );
+        let reqs = captured.lock().unwrap();
+        let tool_msgs: Vec<&Value> = reqs[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .collect();
+        assert_eq!(tool_msgs.len(), 2);
+        for m in tool_msgs {
+            assert!(
+                m["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tool permissions could not be read"),
+                "expected fail-closed refusal, got {m}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn task_post_approve_recheck_blocks_execution_when_policy_changes_while_card_is_open() {
+        // Finding 4: card opens for tavily_search; while waiting, user blocks tavily_search in
+        // tool_policies, then clicks Approve on the stale card -> tool MUST NOT execute.
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 15 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_stale_approve",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"rust\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 50, "completion_tokens": 15 },
+                "choices": [{ "message": { "content": "Search was blocked after approval." } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let host_ref = Arc::clone(&host);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Post-approve recheck",
+                TaskSpec {
+                    prompt: "Search rust.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        let aid = svc.open_approvals_for_run("qa-member", &run_id)[0].id.clone();
+
+        // User blocks tavily_search BEFORE clicking Approve on the stale card.
+        host_ref
+            .live_policy
+            .lock()
+            .unwrap()
+            .tool_policies
+            .as_mut()
+            .unwrap()
+            .insert("tavily_search".to_owned(), "block".to_owned());
+
+        assert_eq!(svc.decide_approval("qa-member", &aid, true), Some("approved"));
+        // Replay of the same approval id must fail with None.
+        assert_eq!(svc.decide_approval("qa-member", &aid, true), None);
+
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+        assert!(
+            executed.lock().unwrap().is_empty(),
+            "stale approval must NOT execute after policy changed to block"
+        );
+        let reqs = captured.lock().unwrap();
+        assert!(reqs[1]["messages"].as_array().unwrap().iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("blocked by your tool permissions"))
+        }));
+    }
+
+    #[tokio::test]
+    async fn task_admin_switch_off_mid_run_stops_offering_tools_on_later_rounds() {
+        // Finding 5 & 9b: round 1 executes read_project_file, then admin flips taskToolsEnabled
+        // OFF before round 2 -> round 2 receives NO `tools` array and no more tool calls run.
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 15 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_r1",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"r1\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 50, "completion_tokens": 15 },
+                "choices": [{
+                    "message": {
+                        "content": "Finished without further tools.",
+                        "tool_calls": [{
+                            "id": "call_r2_ignored",
+                            "type": "function",
+                            "function": { "name": "get_current_time", "arguments": "{}" }
+                        }]
+                    }
+                }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Mid-run switch off",
+                TaskSpec {
+                    prompt: "Search then check time.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        let aid = svc.open_approvals_for_run("qa-member", &run_id)[0].id.clone();
+
+        // Admin turns taskToolsEnabled OFF mid-run while card is open.
+        svc.store
+            .update_admin(|a| {
+                a.task_tools_enabled = false;
+            })
+            .unwrap();
+        assert_eq!(svc.decide_approval("qa-member", &aid, true), Some("approved"));
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+
+        assert!(executed.lock().unwrap().is_empty(), "tool must not run after switch off");
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "must stop after final text round with no more tool rounds");
+        assert!(reqs[0].get("tools").is_some());
+        assert!(
+            reqs[1].get("tools").is_none(),
+            "round after switch-off must NOT offer tools: {}",
+            reqs[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn task_enforces_max_tool_rounds_and_max_calls_per_round_caps() {
+        // Finding 9c: round 0 emits 8 calls (must cap at MAX_TOOL_CALLS_PER_ROUND = 6);
+        // model keeps emitting tool calls through round 8 -> round 8 omits `tools` and finishes.
+        let mut responses = Vec::new();
+        // Round 0: 8 tool calls in one response (only first 6 must execute).
+        let eight_calls: Vec<Value> = (0..8)
+            .map(|i| {
+                json!({
+                    "id": format!("c0_{i}"),
+                    "type": "function",
+                    "function": { "name": "get_current_time", "arguments": "{}" }
+                })
+            })
+            .collect();
+        responses.push(json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 10, "completion_tokens": 10 },
+            "choices": [{ "message": { "content": null, "tool_calls": eight_calls } }]
+        }));
+        // Rounds 1..MAX_TOOL_ROUNDS (7 more tool rounds, 1 call each = 7 more executions).
+        for r in 1..MAX_TOOL_ROUNDS {
+            responses.push(json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 10, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": format!("c{r}_0"),
+                            "type": "function",
+                            "function": { "name": "get_current_time", "arguments": "{}" }
+                        }]
+                    }
+                }]
+            }));
+        }
+        // Final round (round == MAX_TOOL_ROUNDS): even if model returns tool_calls, tools are omitted
+        // and the loop terminates with content.
+        responses.push(json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 10, "completion_tokens": 10 },
+            "choices": [{
+                "message": {
+                    "content": "Final capped summary.",
+                    "tool_calls": [{
+                        "id": "c_final_ignored",
+                        "type": "function",
+                        "function": { "name": "get_current_time", "arguments": "{}" }
+                    }]
+                }
+            }]
+        }));
+
+        let (eng, captured) = ScriptedEngine::new(responses);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Cap enforcement test",
+                TaskSpec {
+                    prompt: "Loop tools.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_TOOL_ROUNDS + 1);
+        assert!(reqs[MAX_TOOL_ROUNDS - 1].get("tools").is_some());
+        assert!(
+            reqs[MAX_TOOL_ROUNDS].get("tools").is_none(),
+            "final round must omit tools"
+        );
+        // 6 calls from round 0 + 1 call per round for rounds 1..MAX_TOOL_ROUNDS (7) = 13 total.
+        assert_eq!(
+            executed.lock().unwrap().len(),
+            MAX_TOOL_CALLS_PER_ROUND + (MAX_TOOL_ROUNDS - 1),
+            "must cap per-round calls at {MAX_TOOL_CALLS_PER_ROUND} and rounds at {MAX_TOOL_ROUNDS}"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_approval_after_cancel_and_after_timeout_returns_none_and_expires_card() {
+        // Finding 9a: cancel while waiting expires approval + late answer returns None.
+        let (eng1, _) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+            "choices": [{
+                "message": {
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_cancel_1",
+                        "type": "function",
+                        "function": { "name": "tavily_search", "arguments": "{\"query\":\"cancel\"}" }
+                    }]
+                }
+            }]
+        })]);
+        let host1 = Arc::new(FakeToolHost::new());
+        let exec1 = Arc::clone(&host1.executed);
+        let (_dir1, svc1) = setup_task_service(eng1, host1, true);
+
+        let run1 = svc1
+            .create_task(
+                "qa-member",
+                "Cancel while waiting",
+                TaskSpec {
+                    prompt: "Search.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wait_run_state(&svc1, "qa-member", &run1, "needs-input").await;
+        let aid1 = svc1.open_approvals_for_run("qa-member", &run1)[0].id.clone();
+        assert_eq!(svc1.cancel("qa-member", &run1, "user").as_deref(), Some("cancelled"));
+        assert_eq!(svc1.decide_approval("qa-member", &aid1, true), None);
+        assert!(exec1.lock().unwrap().is_empty());
+        let feed1 = svc1.store.feed("qa-member", None, None, 10).unwrap();
+        let card1 = feed1.iter().find(|f| f.body["approval"]["id"] == aid1).unwrap();
+        assert_eq!(card1.body["approval"]["state"], "expired");
+
+        // Timeout while waiting expires approval + late answer returns None.
+        let (eng2, _) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_tmo_1",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"timeout\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 10 },
+                "choices": [{ "message": { "content": "Finished after approval expired." } }]
+            }),
+        ]);
+        let host2 = Arc::new(FakeToolHost::new());
+        let exec2 = Arc::clone(&host2.executed);
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Arc::new(Store::open(dir2.path()).unwrap());
+        store2
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(60),
+            no_model_max: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60),
+        };
+        let svc2 = Service::new_with_approval_timeout(
+            store2,
+            Some(eng2),
+            timing,
+            Arc::new(|| 0),
+            None,
+            Duration::from_millis(60),
+        );
+        svc2.set_tool_host(host2);
+        let run2 = svc2
+            .create_task(
+                "qa-member",
+                "Timeout while waiting",
+                TaskSpec {
+                    prompt: "Search.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wait_run_state(&svc2, "qa-member", &run2, "done").await;
+        assert!(exec2.lock().unwrap().is_empty(), "timed-out tool must never run");
+        let feed2 = svc2.store.feed("qa-member", None, None, 10).unwrap();
+        let card2 = feed2.iter().find(|f| f.kind == "approval").expect("expired card");
+        let aid2 = card2.body["approval"]["id"].as_str().unwrap();
+        assert_eq!(card2.body["approval"]["state"], "expired");
+        assert_eq!(svc2.decide_approval("qa-member", aid2, true), None);
     }
 }

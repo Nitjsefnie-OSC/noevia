@@ -143,19 +143,20 @@ pub struct Admin {
     pub enabled: bool,
     pub global_token_cap: i64,
     pub allowed_users: Vec<String>,
-    /// Admin switch (default OFF): whether free-text task runs receive governed chat tool schemas
-    /// and execute tool calls (noevia#4238).
+    /// Admin switch (default ON per owner decision on #4245; admin can disable): whether
+    /// free-text task runs receive governed chat tool schemas and execute tool calls (noevia#4238).
     pub task_tools_enabled: bool,
 }
 
 impl Default for Admin {
-    /// Off for everybody until an administrator turns it on and names the accounts.
+    /// Off for everybody until an administrator turns it on and names the accounts; governed task
+    /// tools default ON once an account is allowed.
     fn default() -> Self {
         Admin {
             enabled: false,
             global_token_cap: DEFAULT_GLOBAL_TOKEN_CAP,
             allowed_users: Vec::new(),
-            task_tools_enabled: false,
+            task_tools_enabled: true,
         }
     }
 }
@@ -356,7 +357,7 @@ CREATE TABLE IF NOT EXISTS agent_settings(
   full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_admin(
   id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
-  allowed_users TEXT NOT NULL, task_tools_enabled INTEGER NOT NULL DEFAULT 0);
+  allowed_users TEXT NOT NULL, task_tools_enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS agent_channels(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
   project_id TEXT NOT NULL DEFAULT '', memory_namespace TEXT NOT NULL DEFAULT '',
@@ -489,6 +490,16 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // An unfinished run whose channel is gone is cancelled, never kept or resumed.
+            let orphaned_ids: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT user_id, id FROM runs WHERE state IN {ACTIVE} \
+                     AND channel NOT IN ('brief','tasks') \
+                     AND NOT EXISTS(SELECT 1 FROM agent_channels c \
+                     WHERE c.user_id=runs.user_id AND lower(c.name)=lower(runs.channel))"
+                ))?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
             let orphaned = tx.execute(
                 &format!(
                     "UPDATE runs SET state='cancelled', error_code='channel-deleted', ended_at=?1, \
@@ -498,6 +509,9 @@ impl Store {
                 ),
                 [now],
             )?;
+            for (u, rid) in &orphaned_ids {
+                expire_run_approvals_in(&tx, u, rid)?;
+            }
             let active: Vec<(String, String, bool, bool, i64)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
@@ -553,6 +567,7 @@ impl Store {
                     params![now, reason, id, user],
                 )?;
                 if changed > 0 {
+                    expire_run_approvals_in(&tx, &user, &id)?;
                     tx.execute(
                         "INSERT INTO audit(user_id,at,run_id,actor,action,target,outcome,detail_code) \
                          VALUES(?1,?2,?3,'system','reconcile',NULL,'held',?4)",
@@ -1162,34 +1177,7 @@ impl Store {
     pub fn expire_run_approvals(&self, user: &str, run_id: &str) -> Result<usize> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let rows: Vec<(String, String, String)> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, approval_id, body_json FROM feed_items                      WHERE user_id=?1 AND run_id=?2 AND approval_id IS NOT NULL",
-                )?;
-                let mapped = stmt.query_map(params![user, run_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
-                mapped.collect::<rusqlite::Result<_>>()?
-            };
-            let mut changed = 0usize;
-            for (id, aid, raw) in rows {
-                let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                let is_open = body
-                    .pointer("/approval/state")
-                    .and_then(Value::as_str)
-                    == Some("open");
-                if !is_open {
-                    continue;
-                }
-                if let Some(ao) = body.get_mut("approval").and_then(Value::as_object_mut) {
-                    ao.insert("id".into(), json!(aid));
-                    ao.insert("state".into(), json!("expired"));
-                }
-                changed += tx.execute(
-                    "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
-                    params![user, id, body.to_string()],
-                )?;
-            }
+            let changed = expire_run_approvals_in(&tx, user, run_id)?;
             tx.commit()?;
             Ok(changed)
         })
@@ -1368,6 +1356,44 @@ fn supersede_in(
     Ok(rows)
 }
 
+
+fn expire_run_approvals_in(
+    tx: &rusqlite::Transaction<'_>,
+    user: &str,
+    run_id: &str,
+) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, approval_id, body_json FROM feed_items \
+             WHERE user_id=?1 AND run_id=?2 AND approval_id IS NOT NULL",
+        )?;
+        let mapped = stmt.query_map(params![user, run_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    let mut changed = 0usize;
+    for (id, aid, raw) in rows {
+        let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let is_open = body
+            .pointer("/approval/state")
+            .and_then(Value::as_str)
+            == Some("open");
+        if !is_open {
+            continue;
+        }
+        if let Some(ao) = body.get_mut("approval").and_then(Value::as_object_mut) {
+            ao.insert("id".into(), json!(aid));
+            ao.insert("state".into(), json!("expired"));
+        }
+        changed += tx.execute(
+            "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
+            params![user, id, body.to_string()],
+        )?;
+    }
+    Ok(changed)
+}
+
 fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
     c.query_row(
         "SELECT enabled,global_token_cap,allowed_users,task_tools_enabled FROM agent_admin WHERE id=1",
@@ -1456,7 +1482,7 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 mod tests;
 
 
-/// Additive, rollback-safe migration: adds `task_tools_enabled` (default 0 / OFF) to `agent_admin`
+/// Additive, rollback-safe migration: adds `task_tools_enabled` (default 1 / ON) to `agent_admin`
 /// without bumping `SCHEMA`, so older binaries that SELECT only the original 3 columns keep working.
 fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {
     let mut existing = std::collections::HashSet::new();
@@ -1469,7 +1495,7 @@ fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {
     }
     if !existing.contains("task_tools_enabled") {
         conn.execute(
-            "ALTER TABLE agent_admin ADD COLUMN task_tools_enabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE agent_admin ADD COLUMN task_tools_enabled INTEGER NOT NULL DEFAULT 1",
             [],
         )?;
     }
