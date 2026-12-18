@@ -644,6 +644,7 @@ impl<H: Host> Turn<'_, H> {
                 narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -676,6 +677,7 @@ impl<H: Host> Turn<'_, H> {
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 

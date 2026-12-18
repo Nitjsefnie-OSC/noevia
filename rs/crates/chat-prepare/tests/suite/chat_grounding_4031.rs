@@ -1,4 +1,5 @@
-//! Shared Node + Rust test table for #4031 bound-tool capability grounding.
+//! Shared Node + Rust test table for #4031 bound-tool capability grounding
+//! (declared Code policy categories, uncategorized MCP honesty, offered-but-empty).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -6,7 +7,7 @@
     clippy::indexing_slicing
 )]
 
-use chat_prepare::identity::{self, Runtime, ServedBy};
+use chat_prepare::identity::{self, BoundTool, Runtime, ServedBy};
 use js_json::{wtf16, JValue};
 
 const SHARED_TABLE: &str =
@@ -18,7 +19,7 @@ fn shared_table_grounding_matches_node_4031() {
     let JValue::Arr(cases) = doc.get("cases") else {
         panic!("cases must be an array");
     };
-    assert!(cases.len() >= 4);
+    assert!(cases.len() >= 14);
 
     for case in cases {
         let name = case.get("name").as_str().unwrap();
@@ -26,17 +27,32 @@ fn shared_table_grounding_matches_node_4031() {
         let local = case.get("isLocal").as_bool().unwrap();
         let machine = case.get("machine").as_str();
         let provider_label = case.get("providerLabel").as_str();
-        let bound_tools: Vec<String> = match case.get("boundTools") {
+        let tools_offered = case.get("toolsOffered").as_bool().unwrap();
+        let bound_tools: Vec<BoundTool> = match case.get("boundTools") {
             JValue::Arr(items) => items
                 .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
+                .filter_map(|v| {
+                    let tool_name = v.get("name").as_str()?.to_owned();
+                    let category = v.get("category").as_str().map(str::to_owned);
+                    let description = v.get("description").as_str().map(str::to_owned);
+                    Some(BoundTool {
+                        name: tool_name,
+                        category,
+                        description,
+                    })
+                })
                 .collect(),
             _ => Vec::new(),
         };
-        let want_code = case.get("expectHasCodeTool").as_bool().unwrap();
+        let filtered: Vec<BoundTool> = bound_tools
+            .iter()
+            .filter(|t| t.name != "more_tools")
+            .cloned()
+            .collect();
+        let want_exec = case.get("expectCouldExecute").as_bool().unwrap();
         assert_eq!(
-            identity::has_code_execution_tool(&bound_tools),
-            want_code,
+            identity::has_code_execution_tool(&filtered),
+            want_exec,
             "{name}: has_code_execution_tool"
         );
         let served_by = if local {
@@ -49,7 +65,7 @@ fn shared_table_grounding_matches_node_4031() {
         let text = identity::part(&Runtime {
             model,
             served_by,
-            tools_offered: !bound_tools.is_empty(),
+            tools_offered,
             bound_tools: &bound_tools,
         });
         if let JValue::Arr(expects) = case.get("expectContains") {

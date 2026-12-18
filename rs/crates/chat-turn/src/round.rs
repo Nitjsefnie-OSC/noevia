@@ -407,15 +407,20 @@ impl Exchange {
             let usage = evt.get("usage").clone();
             self.report_usage(round, &usage, &timings, out);
         }
-        let thought_for_budget = if delta.get("reasoning_content").truthy() {
-            delta.get("reasoning_content")
-        } else {
-            delta.get("reasoning")
+        let rc_v = delta.get("reasoning_content");
+        let r_v = delta.get("reasoning");
+        let rc_text = rc_v.truthy().then(|| text_of(rc_v));
+        let r_text = r_v.truthy().then(|| text_of(r_v));
+        let budget_delta: u64 = match (rc_text.as_deref(), r_text.as_deref()) {
+            (Some(a), Some(b)) if a == b => js::len(a) as u64,
+            (Some(a), Some(b)) => (js::len(a) as u64).saturating_add(js::len(b) as u64),
+            (Some(a), None) => js::len(a) as u64,
+            (None, Some(b)) => js::len(b) as u64,
+            (None, None) => 0,
         };
-        if thought_for_budget.truthy() {
-            round.budget_reasoning_chars = round
-                .budget_reasoning_chars
-                .saturating_add(js::len(&text_of(thought_for_budget)) as u64);
+        if budget_delta > 0 {
+            round.budget_reasoning_chars =
+                round.budget_reasoning_chars.saturating_add(budget_delta);
         }
         for key in ["reasoning_content", "reasoning"] {
             let v = delta.get(key);

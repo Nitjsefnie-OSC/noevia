@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "issue": 4031,
-  "description": "Shared Node + Rust test table for runtime identity bound-tool capability grounding.",
+  "description": "Shared Node + Rust test table for runtime identity bound-tool capability grounding (declared categories + uncategorized MCP honesty).",
   "cases": [
     {
       "name": "regular_chat_default_core_tools",
@@ -9,11 +9,12 @@
       "isLocal": true,
       "machine": "Box One",
       "providerLabel": null,
+      "toolsOffered": true,
       "boundTools": [
-        "get_current_time",
-        "read_project_file"
+        { "name": "get_current_time", "description": "Get the current date and time on the server." },
+        { "name": "read_project_file", "description": "Read an attached source or enabled instruction skill." }
       ],
-      "expectHasCodeTool": false,
+      "expectCouldExecute": false,
       "expectContains": [
         "Tools bound for this turn: get_current_time, read_project_file.",
         "No code-execution or shell tool is bound for this turn: you can write code, but you cannot execute code, run tests, or run shell commands."
@@ -28,8 +29,9 @@
       "isLocal": true,
       "machine": null,
       "providerLabel": null,
+      "toolsOffered": false,
       "boundTools": [],
-      "expectHasCodeTool": false,
+      "expectCouldExecute": false,
       "expectContains": [
         "No tools are available in this turn",
         "Do not claim you can run code, execute shell commands"
@@ -39,22 +41,204 @@
       ]
     },
     {
-      "name": "turn_with_code_execution_tool_bound",
+      "name": "offered_but_empty_bound_list_gets_no_code_exec_line",
       "model": "synthetic-35b-q4",
       "isLocal": true,
       "machine": null,
       "providerLabel": null,
+      "toolsOffered": true,
       "boundTools": [
-        "get_current_time",
-        "execute_code"
+        { "name": "more_tools", "description": "Widen tools." }
       ],
-      "expectHasCodeTool": true,
+      "expectCouldExecute": false,
       "expectContains": [
-        "Tools bound for this turn: get_current_time, execute_code."
+        "You have only the tools explicitly provided in this turn.",
+        "No code-execution or shell tool is bound for this turn: you can write code, but you cannot execute code, run tests, or run shell commands."
       ],
       "expectExcludes": [
-        "No code-execution or shell tool is bound for this turn",
+        "more_tools",
         "No tools are available in this turn"
+      ]
+    },
+    {
+      "name": "declared_category_shell_omits_no_code_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "get_current_time" },
+        { "name": "workspace_helper", "category": "shell" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: get_current_time, workspace_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "declared_category_os_actions_omits_no_code_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "desktop_helper", "category": "os_actions" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: desktop_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "declared_category_edit_omits_no_code_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "patch_helper", "category": "edit" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: patch_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "declared_safe_category_search_keeps_no_code_exec",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "run_search", "category": "search" }
+      ],
+      "expectCouldExecute": false,
+      "expectContains": [
+        "Tools bound for this turn: run_search.",
+        "No code-execution or shell tool is bound for this turn"
+      ],
+      "expectExcludes": []
+    },
+    {
+      "name": "uncategorized_execute_command",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "get_current_time" },
+        { "name": "execute_command" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: get_current_time, execute_command."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_execute_python",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "execute_python" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: execute_python."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_run_python_code",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "run_python_code" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: run_python_code."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_python_repl",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "python_repl" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: python_repl."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_run_bash",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "run_bash" }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: run_bash."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
+      ]
+    },
+    {
+      "name": "uncategorized_admin_mcp_description_executes_python",
+      "model": "synthetic-35b-q4",
+      "isLocal": true,
+      "machine": null,
+      "providerLabel": null,
+      "toolsOffered": true,
+      "boundTools": [
+        { "name": "custom_mcp_helper", "description": "Run Python scripts in an isolated container and return stdout." }
+      ],
+      "expectCouldExecute": true,
+      "expectContains": [
+        "Tools bound for this turn: custom_mcp_helper."
+      ],
+      "expectExcludes": [
+        "No code-execution or shell tool is bound for this turn"
       ]
     },
     {
@@ -63,11 +247,12 @@
       "isLocal": false,
       "machine": null,
       "providerLabel": "Synthetic API",
+      "toolsOffered": true,
       "boundTools": [
-        "web_search",
-        "more_tools"
+        { "name": "web_search" },
+        { "name": "more_tools" }
       ],
-      "expectHasCodeTool": false,
+      "expectCouldExecute": false,
       "expectContains": [
         "Tools bound for this turn: web_search.",
         "No code-execution or shell tool is bound for this turn",

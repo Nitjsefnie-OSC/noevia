@@ -1671,10 +1671,12 @@ function createChatHandler({
       wire = wire.some((m) => m.role === 'system') ? wire.map((m) => (m.role === 'system' ? { ...m, content: `${m.content}\n\n${notAttached}` } : m)) : [{ role: 'system', content: notAttached }, ...wire];
     }
     // #4031: runtime identity and bound-tool capability manifest derived from this turn's actual
-    // bound tool list (Node twin of rs/crates/chat-prepare/src/identity.rs). Placed before CODE_ROUTE_NOTE.
-    if (!body.compactOnly) {
-      const runtimeIdentity = require('./runtime-identity.cjs');
-      const boundTools = runtimeIdentity.toolNames(resolved.tools);
+    // bound tool list (Node twin of rs/crates/chat-turn/src/identity.rs). Placed only where Rust
+    // emits one (!compactOnly && !diarySpace), appended once to the primary system message before
+    // CODE_ROUTE_NOTE, and re-synced per outgoing request against the FINAL per-request tool list.
+    const runtimeIdentity = require('./runtime-identity.cjs');
+    if (!body.compactOnly && !diarySpace) {
+      const boundTools = runtimeIdentity.boundToolsFromSchemas(resolved.tools);
       const isLocal = (provider.id === DEFAULT_PROVIDER_ID && !externalProvider) || !!provider.machine;
       const identityNote = runtimeIdentity.part({
         model,
@@ -1684,9 +1686,18 @@ function createChatHandler({
         toolsOffered: Array.isArray(resolved.tools) && resolved.tools.length > 0,
         boundTools,
       });
-      wire = wire.some((m) => m.role === 'system')
-        ? wire.map((m) => (m.role === 'system' ? { ...m, content: `${m.content}\n\n${identityNote}` } : m))
-        : [{ role: 'system', content: identityNote }, ...wire];
+      let placed = false;
+      if (wire.some((m) => m.role === 'system')) {
+        wire = wire.map((m) => {
+          if (!placed && m.role === 'system') {
+            placed = true;
+            return { ...m, content: `${m.content}\n\n${identityNote}` };
+          }
+          return m;
+        });
+      } else {
+        wire = [{ role: 'system', content: identityNote }, ...wire];
+      }
       if (!sys) sys = identityNote;
     }
     // #1604: a turn on the Code route gets a short correctness note for commands and code (a one-liner for
@@ -2477,19 +2488,23 @@ function createChatHandler({
       roundFirstTokenMs = null;
       roundTimings = null;
       try {
+        const outgoingTools = finalPass ? [] : (requestTools().tools || []);
+        const outgoingMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, outgoingTools);
         upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
           method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
-        }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
+        }, {model,max_tokens:prepared.maxTokens,messages:outgoingMessages,stream:true,stream_options:{include_usage:true},
           ...sampling.params, ...thinkingOffFields,
           ...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
         // A server that rejects the named-function form of tool_choice gets the equivalent it does
         // accept: only that tool, and a call required.
         if (!finalPass && forceChoice(round).tool_choice && upstream.status >= 400 && upstream.status < 500 && /tool_choice/i.test((await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text)) {
           discardBody(upstream); // the rejected reply is replaced; close it
+          const forcedTools = activeTools.filter((t) => t.function?.name === forcedTool);
+          const forcedMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, forcedTools);
           upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
-            ...sampling.params,...thinkingOffFields, tools:activeTools.filter((t) => t.function?.name === forcedTool), tool_choice:'required'}, provider, model, effort, send, roundThinkingCap());
+          }, {model,max_tokens:prepared.maxTokens,messages:forcedMessages,stream:true,stream_options:{include_usage:true},
+            ...sampling.params,...thinkingOffFields, tools:forcedTools, tool_choice:'required'}, provider, model, effort, send, roundThinkingCap());
         }
         // #1002: the engine refused the tools because of the model's chat template (llama.cpp could
         // not build a tool-call parser for it). Retry this round once without tools, and say so.
@@ -2499,7 +2514,7 @@ function createChatHandler({
             discardBody(upstream);
             templateToolsOff = true;
             send({ type: 'warning', text: templateCaps.TOOLS_RETRY_NOTICE });
-            roundMessages = withToolsOffNote(withoutSystemNote(roundMessages, routeNoteText));
+            roundMessages = runtimeIdentity.syncCapabilityInMessages(withToolsOffNote(withoutSystemNote(roundMessages, routeNoteText)), []);
             upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
               method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
             }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
@@ -2580,12 +2595,13 @@ function createChatHandler({
               // The include_usage chunk commonly carries no choices. Forward
               // cumulative, request-local facts instead of waiting on /api/stats.
               if (evt.usage) reportRoundUsage(evt.usage, roundTimings);
-              // #4031: if an upstream mirrors both reasoning_content and reasoning on one frame,
-              // count the thinking budget once (matching thinking-budget.cjs and Rust cap.rs).
-              const thoughtForBudget = delta.reasoning_content || delta.reasoning;
-              if (typeof thoughtForBudget === 'string' && thoughtForBudget.length) {
-                thinkingSpentChars += thoughtForBudget.length;
-              }
+              // #4031: count mirrored dual-field frames once, and unmirrored dual-field frames
+              // in full (matching thinking-budget.cjs, Rust cap.rs, and Rust round.rs).
+              const rc = typeof delta.reasoning_content === 'string' && delta.reasoning_content.length ? delta.reasoning_content : '';
+              const r = typeof delta.reasoning === 'string' && delta.reasoning.length ? delta.reasoning : '';
+              if (rc && r) thinkingSpentChars += rc === r ? rc.length : rc.length + r.length;
+              else if (rc) thinkingSpentChars += rc.length;
+              else if (r) thinkingSpentChars += r.length;
               if (delta.reasoning_content) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning_content;
@@ -2667,7 +2683,7 @@ function createChatHandler({
           roundTimings = null;
           const response = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method:'POST',headers:upstreamHeaders,signal:AbortSignal.any([chatSignal.signal,AbortSignal.timeout(300000)]),redirect:'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:false,...sampling.params,...thinkingOffFields,...requestTools(),...forceChoice(round)}, provider, model, effort, send, roundThinkingCap());
+          }, {model,max_tokens:prepared.maxTokens,messages:runtimeIdentity.syncCapabilityInMessages(roundMessages, finalPass ? [] : (requestTools().tools || [])),stream:false,...sampling.params,...thinkingOffFields,...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
           // Status first (#918): a 5xx HTML page is a provider failure, not a JSON parse error.
           if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider, shownText) }); throw FALLBACK_REPORTED; }
           const full = {ok:true,status:response.status,body:await readCappedJson(response,FALLBACK_REPLY_CAP)};

@@ -1,9 +1,13 @@
 'use strict';
-// #4031: Node twin of rs/crates/chat-prepare/src/identity.rs.
-// Derives the turn's capability/tool manifest strictly from the actual bound tool list so the model
-// knows which tools exist for THIS turn (and plainly states when no code-execution/shell tool is bound).
+// #4031: Node twin of rs/crates/chat-turn/src/identity.rs (re-exported by chat-prepare::identity).
+// Derives the turn capability/tool manifest strictly from the actual bound tool list and keeps it
+// synchronized with the FINAL per-request tool list (after template rejection, prefetch drops, and
+// more_tools widening).
 
 const ASSISTANT = 'Noevia';
+
+const IDENTITY_ANCHOR =
+  'When the owner states a fact about their own setup, believe it.\n';
 
 const TOOLS_LINE =
   "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel. Unless a tool provided in this turn does it, do not claim you can run code, execute shell commands, or access files on the owner's computer. Never claim a tool that is not provided, and never invent tool calls or results.";
@@ -14,15 +18,28 @@ const NO_TOOLS_LINE =
 const NO_CODE_EXEC_LINE =
   'No code-execution or shell tool is bound for this turn: you can write code, but you cannot execute code, run tests, or run shell commands.';
 
-const CODE_EXEC_EXACT = new Set([
-  'execute_code', 'run_code', 'run_python', 'python', 'python_exec', 'code_exec', 'code_interpreter',
-  'shell', 'exec', 'bash', 'sh', 'run_command', 'run_shell', 'shell_exec', 'terminal',
+const EXEC_CATEGORIES = new Set([
+  'shell', 'os_actions', 'edit', 'edit_workspace', 'execute', 'execute_command',
+  'code_execution', 'code_exec', 'terminal', 'run_command',
 ]);
 
-const CODE_EXEC_SUFFIXES = [
-  '_execute_code', '_run_code', '_run_python', '_python_exec', '_code_exec',
-  '_run_command', '_run_shell', '_shell_exec',
-];
+const NON_EXEC_CATEGORIES = new Set([
+  'read', 'read_workspace', 'read_repository', 'search', 'fetch', 'think',
+  'network', 'web', 'storage', 'calendar', 'contacts', 'notes',
+  'memory', 'time', 'diary', 'none', 'switch_mode',
+]);
+
+const PLAUSIBLE_EXEC_TOKENS = new Set([
+  'exec', 'execute', 'execution', 'shell', 'bash', 'zsh', 'sh',
+  'cmd', 'command', 'commands', 'terminal', 'tty', 'pty', 'repl',
+  'interpreter', 'python', 'python3', 'py', 'node', 'nodejs',
+  'deno', 'bun', 'ruby', 'perl', 'powershell', 'pwsh', 'eval',
+  'script', 'scripts', 'subprocess', 'sandbox', 'jupyter', 'notebook',
+  'compile', 'compiler', 'run', 'spawn', 'launch',
+]);
+
+const EXEC_DESCRIPTION_RE =
+  /\b(?:execute|run|eval(?:uate)?)\s+(?:arbitrary\s+)?(?:python|code|scripts?|shell|bash|commands?|programs?|tests?)\b|\b(?:python|code)\s+(?:repl|interpreter|sandbox|runner|executor)\b|\b(?:shell|bash|terminal|command[- ]line)\s+(?:access|execution|runner|tool|commands?)\b/i;
 
 function clean(value) {
   if (typeof value !== 'string') return null;
@@ -31,24 +48,124 @@ function clean(value) {
   return Array.from(t).slice(0, 80).join('');
 }
 
-function toolNames(tools) {
+function nameTokens(name) {
+  if (typeof name !== 'string') return [];
+  const tokens = [];
+  let cur = '';
+  let prevLower = false;
+  for (const ch of name) {
+    if (!/[A-Za-z0-9]/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+      prevLower = false;
+      continue;
+    }
+    if (/[A-Z]/.test(ch) && prevLower && cur) {
+      tokens.push(cur);
+      cur = '';
+    }
+    cur += ch.toLowerCase();
+    prevLower = /[a-z]/.test(ch);
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function declaredCategory(tool) {
+  if (!tool || typeof tool !== 'object') return null;
+  const candidates = [
+    tool.category,
+    tool.kind,
+    tool.function?.category,
+    tool.function?.kind,
+    tool.annotations?.category,
+    tool.annotations?.kind,
+    tool.metadata?.category,
+    tool.metadata?.kind,
+    tool['x-noevia-category'],
+    tool.x_noevia_category,
+  ];
+  for (const c of candidates) {
+    const s = clean(c);
+    if (s) return s;
+  }
+  return null;
+}
+
+function boundToolsFromSchemas(tools) {
   if (!Array.isArray(tools)) return [];
   const out = [];
+  const seen = new Set();
   for (const tool of tools) {
     const name = clean(tool?.function?.name);
-    if (!name || name === 'more_tools' || out.includes(name)) continue;
-    out.push(name);
+    if (!name || name === 'more_tools' || seen.has(name)) continue;
+    seen.add(name);
+    const category = declaredCategory(tool);
+    const desc = typeof tool?.function?.description === 'string' ? tool.function.description.trim() : '';
+    out.push({ name, category, description: desc || null });
   }
   return out;
 }
 
-function hasCodeExecutionTool(names) {
-  if (!Array.isArray(names)) return false;
-  return names.some((raw) => {
-    if (typeof raw !== 'string') return false;
-    const lower = raw.trim().toLowerCase();
-    return CODE_EXEC_EXACT.has(lower) || CODE_EXEC_SUFFIXES.some((s) => lower.endsWith(s));
-  });
+function toolNames(tools) {
+  return boundToolsFromSchemas(tools).map((t) => t.name);
+}
+
+function normalizeBoundTool(entry) {
+  if (typeof entry === 'string') {
+    const name = clean(entry);
+    return name ? { name, category: null, description: null } : null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+  const name = clean(entry.name);
+  if (!name) return null;
+  const category = clean(entry.category ?? entry.kind);
+  const desc = typeof entry.description === 'string' ? entry.description.trim() : '';
+  return { name, category, description: desc || null };
+}
+
+function couldExecuteTool(entry) {
+  const tool = normalizeBoundTool(entry);
+  if (!tool) return false;
+  if (tool.category) {
+    const lower = tool.category.trim().toLowerCase();
+    if (EXEC_CATEGORIES.has(lower)) return true;
+    if (NON_EXEC_CATEGORIES.has(lower)) return false;
+    return true;
+  }
+  if (nameTokens(tool.name).some((tok) => PLAUSIBLE_EXEC_TOKENS.has(tok))) {
+    return true;
+  }
+  if (tool.description && EXEC_DESCRIPTION_RE.test(tool.description)) {
+    return true;
+  }
+  return false;
+}
+
+function hasCodeExecutionTool(tools) {
+  if (!Array.isArray(tools)) return false;
+  return tools.some((t) => couldExecuteTool(t));
+}
+
+function toolsCapabilityBlock(toolsOffered, boundTools = []) {
+  const bound = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(boundTools) ? boundTools : []) {
+    const tool = normalizeBoundTool(raw);
+    if (!tool || tool.name === 'more_tools' || seen.has(tool.name)) continue;
+    seen.add(tool.name);
+    bound.push(tool);
+  }
+  if (bound.length > 0) {
+    let text = `Tools bound for this turn: ${bound.map((t) => t.name).join(', ')}.\n${TOOLS_LINE}`;
+    if (!hasCodeExecutionTool(bound)) {
+      text += `\n${NO_CODE_EXEC_LINE}`;
+    }
+    return text;
+  }
+  if (toolsOffered) {
+    return `${TOOLS_LINE}\n${NO_CODE_EXEC_LINE}`;
+  }
+  return NO_TOOLS_LINE;
 }
 
 function part({ model = null, local = false, machine = null, providerLabel = null, toolsOffered = false, boundTools = [] } = {}) {
@@ -77,25 +194,59 @@ function part({ model = null, local = false, machine = null, providerLabel = nul
     lines.push(whereLine);
     lines.push('When asked about yourself or your setup, use these facts.');
   }
-  lines.push("When the owner states a fact about their own setup, believe it.");
-  let text = `${lines.join(' ')}\n`;
-  const bound = [];
-  for (const raw of Array.isArray(boundTools) ? boundTools : []) {
-    const name = clean(raw);
-    if (name && name !== 'more_tools' && !bound.includes(name)) bound.push(name);
-  }
-  if (bound.length > 0) {
-    text += `Tools bound for this turn: ${bound.join(', ')}.\n`;
-    text += TOOLS_LINE;
-    if (!hasCodeExecutionTool(bound)) {
-      text += `\n${NO_CODE_EXEC_LINE}`;
-    }
-  } else if (toolsOffered) {
-    text += TOOLS_LINE;
-  } else {
-    text += NO_TOOLS_LINE;
-  }
-  return text;
+  lines.push('When the owner states a fact about their own setup, believe it.');
+  return `${lines.join(' ')}\n${toolsCapabilityBlock(toolsOffered, boundTools)}`;
 }
 
-module.exports = { ASSISTANT, TOOLS_LINE, NO_TOOLS_LINE, NO_CODE_EXEC_LINE, toolNames, hasCodeExecutionTool, part };
+function looksLikeCapabilityBlock(slice) {
+  return (
+    slice.startsWith('Tools bound for this turn: ') ||
+    slice.startsWith(TOOLS_LINE) ||
+    slice.startsWith(NO_TOOLS_LINE)
+  );
+}
+
+function syncCapabilityInText(systemText, finalTools = []) {
+  if (typeof systemText !== 'string') return null;
+  const anchorPos = systemText.indexOf(IDENTITY_ANCHOR);
+  if (anchorPos === -1) return null;
+  const start = anchorPos + IDENTITY_ANCHOR.length;
+  const sep = systemText.indexOf('\n\n', start);
+  const end = sep === -1 ? systemText.length : sep;
+  const current = systemText.slice(start, end);
+  if (!looksLikeCapabilityBlock(current)) return null;
+  const toolsArr = Array.isArray(finalTools) ? finalTools : [];
+  const bound = boundToolsFromSchemas(toolsArr);
+  const replacement = toolsCapabilityBlock(toolsArr.length > 0, bound);
+  if (current === replacement) return null;
+  return systemText.slice(0, start) + replacement + systemText.slice(end);
+}
+
+function syncCapabilityInMessages(messages, finalTools = []) {
+  if (!Array.isArray(messages)) return messages;
+  let changed = false;
+  const out = messages.map((m) => {
+    if (changed || !m || m.role !== 'system' || typeof m.content !== 'string') return m;
+    const updated = syncCapabilityInText(m.content, finalTools);
+    if (updated === null) return m;
+    changed = true;
+    return { ...m, content: updated };
+  });
+  return changed ? out : messages;
+}
+
+module.exports = {
+  ASSISTANT,
+  IDENTITY_ANCHOR,
+  TOOLS_LINE,
+  NO_TOOLS_LINE,
+  NO_CODE_EXEC_LINE,
+  boundToolsFromSchemas,
+  toolNames,
+  couldExecuteTool,
+  hasCodeExecutionTool,
+  toolsCapabilityBlock,
+  part,
+  syncCapabilityInText,
+  syncCapabilityInMessages,
+};

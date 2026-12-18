@@ -65,7 +65,7 @@ function machineThinkingSwitch(provider) {
 function nativeThinking(provider, model) {
   // Only the configured local llama.cpp/Lemonade endpoint and documented Qwen3.x/Qwen4+ templates (#4031/#4096),
   // or a machine that has the switch.
-  return (localEngine(provider) && /(?:^|[/_])qwen(?:3|[4-9]|\d{2,})(?:\.\d+)?[-_]/i.test(model)) || machineThinkingSwitch(provider);
+  return (localEngine(provider) && /(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]/i.test(model)) || machineThinkingSwitch(provider);
 }
 function modeFor(provider, model, effort) {
   return effort === 'default' ? 'off' : (documented(provider, model) || nativeThinking(provider, model)) && !rejected.has(capabilityKey(provider, model)) ? 'real' : 'hint';
