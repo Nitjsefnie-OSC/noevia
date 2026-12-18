@@ -50,6 +50,8 @@ pub enum Outcome {
 pub enum Plan {
     /// A refusal `HTTPException(status, detail)`.
     Refused(u16, String),
+    /// A refusal carrying a machine-readable `code` (e.g. `operator_removed`, noevia#4265).
+    RefusedCoded(u16, String, &'static str),
     Values(Dict, bool),
 }
 
@@ -80,6 +82,18 @@ fn detail(status: u16, message: &str) -> Outcome {
     Outcome::Json(
         status,
         format!("{{\"detail\":{}}}", json_string(message)).into_bytes(),
+    )
+}
+
+fn detail_coded(status: u16, message: &str, code: &str) -> Outcome {
+    Outcome::Json(
+        status,
+        format!(
+            "{{\"detail\":{},\"code\":{}}}",
+            json_string(message),
+            json_string(code)
+        )
+        .into_bytes(),
     )
 }
 
@@ -504,37 +518,89 @@ impl SectionWrites {
         self.ini.parent().unwrap_or_else(|| Path::new("."))
     }
 
-    fn record_removed_sections(&self, entries: Vec<crate::sections::removed::RemovedEntry>) {
+    fn record_removed_sections(
+        &self,
+        entries: Vec<crate::sections::removed::RemovedEntry>,
+    ) -> Result<(), Outcome> {
         if entries.is_empty() {
-            return;
+            return Ok(());
         }
-        if let Some(mut store) = crate::sections::removed::load_for_write(&self.ini) {
-            for entry in entries {
-                store.record(entry);
-            }
-            let _ = crate::sections::removed::write_atomic(&self.ini, &store);
+        let mut store = crate::sections::removed::load_for_write(&self.ini).map_err(|_| {
+            eprintln!("model-manager: cannot record removal because models.removed.json could not be read");
+            Outcome::Failed
+        })?;
+        for entry in entries {
+            store.record(entry);
         }
+        crate::sections::removed::write_atomic(&self.ini, &mut store).map_err(|e| {
+            eprintln!("model-manager: failed to write models.removed.json: {e}");
+            Outcome::Failed
+        })
     }
 
     fn clear_removed_matching(&self, name: &str, items: &[(String, String)]) {
-        let files = crate::sections::removed::collect_section_files(
+        let files = crate::sections::removed::collect_primary_files(
             name,
             items,
             self.models_dir_for_removed(),
         );
-        if let Some(mut store) = crate::sections::removed::load_for_write(&self.ini) {
-            if store.clear_matching(name, &files) {
-                let _ = crate::sections::removed::write_atomic(&self.ini, &store);
+        match crate::sections::removed::load_for_write(&self.ini) {
+            Ok(mut store) => {
+                if store.clear_matching(name, &files) {
+                    if let Err(e) = crate::sections::removed::write_atomic(&self.ini, &mut store) {
+                        eprintln!("model-manager: failed to update models.removed.json: {e}");
+                    }
+                }
+            }
+            Err(_) => {
+                eprintln!(
+                    "model-manager: skipping models.removed.json clear because it is unreadable"
+                );
             }
         }
     }
 
-    fn is_removed_for_plan(&self, name: &str, plan: &Plan) -> bool {
-        let Some(store) = crate::sections::removed::load_for_write(&self.ini) else {
-            return true; // fail closed if models.removed.json is unreadable/corrupt
+    /// Clear any operator-removal entry matching a newly started download (by section stem or
+    /// primary file path/(dev,ino)), so an explicit re-download or `noevia-model add` succeeds.
+    pub fn clear_removed_for_download(&self, raw_path: &str) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let fname = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        let stem = crate::setup::section_for(fname).unwrap_or_default();
+        let items = vec![("model".to_owned(), trimmed.to_owned())];
+        self.clear_removed_matching(&stem, &items);
+    }
+
+    /// Non-native `safe_defaults` guard: checks BOTH `models.removed.json` and `models.held.ini`
+    /// through `access::Root`, returning `Some(Outcome)` with 503 on corruption or 409 (with
+    /// `code: "operator_removed"` for removals) when blocked.
+    fn check_removed_or_held_for_plan(&self, name: &str, plan: &Plan) -> Option<Outcome> {
+        let store = match crate::sections::removed::load_for_write(&self.ini) {
+            Ok(s) => s,
+            Err(_) => return Some(detail(503, "Native models.ini writes are unavailable")),
         };
+        let held = match crate::sections::removed::load_held_for_write(&self.ini) {
+            Ok(h) => h,
+            Err(_) => return Some(detail(503, "Native models.ini writes are unavailable")),
+        };
+        if let Some(held_ini) = &held {
+            if held_ini
+                .items(name, &mut crate::sections::Budget::default())
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Some(detail(409, "section is held in models.held.ini"));
+            }
+        }
         if store.entries.iter().any(|e| e.name == name) {
-            return true;
+            return Some(detail_coded(
+                409,
+                "section was removed by an operator",
+                "operator_removed",
+            ));
         }
         if let Plan::Values(values, _) = plan {
             let items: Vec<(String, String)> = values
@@ -542,29 +608,64 @@ impl SectionWrites {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let files = crate::sections::removed::collect_section_files(
+            let files = crate::sections::removed::collect_primary_files(
                 name,
                 &items,
                 self.models_dir_for_removed(),
             );
+            if let Some(held_ini) = &held {
+                let mut b = crate::sections::Budget::default();
+                for hsec in held_ini.names() {
+                    if let Ok(Some(hitems)) = held_ini.items(hsec, &mut b) {
+                        let hfiles = crate::sections::removed::collect_primary_files(
+                            hsec,
+                            &hitems,
+                            self.models_dir_for_removed(),
+                        );
+                        for hf in &hfiles {
+                            for f in &files {
+                                if (!hf.path.is_empty() && hf.path == f.path)
+                                    || matches!(
+                                        (hf.dev, hf.ino, f.dev, f.ino),
+                                        (Some(d1), Some(i1), Some(d2), Some(i2)) if d1 == d2 && i1 == i2
+                                    )
+                                {
+                                    return Some(detail(
+                                        409,
+                                        "this model file is held in models.held.ini",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for entry in &store.entries {
                 for ef in &entry.files {
                     for f in &files {
                         if !ef.path.is_empty() && ef.path == f.path {
-                            return true;
+                            return Some(detail_coded(
+                                409,
+                                "section was removed by an operator",
+                                "operator_removed",
+                            ));
                         }
                         if let (Some(d1), Some(i1), Some(d2), Some(i2)) =
                             (ef.dev, ef.ino, f.dev, f.ino)
                         {
                             if d1 == d2 && i1 == i2 {
-                                return true;
+                                return Some(detail_coded(
+                                    409,
+                                    "section was removed by an operator",
+                                    "operator_removed",
+                                ));
                             }
                         }
                     }
                 }
             }
         }
-        false
+        None
     }
 
     pub fn native_defaults_with(&self, name: &str, lay: Option<Lay<'_>>) -> Outcome {
@@ -946,7 +1047,7 @@ impl SectionWrites {
                 for sec in before_cp.names() {
                     if !after_cp.has_section(sec) {
                         let items = before_cp.items(sec).map(|d| d.0).unwrap_or_default();
-                        let files = crate::sections::removed::collect_section_files(
+                        let files = crate::sections::removed::collect_primary_files(
                             sec, &items, models_dir,
                         );
                         to_record.push(crate::sections::removed::RemovedEntry {
@@ -956,23 +1057,37 @@ impl SectionWrites {
                     }
                 }
             }
-            let mut store = crate::sections::removed::load_for_write(&self.ini);
-            let mut changed = false;
-            if let Some(st) = store.as_mut() {
-                for entry in to_record {
-                    st.record(entry);
-                    changed = true;
-                }
-                for sec in after_cp.names() {
-                    let items = after_cp.items(sec).map(|d| d.0).unwrap_or_default();
-                    let files =
-                        crate::sections::removed::collect_section_files(sec, &items, models_dir);
-                    if st.clear_matching(sec, &files) {
+            let had_removals = !to_record.is_empty();
+            match crate::sections::removed::load_for_write(&self.ini) {
+                Ok(mut st) => {
+                    let mut changed = false;
+                    for entry in to_record {
+                        st.record(entry);
                         changed = true;
                     }
+                    for sec in after_cp.names() {
+                        let items = after_cp.items(sec).map(|d| d.0).unwrap_or_default();
+                        let files = crate::sections::removed::collect_primary_files(
+                            sec, &items, models_dir,
+                        );
+                        if st.clear_matching(sec, &files) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        if let Err(e) = crate::sections::removed::write_atomic(&self.ini, &mut st) {
+                            eprintln!("model-manager: failed to write models.removed.json: {e}");
+                            if had_removals {
+                                return Outcome::Failed;
+                            }
+                        }
+                    }
                 }
-                if changed {
-                    let _ = crate::sections::removed::write_atomic(&self.ini, st);
+                Err(_) => {
+                    if had_removals {
+                        eprintln!("model-manager: cannot record PUT removals because models.removed.json is unreadable");
+                        return Outcome::Failed;
+                    }
                 }
             }
         }
@@ -1059,15 +1174,19 @@ impl SectionWrites {
         }
         // Record the operator removal durably BEFORE forget_role so a role-file error cannot
         // bypass the removal ledger (noevia#4265).
-        let files = crate::sections::removed::collect_section_files(
+        let files = crate::sections::removed::collect_primary_files(
             name,
             &removed_items,
             self.models_dir_for_removed(),
         );
-        self.record_removed_sections(vec![crate::sections::removed::RemovedEntry {
-            name: name.to_owned(),
-            files,
-        }]);
+        if let Err(outcome) =
+            self.record_removed_sections(vec![crate::sections::removed::RemovedEntry {
+                name: name.to_owned(),
+                files,
+            }])
+        {
+            return outcome;
+        }
         if forget_role(&self.ini, name, None).is_err() {
             return Outcome::Failed;
         }
@@ -1080,8 +1199,8 @@ impl SectionWrites {
     /// `POST /api/v1/sections/{name}/safe-defaults`, given the child's plan (the caller holds
     /// the lock while asking for it).
     pub fn safe_defaults(&self, name: &str, plan: Plan) -> Outcome {
-        if self.is_removed_for_plan(name, &plan) {
-            return detail(409, "section was removed by an operator");
+        if let Some(outcome) = self.check_removed_or_held_for_plan(name, &plan) {
+            return outcome;
         }
         self.write_defaults(name, plan, None)
     }
@@ -1089,6 +1208,9 @@ impl SectionWrites {
     fn write_defaults(&self, name: &str, plan: Plan, lay: Option<Lay<'_>>) -> Outcome {
         let (mut values, mtp) = match plan {
             Plan::Refused(status, message) => return detail(status, &message),
+            Plan::RefusedCoded(status, message, code) => {
+                return detail_coded(status, &message, code)
+            }
             Plan::Values(values, mtp) => (values, mtp),
         };
         let mut extras = String::new();

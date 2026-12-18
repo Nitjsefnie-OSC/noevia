@@ -470,6 +470,14 @@ pub(super) enum ClaimReason {
 
 impl ClaimReason {
     #[cfg(feature = "native-safe-defaults")]
+    pub(super) fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Removed => Some("operator_removed"),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "native-safe-defaults")]
     pub(super) fn message(&self) -> String {
         match self {
             Self::PrimaryModel => "another settings section already uses this file".to_owned(),
@@ -558,7 +566,13 @@ impl Files {
     /// Read `models.removed.json` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
     /// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/JSON errors.
     pub(super) fn read_removed(&self, budget: &mut Budget) -> Result<removed::RemovedStore, Error> {
-        let bytes = self.ini_root.ini(removed::REMOVED_FILE, budget)?;
+        let bytes = self.ini_root.ini(removed::REMOVED_FILE, budget).inspect_err(|_| {
+            eprintln!(
+                "model-manager: {} could not be read or exceeds INI_CAP; refusing (delete or rename {} to recover)",
+                removed::REMOVED_FILE,
+                removed::REMOVED_FILE
+            );
+        })?;
         removed::RemovedStore::parse(&bytes)
     }
 
@@ -653,12 +667,19 @@ impl Files {
                     {
                         continue;
                     }
-                    if let Some((norm, in_models)) = removed::normalize_claim_path(value) {
-                        set.insert_path(norm.clone(), ClaimReason::HeldFile);
-                        if in_models {
-                            if let Some(f) = self.models.file(&norm, false, budget)? {
-                                if let Ok(id) = file_identity(&f) {
-                                    set.insert_id(id, ClaimReason::HeldFile);
+                    match removed::normalize_claim_path(value) {
+                        None => {
+                            if strict_paths {
+                                return Err(Error::Refused);
+                            }
+                        }
+                        Some((norm, in_models)) => {
+                            set.insert_path(norm.clone(), ClaimReason::HeldFile);
+                            if in_models {
+                                if let Some(f) = self.models.file(&norm, false, budget)? {
+                                    if let Ok(id) = file_identity(&f) {
+                                        set.insert_id(id, ClaimReason::HeldFile);
+                                    }
                                 }
                             }
                         }

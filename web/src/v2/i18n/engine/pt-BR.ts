@@ -324,6 +324,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} terminou de baixar. Aparecerá na lista depois que os modelos carregados forem descarregados.",
   "engine.get.setUpNoReload": "{name} terminou de baixar e as configurações foram salvas. Aparecerá na lista no próximo recarregamento do motor.",
   "engine.get.setUpFailed": "{name} terminou de baixar, mas as configurações não puderam ser gravadas, então ainda não está na lista.",
+  "engine.get.setUpRemoved": "{name} foi removido anteriormente por um operador. Adicione as configurações manualmente em Configurar para ativá-lo novamente.",
   "engine.conn.accounts": "Chaves de API",
   "engine.conn.accountsHint": "Conecte um provedor com uma chave de API criada no próprio site dele. A chave fica neste servidor e nunca é mostrada de novo.",
   "engine.acct.withKey": "Conectado com a chave {key}",

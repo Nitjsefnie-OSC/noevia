@@ -85,6 +85,9 @@ fn build(models: &Path, case: &V) {
 fn shown(plan: &Plan) -> V {
     match plan {
         Plan::Refused(status, detail) => serde_json::json!({"status":status,"detail":detail}),
+        Plan::RefusedCoded(status, detail, code) => {
+            serde_json::json!({"status":status,"detail":detail,"code":code})
+        }
         Plan::Values(values, mtp) => {
             let mut map = serde_json::Map::new();
             for (k, v) in values.0.iter() {
@@ -1291,17 +1294,17 @@ async fn r67_items4_5_6_root_fail_closed_md_hardlink_meta_keys_garbage_and_two_g
 
     // Separate metadata key tests: eagle.*, medusa.*, mtp arch, and garbage/truncated GGUF
     std::fs::write(
-        models.join("meta-eagle.gguf"),
+        models.join("neutral-k1.gguf"),
         synth_gguf(&[("general.architecture", "llama")], &[("eagle.layers", 2)]),
     )
     .unwrap();
     std::fs::write(
-        models.join("meta-medusa.gguf"),
+        models.join("neutral-k2.gguf"),
         synth_gguf(&[("general.architecture", "llama")], &[("medusa.heads", 4)]),
     )
     .unwrap();
     std::fs::write(
-        models.join("meta-mtp.gguf"),
+        models.join("neutral-k3.gguf"),
         synth_gguf(&[("general.architecture", "mtp")], &[]),
     )
     .unwrap();
@@ -1325,9 +1328,9 @@ async fn r67_items4_5_6_root_fail_closed_md_hardlink_meta_keys_garbage_and_two_g
         !unreg.contains(&"aux-link".to_owned()),
         "hardlink to md-claimed file must be excluded"
     );
-    assert!(!unreg.contains(&"meta-eagle".to_owned()));
-    assert!(!unreg.contains(&"meta-medusa".to_owned()));
-    assert!(!unreg.contains(&"meta-mtp".to_owned()));
+    assert!(!unreg.contains(&"neutral-k1".to_owned()));
+    assert!(!unreg.contains(&"neutral-k2".to_owned()));
+    assert!(!unreg.contains(&"neutral-k3".to_owned()));
     assert!(
         unreg.contains(&"garbage-trunc".to_owned()),
         "garbage GGUF is not falsely treated as draft"
@@ -1340,15 +1343,15 @@ async fn r67_items4_5_6_root_fail_closed_md_hardlink_meta_keys_garbage_and_two_g
         Plan::Refused(409, _)
     ));
     assert!(matches!(
-        plan(&models, &ini, "meta-eagle").unwrap(),
+        plan(&models, &ini, "neutral-k1").unwrap(),
         Plan::Refused(400, _)
     ));
     assert!(matches!(
-        plan(&models, &ini, "meta-medusa").unwrap(),
+        plan(&models, &ini, "neutral-k2").unwrap(),
         Plan::Refused(400, _)
     ));
     assert!(matches!(
-        plan(&models, &ini, "meta-mtp").unwrap(),
+        plan(&models, &ini, "neutral-k3").unwrap(),
         Plan::Refused(400, _)
     ));
     assert!(matches!(
@@ -1388,4 +1391,234 @@ async fn r67_items4_5_6_root_fail_closed_md_hardlink_meta_keys_garbage_and_two_g
         plan(&models, &ini, "beta").is_err(),
         "safe-defaults must fail closed on escaping models.held.ini"
     );
+}
+
+/// noevia#4265 R71 Item 1: RemovedEntry.files holds ONLY primary model + split parts, never
+/// shared mmproj or model-draft. Two sections sharing an mmproj keep the deleted section removed
+/// after a sibling save or PUT; deleting a section with a model-draft never marks the draft removed.
+#[tokio::test]
+async fn r71_item1_primary_only_shared_mmproj_and_model_draft_not_marked_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    for f in [
+        "sec-a.gguf",
+        "sec-b.gguf",
+        "shared-mmproj.gguf",
+        "aux-helper.gguf",
+    ] {
+        std::fs::write(models.join(f), &llama).unwrap();
+    }
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[sec-a]\nmodel = /models/sec-a.gguf\nmmproj = /models/shared-mmproj.gguf\nmodel-draft = /models/aux-helper.gguf\n\n[sec-b]\nmodel = /models/sec-b.gguf\nmmproj = /models/shared-mmproj.gguf\n",
+    )
+    .unwrap();
+
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let rev = format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+    let _g = writes.lock().await;
+    let Outcome::Json(200, body_del) = writes.delete("sec-a", &rev) else {
+        panic!("expected 200 deleting sec-a");
+    };
+    let rev2 = serde_json::from_slice::<V>(&body_del).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // RemovedEntry for sec-a must contain ONLY sec-a.gguf (not shared-mmproj or aux-helper)
+    let store = crate::sections::removed::load_for_write(&ini).unwrap();
+    let entry = store.entries.iter().find(|e| e.name == "sec-a").unwrap();
+    let paths: Vec<&str> = entry.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["sec-a.gguf"]);
+
+    // Saving sibling [sec-b] (which shares shared-mmproj.gguf) must NOT clear [sec-a]!
+    let save_b = model_files::json::parse(&format!(
+        r#"{{"baseRevision":"{rev2}","values":{{"model":"/models/sec-b.gguf","mmproj":"/models/shared-mmproj.gguf"}}}}"#
+    ))
+    .unwrap();
+    let parsed_b = crate::section_writes::section_body("sec-b", &save_b).unwrap();
+    let Outcome::Json(200, _) = writes.save_section("sec-b", &save_b, &parsed_b) else {
+        panic!("expected 200 saving sec-b");
+    };
+    assert!(
+        matches!(writes.native_defaults("sec-a"), Outcome::Json(409, _)),
+        "sec-a must stay removed after sibling save with shared mmproj"
+    );
+
+    // aux-helper was NOT marked removed when sec-a was deleted, so it can now be registered!
+    assert!(
+        matches!(writes.native_defaults("aux-helper"), Outcome::Json(200, _)),
+        "deleting sec-a must not mark its model-draft file as removed"
+    );
+}
+
+/// noevia#4265 R71 Items 2 & 3: delete -> clear on download start (`POST /api/v1/downloads` /
+/// `noevia-model add`) -> section created; non-native `safe_defaults` honours `models.held.ini`
+/// and returns 503 on corrupt `models.removed.json`; `operator_removed` code returned on 409.
+#[tokio::test]
+async fn r71_items2_3_redownload_clears_removal_and_non_native_checks_held_and_corrupt_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    std::fs::write(models.join("redl-model.gguf"), &llama).unwrap();
+    std::fs::write(models.join("held-non-native.gguf"), &llama).unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "[redl-model]\nmodel = /models/redl-model.gguf\n").unwrap();
+
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let rev = format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+    let _g = writes.lock().await;
+    let Outcome::Json(200, _) = writes.delete("redl-model", &rev) else {
+        panic!("expected 200 deleting redl-model");
+    };
+
+    // Refused with 409 AND code == "operator_removed"
+    let Outcome::Json(st_blk, body_blk) = writes.native_defaults("redl-model") else {
+        panic!("expected json 409");
+    };
+    assert_eq!(st_blk, 409);
+    let blk_json: V = serde_json::from_slice(&body_blk).unwrap();
+    assert_eq!(blk_json["code"].as_str(), Some("operator_removed"));
+
+    // Operator starts a download (or `noevia-model add`): clears the removal -> safe-defaults 200!
+    writes.clear_removed_for_download("redl-model.gguf");
+    let Outcome::Json(st_ok, _) = writes.native_defaults("redl-model") else {
+        panic!("expected json 200 after re-download clear");
+    };
+    assert_eq!(st_ok, 200);
+
+    // Non-native safe_defaults honours models.held.ini (409)
+    std::fs::write(
+        models.join("models.held.ini"),
+        "[held-non-native]\nmodel = /models/held-non-native.gguf\n",
+    )
+    .unwrap();
+    let fake_plan = Plan::Values(crate::section_writes::cfg::Dict::default(), false);
+    assert!(matches!(
+        writes.safe_defaults("held-non-native", fake_plan),
+        Outcome::Json(409, _)
+    ));
+    std::fs::remove_file(models.join("models.held.ini")).unwrap();
+
+    // Non-native safe_defaults returns 503 on corrupt models.removed.json
+    std::fs::write(models.join("models.removed.json"), b"{corrupt").unwrap();
+    let fake_plan2 = Plan::Values(crate::section_writes::cfg::Dict::default(), false);
+    assert!(matches!(
+        writes.safe_defaults("held-non-native", fake_plan2),
+        Outcome::Json(503, _)
+    ));
+}
+
+/// noevia#4265 R71 Items 4 & 5:
+/// - <= 2 GiB draft-pattern name with llama metadata -> refused 400
+/// - > 2 GiB with dflash only (no tap<N>) AND > 2 GiB with tap0 only (no dflash) -> both offered
+/// - Sharded > 2 GiB Eagle2-9B-00001-of-00002 -> GET unregistered and POST safe-defaults agree
+/// - 1,000-entry cap AND INI_CAP byte-cap eviction with long paths
+#[tokio::test]
+async fn r71_items4_5_size_boundaries_sharded_large_eagle_and_ledger_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let sharded = models.join("Eagle2-9B");
+    std::fs::create_dir_all(&sharded).unwrap();
+    let full_model = synth_gguf(
+        &[("general.architecture", "llama"), ("general.type", "model")],
+        &[("llama.context_length", 8192)],
+    );
+    let over_2gib: u64 = 2 * 1024 * 1024 * 1024 + 4096;
+
+    // <= 2 GiB name pattern with llama metadata -> refused 400
+    std::fs::write(models.join("Eagle2-small.gguf"), &full_model).unwrap();
+
+    // > 2 GiB with dflash only (no tap<N>) and > 2 GiB with tap0 only (no dflash) -> both offered
+    for name in ["Qwen-DFlash2-9B.gguf", "Qwen-tap0-9B.gguf"] {
+        let p = models.join(name);
+        std::fs::write(&p, &full_model).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(over_2gib)
+            .unwrap();
+    }
+
+    // Sharded > 2 GiB Eagle2-9B-00001-of-00002 + part 2
+    let p1 = sharded.join("Eagle2-9B-00001-of-00002.gguf");
+    std::fs::write(&p1, &full_model).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&p1)
+        .unwrap()
+        .set_len(over_2gib)
+        .unwrap();
+    std::fs::write(sharded.join("Eagle2-9B-00002-of-00002.gguf"), &full_model).unwrap();
+
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+
+    let unreg = unregistered_list(&models, &ini);
+    assert!(!unreg.contains(&"Eagle2-small".to_owned()));
+    assert!(matches!(
+        plan(&models, &ini, "Eagle2-small").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    for stem in ["Qwen-DFlash2-9B", "Qwen-tap0-9B", "Eagle2-9B"] {
+        assert!(
+            unreg.contains(&stem.to_owned()),
+            "{stem} must be in unregistered, got {unreg:?}"
+        );
+        assert!(
+            matches!(plan(&models, &ini, stem).unwrap(), Plan::Values(_, _)),
+            "{stem} must be accepted by safe-defaults"
+        );
+    }
+
+    // 1,000-entry cap eviction
+    let mut store = crate::sections::removed::RemovedStore::default();
+    for i in 0..1005 {
+        store.record(crate::sections::removed::RemovedEntry {
+            name: format!("sec-{i}"),
+            files: vec![],
+        });
+    }
+    assert_eq!(store.entries.len(), 1000);
+    assert_eq!(store.entries.first().unwrap().name, "sec-5");
+    assert_eq!(store.entries.last().unwrap().name, "sec-1004");
+
+    // INI_CAP byte-cap eviction with long paths
+    let mut big = crate::sections::removed::RemovedStore::default();
+    let long_seg = "a".repeat(4000);
+    for i in 0..350 {
+        big.record(crate::sections::removed::RemovedEntry {
+            name: format!("long-{i}"),
+            files: vec![crate::sections::removed::RemovedFile {
+                path: format!("{long_seg}/model-{i}.gguf"),
+                dev: Some(1),
+                ino: Some(i as u64),
+            }],
+        });
+    }
+    crate::sections::removed::write_atomic(&ini, &mut big).unwrap();
+    let written = std::fs::read(models.join("models.removed.json")).unwrap();
+    assert!(
+        written.len() <= INI_CAP,
+        "models.removed.json must never exceed INI_CAP (got {})",
+        written.len()
+    );
+    assert!(
+        big.entries.len() < 350,
+        "oldest entries must have been evicted"
+    );
+    assert_eq!(big.entries.last().unwrap().name, "long-349");
 }

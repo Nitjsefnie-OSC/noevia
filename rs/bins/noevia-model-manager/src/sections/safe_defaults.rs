@@ -6,6 +6,13 @@ fn refuse(status: u16, message: &str) -> Plan {
     Plan::Refused(status, message.to_owned())
 }
 
+fn refuse_reason(status: u16, reason: &ClaimReason) -> Plan {
+    match reason.code() {
+        Some(code) => Plan::RefusedCoded(status, reason.message(), code),
+        None => Plan::Refused(status, reason.message()),
+    }
+}
+
 pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, Error> {
     // Existing settings win before model discovery, as the original helper checks them first.
     if let Some((_, parsed)) =
@@ -31,22 +38,21 @@ pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, E
     if !models.exists() {
         // Still honour models.held.ini / models.removed.json via access::Root when models_dir is absent.
         if let Some(ini_dir) = ini_path.parent() {
-            if let Ok(ini_root) = access::Root::new(ini_dir) {
-                let mut b = Budget::default();
-                let held_bytes = ini_root.ini(removed::HELD_FILE, &mut b)?;
-                if !held_bytes.is_empty() {
-                    let s = std::str::from_utf8(&held_bytes).map_err(|_| Error::Refused)?;
-                    let norm = s.replace("\r\n", "\n").replace('\r', "\n");
-                    let held = ini::Ini::parse(&norm, &mut b)?;
-                    if held.items(name, &mut b)?.is_some() {
-                        return Ok(refuse(409, &ClaimReason::HeldName.message()));
-                    }
+            let ini_root = access::Root::new(ini_dir)?;
+            let mut b = Budget::default();
+            let held_bytes = ini_root.ini(removed::HELD_FILE, &mut b)?;
+            if !held_bytes.is_empty() {
+                let s = std::str::from_utf8(&held_bytes).map_err(|_| Error::Refused)?;
+                let norm = s.replace("\r\n", "\n").replace('\r', "\n");
+                let held = ini::Ini::parse(&norm, &mut b)?;
+                if held.items(name, &mut b)?.is_some() {
+                    return Ok(refuse_reason(409, &ClaimReason::HeldName));
                 }
-                let rem_bytes = ini_root.ini(removed::REMOVED_FILE, &mut b)?;
-                let rem = removed::RemovedStore::parse(&rem_bytes)?;
-                if rem.entries.iter().any(|e| e.name == name) {
-                    return Ok(refuse(409, &ClaimReason::Removed.message()));
-                }
+            }
+            let rem_bytes = ini_root.ini(removed::REMOVED_FILE, &mut b)?;
+            let rem = removed::RemovedStore::parse(&rem_bytes)?;
+            if rem.entries.iter().any(|e| e.name == name) {
+                return Ok(refuse_reason(409, &ClaimReason::Removed));
             }
         }
         return Ok(if draft_name {
@@ -90,7 +96,7 @@ impl Files {
             }
         }
         if removed_store.entries.iter().any(|e| e.name == name) {
-            return Ok(refuse(409, &ClaimReason::Removed.message()));
+            return Ok(refuse_reason(409, &ClaimReason::Removed));
         }
 
         let mut models = Vec::new();
@@ -107,12 +113,17 @@ impl Files {
                 .map_err(|_| Error::Refused)?,
             None => None,
         };
+        let chosen_split_stem = chosen.as_deref().and_then(|p| {
+            let fname = p.rsplit('/').next()?;
+            let (base, _, _) = shard(fname).ok()?;
+            Some(if base.to_lowercase().ends_with(".gguf") {
+                base.get(..base.len().saturating_sub(5))?.to_owned()
+            } else {
+                base
+            })
+        });
         let large_build = !dflash_tap
-            && chosen
-                .as_deref()
-                .and_then(|p| Path::new(p).file_stem())
-                .and_then(|s| s.to_str())
-                == Some(name)
+            && chosen_split_stem.as_deref() == Some(name)
             && meta
                 .as_ref()
                 .is_some_and(|m| m.len() > model_autoconfig::files::HEAD_MAX_BYTES as u64);
@@ -153,10 +164,10 @@ impl Files {
             &mut budget,
         )?;
         if let Some(reason) = claim_set.reason_for_name(name) {
-            return Ok(refuse(409, &reason.message()));
+            return Ok(refuse_reason(409, reason));
         }
         if let Some(reason) = claim_set.reason_for_file(&canonical_relative, target_id) {
-            return Ok(refuse(409, &reason.message()));
+            return Ok(refuse_reason(409, reason));
         }
 
         // Single-pass GGUF read: checks draft/MTP metadata AND builds suggested defaults without
