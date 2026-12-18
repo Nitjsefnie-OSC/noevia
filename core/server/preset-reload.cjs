@@ -48,20 +48,18 @@ const LOCK_WAIT_MS = 5000;
 const FLOCK_BUSY_EXIT = 75;
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-const PY_FLOCK_SCRIPT = [
-  'import fcntl, os, sys',
-  'flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)',
-  'fd = os.open(sys.argv[1], flags, 0o600)',
+// Unix-only flock(2) helper: Node opens `<stateFile>.lock` directly with `O_NOFOLLOW` (mode 0600)
+// and passes that exact fd as stdio[3] to a short-lived `flock -x -n -E 75 -- 3` (or `python3`
+// `fcntl.flock(3, ...)` fallback on macOS). Because `flock(2)` binds to the open file description,
+// the helper exits immediately while Node's own `fd` holds the lock until `release()` closes `fd`
+// (or Node dies). Zero grandchild `sh`, zero post-open `O_NOFOLLOW` TOCTOU, zero option-injection
+// on leading-`-` paths.
+const PY_FLOCK_FD_SCRIPT = [
+  'import fcntl, sys',
   'try:',
-  '    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+  '    fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)',
   'except BlockingIOError:',
   `    sys.exit(${FLOCK_BUSY_EXIT})`,
-  'sys.stdout.write("OK\\n")',
-  'sys.stdout.flush()',
-  'try:',
-  '    sys.stdin.read(1)',
-  'except Exception:',
-  '    pass',
 ].join('\n');
 
 let cachedFlockRunner = null;
@@ -69,66 +67,31 @@ function resolveFlockRunner() {
   if (cachedFlockRunner) return cachedFlockRunner;
   const probe = spawnSync('flock', ['--version'], { stdio: 'ignore' });
   if (!probe.error && probe.status === 0) {
-    cachedFlockRunner = (lockPath) => spawn(
+    cachedFlockRunner = (fd) => spawn(
       'flock',
-      ['-x', '-n', '-E', String(FLOCK_BUSY_EXIT), lockPath, 'sh', '-c', 'printf "OK\\n"; read _'],
-      { stdio: ['pipe', 'pipe', 'pipe'] },
+      ['-x', '-n', '-E', String(FLOCK_BUSY_EXIT), '--', '3'],
+      { stdio: ['ignore', 'ignore', 'pipe', fd] },
     );
     return cachedFlockRunner;
   }
-  cachedFlockRunner = (lockPath) => spawn(
+  cachedFlockRunner = (fd) => spawn(
     'python3',
-    ['-c', PY_FLOCK_SCRIPT, lockPath],
-    { stdio: ['pipe', 'pipe', 'pipe'] },
+    ['-c', PY_FLOCK_FD_SCRIPT],
+    { stdio: ['ignore', 'ignore', 'pipe', fd] },
   );
   return cachedFlockRunner;
 }
 
-function ensureLockFile(lockPath) {
+function openLockFile(lockPath) {
   const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
-  const fd = fs.openSync(lockPath, flags, 0o600);
-  fs.closeSync(fd);
+  return fs.openSync(lockPath, flags, 0o600);
 }
 
-function tryAcquireFlockOnce(lockPath) {
+function tryLockFdOnce(fd, lockPath) {
   return new Promise((resolve, reject) => {
-    const child = resolveFlockRunner()(lockPath);
+    const child = resolveFlockRunner()(fd);
     let settled = false;
-    let out = '';
     let errText = '';
-    let exited = false;
-    const exitWaiters = [];
-    const onExit = () => {
-      exited = true;
-      while (exitWaiters.length) exitWaiters.shift()();
-    };
-    child.once('exit', onExit);
-    child.once('close', onExit);
-
-    const release = () => {
-      if (exited || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-      return new Promise((done) => {
-        const timer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
-        }, 500);
-        timer.unref?.();
-        exitWaiters.push(() => { clearTimeout(timer); done(); });
-        try { child.stdin.end(); } catch { /* closed */ }
-        if (exited || child.exitCode !== null || child.signalCode !== null) {
-          clearTimeout(timer);
-          done();
-        }
-      });
-    };
-
-    child.stdout.on('data', (chunk) => {
-      if (settled) return;
-      out += chunk.toString('utf8');
-      if (out.includes('OK\n')) {
-        settled = true;
-        resolve({ acquired: true, path: lockPath, pid: child.pid, release });
-      }
-    });
     child.stderr.on('data', (chunk) => {
       if (errText.length < 512) errText += chunk.toString('utf8');
     });
@@ -140,7 +103,17 @@ function tryAcquireFlockOnce(lockPath) {
     child.once('close', (code) => {
       if (settled) return;
       settled = true;
-      if (code === FLOCK_BUSY_EXIT) {
+      if (code === 0) {
+        let closed = false;
+        const release = () => {
+          if (!closed) {
+            closed = true;
+            try { fs.closeSync(fd); } catch { /* closed */ }
+          }
+          return Promise.resolve();
+        };
+        resolve({ acquired: true, path: lockPath, fd, release });
+      } else if (code === FLOCK_BUSY_EXIT) {
         resolve({ acquired: false, busy: true });
       } else {
         const err = new Error(`preset reload flock helper exited ${code}: ${errText.trim()}`);
@@ -153,11 +126,18 @@ function tryAcquireFlockOnce(lockPath) {
 
 async function acquireLock(stateFile, { waitMs = LOCK_WAIT_MS } = {}) {
   const lock = `${stateFile}.lock`;
-  ensureLockFile(lock);
   const started = Date.now();
   for (;;) {
-    const attempt = await tryAcquireFlockOnce(lock);
+    const fd = openLockFile(lock);
+    let attempt;
+    try {
+      attempt = await tryLockFdOnce(fd, lock);
+    } catch (err) {
+      try { fs.closeSync(fd); } catch { /* closed */ }
+      throw err;
+    }
     if (attempt.acquired) return attempt;
+    try { fs.closeSync(fd); } catch { /* closed */ }
     if (Date.now() - started > waitMs) {
       const err = new Error('preset reload lock busy');
       err.code = 'EAGAIN';

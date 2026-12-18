@@ -1175,10 +1175,11 @@ fn read_baseline(file: &Path) -> Option<Baseline> {
     })
 }
 
-/// The persistent lock file beside a state file. Never unlinked, renamed, or hard-linked
-/// (sbstndalton/noevia#3562): every writer opens the same inode and serializes via kernel
-/// `flock(2)` (or `LockFileEx` on Windows). A crashed holder releases automatically when the OS
-/// closes its file descriptor, so no stale-timeout takeover or `lstat -> unlink` path exists.
+/// The persistent lock file beside a state file (Unix-only: `reload.rs` uses `O_NOFOLLOW`,
+/// mode `0600`, and `flock(2)`). Never unlinked, renamed, or hard-linked (sbstndalton/noevia#3562):
+/// every writer opens the same inode and serializes via kernel `flock(2)`. A crashed holder
+/// releases automatically when the OS closes its file descriptor, so no stale-timeout takeover or
+/// `lstat -> unlink` path exists.
 fn lock_path(file: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", file.display()))
 }
