@@ -288,6 +288,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) será desconectado e não poderá entrar até que você reative a conta. Nada dessa pessoa é excluído.",
   "account.admin.typeToConfirm": "Digite {username} para confirmar",
   "account.admin.removed": "{name} foi removido.",
+  "account.admin.removedRevokeUnconfirmed": "{name} removido neste dispositivo; o provedor não confirmou a revogação ({providers}). Revogue o acesso nas configurações dessas contas de provedor.",
   "account.admin.removeFailed": "Não foi possível remover essa pessoa. Tente de novo.",
   "account.admin.isOff": "{name} está desativado.",
   "account.admin.removeForGood": "Remover de vez",
