@@ -3,7 +3,12 @@
 //!
 //! Strictly synthetic QA fixtures only — never reads or touches `/var/lib/noevia-diary` or live data.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use axum::{
     extract::{Query, State},

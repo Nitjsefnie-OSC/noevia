@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Real child-process integration test for R6-1 (`ChildTransport` + `isolated.rs::env_clear()`):
 //!
 //! Spawns the actual `private-request-child` binary through `ChildTransport` against a local mock

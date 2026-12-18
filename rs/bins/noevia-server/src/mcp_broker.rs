@@ -3032,6 +3032,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::expect_used)]
     async fn r7_untainted_member_signin_succeeds_while_owner_a_tainted() {
         use axum::{
             routing::{get, post},
