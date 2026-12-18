@@ -1859,6 +1859,12 @@ pub async fn serve(
     if authn.user.role != server_auth::Role::Admin {
         return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
     }
+    // R3-1: Refuse external web research runs while this tenant is Diary-tainted.
+    if method == Method::POST
+        && crate::hermes_diary_bridge::diary_egress_tainted(app, &authn.user.id).await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let Some(project_id) = server_projects::js::decode_uri_component(&raw_project) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
     };

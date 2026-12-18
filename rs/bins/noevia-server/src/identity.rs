@@ -201,43 +201,45 @@ pub async fn service_scope_check(
         (is_agent_run(&method, &path), path.clone(), method.clone());
     let bridge = Arc::clone(&app.hermes_diary_bridge);
     let data_dir = app.config.data_dir.clone();
-    let verdict = tokio::task::spawn_blocking(move || {
-        let auth = layer.authenticator()?;
-        let store = layer.store_blocking().ok()?;
+    // R3-4: fail CLOSED (500) on SQLite store, auth DB, or blocking-task errors (never fall through).
+    let verdict: Result<Option<(bool, bool)>, ()> = tokio::task::spawn_blocking(move || {
+        let Some(auth) = layer.authenticator() else {
+            return Ok(None);
+        };
+        let store = layer.store_blocking().map_err(|_| ())?;
         let now = now_ms();
-        let who = auth.authenticate(&store, &creds, now).ok().flatten()?;
+        let Some(who) = auth.authenticate(&store, &creds, now).map_err(|_| ())? else {
+            return Ok(None);
+        };
         let denied = server_auth::identity::service_denied(&who, &request_path, &request_method);
         if denied {
-            return Some((true, false));
+            return Ok(Some((true, false)));
         }
-        let tainted = match &who.credential {
-            server_auth::Credential::Device { grant_id, .. } => bridge
-                .is_credential_tainted_blocking(data_dir.as_deref(), &who.user.id, grant_id, now),
-            _ => false,
-        };
-        Some((false, tainted))
+        // R3-1: Tenant-wide taint check across ALL service token scopes of `who.user.id`.
+        let tainted = bridge.is_tenant_tainted_blocking(data_dir.as_deref(), &who.user.id);
+        Ok(Some((false, tainted)))
     })
     .await
-    .ok()
-    .flatten();
+    .map_err(|_| ())
+    .and_then(|r| r);
     match verdict {
-        Some((true, _)) => Some(forbidden()),
-        Some((false, true)) => Some(reply::json(
-            StatusCode::FORBIDDEN,
-            &serde_json::json!({
-                "error": "diary_tainted_external_refused",
-                "code": "diary_tainted_external_refused",
-            }),
+        Err(()) => Some(reply::json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::json!({"error": "auth_store_unavailable"}),
             true,
         )),
+        Ok(Some((true, _))) => Some(forbidden()),
+        Ok(Some((false, true))) => {
+            Some(crate::hermes_diary_bridge::diary_tainted_refused_response())
+        }
         // A live token that holds the agent scope, with no agents feed to serve the run: Node has no such
         // route, so say so plainly instead of the 404 or 401 a relay would bring back.
-        Some((false, false)) if agent_run && !app.config.agents_feed => Some(reply::json(
+        Ok(Some((false, false))) if agent_run && !app.config.agents_feed => Some(reply::json(
             StatusCode::NOT_IMPLEMENTED,
             &serde_json::json!({"error": "agent runs are not enabled on this server"}),
             true,
         )),
-        _ => None,
+        Ok(_) => None,
     }
 }
 

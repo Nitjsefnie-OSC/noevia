@@ -25,15 +25,15 @@
 //! would schedule, saved nowhere), `PUT|DELETE /api/agents/schedules/{id}`, `POST /api/agents/schedules/{id}/pause|resume`.
 //! `GET|PUT /api/agents/briefing/schedule` still work: they read and edit the schedule `brief`.
 use crate::agent_schedules as schedules;
-use crate::agents_runner::{BRIEF_STEPS, Service, TASK_STEPS, TaskSpec};
-use crate::{App, identity, reply};
+use crate::agents_runner::{Service, TaskSpec, BRIEF_STEPS, TASK_STEPS};
+use crate::{identity, reply, App};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
 use base64::Engine as _;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use server_agents::{Admin, Run, Settings};
 use server_auth::Role;
 use std::sync::Arc;
@@ -203,10 +203,28 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             Ok(Err(r)) => return r.into_response(),
             Err(_) => return identity::Rejection::Unavailable.into_response(),
         };
+    let user = authn.user.id.clone();
+    // R3-1: Refuse external-capable agent run / reply / browser-session mutations for ANY
+    // credential of a Diary-tainted tenant (read-only GETs and cancel/stop remain available).
+    if parts.method == Method::POST {
+        let segs_pre: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let rest_pre = segs_pre.get(2..).unwrap_or_default();
+        let is_egress_mutation = matches!(
+            rest_pre,
+            ["runs"]
+                | ["feed", "reply"]
+                | ["feed", "proposals", _, "confirm"]
+                | ["browser", "sessions"]
+                | ["browser", "sessions", _, "action"]
+        );
+        if is_egress_mutation && crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await
+        {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
+    }
     let Some(svc) = app.agents.clone() else {
         return unavailable();
     };
-    let user = authn.user.id.clone();
     // Only a person at the keyboard may have a model loaded for a run. A service token (n8n and the like) is not one,
     // nor is a device token, which `/api/models/load` treats as a member's whatever the account is.
     let trigger = if authn.is_service() {
@@ -241,7 +259,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
     if let Some(code) = check_allowed_status(&path, allowed) {
         if code == StatusCode::FORBIDDEN {
-            return reply::error(StatusCode::FORBIDDEN, "Agents access is not enabled for this account.", true);
+            return reply::error(
+                StatusCode::FORBIDDEN,
+                "Agents access is not enabled for this account.",
+                true,
+            );
         }
         return not_found();
     }
@@ -280,8 +302,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .await
         }
         (Method::POST, ["feed", "proposals", id, "confirm"]) => {
-            feed_proposal_confirm(app.config.data_dir.clone(), svc, user, (*id).to_owned(), body)
-                .await
+            feed_proposal_confirm(
+                app.config.data_dir.clone(),
+                svc,
+                user,
+                (*id).to_owned(),
+                body,
+            )
+            .await
         }
         (Method::POST, ["feed", "proposals", id, "cancel"]) => {
             feed_proposal_cancel(svc, user, (*id).to_owned(), body).await
@@ -289,15 +317,23 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
         (Method::GET, ["browser", "sessions"]) => browser_sessions_list(user).await,
         (Method::POST, ["browser", "sessions"]) => browser_sessions_create(user, body).await,
-        (Method::GET, ["browser", "sessions", id, "stream"]) => browser_session_stream(user, (*id).to_owned()).await,
-        (Method::POST, ["browser", "sessions", id, "action"]) => browser_session_action(user, (*id).to_owned(), body).await,
-        (Method::DELETE, ["browser", "sessions", id]) => browser_session_delete(user, (*id).to_owned()).await,
+        (Method::GET, ["browser", "sessions", id, "stream"]) => {
+            browser_session_stream(user, (*id).to_owned()).await
+        }
+        (Method::POST, ["browser", "sessions", id, "action"]) => {
+            browser_session_action(user, (*id).to_owned(), body).await
+        }
+        (Method::DELETE, ["browser", "sessions", id]) => {
+            browser_session_delete(user, (*id).to_owned()).await
+        }
         (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
         (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::GET, ["schedules"]) => schedules_list(app, user).await,
         (Method::POST, ["schedules"]) => schedules_create(app, user, body).await,
         (Method::POST, ["schedules", "parse"]) => schedules_parse(svc, user, body).await,
-        (Method::PUT, ["schedules", id]) => schedules_update(app, user, (*id).to_owned(), body).await,
+        (Method::PUT, ["schedules", id]) => {
+            schedules_update(app, user, (*id).to_owned(), body).await
+        }
         (Method::DELETE, ["schedules", id]) => schedules_delete(app, user, (*id).to_owned()).await,
         (Method::POST, ["schedules", id, "pause"]) => {
             schedules_set_enabled(app, user, (*id).to_owned(), false, body).await
@@ -333,9 +369,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["runs", id, "outputs", name]) => {
             run_output_download(svc, user, (*id).to_owned(), (*name).to_owned()).await
         }
-        (Method::POST, ["runs", id, "steer"]) => {
-            run_steer(svc, user, (*id).to_owned(), body).await
-        }
+        (Method::POST, ["runs", id, "steer"]) => run_steer(svc, user, (*id).to_owned(), body).await,
         (Method::POST, ["approvals", id]) => {
             decide_approval(app, svc, user, (*id).to_owned(), body).await
         }
@@ -528,71 +562,81 @@ pub(crate) fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
     } else {
         BRIEF_STEPS
     };
-    let tool_steps: Vec<Value> = if run.kind == "task" {
-        struct ToolStepEntry {
-            raw: Option<String>,
-            name: String,
-            arg: Option<String>,
-            ok: Option<bool>,
-            diary_hidden: bool,
-        }
-        let mut list: Vec<ToolStepEntry> = Vec::new();
-        for e in events {
-            if e.tool.as_deref() == Some("model.complete") {
-                continue;
+    let tool_steps: Vec<Value> =
+        if run.kind == "task" {
+            struct ToolStepEntry {
+                raw: Option<String>,
+                name: String,
+                arg: Option<String>,
+                ok: Option<bool>,
+                diary_hidden: bool,
             }
-            let (display_tool, safe_arg, is_diary) =
-                redact_tool_entry(e.tool.as_deref(), e.arg.as_deref());
-            match e.event.as_str() {
-                "tool.started" => {
-                    let name = display_tool.unwrap_or_else(|| "tool".to_owned());
-                    list.push(ToolStepEntry {
-                        raw: e.tool.clone(),
-                        name,
-                        arg: safe_arg,
-                        ok: None,
-                        diary_hidden: is_diary,
-                    });
+            let mut list: Vec<ToolStepEntry> = Vec::new();
+            for e in events {
+                if e.tool.as_deref() == Some("model.complete") {
+                    continue;
                 }
-                "tool.completed" => {
-                    if let Some(entry) = list
-                        .iter_mut()
-                        .rev()
-                        .find(|item| item.ok.is_none() && item.raw.as_deref() == e.tool.as_deref())
-                    {
-                        entry.ok = e.ok;
-                        if is_diary || entry.diary_hidden {
-                            entry.name = DIARY_PLACEHOLDER.to_owned();
-                            entry.arg = Some(DIARY_PLACEHOLDER.to_owned());
-                            entry.diary_hidden = true;
-                        } else if let Some(arg) = safe_arg {
-                            entry.arg = Some(arg);
+                let (display_tool, safe_arg, is_diary) =
+                    redact_tool_entry(e.tool.as_deref(), e.arg.as_deref());
+                match e.event.as_str() {
+                    "tool.started" => {
+                        let name = display_tool.unwrap_or_else(|| "tool".to_owned());
+                        list.push(ToolStepEntry {
+                            raw: e.tool.clone(),
+                            name,
+                            arg: safe_arg,
+                            ok: None,
+                            diary_hidden: is_diary,
+                        });
+                    }
+                    "tool.completed" => {
+                        if let Some(entry) = list.iter_mut().rev().find(|item| {
+                            item.ok.is_none() && item.raw.as_deref() == e.tool.as_deref()
+                        }) {
+                            entry.ok = e.ok;
+                            if is_diary || entry.diary_hidden {
+                                entry.name = DIARY_PLACEHOLDER.to_owned();
+                                entry.arg = Some(DIARY_PLACEHOLDER.to_owned());
+                                entry.diary_hidden = true;
+                            } else if let Some(arg) = safe_arg {
+                                entry.arg = Some(arg);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        list.into_iter()
-            .enumerate()
-            .map(|(i, ToolStepEntry { name, arg, ok, diary_hidden, .. })| {
-                let state = match ok {
-                    Some(true) => "done",
-                    Some(false) => "failed",
-                    None if run.active() => "running",
-                    None if run.state == "failed" => "failed",
-                    None => "pending",
-                };
-                json!({
-                    "id": format!("tool-{}", i + 1),
-                    "label": tool_step_label(&name, arg.as_deref(), diary_hidden),
-                    "state": state,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+            list.into_iter()
+                .enumerate()
+                .map(
+                    |(
+                        i,
+                        ToolStepEntry {
+                            name,
+                            arg,
+                            ok,
+                            diary_hidden,
+                            ..
+                        },
+                    )| {
+                        let state = match ok {
+                            Some(true) => "done",
+                            Some(false) => "failed",
+                            None if run.active() => "running",
+                            None if run.state == "failed" => "failed",
+                            None => "pending",
+                        };
+                        json!({
+                            "id": format!("tool-{}", i + 1),
+                            "label": tool_step_label(&name, arg.as_deref(), diary_hidden),
+                            "state": state,
+                        })
+                    },
+                )
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     let mut out = Vec::with_capacity(fixed.len() + tool_steps.len());
     for (id, label) in fixed {
@@ -779,7 +823,11 @@ pub(crate) fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
         if touches_diary_text_full(a) {
             return true;
         }
-        if a.as_bytes().iter().take(REDACT_SCAN_MAX_BYTES).any(|&b| b == b'%') {
+        if a.as_bytes()
+            .iter()
+            .take(REDACT_SCAN_MAX_BYTES)
+            .any(|&b| b == b'%')
+        {
             let decoded = percent_decode_bounded_lossy(a, REDACT_SCAN_MAX_BYTES);
             if touches_diary_text(&decoded) {
                 return true;
@@ -807,9 +855,9 @@ fn contains_pem(s: &str) -> bool {
 
 fn contains_percent_encoded(s: &str) -> bool {
     let bytes = s.as_bytes();
-    bytes.windows(3).any(|w| {
-        matches!(w, [b'%', h1, h2] if h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit())
-    })
+    bytes
+        .windows(3)
+        .any(|w| matches!(w, [b'%', h1, h2] if h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit()))
 }
 
 fn is_token_run_byte(b: u8) -> bool {
@@ -982,7 +1030,10 @@ fn belt_and_braces_scrub(raw: &str) -> String {
             continue;
         }
         let trimmed = part.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+            )
         });
         if has_prefix_at_any_subpart(trimmed) {
             out.push_str("[redacted]");
@@ -1007,7 +1058,10 @@ fn is_valid_host_label(label: &str) -> bool {
     {
         return false;
     }
-    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if !label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return false;
     }
     if has_prefix_at_any_subpart(label) {
@@ -1185,9 +1239,10 @@ fn parse_hidden_fields_marker(k: &str, v: &Value) -> Option<usize> {
     if v.as_str() != Some("[hidden]") {
         return None;
     }
-    let mid = k
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(" hidden fields]").or_else(|| s.strip_suffix(" hidden field]")))?;
+    let mid = k.strip_prefix('[').and_then(|s| {
+        s.strip_suffix(" hidden fields]")
+            .or_else(|| s.strip_suffix(" hidden field]"))
+    })?;
     if mid.is_empty() || mid.len() > 4 || !mid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1286,7 +1341,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
 
 fn parse_json_no_duplicates(s: &str) -> Result<Value, ()> {
     let mut de = serde_json::Deserializer::from_str(s);
-    let val = serde::de::DeserializeSeed::deserialize(StrictJsonValue(0), &mut de).map_err(|_| ())?;
+    let val =
+        serde::de::DeserializeSeed::deserialize(StrictJsonValue(0), &mut de).map_err(|_| ())?;
     de.end().map_err(|_| ())?;
     Ok(val)
 }
@@ -1328,7 +1384,12 @@ fn format_json_object(
                 if depth + 1 >= MAX_JSON_DEPTH {
                     "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, max_chars.saturating_sub(16).max(32), diary_hit)
+                    format_json_object(
+                        sub,
+                        depth + 1,
+                        max_chars.saturating_sub(16).max(32),
+                        diary_hit,
+                    )
                 }
             }
             Value::String(s) => {
@@ -1368,7 +1429,10 @@ fn format_json_object(
     }
 
     if hidden_count > 0 {
-        entries.push((format!("[{hidden_count} hidden fields]"), "\"[hidden]\"".to_owned()));
+        entries.push((
+            format!("[{hidden_count} hidden fields]"),
+            "\"[hidden]\"".to_owned(),
+        ));
     }
     if has_ellipsis {
         entries.push(("…".to_owned(), "\"…\"".to_owned()));
@@ -1467,7 +1531,12 @@ fn format_json_array(
                 if depth + 1 >= MAX_JSON_DEPTH {
                     "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, max_chars.saturating_sub(8).max(24), diary_hit)
+                    format_json_object(
+                        sub,
+                        depth + 1,
+                        max_chars.saturating_sub(8).max(24),
+                        diary_hit,
+                    )
                 }
             }
         };
@@ -1510,9 +1579,7 @@ fn format_json_array(
 fn allowlisted_tool_summary(tool: Option<&str>, raw: &str) -> Option<String> {
     if tool == Some("runs.finished") {
         if let Some(prefix) = raw.strip_suffix(" runs") {
-            if !prefix.is_empty()
-                && prefix.len() <= 6
-                && prefix.bytes().all(|b| b.is_ascii_digit())
+            if !prefix.is_empty() && prefix.len() <= 6 && prefix.bytes().all(|b| b.is_ascii_digit())
             {
                 return Some(raw.to_owned());
             }
@@ -1651,13 +1718,14 @@ pub(crate) fn tools(events: &[server_agents::Event]) -> Vec<Value> {
             "tool.completed" => {
                 let match_idx = out.iter().enumerate().rev().find_map(|(idx, t)| {
                     let is_open = t.get("ok").is_some_and(Value::is_null);
-                    let raw_match = raw_tools
-                        .get(idx)
-                        .and_then(Option::as_deref)
-                        == e.tool.as_deref();
+                    let raw_match =
+                        raw_tools.get(idx).and_then(Option::as_deref) == e.tool.as_deref();
                     (is_open && raw_match).then_some(idx)
                 });
-                if let Some(t) = match_idx.and_then(|idx| out.get_mut(idx)).and_then(Value::as_object_mut) {
+                if let Some(t) = match_idx
+                    .and_then(|idx| out.get_mut(idx))
+                    .and_then(Value::as_object_mut)
+                {
                     let already_diary = t
                         .get("diaryHidden")
                         .and_then(Value::as_bool)
@@ -1779,12 +1847,7 @@ async fn run_outputs_list(svc: Arc<Service>, user: String, id: String) -> Answer
     Ok(ok(json!({ "outputs": items })))
 }
 
-async fn run_output_download(
-    svc: Arc<Service>,
-    user: String,
-    id: String,
-    name: String,
-) -> Answer {
+async fn run_output_download(svc: Arc<Service>, user: String, id: String, name: String) -> Answer {
     if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
@@ -2026,7 +2089,14 @@ async fn create(
             for k in o.keys() {
                 if !matches!(
                     k.as_str(),
-                    "kind" | "prompt" | "harness" | "effort" | "approval" | "clientSentAt" | "clientTimeZone" | "channel"
+                    "kind"
+                        | "prompt"
+                        | "harness"
+                        | "effort"
+                        | "approval"
+                        | "clientSentAt"
+                        | "clientTimeZone"
+                        | "channel"
                 ) {
                     return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
                 }
@@ -2503,9 +2573,7 @@ async fn admin_stop(app: &Arc<App>, svc: Arc<Service>, admin: String) -> Respons
         // avoiding any side effect when default-off, and log a reason code on write failure.
         if owner_loop.enabled_switch {
             if let Err(e) = owner_loop.set_sticky_off(crate::owner_loop::REASON_OFF) {
-                eprintln!(
-                    "noevia-server: owner_loop.stop_off_write_failed reason=internal: {e}"
-                );
+                eprintln!("noevia-server: owner_loop.stop_off_write_failed reason=internal: {e}");
             }
         }
         svc.stop_all(&admin)
@@ -2735,7 +2803,6 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
     ))
 }
 
-
 async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
     let channel = param(&q, "channel")
         .map(|s| s.trim().to_ascii_lowercase())
@@ -2880,10 +2947,14 @@ pub fn load_scheduler_state(data_dir: &std::path::Path) -> SchedulerState {
 }
 
 /// Saves the scheduler state atomically (write beside, then rename).
-pub fn save_scheduler_state(data_dir: &std::path::Path, state: &SchedulerState) -> std::io::Result<()> {
+pub fn save_scheduler_state(
+    data_dir: &std::path::Path,
+    state: &SchedulerState,
+) -> std::io::Result<()> {
     let path = scheduler_state_path(data_dir);
     let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec(state).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let bytes = serde_json::to_vec(state)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, &path)
 }
@@ -2906,7 +2977,11 @@ fn problem(p: schedules::Problem) -> Fail {
 
 /// A phrase that is not a schedule yet (ambiguous, unsupported, too often, unreadable): 422 with what would settle it.
 fn unprocessable(e: &agent_schedule::PhraseError) -> Response<Body> {
-    reply::json(StatusCode::UNPROCESSABLE_ENTITY, &schedules::refusal_view(e), true)
+    reply::json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &schedules::refusal_view(e),
+        true,
+    )
 }
 
 async fn with_dir<T: Send + 'static>(
@@ -2932,7 +3007,10 @@ fn schedule_id(id: &str) -> Result<String, Fail> {
 
 fn only_keys(o: &Map<String, Value>, allowed: &[&str]) -> Result<(), Fail> {
     if o.keys().any(|k| !allowed.contains(&k.as_str())) {
-        return Err(Box::new(bad("Unknown field in schedule request.", "bad_field")));
+        return Err(Box::new(bad(
+            "Unknown field in schedule request.",
+            "bad_field",
+        )));
     }
     Ok(())
 }
@@ -2941,7 +3019,10 @@ fn string_field(o: &Map<String, Value>, key: &str) -> Result<Option<String>, Fai
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(Box::new(bad(&format!("{key} must be a string"), "bad_body"))),
+        Some(_) => Err(Box::new(bad(
+            &format!("{key} must be a string"),
+            "bad_body",
+        ))),
     }
 }
 
@@ -2949,7 +3030,10 @@ fn bool_field(o: &Map<String, Value>, key: &str) -> Result<Option<bool>, Fail> {
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(_) => Err(Box::new(bad(&format!("{key} must be true or false"), "bad_body"))),
+        Some(_) => Err(Box::new(bad(
+            &format!("{key} must be true or false"),
+            "bad_body",
+        ))),
     }
 }
 
@@ -2979,15 +3063,20 @@ async fn schedules_list(app: &Arc<App>, user: String) -> Answer {
 /// what it said is not a schedule that passes the same checks.
 async fn model_proposal(svc: &Arc<Service>, text: &str) -> Option<schedules::Proposal> {
     let request = json!({ "request": text }).to_string();
-    let content = svc.complete_short(schedules::MODEL_SYSTEM, &request, 200).await?;
+    let content = svc
+        .complete_short(schedules::MODEL_SYSTEM, &request, 200)
+        .await?;
     schedules::proposal_from_model(&content)
 }
 
 /// One model reading per person at a time: a second asks the rules only (`ModelTurn`, held while the model works).
-static MODEL_READING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+static MODEL_READING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
 
 /// When each person's last model reading began (a light rate limit: one every `MODEL_GAP`).
-static MODEL_LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+static MODEL_LAST: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+> = std::sync::OnceLock::new();
 const MODEL_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 
 struct ModelTurn(String);
@@ -3006,7 +3095,10 @@ impl ModelTurn {
             return None;
         }
         let mut last = MODEL_LAST.get_or_init(Default::default).lock().ok()?;
-        if last.get(user).is_some_and(|at| now.duration_since(*at) < MODEL_GAP) {
+        if last
+            .get(user)
+            .is_some_and(|at| now.duration_since(*at) < MODEL_GAP)
+        {
             return None;
         }
         // Forget the people whose gap is long over, so the map stays small.
@@ -3050,7 +3142,8 @@ async fn schedules_parse(svc: Arc<Service>, user: String, body: Body) -> Answer 
         Err(e) => return Ok(unprocessable(&e)),
     };
     let now = crate::identity::now_ms();
-    let parsed = schedules::proposal_view(&proposal, task.as_deref(), &zone, now).map_err(problem)?;
+    let parsed =
+        schedules::proposal_view(&proposal, task.as_deref(), &zone, now).map_err(problem)?;
     Ok(ok(json!({"ok": true, "parsed": parsed})))
 }
 
@@ -3058,7 +3151,12 @@ async fn schedules_parse(svc: Arc<Service>, user: String, body: Body) -> Answer 
 /// rules and only saved with `confirm: true` (without it the answer is the reading, `created: false`).
 async fn schedules_create(app: &Arc<App>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    only_keys(&o, &["title", "kind", "prompt", "rule", "text", "confirm", "timezone", "enabled"])?;
+    only_keys(
+        &o,
+        &[
+            "title", "kind", "prompt", "rule", "text", "confirm", "timezone", "enabled",
+        ],
+    )?;
     let zone = zone_field(&o)?;
     let now = crate::identity::now_ms();
     let enabled = bool_field(&o, "enabled")?.unwrap_or(true);
@@ -3067,7 +3165,12 @@ async fn schedules_create(app: &Arc<App>, user: String, body: Body) -> Answer {
     let rule = string_field(&o, "rule")?;
     let text = string_field(&o, "text")?;
     let input = match (rule, text) {
-        (Some(_), Some(_)) => return Err(Box::new(bad("Give a rule or a text, not both.", "bad_body"))),
+        (Some(_), Some(_)) => {
+            return Err(Box::new(bad(
+                "Give a rule or a text, not both.",
+                "bad_body",
+            )))
+        }
         (None, None) => return Err(Box::new(bad("A rule or a text is required.", "bad_body"))),
         (Some(rule), None) => {
             let kind = match string_field(&o, "kind")?.as_deref() {
@@ -3075,7 +3178,15 @@ async fn schedules_create(app: &Arc<App>, user: String, body: Body) -> Answer {
                 Some("brief") => agent_schedule::Kind::Brief,
                 Some(_) => return Err(Box::new(bad("kind must be brief or task", "bad_kind"))),
             };
-            schedules::Input { kind, title, prompt, rule, timezone: zone, enabled, origin: "api" }
+            schedules::Input {
+                kind,
+                title,
+                prompt,
+                rule,
+                timezone: zone,
+                enabled,
+                origin: "api",
+            }
         }
         (None, Some(text)) => {
             let proposal = match schedules::propose_by_rules(&text) {
@@ -3083,8 +3194,11 @@ async fn schedules_create(app: &Arc<App>, user: String, body: Body) -> Answer {
                 Err(e) => return Ok(unprocessable(&e)),
             };
             if bool_field(&o, "confirm")? != Some(true) {
-                let parsed = schedules::proposal_view(&proposal, prompt.as_deref(), &zone, now).map_err(problem)?;
-                return Ok(ok(json!({"created": false, "needsConfirmation": true, "parsed": parsed})));
+                let parsed = schedules::proposal_view(&proposal, prompt.as_deref(), &zone, now)
+                    .map_err(problem)?;
+                return Ok(ok(
+                    json!({"created": false, "needsConfirmation": true, "parsed": parsed}),
+                ));
             }
             schedules::Input {
                 kind: proposal.kind,
@@ -3114,12 +3228,20 @@ pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
     let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(raw) else {
         return bad("invalid JSON", "bad_json");
     };
-    let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let text = |k: &str| {
+        o.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
     let (Some(user), Some(op), Some(when)) = (text("user"), text("op"), text("when")) else {
         return bad("user, op and when are required", "bad_body");
     };
     if when.chars().count() > agent_schedule::MAX_PHRASE {
-        return ok(json!({"ok": false, "code": "too_long", "error": "That request is too long to read as a schedule."}));
+        return ok(
+            json!({"ok": false, "code": "too_long", "error": "That request is too long to read as a schedule."}),
+        );
     }
     let Some(svc) = app.agents.clone() else {
         return unavailable();
@@ -3132,7 +3254,9 @@ pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
         }
     };
     if !allowed {
-        return ok(json!({"ok": false, "code": "not_allowed", "error": "Agents are not enabled for this account, so nothing can be scheduled."}));
+        return ok(
+            json!({"ok": false, "code": "not_allowed", "error": "Agents are not enabled for this account, so nothing can be scheduled."}),
+        );
     }
     let now = crate::identity::now_ms();
     let proposal = match schedules::propose_by_rules(&when) {
@@ -3149,12 +3273,16 @@ pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
     // what they already have: a migrated brief's zone can be the old form's mislabelled UTC, which would put a task
     // hours off. The approval card shows the zone with the rest of the arguments.
     let Some(zone) = text("timeZone") else {
-        return ok(json!({"ok": false, "code": "timezone_required", "error": "Which time zone? Give an IANA name such as America/New_York."}));
+        return ok(
+            json!({"ok": false, "code": "timezone_required", "error": "Which time zone? Give an IANA name such as America/New_York."}),
+        );
     };
     let task = text("task");
     let parsed = match schedules::proposal_view(&proposal, task.as_deref(), &zone, now) {
         Ok(v) => v,
-        Err(schedules::Problem::Invalid { message, code }) => return ok(json!({"ok": false, "code": code, "error": message})),
+        Err(schedules::Problem::Invalid { message, code }) => {
+            return ok(json!({"ok": false, "code": code, "error": message}))
+        }
         Err(_) => return unavailable(),
     };
     if op == "preview" {
@@ -3165,30 +3293,69 @@ pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
     }
     let task = task.or_else(|| proposal.task.clone());
     if proposal.kind == agent_schedule::Kind::Task && task.is_none() {
-        return ok(json!({"ok": false, "code": "task_required", "error": "What should the agent do at that time? Give the task as well as the time."}));
+        return ok(
+            json!({"ok": false, "code": "task_required", "error": "What should the agent do at that time? Give the task as well as the time."}),
+        );
     }
     let made = if proposal.kind == agent_schedule::Kind::Brief {
         // One daily brief per account: asking for it again changes its time instead of failing.
-        let (u, rule, zone) = (user.clone(), proposal.rule.as_str().to_owned(), zone.clone());
+        let (u, rule, zone) = (
+            user.clone(),
+            proposal.rule.as_str().to_owned(),
+            zone.clone(),
+        );
         with_dir(&app, move |d| {
-            match schedules::list(d, &u, now)?.into_iter().find(|s| s.kind == "brief") {
+            match schedules::list(d, &u, now)?
+                .into_iter()
+                .find(|s| s.kind == "brief")
+            {
                 Some(b) => {
-                    let patch = schedules::Patch { rule: Some(rule), timezone: Some(zone), enabled: Some(true), ..schedules::Patch::default() };
+                    let patch = schedules::Patch {
+                        rule: Some(rule),
+                        timezone: Some(zone),
+                        enabled: Some(true),
+                        ..schedules::Patch::default()
+                    };
                     schedules::update(d, &u, &b.id, &patch, now)
                 }
                 None => schedules::create(
                     d,
                     &u,
-                    &schedules::Input { kind: agent_schedule::Kind::Brief, title: None, prompt: None, rule, timezone: zone, enabled: true, origin: "agent" },
+                    &schedules::Input {
+                        kind: agent_schedule::Kind::Brief,
+                        title: None,
+                        prompt: None,
+                        rule,
+                        timezone: zone,
+                        enabled: true,
+                        origin: "agent",
+                    },
                     now,
                 ),
             }
         })
         .await
     } else {
-        let (u, rule, zone) = (user.clone(), proposal.rule.as_str().to_owned(), zone.clone());
+        let (u, rule, zone) = (
+            user.clone(),
+            proposal.rule.as_str().to_owned(),
+            zone.clone(),
+        );
         with_dir(&app, move |d| {
-            schedules::create(d, &u, &schedules::Input { kind: agent_schedule::Kind::Task, title: None, prompt: task, rule, timezone: zone, enabled: true, origin: "agent" }, now)
+            schedules::create(
+                d,
+                &u,
+                &schedules::Input {
+                    kind: agent_schedule::Kind::Task,
+                    title: None,
+                    prompt: task,
+                    rule,
+                    timezone: zone,
+                    enabled: true,
+                    origin: "agent",
+                },
+                now,
+            )
         })
         .await
     };
@@ -3214,10 +3381,19 @@ async fn schedules_update(app: &Arc<App>, user: String, id: String, body: Body) 
     Ok(ok(json!({"schedule": schedules::view(&made, now)})))
 }
 
-async fn schedules_set_enabled(app: &Arc<App>, user: String, id: String, enabled: bool, body: Body) -> Answer {
+async fn schedules_set_enabled(
+    app: &Arc<App>,
+    user: String,
+    id: String,
+    enabled: bool,
+    body: Body,
+) -> Answer {
     let id = schedule_id(&id)?;
     object(body).await?;
-    let patch = schedules::Patch { enabled: Some(enabled), ..schedules::Patch::default() };
+    let patch = schedules::Patch {
+        enabled: Some(enabled),
+        ..schedules::Patch::default()
+    };
     let now = crate::identity::now_ms();
     let made = with_dir(app, move |d| schedules::update(d, &user, &id, &patch, now)).await?;
     Ok(ok(json!({"schedule": schedules::view(&made, now)})))
@@ -3256,12 +3432,24 @@ mod briefing_schedule_tests {
 
     #[test]
     fn the_model_is_only_asked_when_the_request_says_so_and_one_person_at_a_time() {
-        assert!(ModelTurn::take(false, "u-model").is_none(), "no flag, no model");
+        assert!(
+            ModelTurn::take(false, "u-model").is_none(),
+            "no flag, no model"
+        );
         let first = ModelTurn::take(true, "u-model").expect("first");
-        assert!(ModelTurn::take(true, "u-model").is_none(), "one reading at a time");
-        assert!(ModelTurn::take(true, "u-other").is_some(), "another person is not held up");
+        assert!(
+            ModelTurn::take(true, "u-model").is_none(),
+            "one reading at a time"
+        );
+        assert!(
+            ModelTurn::take(true, "u-other").is_some(),
+            "another person is not held up"
+        );
         drop(first);
-        assert!(ModelTurn::take(true, "u-model").is_none(), "and not again straight away: one reading every few seconds");
+        assert!(
+            ModelTurn::take(true, "u-model").is_none(),
+            "and not again straight away: one reading every few seconds"
+        );
     }
 
     /// An engine that counts what it is asked and answers a schedule for "odd days".
@@ -3272,13 +3460,25 @@ mod briefing_schedule_tests {
 
     impl crate::agents_runner::Engine for CountingEngine {
         fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
-            self.models.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Some(vec![json!({"id": "qa-chat-model", "status": {"value": "loaded", "args": ["-c", "8192"]}})]) })
-        }
-        fn complete(&self, _body: Value, _timeout: std::time::Duration) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
-            self.completions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.models
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async {
-                Ok(json!({"choices": [{"message": {"content": "{\"rule\": \"0 9 */2 * *\", \"kind\": \"task\", \"task\": \"water the plants\"}"}}]}))
+                Some(vec![
+                    json!({"id": "qa-chat-model", "status": {"value": "loaded", "args": ["-c", "8192"]}}),
+                ])
+            })
+        }
+        fn complete(
+            &self,
+            _body: Value,
+            _timeout: std::time::Duration,
+        ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
+            self.completions
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(
+                    json!({"choices": [{"message": {"content": "{\"rule\": \"0 9 */2 * *\", \"kind\": \"task\", \"task\": \"water the plants\"}"}}]}),
+                )
             })
         }
     }
@@ -3286,7 +3486,10 @@ mod briefing_schedule_tests {
     async fn parse_with_engine(user: &str, body: Value) -> (u16, Value, usize) {
         let d = tempfile::tempdir().expect("dir");
         let store = Arc::new(server_agents::Store::open(d.path()).expect("store"));
-        let engine = Arc::new(CountingEngine { models: Default::default(), completions: Default::default() });
+        let engine = Arc::new(CountingEngine {
+            models: Default::default(),
+            completions: Default::default(),
+        });
         let svc = crate::agents_runner::Service::new(
             store,
             Some(Arc::clone(&engine) as Arc<dyn crate::agents_runner::Engine>),
@@ -3294,35 +3497,68 @@ mod briefing_schedule_tests {
             Arc::new(|| 0),
             None,
         );
-        let answer = schedules_parse(svc, user.to_owned(), Body::from(body.to_string())).await.unwrap_or_else(|r| *r);
+        let answer = schedules_parse(svc, user.to_owned(), Body::from(body.to_string()))
+            .await
+            .unwrap_or_else(|r| *r);
         let status = answer.status().as_u16();
-        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await.expect("body");
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), engine.completions.load(std::sync::atomic::Ordering::SeqCst))
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            engine.completions.load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     /// The handler's wiring, not just the helper: a phrase the rules cannot read goes to the model only when the request
     /// says `useModel: true`.
     #[tokio::test]
     async fn the_parse_handler_asks_the_model_only_when_the_request_says_so() {
-        let (s, v, calls) = parse_with_engine("u-wired-a", json!({"text": "water the plants on odd days", "timezone": "UTC"})).await;
-        assert_eq!((s, v["code"].as_str(), calls), (422, Some("unparsed"), 0), "no flag, no model call: {v}");
-        let (s, v, calls) = parse_with_engine("u-wired-b", json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": false})).await;
+        let (s, v, calls) = parse_with_engine(
+            "u-wired-a",
+            json!({"text": "water the plants on odd days", "timezone": "UTC"}),
+        )
+        .await;
+        assert_eq!(
+            (s, v["code"].as_str(), calls),
+            (422, Some("unparsed"), 0),
+            "no flag, no model call: {v}"
+        );
+        let (s, v, calls) = parse_with_engine(
+            "u-wired-b",
+            json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": false}),
+        )
+        .await;
         assert_eq!((s, calls), (422, 0), "{v}");
-        let (s, v, calls) = parse_with_engine("u-wired-c", json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": true})).await;
+        let (s, v, calls) = parse_with_engine(
+            "u-wired-c",
+            json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": true}),
+        )
+        .await;
         assert_eq!((s, calls), (200, 1), "{v}");
         assert_eq!(v["parsed"]["method"], "model");
         assert_eq!(v["parsed"]["rule"], "0 9 */2 * *");
         // A phrase the rules read never asks, flag or not.
-        let (s, _, calls) = parse_with_engine("u-wired-d", json!({"text": "every weekday at 8", "timezone": "UTC", "useModel": true})).await;
+        let (s, _, calls) = parse_with_engine(
+            "u-wired-d",
+            json!({"text": "every weekday at 8", "timezone": "UTC", "useModel": true}),
+        )
+        .await;
         assert_eq!((s, calls), (200, 0));
     }
 
     #[test]
     fn hidden_and_direction_characters_never_reach_the_stored_text() {
         let dirty = "pay\u{202E}gnp.exe\u{202C}\u{200B}\u{0}\u{7}\tnow\nline two\u{2066}!\u{FEFF}";
-        assert_eq!(crate::agent_schedules::strip_hidden(dirty), "paygnp.exe\tnow\nline two!");
+        assert_eq!(
+            crate::agent_schedules::strip_hidden(dirty),
+            "paygnp.exe\tnow\nline two!"
+        );
     }
-    use crate::agent_schedules::{self as sc, BriefingSchedule, parse_briefing_schedule_patch, write_briefing_schedule};
+    use crate::agent_schedules::{
+        self as sc, parse_briefing_schedule_patch, write_briefing_schedule, BriefingSchedule,
+    };
 
     // These tests write rows the way the old form did (the old file) and tick through the schedules: every row is
     // taken over first, so they also show that a taken-over row fires at the instants it always did.
@@ -3373,7 +3609,10 @@ mod briefing_schedule_tests {
 
         let reloaded = read_briefing_schedule(tmp.path(), "u1");
         assert_eq!(reloaded, updated);
-        assert_eq!(read_briefing_schedule(tmp.path(), "u2"), BriefingSchedule::default());
+        assert_eq!(
+            read_briefing_schedule(tmp.path(), "u2"),
+            BriefingSchedule::default()
+        );
     }
 
     #[test]
@@ -3388,8 +3627,12 @@ mod briefing_schedule_tests {
             json!({ "timezone": "Not/A_Zone" }),
             json!({ "unknown": 1 }),
         ] {
-            let map: serde_json::Map<String, Value> = serde_json::from_value(bad_json.clone()).unwrap();
-            assert!(parse_briefing_schedule_patch(&def, &map).is_err(), "expected err for {bad_json}");
+            let map: serde_json::Map<String, Value> =
+                serde_json::from_value(bad_json.clone()).unwrap();
+            assert!(
+                parse_briefing_schedule_patch(&def, &map).is_err(),
+                "expected err for {bad_json}"
+            );
         }
     }
 
@@ -3410,20 +3653,52 @@ mod briefing_schedule_tests {
         let mut enqueued = Vec::new();
 
         // Winter Monday 2026-01-05: 08:00Z is 03:00 EST -> must NOT fire
-        tick_briefing_schedules(tmp.path(), ms("2026-01-05T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-01-05T08:00:00Z"),
+            &mut last_fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert!(enqueued.is_empty(), "must not fire at 08:00Z in winter");
 
         // Winter Monday 2026-01-05: 13:00Z is 08:00 EST -> fires once
-        tick_briefing_schedules(tmp.path(), ms("2026-01-05T13:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
-        assert_eq!(enqueued.len(), 1, "must fire at 13:00Z in winter (08:00 EST)");
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-01-05T13:00:00Z"),
+            &mut last_fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(
+            enqueued.len(),
+            1,
+            "must fire at 13:00Z in winter (08:00 EST)"
+        );
 
         // Summer Monday 2026-07-06: 08:00Z is 04:00 EDT -> must NOT fire
-        tick_briefing_schedules(tmp.path(), ms("2026-07-06T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-07-06T08:00:00Z"),
+            &mut last_fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert_eq!(enqueued.len(), 1, "must not fire at 08:00Z in summer");
 
         // Summer Monday 2026-07-06: 12:00Z is 08:00 EDT -> fires once
-        tick_briefing_schedules(tmp.path(), ms("2026-07-06T12:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
-        assert_eq!(enqueued.len(), 2, "must fire at 12:00Z in summer (08:00 EDT)");
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-07-06T12:00:00Z"),
+            &mut last_fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(
+            enqueued.len(),
+            2,
+            "must fire at 12:00Z in summer (08:00 EDT)"
+        );
     }
 
     #[test]
@@ -3462,11 +3737,21 @@ mod briefing_schedule_tests {
             |u| u == "u_paused",
             |u| enqueued.push(u.to_owned()),
         );
-        assert_eq!(enqueued, vec!["u1".to_owned()], "DST fall-back must fire only once");
+        assert_eq!(
+            enqueued,
+            vec!["u1".to_owned()],
+            "DST fall-back must fire only once"
+        );
     }
 
     fn ny_schedule(hour: u8, minute: u8, day: u8) -> BriefingSchedule {
-        BriefingSchedule { enabled: true, hour, minute, days: vec![day], timezone: "America/New_York".to_owned() }
+        BriefingSchedule {
+            enabled: true,
+            hour,
+            minute,
+            days: vec![day],
+            timezone: "America/New_York".to_owned(),
+        }
     }
 
     #[test]
@@ -3476,7 +3761,14 @@ mod briefing_schedule_tests {
         let now = ms("2026-01-05T13:00:10Z"); // Monday 08:00:10 EST
         let mut enqueued = Vec::new();
         let mut state = load_scheduler_state(tmp.path());
-        tick_briefing_schedules_since(tmp.path(), now - 60_000, now, &mut state.fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules_since(
+            tmp.path(),
+            now - 60_000,
+            now,
+            &mut state.fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         state.last_tick_ms = Some(now);
         save_scheduler_state(tmp.path(), &state).expect("save");
         assert_eq!(enqueued.len(), 1);
@@ -3484,8 +3776,19 @@ mod briefing_schedule_tests {
         let mut again = load_scheduler_state(tmp.path());
         assert_eq!(again, state, "the state survives a restart");
         let later = now + 5_000;
-        tick_briefing_schedules_since(tmp.path(), again.last_tick_ms.unwrap_or(0), later, &mut again.fired, |_| false, |u| enqueued.push(u.to_owned()));
-        assert_eq!(enqueued.len(), 1, "a restart inside the fire minute must not fire the slot twice");
+        tick_briefing_schedules_since(
+            tmp.path(),
+            again.last_tick_ms.unwrap_or(0),
+            later,
+            &mut again.fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(
+            enqueued.len(),
+            1,
+            "a restart inside the fire minute must not fire the slot twice"
+        );
     }
 
     #[test]
@@ -3496,9 +3799,27 @@ mod briefing_schedule_tests {
         let back = ms("2026-01-05T13:20:00Z"); // 08:20 EST
         let mut fired = std::collections::HashMap::new();
         let mut enqueued = Vec::new();
-        tick_briefing_schedules_since(tmp.path(), last_tick, back, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
-        assert_eq!(enqueued, vec!["u1".to_owned()], "the 08:00 slot is fired late, once");
-        tick_briefing_schedules_since(tmp.path(), back, back + 30_000, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules_since(
+            tmp.path(),
+            last_tick,
+            back,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(
+            enqueued,
+            vec!["u1".to_owned()],
+            "the 08:00 slot is fired late, once"
+        );
+        tick_briefing_schedules_since(
+            tmp.path(),
+            back,
+            back + 30_000,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert_eq!(enqueued.len(), 1, "and not again");
     }
 
@@ -3510,7 +3831,14 @@ mod briefing_schedule_tests {
         let mut enqueued = Vec::new();
         // 14:00 EST on the Monday; the last tick was 30 s ago: the 08:00 slot is long past and was never missed.
         let now = ms("2026-01-05T19:00:00Z");
-        tick_briefing_schedules_since(tmp.path(), now - 60_000, now, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules_since(
+            tmp.path(),
+            now - 60_000,
+            now,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert!(enqueued.is_empty());
     }
 
@@ -3522,12 +3850,34 @@ mod briefing_schedule_tests {
         let mut fired = std::collections::HashMap::new();
         let mut enqueued = Vec::new();
         let before = ms("2026-03-08T06:59:30Z"); // 01:59:30 EST
-        tick_briefing_schedules(tmp.path(), before, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules(
+            tmp.path(),
+            before,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert!(enqueued.is_empty(), "not before the gap");
         let after = ms("2026-03-08T07:00:10Z"); // 03:00:10 EDT
-        tick_briefing_schedules(tmp.path(), after, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
-        assert_eq!(enqueued, vec!["u1".to_owned()], "the skipped 02:30 runs when the clock first reads 03:00");
-        tick_briefing_schedules(tmp.path(), after + 30_000, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        tick_briefing_schedules(
+            tmp.path(),
+            after,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(
+            enqueued,
+            vec!["u1".to_owned()],
+            "the skipped 02:30 runs when the clock first reads 03:00"
+        );
+        tick_briefing_schedules(
+            tmp.path(),
+            after + 30_000,
+            &mut fired,
+            |_| false,
+            |u| enqueued.push(u.to_owned()),
+        );
         assert_eq!(enqueued.len(), 1, "once");
     }
 
@@ -3551,7 +3901,9 @@ mod briefing_schedule_tests {
             SchedulerState::default()
         );
         assert!(
-            corrupt_warns.iter().any(|m| m.contains("could not be parsed")),
+            corrupt_warns
+                .iter()
+                .any(|m| m.contains("could not be parsed")),
             "corrupt scheduler state must emit a parse warning, got: {corrupt_warns:?}"
         );
     }
@@ -3600,11 +3952,15 @@ mod briefing_schedule_tests {
             "duplicate (user, id) entries must be deduped on load"
         );
         assert!(
-            warns.iter().any(|w| w.contains("id=dup-id") && w.contains("duplicate_on_load")),
+            warns
+                .iter()
+                .any(|w| w.contains("id=dup-id") && w.contains("duplicate_on_load")),
             "duplicate trim on load must warn with schedule id: {warns:?}"
         );
         assert!(
-            warns.iter().any(|w| w.contains("id=sched-255") && w.contains("pending_cap_on_load")),
+            warns
+                .iter()
+                .any(|w| w.contains("id=sched-255") && w.contains("pending_cap_on_load")),
             "cap overflow on load must warn with overflow schedule id: {warns:?}"
         );
     }
@@ -3616,11 +3972,26 @@ mod briefing_schedule_tests {
         let admin_cfg = store.admin().expect("admin");
         let allowed = admin_cfg.allows("member-no-agents");
         assert!(!allowed, "member without Agents access is not allowed");
-        assert_eq!(check_allowed_status("/api/agents/outputs", allowed), Some(StatusCode::FORBIDDEN));
-        assert_eq!(check_allowed_status("/api/agents/briefing/schedule", allowed), Some(StatusCode::FORBIDDEN));
-        assert_eq!(check_allowed_status("/api/agents/schedules", allowed), Some(StatusCode::FORBIDDEN));
-        assert_eq!(check_allowed_status("/api/agents/schedules/parse", allowed), Some(StatusCode::FORBIDDEN));
-        assert_eq!(check_allowed_status("/api/agents/schedules/s1/pause", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(
+            check_allowed_status("/api/agents/outputs", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/briefing/schedule", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/schedules", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/schedules/parse", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/schedules/s1/pause", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
         assert_eq!(check_allowed_status("/api/agents/schedules", true), None);
         assert_eq!(check_allowed_status("/api/agents/outputs", true), None);
 
@@ -3643,7 +4014,9 @@ fn channel_json(c: &server_agents::Channel) -> Value {
 
 async fn channels_list(svc: Arc<Service>, user: String) -> Answer {
     let list = blocking(move || svc.store.list_channels(&user)).await?;
-    Ok(ok(json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() })))
+    Ok(ok(
+        json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() }),
+    ))
 }
 
 async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -3680,8 +4053,16 @@ async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer 
         }
     };
     let now = identity::now_ms();
-    let created = blocking(move || svc.store.create_channel_with(&user, &name, &persona_prompt, now)).await?;
-    Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
+    let created = blocking(move || {
+        svc.store
+            .create_channel_with(&user, &name, &persona_prompt, now)
+    })
+    .await?;
+    Ok(reply::json(
+        StatusCode::CREATED,
+        &json!({ "channel": channel_json(&created) }),
+        true,
+    ))
 }
 
 async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
@@ -3704,7 +4085,11 @@ async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body
             )));
         }
     };
-    let updated = blocking(move || svc.store.update_channel_persona(&user, &id, &persona_prompt)).await?;
+    let updated = blocking(move || {
+        svc.store
+            .update_channel_persona(&user, &id, &persona_prompt)
+    })
+    .await?;
     let Some(ch) = updated else {
         return Err(Box::new(not_found()));
     };
@@ -3836,7 +4221,14 @@ fn parse_reply_schedule(text: &str) -> Option<schedules::Proposal> {
         }
     }
     let parsed = schedules::propose_by_rules(trimmed).ok()?;
-    if parsed.kind == agent_schedule::Kind::Task && parsed.task.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if parsed.kind == agent_schedule::Kind::Task
+        && parsed
+            .task
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
         return None;
     }
     Some(parsed)
@@ -3883,13 +4275,18 @@ fn format_local_proposal_confirmation(
     let tz = agent_schedule::parse_zone(zone);
     let next_ms = parsed.get("nextRunAt").and_then(Value::as_i64);
     let tz_label = tz
-        .and_then(|z| chrono::DateTime::from_timestamp_millis(next_ms.unwrap_or(now)).map(|d| d.with_timezone(&z)))
+        .and_then(|z| {
+            chrono::DateTime::from_timestamp_millis(next_ms.unwrap_or(now))
+                .map(|d| d.with_timezone(&z))
+        })
         .map(|d| d.format("%Z").to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| zone.to_owned());
     let first_run = tz
         .zip(next_ms)
-        .and_then(|(z, ms)| chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&z)))
+        .and_then(|(z, ms)| {
+            chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&z))
+        })
         .map(|d| d.format("%a %-d %b %Y, %-I:%M %p %Z").to_string());
     let what = match proposal.kind {
         agent_schedule::Kind::Brief => "your daily brief".to_owned(),
@@ -3999,9 +4396,19 @@ async fn feed_reply_as(
     for k in o.keys() {
         if !matches!(
             k.as_str(),
-            "text" | "channel" | "timezone" | "approval" | "effort" | "harness" | "clientSentAt" | "clientTimeZone"
+            "text"
+                | "channel"
+                | "timezone"
+                | "approval"
+                | "effort"
+                | "harness"
+                | "clientSentAt"
+                | "clientTimeZone"
         ) {
-            return Err(Box::new(bad("Unknown field in reply request.", "bad_field")));
+            return Err(Box::new(bad(
+                "Unknown field in reply request.",
+                "bad_field",
+            )));
         }
     }
     let text = o
@@ -4079,13 +4486,23 @@ async fn feed_reply_as(
     let effort = match o.get("effort") {
         None | Some(Value::Null) => "medium".to_owned(),
         Some(Value::String(e)) if matches!(e.as_str(), "low" | "medium" | "high") => e.clone(),
-        _ => return Err(Box::new(bad("Effort must be low, medium or high.", "bad_effort"))),
+        _ => {
+            return Err(Box::new(bad(
+                "Effort must be low, medium or high.",
+                "bad_effort",
+            )))
+        }
     };
     let effort = cap_agent_effort(role, effort, max_effort);
     let approval = match o.get("approval") {
         None | Some(Value::Null) => "ask".to_owned(),
         Some(Value::String(a)) if matches!(a.as_str(), "ask" | "auto") => a.clone(),
-        _ => return Err(Box::new(bad("Approval must be ask or auto.", "bad_approval"))),
+        _ => {
+            return Err(Box::new(bad(
+                "Approval must be ask or auto.",
+                "bad_approval",
+            )))
+        }
     };
 
     // Rule 1: Replies inside a #channel stay strictly in that channel (400 if invalid/reserved, 404 if unknown or another user's).
@@ -4113,7 +4530,10 @@ async fn feed_reply_as(
         _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
     };
 
-    let scope_name = scope_channel.as_ref().map(|c| c.name.as_str()).unwrap_or("");
+    let scope_name = scope_channel
+        .as_ref()
+        .map(|c| c.name.as_str())
+        .unwrap_or("");
 
     // Rule 2: A reply that changes or creates a schedule ALWAYS asks first (never silently saves).
     if let Some(proposal) = parse_reply_schedule(text) {
@@ -4260,9 +4680,12 @@ async fn feed_reply_as(
     let active_lookup_channel = target_channel.as_ref().map(|c| c.name.clone());
     let s_act = Arc::clone(&svc);
     let u_act = user.clone();
-    let active_run =
-        blocking(move || s_act.store.active_run_in_channel(&u_act, active_lookup_channel.as_deref()))
-            .await?;
+    let active_run = blocking(move || {
+        s_act
+            .store
+            .active_run_in_channel(&u_act, active_lookup_channel.as_deref())
+    })
+    .await?;
     if let Some(run) = active_run {
         let should_steer = scope_channel.is_some() || is_explicit_steer(text);
         if should_steer {
@@ -4439,13 +4862,15 @@ async fn feed_reply_as(
             .filter(|z| chat_prepare::time::zone(z).is_some())
             .map(str::to_owned),
         channel: target_channel.as_ref().map(|c| c.name.clone()),
-        channel_context: target_channel.as_ref().map(|ch| crate::agents_runner::ChannelContext {
-            channel_id: ch.id.clone(),
-            project_id: ch.project_id.clone(),
-            memory_namespace: ch.memory_namespace.clone(),
-            worker_lane: ch.worker_lane.clone(),
-            persona_prompt: ch.persona_prompt.clone(),
-        }),
+        channel_context: target_channel
+            .as_ref()
+            .map(|ch| crate::agents_runner::ChannelContext {
+                channel_id: ch.id.clone(),
+                project_id: ch.project_id.clone(),
+                memory_namespace: ch.memory_namespace.clone(),
+                worker_lane: ch.worker_lane.clone(),
+                persona_prompt: ch.persona_prompt.clone(),
+            }),
     };
     let s_run = Arc::clone(&svc);
     let u_run = user.clone();
@@ -4533,7 +4958,13 @@ async fn feed_proposal_confirm(
     let s_claim = Arc::clone(&svc);
     let u_claim = user.clone();
     let id_claim = id.clone();
-    let row = match blocking(move || s_claim.store.claim_schedule_proposal_for_confirm(&u_claim, &id_claim)).await? {
+    let row = match blocking(move || {
+        s_claim
+            .store
+            .claim_schedule_proposal_for_confirm(&u_claim, &id_claim)
+    })
+    .await?
+    {
         server_agents::ProposalClaim::Claimed(r) => r,
         server_agents::ProposalClaim::NotFound => {
             return Err(Box::new(reply::json(
@@ -4559,7 +4990,12 @@ async fn feed_proposal_confirm(
         let s_rev = Arc::clone(&svc);
         let u_rev = user.clone();
         let id_rev = id.clone();
-        let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
+        let _ = blocking(move || {
+            s_rev
+                .store
+                .revert_schedule_proposal_confirm(&u_rev, &id_rev)
+        })
+        .await;
         return Err(Box::new(bad(
             "Your daily brief is global. Switch to Everything to change its schedule.",
             "brief_global_only",
@@ -4575,7 +5011,12 @@ async fn feed_proposal_confirm(
             let s_rev = Arc::clone(&svc);
             let u_rev = user.clone();
             let id_rev = id.clone();
-            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
+            let _ = blocking(move || {
+                s_rev
+                    .store
+                    .revert_schedule_proposal_confirm(&u_rev, &id_rev)
+            })
+            .await;
             return Err(Box::new(reply::json(
                 StatusCode::NOT_FOUND,
                 &json!({"error": "Channel not found.", "code": "channel_not_found"}),
@@ -4655,14 +5096,24 @@ async fn feed_proposal_confirm(
             let s_rev = Arc::clone(&svc);
             let u_rev = user.clone();
             let id_rev = id.clone();
-            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
+            let _ = blocking(move || {
+                s_rev
+                    .store
+                    .revert_schedule_proposal_confirm(&u_rev, &id_rev)
+            })
+            .await;
             return Err(problem(p));
         }
         Err(_) => {
             let s_rev = Arc::clone(&svc);
             let u_rev = user.clone();
             let id_rev = id.clone();
-            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
+            let _ = blocking(move || {
+                s_rev
+                    .store
+                    .revert_schedule_proposal_confirm(&u_rev, &id_rev)
+            })
+            .await;
             return Err(Box::new(unavailable()));
         }
     };
@@ -4699,12 +5150,7 @@ async fn feed_proposal_confirm(
     })))
 }
 
-async fn feed_proposal_cancel(
-    svc: Arc<Service>,
-    user: String,
-    id: String,
-    body: Body,
-) -> Answer {
+async fn feed_proposal_cancel(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
     let id = proposal_id(&id)?;
     let _ = object(body).await?;
     let now = identity::now_ms();
@@ -4755,7 +5201,6 @@ async fn feed_proposal_cancel(
     }
 }
 
-
 #[cfg(test)]
 mod channels_authz_tests {
     #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
@@ -4767,11 +5212,19 @@ mod channels_authz_tests {
         let store = server_agents::Store::open(tmp.path()).expect("open");
         let allowed = store.admin().expect("admin").allows("member-no-agents");
         assert!(!allowed);
-        assert_eq!(check_channels_allowed("/api/channels", allowed), Some(StatusCode::FORBIDDEN));
-        assert_eq!(check_channels_allowed("/api/channels/ch_1", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(
+            check_channels_allowed("/api/channels", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_channels_allowed("/api/channels/ch_1", allowed),
+            Some(StatusCode::FORBIDDEN)
+        );
         assert_eq!(check_channels_allowed("/api/channels", true), None);
 
-        let ch = store.create_channel("user-a", "alerts", 1_700_000_000_000).expect("create");
+        let ch = store
+            .create_channel("user-a", "alerts", 1_700_000_000_000)
+            .expect("create");
         assert!(store.list_channels("user-b").expect("list b").is_empty());
         assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
         assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
@@ -4780,8 +5233,13 @@ mod channels_authz_tests {
     async fn decode(ans: Answer) -> (u16, Value) {
         let resp = ans.unwrap_or_else(|r| *r);
         let status = resp.status().as_u16();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     #[tokio::test]
@@ -4806,8 +5264,14 @@ mod channels_authz_tests {
         // 1. Reserved slugs and >4096 personaPrompt rejected on POST /api/channels
         for reserved in ["brief", "tasks", "all", "everything", "BRIEF"] {
             let (st, v) = decode(
-                channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": reserved}).to_string())).await,
-            ).await;
+                channels_create(
+                    Arc::clone(&svc),
+                    "user-a".into(),
+                    Body::from(json!({"name": reserved}).to_string()),
+                )
+                .await,
+            )
+            .await;
             assert_eq!(st, 400, "reserved slug {reserved} must fail 400: {v}");
             assert_eq!(v["code"], "bad_channel_name");
         }
@@ -4817,9 +5281,14 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"name": "ops", "personaPrompt": too_long}).to_string()),
-            ).await,
-        ).await;
-        assert_eq!(st, 400, "oversize personaPrompt on POST must return 400: {v}");
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st, 400,
+            "oversize personaPrompt on POST must return 400: {v}"
+        );
         assert_eq!(v["code"], "bad_persona_prompt");
 
         // 2. Create #ops + #finance for user-a, duplicate returns 409 conflict
@@ -4828,20 +5297,34 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"name": "ops", "personaPrompt": "Storage health."}).to_string()),
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 201, "{v}");
         let ops_id = v["channel"]["id"].as_str().expect("ops id").to_owned();
 
         let (st, v) = decode(
-            channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": "ops"}).to_string())).await,
-        ).await;
+            channels_create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"name": "ops"}).to_string()),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 409, "duplicate channel must return 409 conflict: {v}");
         assert_eq!(v["code"], "conflict");
 
         let (st, _) = decode(
-            channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": "finance"}).to_string())).await,
-        ).await;
+            channels_create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"name": "finance"}).to_string()),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 201);
 
         // 3. PATCH across users returns 404; >4096 returns 400; owner update returns 200
@@ -4851,8 +5334,10 @@ mod channels_authz_tests {
                 "user-b".into(),
                 ops_id.clone(),
                 Body::from(json!({"personaPrompt": "Hijack"}).to_string()),
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 404, "PATCH across users must return 404");
 
         let (st, v) = decode(
@@ -4861,9 +5346,14 @@ mod channels_authz_tests {
                 "user-a".into(),
                 ops_id.clone(),
                 Body::from(json!({"personaPrompt": too_long}).to_string()),
-            ).await,
-        ).await;
-        assert_eq!(st, 400, "oversize personaPrompt on PATCH must return 400: {v}");
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st, 400,
+            "oversize personaPrompt on PATCH must return 400: {v}"
+        );
         assert_eq!(v["code"], "bad_persona_prompt");
 
         let (st, v) = decode(
@@ -4872,8 +5362,10 @@ mod channels_authz_tests {
                 "user-a".into(),
                 ops_id.clone(),
                 Body::from(json!({"personaPrompt": "Backups and SMART only."}).to_string()),
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["channel"]["personaPrompt"], "Backups and SMART only.");
 
@@ -4882,12 +5374,16 @@ mod channels_authz_tests {
             create(
                 Arc::clone(&svc),
                 "user-b".into(),
-                Body::from(json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string()),
+                Body::from(
+                    json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string(),
+                ),
                 "manual",
                 Role::Admin,
                 "high",
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 404, "another user's channel must return 404: {v}");
         assert_eq!(v["code"], "channel_not_found");
 
@@ -4895,12 +5391,17 @@ mod channels_authz_tests {
             create(
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"}).to_string()),
+                Body::from(
+                    json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"})
+                        .to_string(),
+                ),
                 "manual",
                 Role::Admin,
                 "high",
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 404, "missing channel must return 404: {v}");
         assert_eq!(v["code"], "channel_not_found");
 
@@ -4908,12 +5409,16 @@ mod channels_authz_tests {
             create(
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string()),
+                Body::from(
+                    json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string(),
+                ),
                 "manual",
                 Role::Admin,
                 "high",
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 400, "invalid channel name must return 400: {v}");
         assert_eq!(v["code"], "bad_channel");
 
@@ -4921,12 +5426,16 @@ mod channels_authz_tests {
             create(
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string()),
+                Body::from(
+                    json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string(),
+                ),
                 "manual",
                 Role::Admin,
                 "high",
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 400, "reserved channel slug must return 400: {v}");
         assert_eq!(v["code"], "bad_channel");
 
@@ -4935,20 +5444,35 @@ mod channels_authz_tests {
             create(
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"}).to_string()),
+                Body::from(
+                    json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"})
+                        .to_string(),
+                ),
                 "manual",
                 Role::Admin,
                 "high",
-            ).await,
-        ).await;
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 202, "own channel task must be accepted: {v}");
         let run_id = v["runId"].as_str().expect("runId").to_owned();
         let spec_json: Value = serde_json::from_slice(
-            &std::fs::read(tmp.path().join("agents-runs").join(&run_id).join("task.json")).expect("task.json"),
-        ).expect("json");
+            &std::fs::read(
+                tmp.path()
+                    .join("agents-runs")
+                    .join(&run_id)
+                    .join("task.json"),
+            )
+            .expect("task.json"),
+        )
+        .expect("json");
         assert_eq!(spec_json["channel"], "ops");
         assert_eq!(spec_json["channelContext"]["channelId"], ops_id);
-        assert_eq!(spec_json["channelContext"]["personaPrompt"], "Backups and SMART only.");
+        assert_eq!(
+            spec_json["channelContext"]["personaPrompt"],
+            "Backups and SMART only."
+        );
         let _ = store.finish("user-a", &run_id, "done", None, 1_700_000_005_000);
 
         // Seed runs for user-a (#finance) and user-b (#ops) to verify GET /runs?channel= filters both user and channel
@@ -4956,12 +5480,30 @@ mod channels_authz_tests {
             .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_005_600)
             .unwrap();
         let (fin_id, _) = store
-            .create_run_with("user-a", "task", "manual", "finance", "Finance run", 1_700_000_006_000, true, false)
+            .create_run_with(
+                "user-a",
+                "task",
+                "manual",
+                "finance",
+                "Finance run",
+                1_700_000_006_000,
+                true,
+                false,
+            )
             .unwrap()
             .unwrap();
         let _ = store.finish("user-a", &fin_id, "done", None, 1_700_000_006_500);
         let (ub_id, _) = store
-            .create_run_with("user-b", "task", "manual", "ops", "User B ops run", 1_700_000_007_000, true, false)
+            .create_run_with(
+                "user-b",
+                "task",
+                "manual",
+                "ops",
+                "User B ops run",
+                1_700_000_007_000,
+                true,
+                false,
+            )
             .unwrap()
             .unwrap();
         let _ = store.finish("user-b", &ub_id, "done", None, 1_700_000_007_500);
@@ -4971,34 +5513,54 @@ mod channels_authz_tests {
             runs(
                 Arc::clone(&svc),
                 "user-a".into(),
-                vec![("channel".into(), " OPS ".into()), ("archived".into(), "all".into())],
-            ).await,
-        ).await;
+                vec![
+                    ("channel".into(), " OPS ".into()),
+                    ("archived".into(), "all".into()),
+                ],
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 200, "{v}");
         let list = v["runs"].as_array().expect("runs array");
-        assert_eq!(list.len(), 1, "user-a ?channel=OPS must see only its own ops run: {v}");
+        assert_eq!(
+            list.len(),
+            1,
+            "user-a ?channel=OPS must see only its own ops run: {v}"
+        );
         assert_eq!(list[0]["id"], run_id);
 
         let (st, v) = decode(
             runs(
                 Arc::clone(&svc),
                 "user-b".into(),
-                vec![("channel".into(), "ops".into()), ("archived".into(), "all".into())],
-            ).await,
-        ).await;
+                vec![
+                    ("channel".into(), "ops".into()),
+                    ("archived".into(), "all".into()),
+                ],
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 200, "{v}");
         let list_b = v["runs"].as_array().expect("runs array b");
-        assert_eq!(list_b.len(), 1, "user-b ?channel=ops must see only user-b's ops run: {v}");
+        assert_eq!(
+            list_b.len(),
+            1,
+            "user-b ?channel=ops must see only user-b's ops run: {v}"
+        );
         assert_eq!(list_b[0]["id"], ub_id);
     }
 
     #[test]
     fn reply_schedule_parser_reads_conversational_reschedule_and_extracts_mentions() {
-        let p1 = parse_reply_schedule("Move my brief to weekdays at 7am").expect("parse brief reschedule");
+        let p1 = parse_reply_schedule("Move my brief to weekdays at 7am")
+            .expect("parse brief reschedule");
         assert_eq!(p1.kind, agent_schedule::Kind::Brief);
         assert_eq!(p1.rule.as_str(), "0 7 * * 1-5");
 
-        let p2 = parse_reply_schedule("weekdays at 8am, check synthetic backups").expect("parse recurring task");
+        let p2 = parse_reply_schedule("weekdays at 8am, check synthetic backups")
+            .expect("parse recurring task");
         assert_eq!(p2.kind, agent_schedule::Kind::Task);
         assert_eq!(p2.rule.as_str(), "0 8 * * 1-5");
 
@@ -5007,8 +5569,14 @@ mod channels_authz_tests {
             parse_reply_schedule("weekdays at 8am").is_none(),
             "taskless schedule phrase must not emit a confirmable proposal"
         );
-        assert!(parse_reply_schedule("Check storage SMART status").is_none(), "ordinary tasks are not schedules");
-        assert_eq!(extract_channel_mentions("Please check #ops status"), vec!["ops".to_owned()]);
+        assert!(
+            parse_reply_schedule("Check storage SMART status").is_none(),
+            "ordinary tasks are not schedules"
+        );
+        assert_eq!(
+            extract_channel_mentions("Please check #ops status"),
+            vec!["ops".to_owned()]
+        );
         assert_eq!(
             extract_channel_mentions("Check issue #123 in #ops right now"),
             vec!["123".to_owned(), "ops".to_owned()]
@@ -5040,7 +5608,16 @@ mod channels_authz_tests {
                 None,
             );
             let body = Body::from(json!({ "text": "check the disks" }).to_string());
-            let answered = feed_reply_as(Some(tmp.path().to_path_buf()), svc, "user-a".into(), body, trigger, Role::Admin, "high").await;
+            let answered = feed_reply_as(
+                Some(tmp.path().to_path_buf()),
+                svc,
+                "user-a".into(),
+                body,
+                trigger,
+                Role::Admin,
+                "high",
+            )
+            .await;
             assert!(answered.is_ok_and(|r| r.status().is_success()), "{trigger}");
             let runs = store.runs("user-a", None, None, 10).expect("runs");
             assert_eq!(runs.len(), 1, "{trigger}");
@@ -5059,10 +5636,15 @@ mod channels_authz_tests {
                 global_token_cap: 300_000,
                 allowed_users: vec!["user-a".to_owned(), "user-b".to_owned()],
                 task_tools_enabled: false,
-                })
+            })
             .expect("admin");
         let ops = store
-            .create_channel_with("user-a", "ops", "Storage and uptime only.", 1_700_000_000_000)
+            .create_channel_with(
+                "user-a",
+                "ops",
+                "Storage and uptime only.",
+                1_700_000_000_000,
+            )
             .expect("ops");
         let fin = store
             .create_channel_with("user-a", "finance", "Budgets only.", 1_700_000_000_001)
@@ -5113,44 +5695,88 @@ mod channels_authz_tests {
         assert_eq!(v["proposal"]["timezone"], "America/New_York");
         assert_eq!(v["proposal"]["status"], "pending");
         let conf_str = v["proposal"]["localConfirmation"].as_str().unwrap();
-        assert!(conf_str.contains("7:00 AM"), "proposal must show friendly local time: {conf_str}");
-        assert!(!conf_str.contains("(UTC)"), "America/New_York proposal must not show (UTC): {conf_str}");
+        assert!(
+            conf_str.contains("7:00 AM"),
+            "proposal must show friendly local time: {conf_str}"
+        );
+        assert!(
+            !conf_str.contains("(UTC)"),
+            "America/New_York proposal must not show (UTC): {conf_str}"
+        );
         let prop_id = v["proposalId"].as_str().unwrap().to_owned();
         // Existing brief MUST remain untouched before confirm!
-        let before = schedules::get(tmp.path(), "user-a", schedules::BRIEF_ID, 1_700_000_000_010).expect("brief");
-        assert_eq!(before.rule, "0 9 * * *", "feed_reply must NEVER mutate existing brief before confirm");
+        let before = schedules::get(tmp.path(), "user-a", schedules::BRIEF_ID, 1_700_000_000_010)
+            .expect("brief");
+        assert_eq!(
+            before.rule, "0 9 * * *",
+            "feed_reply must NEVER mutate existing brief before confirm"
+        );
 
         // Cross-user confirm/cancel MUST return 404 and leave proposal pending
         let (st, _) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-b".into(), prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-b".into(),
+                prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 404, "user-b must not confirm user-a proposal");
         let (st, _) = decode(
-            feed_proposal_cancel(Arc::clone(&svc), "user-b".into(), prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_cancel(
+                Arc::clone(&svc),
+                "user-b".into(),
+                prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 404, "user-b must not cancel user-a proposal");
 
         // Confirm by owner upserts the existing brief (NO 409 brief_exists!)
         let (st, v) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "brief confirm must upsert existing brief: {v}");
         assert_eq!(v["status"], "confirmed");
-        let after = schedules::get(tmp.path(), "user-a", schedules::BRIEF_ID, 1_700_000_000_020).expect("updated brief");
+        let after = schedules::get(tmp.path(), "user-a", schedules::BRIEF_ID, 1_700_000_000_020)
+            .expect("updated brief");
         assert_eq!(after.rule, "0 7 * * 1-5");
         assert_eq!(after.timezone, "America/New_York");
 
         // Replay confirm or cancel MUST return 409
         let (st, v) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 409, "replayed confirm must return 409: {v}");
         let (st, v) = decode(
-            feed_proposal_cancel(Arc::clone(&svc), "user-a".into(), prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_cancel(
+                Arc::clone(&svc),
+                "user-a".into(),
+                prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 409, "cancel after confirm must return 409: {v}");
@@ -5166,7 +5792,10 @@ mod channels_authz_tests {
             .await,
         )
         .await;
-        assert_eq!(st, 400, "brief schedule change inside isolated #ops must be refused: {v}");
+        assert_eq!(
+            st, 400,
+            "brief schedule change inside isolated #ops must be refused: {v}"
+        );
         assert_eq!(v["code"], "brief_global_only");
 
         let long_task = "weekdays at 8am, verify all synthetic backup snapshots across primary and secondary storage pools and write a detailed health summary for ops review";
@@ -5175,7 +5804,10 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({ "text": long_task, "channel": "ops", "timezone": "America/New_York" }).to_string()),
+                Body::from(
+                    json!({ "text": long_task, "channel": "ops", "timezone": "America/New_York" })
+                        .to_string(),
+                ),
             )
             .await,
         )
@@ -5183,11 +5815,24 @@ mod channels_authz_tests {
         assert_eq!(st, 200, "{v}");
         let task_prop_id = v["proposalId"].as_str().unwrap().to_owned();
         let (st, v) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), task_prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                task_prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
-        assert_eq!(st, 200, "long task proposal confirm must succeed via title_from: {v}");
-        assert_eq!(v["schedule"]["channel"], "ops", "schedule created inside #ops must bind to #ops");
+        assert_eq!(
+            st, 200,
+            "long task proposal confirm must succeed via title_from: {v}"
+        );
+        assert_eq!(
+            v["schedule"]["channel"], "ops",
+            "schedule created inside #ops must bind to #ops"
+        );
 
         // Cancel lifecycle persists and blocks replay
         let (st, v) = decode(
@@ -5203,13 +5848,26 @@ mod channels_authz_tests {
         assert_eq!(st, 200, "{v}");
         let cancel_prop_id = v["proposalId"].as_str().unwrap().to_owned();
         let (st, v) = decode(
-            feed_proposal_cancel(Arc::clone(&svc), "user-a".into(), cancel_prop_id.clone(), Body::from("{}")).await,
+            feed_proposal_cancel(
+                Arc::clone(&svc),
+                "user-a".into(),
+                cancel_prop_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["status"], "cancelled");
         let (st, _) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), cancel_prop_id, Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                cancel_prop_id,
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 409, "confirm after cancel must return 409");
@@ -5217,10 +5875,21 @@ mod channels_authz_tests {
         // Rule (a): #finance active, #ops idle: a reply in #ops mentioning #finance with a steer cue MUST NOT steer #finance!
         // Because maxConcurrentRuns=1, attempting a new #ops task returns 409 busy (never 200 steer on #finance!).
         let (fin_run_id, _) = store
-            .create_run_with("user-a", "task", "manual", "finance", "Active finance run", 1_700_000_000_100, true, false)
+            .create_run_with(
+                "user-a",
+                "task",
+                "manual",
+                "finance",
+                "Active finance run",
+                1_700_000_000_100,
+                true,
+                false,
+            )
             .unwrap()
             .unwrap();
-        store.set_state("user-a", &fin_run_id, "running", None, 1_700_000_000_105).unwrap();
+        store
+            .set_state("user-a", &fin_run_id, "running", None, 1_700_000_000_105)
+            .unwrap();
         let (st, v) = decode(
             feed_reply(
                 dir.clone(),
@@ -5233,8 +5902,16 @@ mod channels_authz_tests {
         .await;
         assert_eq!(st, 409, "reply in idle #ops must attempt a new task (409 busy), NEVER steer active #finance: {v}");
         assert_eq!(v["code"], "busy");
-        assert!(store.list_channel_steers("user-a", "finance", None).unwrap().is_empty(), "#ops reply must NEVER steer #finance");
-        store.finish("user-a", &fin_run_id, "done", None, 1_700_000_000_110).unwrap();
+        assert!(
+            store
+                .list_channel_steers("user-a", "finance", None)
+                .unwrap()
+                .is_empty(),
+            "#ops reply must NEVER steer #finance"
+        );
+        store
+            .finish("user-a", &fin_run_id, "done", None, 1_700_000_000_110)
+            .unwrap();
 
         // Now start a task in #ops (even mentioning #finance in text -> strictly stays in #ops)
         let (st, v) = decode(
@@ -5242,7 +5919,10 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({ "text": "Check #finance notes from ops", "channel": "ops" }).to_string()),
+                Body::from(
+                    json!({ "text": "Check #finance notes from ops", "channel": "ops" })
+                        .to_string(),
+                ),
             )
             .await,
         )
@@ -5253,7 +5933,9 @@ mod channels_authz_tests {
 
         // Mark #ops run as running (before model.complete tool.started -> active & steerable, not supersedable)
         let ops_active_id = v["runId"].as_str().unwrap().to_owned();
-        store.set_state("user-a", &ops_active_id, "running", None, 1_700_000_000_150).unwrap();
+        store
+            .set_state("user-a", &ops_active_id, "running", None, 1_700_000_000_150)
+            .unwrap();
 
         // Rule (a): Now #ops has an active run. An Everything reply WITHOUT #ops mention (even with "actually")
         // MUST NOT steer #ops (attempts unscoped task -> 409 busy, zero steers on #ops)!
@@ -5267,9 +5949,18 @@ mod channels_authz_tests {
             .await,
         )
         .await;
-        assert_eq!(st, 409, "Everything reply without #ops mention must NOT steer #ops: {v}");
+        assert_eq!(
+            st, 409,
+            "Everything reply without #ops mention must NOT steer #ops: {v}"
+        );
         assert_eq!(v["code"], "busy");
-        assert!(store.list_channel_steers("user-a", "ops", None).unwrap().is_empty(), "unmentioned Everything reply must not steer #ops");
+        assert!(
+            store
+                .list_channel_steers("user-a", "ops", None)
+                .unwrap()
+                .is_empty(),
+            "unmentioned Everything reply must not steer #ops"
+        );
 
         // Rule (a) + Nit 1: Explicit #ops mention in Everything (even after non-channel #123!) DOES steer #ops with real worker_lane!
         let (st, v) = decode(
@@ -5277,7 +5968,10 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({ "text": "Check issue #123 in #ops actually focus on NVMe first" }).to_string()),
+                Body::from(
+                    json!({ "text": "Check issue #123 in #ops actually focus on NVMe first" })
+                        .to_string(),
+                ),
             )
             .await,
         )
@@ -5286,13 +5980,23 @@ mod channels_authz_tests {
         assert_eq!(v["action"], "steer");
         assert_eq!(v["steerable"], true);
         assert_eq!(v["channel"], "ops");
-        let ops_steers = store.list_channel_steers("user-a", "ops", Some(&ops_active_id)).unwrap();
+        let ops_steers = store
+            .list_channel_steers("user-a", "ops", Some(&ops_active_id))
+            .unwrap();
         assert_eq!(ops_steers.len(), 1);
-        assert_eq!(ops_steers[0].worker_lane, ops.worker_lane, "must use real Channel worker_lane");
-        assert!(store.list_channel_steers("user-a", "finance", None).unwrap().is_empty());
+        assert_eq!(
+            ops_steers[0].worker_lane, ops.worker_lane,
+            "must use real Channel worker_lane"
+        );
+        assert!(store
+            .list_channel_steers("user-a", "finance", None)
+            .unwrap()
+            .is_empty());
 
         // Finding #1 honesty: once model.complete tool.started is logged, steering returns steer_unavailable (no fake queued!)
-        store.set_state("user-a", &ops_active_id, "running", None, 1_700_000_000_200).unwrap();
+        store
+            .set_state("user-a", &ops_active_id, "running", None, 1_700_000_000_200)
+            .unwrap();
         store
             .append_event(
                 "user-a",
@@ -5312,7 +6016,9 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({ "text": "Actually check RAM too", "channel": "ops" }).to_string()),
+                Body::from(
+                    json!({ "text": "Actually check RAM too", "channel": "ops" }).to_string(),
+                ),
             )
             .await,
         )
@@ -5320,18 +6026,37 @@ mod channels_authz_tests {
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["action"], "steer_unavailable");
         assert_eq!(v["steerable"], false);
-        assert_eq!(store.list_channel_steers("user-a", "ops", Some(&ops_active_id)).unwrap().len(), 1, "must NOT queue unreachable steer");
+        assert_eq!(
+            store
+                .list_channel_steers("user-a", "ops", Some(&ops_active_id))
+                .unwrap()
+                .len(),
+            1,
+            "must NOT queue unreachable steer"
+        );
 
         // Rule (d): user-b with own #ops channel calling feed_messages sees ZERO of user-a's messages
         let (st, v_b) = decode(
-            feed_messages(Arc::clone(&svc), "user-b".into(), vec![("channel".into(), "ops".into())]).await,
+            feed_messages(
+                Arc::clone(&svc),
+                "user-b".into(),
+                vec![("channel".into(), "ops".into())],
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{v_b}");
-        assert!(v_b["messages"].as_array().unwrap().is_empty(), "user-b #ops must not see user-a #ops messages");
-        let (st, v_b_ev) = decode(feed_messages(Arc::clone(&svc), "user-b".into(), vec![]).await).await;
+        assert!(
+            v_b["messages"].as_array().unwrap().is_empty(),
+            "user-b #ops must not see user-a #ops messages"
+        );
+        let (st, v_b_ev) =
+            decode(feed_messages(Arc::clone(&svc), "user-b".into(), vec![]).await).await;
         assert_eq!(st, 200, "{v_b_ev}");
-        assert!(v_b_ev["messages"].as_array().unwrap().is_empty(), "user-b Everything must not see user-a messages");
+        assert!(
+            v_b_ev["messages"].as_array().unwrap().is_empty(),
+            "user-b Everything must not see user-a messages"
+        );
 
         // Cross-user channel isolation & reserved-slug rejection
         let (st, v) = decode(
@@ -5339,7 +6064,9 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-b".into(),
-                Body::from(json!({ "text": "Sneak into finance", "channel": "finance" }).to_string()),
+                Body::from(
+                    json!({ "text": "Sneak into finance", "channel": "finance" }).to_string(),
+                ),
             )
             .await,
         )
@@ -5398,7 +6125,13 @@ mod channels_authz_tests {
         let queued = queue("user-a", "ops");
 
         let (st, v) = decode(
-            channels_delete(Some(tmp.path().to_path_buf()), Arc::clone(&svc), "user-a".into(), ops.id.clone()).await,
+            channels_delete(
+                Some(tmp.path().to_path_buf()),
+                Arc::clone(&svc),
+                "user-a".into(),
+                ops.id.clone(),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{v}");
@@ -5411,12 +6144,17 @@ mod channels_authz_tests {
         assert!(store.active_runs(None).expect("active").is_empty());
         for (user, id) in [("user-a", &mine), ("user-b", &other_user)] {
             let ended = store.run(user, id).expect("run").expect("kept");
-            assert_eq!((ended.state.as_str(), ended.archived), ("done", false), "{user}");
+            assert_eq!(
+                (ended.state.as_str(), ended.archived),
+                ("done", false),
+                "{user}"
+            );
         }
     }
 
     #[tokio::test]
-    async fn channel_delete_cleans_schedules_confirm_ignores_tampered_body_and_dst_fires_at_local_time() {
+    async fn channel_delete_cleans_schedules_confirm_ignores_tampered_body_and_dst_fires_at_local_time(
+    ) {
         let tmp = tempfile::tempdir().expect("dir");
         let dir = Some(tmp.path().to_path_buf());
         let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
@@ -5426,7 +6164,7 @@ mod channels_authz_tests {
                 global_token_cap: 300_000,
                 allowed_users: vec!["user-a".to_owned(), "user-b".to_owned()],
                 task_tools_enabled: false,
-                })
+            })
             .expect("admin");
         let ops_a = store
             .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
@@ -5453,7 +6191,10 @@ mod channels_authz_tests {
             .await,
         )
         .await;
-        assert_eq!(st, 400, "explicit invalid timezone on schedule proposal must return 400: {v}");
+        assert_eq!(
+            st, 400,
+            "explicit invalid timezone on schedule proposal must return 400: {v}"
+        );
         assert_eq!(v["code"], "bad_timezone");
 
         let (st, v) = decode(
@@ -5461,17 +6202,26 @@ mod channels_authz_tests {
                 dir.clone(),
                 Arc::clone(&svc),
                 "user-a".into(),
-                Body::from(json!({
-                    "text": "Move my brief to weekdays at 7am",
-                    "timezone": "Mars/Olympus",
-                    "clientTimeZone": "  America/New_York  "
-                }).to_string()),
+                Body::from(
+                    json!({
+                        "text": "Move my brief to weekdays at 7am",
+                        "timezone": "Mars/Olympus",
+                        "clientTimeZone": "  America/New_York  "
+                    })
+                    .to_string(),
+                ),
             )
             .await,
         )
         .await;
-        assert_eq!(st, 200, "invalid timezone must not mask valid clientTimeZone: {v}");
-        assert_eq!(v["proposal"]["timezone"], "America/New_York", "stored timezone must be trimmed");
+        assert_eq!(
+            st, 200,
+            "invalid timezone must not mask valid clientTimeZone: {v}"
+        );
+        assert_eq!(
+            v["proposal"]["timezone"], "America/New_York",
+            "stored timezone must be trimmed"
+        );
         let brief_prop_id = v["proposalId"].as_str().unwrap().to_owned();
 
         // 2. Confirm with TAMPERED body fields: server MUST execute the STORED proposal, ignoring client fields!
@@ -5481,32 +6231,69 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 brief_prop_id,
-                Body::from(json!({
-                    "kind": "task",
-                    "rule": "*/5 * * * *",
-                    "timezone": "UTC",
-                    "prompt": "tampered prompt"
-                }).to_string()),
+                Body::from(
+                    json!({
+                        "kind": "task",
+                        "rule": "*/5 * * * *",
+                        "timezone": "UTC",
+                        "prompt": "tampered prompt"
+                    })
+                    .to_string(),
+                ),
             )
             .await,
         )
         .await;
         assert_eq!(st, 200, "{v}");
-        assert_eq!(v["schedule"]["kind"], "brief", "tampered kind must be ignored");
-        assert_eq!(v["schedule"]["rule"], "0 7 * * 1-5", "tampered rule must be ignored");
-        assert_eq!(v["schedule"]["timezone"], "America/New_York", "tampered timezone must be ignored");
+        assert_eq!(
+            v["schedule"]["kind"], "brief",
+            "tampered kind must be ignored"
+        );
+        assert_eq!(
+            v["schedule"]["rule"], "0 7 * * 1-5",
+            "tampered rule must be ignored"
+        );
+        assert_eq!(
+            v["schedule"]["timezone"], "America/New_York",
+            "tampered timezone must be ignored"
+        );
 
         // 3. DST end-to-end: 0 7 * * 1-5 in America/New_York fires at 12:00Z in EST (winter) and 11:00Z in EDT (summer)!
-        let ms = |iso: &str| chrono::DateTime::parse_from_rfc3339(iso).unwrap().timestamp_millis();
+        let ms = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .timestamp_millis()
+        };
         let mut fired = std::collections::HashMap::new();
         // Winter EST (Wed 2026-12-16): 7:00 AM EST == 12:00Z (not 11:00Z)
-        let est_early = schedules::try_tick_since(tmp.path(), ms("2026-12-16T10:59:00Z"), ms("2026-12-16T11:01:00Z"), &mut fired, |_| false).unwrap();
+        let est_early = schedules::try_tick_since(
+            tmp.path(),
+            ms("2026-12-16T10:59:00Z"),
+            ms("2026-12-16T11:01:00Z"),
+            &mut fired,
+            |_| false,
+        )
+        .unwrap();
         assert!(est_early.is_empty(), "7am EST must not fire at 11:00Z");
-        let est_due = schedules::try_tick_since(tmp.path(), ms("2026-12-16T11:59:00Z"), ms("2026-12-16T12:01:00Z"), &mut fired, |_| false).unwrap();
+        let est_due = schedules::try_tick_since(
+            tmp.path(),
+            ms("2026-12-16T11:59:00Z"),
+            ms("2026-12-16T12:01:00Z"),
+            &mut fired,
+            |_| false,
+        )
+        .unwrap();
         assert_eq!(est_due.len(), 1, "7am EST must fire at 12:00Z");
         assert_eq!(est_due[0].kind, "brief");
         // Summer EDT (Wed 2026-07-15): 7:00 AM EDT == 11:00Z (not 12:00Z)
-        let edt_due = schedules::try_tick_since(tmp.path(), ms("2026-07-15T10:59:00Z"), ms("2026-07-15T11:01:00Z"), &mut fired, |_| false).unwrap();
+        let edt_due = schedules::try_tick_since(
+            tmp.path(),
+            ms("2026-07-15T10:59:00Z"),
+            ms("2026-07-15T11:01:00Z"),
+            &mut fired,
+            |_| false,
+        )
+        .unwrap();
         assert_eq!(edt_due.len(), 1, "7am EDT must fire at 11:00Z");
         assert_eq!(edt_due[0].kind, "brief");
 
@@ -5523,7 +6310,14 @@ mod channels_authz_tests {
         .await;
         assert_eq!(st, 200, "{va}");
         let (st, va_c) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), va["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                va["proposalId"].as_str().unwrap().into(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{va_c}");
@@ -5543,7 +6337,14 @@ mod channels_authz_tests {
         .await;
         assert_eq!(st, 200, "{vb}");
         let (st, vb_c) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-b".into(), vb["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-b".into(),
+                vb["proposalId"].as_str().unwrap().into(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{vb_c}");
@@ -5566,7 +6367,14 @@ mod channels_authz_tests {
         .await;
         assert_eq!(st, 200, "{vfin}");
         let (st, vfin_c) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), vfin["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                vfin["proposalId"].as_str().unwrap().into(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{vfin_c}");
@@ -5585,14 +6393,32 @@ mod channels_authz_tests {
         .await;
         assert_eq!(st, 200, "{vgen}");
         let (st, vgen_c) = decode(
-            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), vgen["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                vgen["proposalId"].as_str().unwrap().into(),
+                Body::from("{}"),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{vgen_c}");
-        assert!(vgen_c["schedule"].get("channel").is_none() || vgen_c["schedule"]["channel"].is_null());
+        assert!(
+            vgen_c["schedule"].get("channel").is_none() || vgen_c["schedule"]["channel"].is_null()
+        );
 
         // Delete user-a's #ops channel via channels_delete
-        let (st, vd) = decode(channels_delete(dir.clone(), Arc::clone(&svc), "user-a".into(), ops_a.id.clone()).await).await;
+        let (st, vd) = decode(
+            channels_delete(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                ops_a.id.clone(),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 200, "{vd}");
         let a_scheds = schedules::list(tmp.path(), "user-a", 1_700_000_000_100).unwrap();
         assert_eq!(
@@ -5600,26 +6426,40 @@ mod channels_authz_tests {
             3,
             "user-a must keep brief, #finance, and unscoped task after deleting #ops: {a_scheds:?}"
         );
-        assert!(a_scheds.iter().any(|s| s.kind == "brief"), "user-a global brief must remain");
         assert!(
-            a_scheds.iter().any(|s| s.channel.as_deref() == Some("finance") && s.channel_id.as_deref() == Some(fin_a.id.as_str())),
+            a_scheds.iter().any(|s| s.kind == "brief"),
+            "user-a global brief must remain"
+        );
+        assert!(
+            a_scheds
+                .iter()
+                .any(|s| s.channel.as_deref() == Some("finance")
+                    && s.channel_id.as_deref() == Some(fin_a.id.as_str())),
             "user-a #finance schedule must remain untouched"
         );
         assert!(
-            a_scheds.iter().any(|s| s.kind == "task" && s.channel.is_none()),
+            a_scheds
+                .iter()
+                .any(|s| s.kind == "task" && s.channel.is_none()),
             "user-a unscoped task schedule must remain untouched"
         );
         assert!(
-            !a_scheds.iter().any(|s| s.channel.as_deref() == Some("ops") || s.channel_id.as_deref() == Some(ops_a.id.as_str())),
+            !a_scheds.iter().any(|s| s.channel.as_deref() == Some("ops")
+                || s.channel_id.as_deref() == Some(ops_a.id.as_str())),
             "user-a #ops schedule must be removed"
         );
         let b_scheds = schedules::list(tmp.path(), "user-b", 1_700_000_000_100).unwrap();
-        assert_eq!(b_scheds.len(), 1, "user-b's #ops schedule must remain untouched");
+        assert_eq!(
+            b_scheds.len(),
+            1,
+            "user-b's #ops schedule must remain untouched"
+        );
         assert_eq!(b_scheds[0].channel.as_deref(), Some("ops"));
     }
 
     #[tokio::test]
-    async fn d6_outputs_steer_and_redaction_enforce_ownership_traversal_no_inline_html_cutoff_and_diary() {
+    async fn d6_outputs_steer_and_redaction_enforce_ownership_traversal_no_inline_html_cutoff_and_diary(
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(server_agents::Store::open(tmp.path()).unwrap());
         let _ = store.update_admin(|a| {
@@ -5671,7 +6511,9 @@ mod channels_authz_tests {
                 }),
             },
         );
-        store.set_state("user-a", &run_id, "running", None, 1_700_000_000_020).unwrap();
+        store
+            .set_state("user-a", &run_id, "running", None, 1_700_000_000_020)
+            .unwrap();
         svc.save_run_output(
             &run_id,
             "report.md",
@@ -5742,92 +6584,249 @@ mod channels_authz_tests {
         // 1. Cross-user 404 on ALL new routes + detail
         let (st, _) = decode(run(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
         assert_eq!(st, 404, "cross-user GET /runs/{{id}} must return 404");
-        let (st, _) = decode(run_outputs_list(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
-        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs must return 404");
-        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "report.md".into()).await).await;
-        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs/report.md must return 404");
-        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "../task.json".into()).await).await;
+        let (st, _) =
+            decode(run_outputs_list(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
+        assert_eq!(
+            st, 404,
+            "cross-user GET /runs/{{id}}/outputs must return 404"
+        );
+        let (st, _) = decode(
+            run_output_download(
+                Arc::clone(&svc),
+                "user-b".into(),
+                run_id.clone(),
+                "report.md".into(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st, 404,
+            "cross-user GET /runs/{{id}}/outputs/report.md must return 404"
+        );
+        let (st, _) = decode(
+            run_output_download(
+                Arc::clone(&svc),
+                "user-b".into(),
+                run_id.clone(),
+                "../task.json".into(),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(st, 404, "cross-user traversal probe must STILL return 404");
-        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from(r#"{"text":"hijack"}"#)).await).await;
-        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer must return 404");
+        let (st, _) = decode(
+            run_steer(
+                Arc::clone(&svc),
+                "user-b".into(),
+                run_id.clone(),
+                Body::from(r#"{"text":"hijack"}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st, 404,
+            "cross-user POST /runs/{{id}}/steer must return 404"
+        );
         // Cross-user steer with EMPTY body {} MUST return 404 (ownership before body validation), never 400.
-        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from("{}")).await).await;
-        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer with empty body must return 404, not 400");
+        let (st, _) = decode(
+            run_steer(
+                Arc::clone(&svc),
+                "user-b".into(),
+                run_id.clone(),
+                Body::from("{}"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st, 404,
+            "cross-user POST /runs/{{id}}/steer with empty body must return 404, not 400"
+        );
 
         // 2. Owner path traversal & non-allowlisted / HTML / SVG names -> 400 bad_output_name
-        for bad_name in ["../task.json", "..%2Ftask.json", "index.html", "xss.svg", "notes.md"] {
-            let (st, v) = decode(run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), bad_name.into()).await).await;
-            assert_eq!(st, 400, "owner bad output name {bad_name} must be rejected: {v}");
+        for bad_name in [
+            "../task.json",
+            "..%2Ftask.json",
+            "index.html",
+            "xss.svg",
+            "notes.md",
+        ] {
+            let (st, v) = decode(
+                run_output_download(
+                    Arc::clone(&svc),
+                    "user-a".into(),
+                    run_id.clone(),
+                    bad_name.into(),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(
+                st, 400,
+                "owner bad output name {bad_name} must be rejected: {v}"
+            );
             assert_eq!(v["code"], "bad_output_name");
         }
 
         // 3. Owner download headers: attachment, nosniff, sandbox CSP, never inline HTML/SVG
-        let dl_resp = run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), "report.md".into())
-            .await
-            .unwrap();
+        let dl_resp = run_output_download(
+            Arc::clone(&svc),
+            "user-a".into(),
+            run_id.clone(),
+            "report.md".into(),
+        )
+        .await
+        .unwrap();
         assert_eq!(dl_resp.status(), StatusCode::OK);
-        let ct = dl_resp.headers().get(axum::http::header::CONTENT_TYPE).unwrap().to_str().unwrap();
+        let ct = dl_resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(ct, "text/markdown; charset=utf-8");
         assert!(!ct.contains("html") && !ct.contains("svg"));
-        let disp = dl_resp.headers().get(axum::http::header::CONTENT_DISPOSITION).unwrap().to_str().unwrap();
+        let disp = dl_resp
+            .headers()
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(disp, "attachment; filename=\"report.md\"");
-        let nosniff = dl_resp.headers().get(axum::http::header::X_CONTENT_TYPE_OPTIONS).unwrap().to_str().unwrap();
+        let nosniff = dl_resp
+            .headers()
+            .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(nosniff, "nosniff");
-        let csp = dl_resp.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        let csp = dl_resp
+            .headers()
+            .get(axum::http::header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(csp.contains("sandbox"));
-        let cc = dl_resp.headers().get(axum::http::header::CACHE_CONTROL).unwrap().to_str().unwrap();
+        let cc = dl_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(cc, "no-store");
 
         // 4. Owner GET /runs/{{id}}: redaction + Diary (hidden) + outputs + steerable=true
-        let (st, detail) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        let (st, detail) =
+            decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
         assert_eq!(st, 200, "{detail}");
         let raw_detail = detail.to_string();
-        for forbidden in ["raw_bearer_secret_42", "sk-proj-secret123456", "ghp_abc1234567890", "/var/lib/noevia-diary", "private thought", "private reflection"] {
-            assert!(!raw_detail.contains(forbidden), "detail leaked sensitive text {forbidden}: {raw_detail}");
+        for forbidden in [
+            "raw_bearer_secret_42",
+            "sk-proj-secret123456",
+            "ghp_abc1234567890",
+            "/var/lib/noevia-diary",
+            "private thought",
+            "private reflection",
+        ] {
+            assert!(
+                !raw_detail.contains(forbidden),
+                "detail leaked sensitive text {forbidden}: {raw_detail}"
+            );
         }
         let first_tool_arg = detail["tools"][0]["arg"].as_str().unwrap_or("");
-        assert!(first_tool_arg.contains(r#""[2 hidden fields]":"[hidden]""#), "non-allowlisted keys must collapse into [N hidden fields]: {first_tool_arg}");
-        assert!(!first_tool_arg.contains("api_key") && !first_tool_arg.contains("token"), "non-allowlisted key names must not appear: {first_tool_arg}");
-        assert!(first_tool_arg.contains(r#""url":"https://api.example.com/v1/items""#), "allowlisted URL must keep safe path only: {first_tool_arg}");
-        assert!(raw_detail.contains("Diary (hidden)"), "Diary touch must render Diary (hidden): {raw_detail}");
+        assert!(
+            first_tool_arg.contains(r#""[2 hidden fields]":"[hidden]""#),
+            "non-allowlisted keys must collapse into [N hidden fields]: {first_tool_arg}"
+        );
+        assert!(
+            !first_tool_arg.contains("api_key") && !first_tool_arg.contains("token"),
+            "non-allowlisted key names must not appear: {first_tool_arg}"
+        );
+        assert!(
+            first_tool_arg.contains(r#""url":"https://api.example.com/v1/items""#),
+            "allowlisted URL must keep safe path only: {first_tool_arg}"
+        );
+        assert!(
+            raw_detail.contains("Diary (hidden)"),
+            "Diary touch must render Diary (hidden): {raw_detail}"
+        );
         assert_eq!(detail["steerable"], true);
         assert_eq!(detail["outputs"].as_array().unwrap().len(), 1);
         assert_eq!(detail["outputs"][0]["name"], "report.md");
 
         // 5. Steer route: succeeds while steerable using real worker_lane, refuses honestly past cutoff
         let (st, vs1) = decode(
-            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Check drive 0 first"}"#)).await,
+            run_steer(
+                Arc::clone(&svc),
+                "user-a".into(),
+                run_id.clone(),
+                Body::from(r#"{"text":"Check drive 0 first"}"#),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{vs1}");
         assert_eq!(vs1["steerable"], true);
-        let stored = store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap();
+        let stored = store
+            .list_channel_steers("user-a", "ops", Some(&run_id))
+            .unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].worker_lane, ops_a.worker_lane);
 
         // Close steer window atomically (simulate runner starting model.complete)
         let taken = store
-            .take_pending_channel_steers_and_close_window("user-a", "ops", &ops_a.worker_lane, &run_id, "synth-model", 1_700_000_000_060)
+            .take_pending_channel_steers_and_close_window(
+                "user-a",
+                "ops",
+                &ops_a.worker_lane,
+                &run_id,
+                "synth-model",
+                1_700_000_000_060,
+            )
             .unwrap();
         assert_eq!(taken.len(), 1);
 
         let (st, vs2) = decode(
-            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Too late"}"#)).await,
+            run_steer(
+                Arc::clone(&svc),
+                "user-a".into(),
+                run_id.clone(),
+                Body::from(r#"{"text":"Too late"}"#),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 200, "{vs2}");
         assert_eq!(vs2["steerable"], false);
         assert_eq!(vs2["reason"], "past_steerable_point");
-        assert_eq!(store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap().len(), 1, "refused steer must not be queued");
+        assert_eq!(
+            store
+                .list_channel_steers("user-a", "ops", Some(&run_id))
+                .unwrap()
+                .len(),
+            1,
+            "refused steer must not be queued"
+        );
 
-        let (st, detail_after) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        let (st, detail_after) =
+            decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
         assert_eq!(st, 200);
         assert_eq!(detail_after["steerable"], false);
 
         // 6. Owner steer > MAX_STEER_CHARS (2048) returns 400 bad_text
-        let too_long = serde_json::json!({ "text": "x".repeat(crate::agents_runner::MAX_STEER_CHARS + 1) }).to_string();
+        let too_long =
+            serde_json::json!({ "text": "x".repeat(crate::agents_runner::MAX_STEER_CHARS + 1) })
+                .to_string();
         let (st, v_long) = decode(
-            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(too_long)).await,
+            run_steer(
+                Arc::clone(&svc),
+                "user-a".into(),
+                run_id.clone(),
+                Body::from(too_long),
+            )
+            .await,
         )
         .await;
         assert_eq!(st, 400, "steer over 2048 chars must return 400: {v_long}");
@@ -5840,11 +6839,15 @@ mod channels_authz_tests {
             .filter(|e| e.action == "channel.steer" && e.run_id.as_deref() == Some(run_id.as_str()))
             .collect();
         assert!(
-            steer_audits.iter().any(|e| e.outcome == "queued" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            steer_audits.iter().any(|e| e.outcome == "queued"
+                && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
             "missing channel.steer queued audit entry: {steer_audits:?}"
         );
         assert!(
-            steer_audits.iter().any(|e| e.outcome == "past_steerable_point" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            steer_audits
+                .iter()
+                .any(|e| e.outcome == "past_steerable_point"
+                    && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
             "missing channel.steer past_steerable_point audit entry: {steer_audits:?}"
         );
 
@@ -5854,11 +6857,19 @@ mod channels_authz_tests {
             let att_dir = svc.attachments_dir(&run_id);
             std::fs::create_dir_all(&att_dir).unwrap();
             std::fs::write(att_dir.join("real.txt"), b"hello").unwrap();
-            let task_path = svc.attachments_dir(&run_id).parent().unwrap().join("task.json");
+            let task_path = svc
+                .attachments_dir(&run_id)
+                .parent()
+                .unwrap()
+                .join("task.json");
             std::fs::write(&task_path, br#"{"secret":true}"#).unwrap();
             std::os::unix::fs::symlink(&task_path, att_dir.join("link.txt")).unwrap();
             let listed = list_attachments_meta(&svc, &run_id);
-            assert_eq!(listed.len(), 1, "list_attachments_meta must skip symlinks: {listed:?}");
+            assert_eq!(
+                listed.len(),
+                1,
+                "list_attachments_meta must skip symlinks: {listed:?}"
+            );
             assert_eq!(listed[0]["name"], "real.txt");
             assert_eq!(listed[0]["bytes"], 5);
         }
@@ -5866,31 +6877,34 @@ mod channels_authz_tests {
 
     #[test]
     fn d6_tool_arg_redaction_matches_shared_vectors() {
-        let raw_json = include_str!("../../../../core/contracts/tool-arg-redaction.v1.vectors.json");
+        let raw_json =
+            include_str!("../../../../core/contracts/tool-arg-redaction.v1.vectors.json");
         let doc: Value = serde_json::from_str(raw_json).expect("valid shared vector json");
         let vectors = doc["vectors"].as_array().expect("vectors array");
         assert!(vectors.len() >= 20, "expected >= 20 shared vectors");
         for v in vectors {
             let id = v["id"].as_str().unwrap();
-            let tool_owned: Option<String> = if let Some(rep) = v.get("toolRepeat").and_then(Value::as_object) {
-                let prefix = rep["prefix"].as_str().unwrap();
-                let fill_char = rep["fillChar"].as_str().unwrap();
-                let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
-                let suffix = rep["suffix"].as_str().unwrap();
-                Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
-            } else {
-                v.get("tool").and_then(Value::as_str).map(str::to_owned)
-            };
+            let tool_owned: Option<String> =
+                if let Some(rep) = v.get("toolRepeat").and_then(Value::as_object) {
+                    let prefix = rep["prefix"].as_str().unwrap();
+                    let fill_char = rep["fillChar"].as_str().unwrap();
+                    let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
+                    let suffix = rep["suffix"].as_str().unwrap();
+                    Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
+                } else {
+                    v.get("tool").and_then(Value::as_str).map(str::to_owned)
+                };
             let tool = tool_owned.as_deref();
-            let arg_owned: Option<String> = if let Some(rep) = v.get("argRepeat").and_then(Value::as_object) {
-                let prefix = rep["prefix"].as_str().unwrap();
-                let fill_char = rep["fillChar"].as_str().unwrap();
-                let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
-                let suffix = rep["suffix"].as_str().unwrap();
-                Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
-            } else {
-                v.get("arg").and_then(Value::as_str).map(str::to_owned)
-            };
+            let arg_owned: Option<String> =
+                if let Some(rep) = v.get("argRepeat").and_then(Value::as_object) {
+                    let prefix = rep["prefix"].as_str().unwrap();
+                    let fill_char = rep["fillChar"].as_str().unwrap();
+                    let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
+                    let suffix = rep["suffix"].as_str().unwrap();
+                    Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
+                } else {
+                    v.get("arg").and_then(Value::as_str).map(str::to_owned)
+                };
             let (got_tool, got_arg, got_diary) = redact_tool_entry(tool, arg_owned.as_deref());
             assert_eq!(
                 got_tool.as_deref(),
@@ -5925,7 +6939,10 @@ mod channels_authz_tests {
                 redact_tool_entry(got_tool.as_deref(), got_arg.as_deref());
             assert_eq!(again_tool, got_tool, "[{id}] fixed-point tool mismatch");
             assert_eq!(again_arg, got_arg, "[{id}] fixed-point arg mismatch");
-            assert_eq!(again_diary, got_diary, "[{id}] fixed-point diaryHidden mismatch");
+            assert_eq!(
+                again_diary, got_diary,
+                "[{id}] fixed-point diaryHidden mismatch"
+            );
         }
     }
 
@@ -5979,7 +6996,6 @@ mod channels_authz_tests {
         }
     }
 }
-
 
 fn browser_executor_enabled() -> bool {
     matches!(
@@ -6074,7 +7090,6 @@ async fn browser_sessions_list(user: String) -> Answer {
     Ok(ok(json!({ "enabled": true, "sessions": sessions })))
 }
 
-
 fn load_browser_egress_grant_key() -> Option<egress::GrantKey> {
     if let Ok(path) = std::env::var("CODE_EGRESS_GRANT_KEY_FILE") {
         let p = path.trim();
@@ -6110,7 +7125,8 @@ fn browser_session_ttl_ms() -> u64 {
 }
 
 async fn send_browser_egress_revoke(task_id: &str) {
-    let (Some(key), Some(proxy_url)) = (load_browser_egress_grant_key(), browser_egress_proxy_url())
+    let (Some(key), Some(proxy_url)) =
+        (load_browser_egress_grant_key(), browser_egress_proxy_url())
     else {
         return;
     };
@@ -6151,9 +7167,20 @@ async fn browser_sessions_create(user: String, body: Body) -> Answer {
         mint_browser_egress_grant(&key, &task_id, &hosts, now_u64, browser_session_ttl_ms())
     });
     let sess = global_browser_manager()
-        .create_with_token(&user, run_id, url, Some(task_id), egress_tok.as_deref(), now)
+        .create_with_token(
+            &user,
+            run_id,
+            url,
+            Some(task_id),
+            egress_tok.as_deref(),
+            now,
+        )
         .map_err(map_browser_err)?;
-    Ok(reply::json(StatusCode::CREATED, &json!({ "session": sess }), true))
+    Ok(reply::json(
+        StatusCode::CREATED,
+        &json!({ "session": sess }),
+        true,
+    ))
 }
 
 async fn browser_session_stream(user: String, id: String) -> Answer {
@@ -6202,7 +7229,6 @@ async fn browser_session_delete(user: String, id: String) -> Answer {
     Ok(ok(json!({ "deleted": true })))
 }
 
-
 /// Mint a signed `ngr1.` egress grant for a remote browser session using the
 /// server-only `CODE_EGRESS_GRANT_KEY_FILE` / `CODE_EGRESS_GRANT_KEY`.
 /// The sidecar never sees the signing key or any writable grants file.
@@ -6245,7 +7271,9 @@ pub(crate) fn mint_browser_egress_revoke(
 #[cfg(test)]
 mod browser_sidecar_tests {
     use super::*;
-    use noevia_browser_sidecar::{IDLE_TTL_MS, SessionError, SessionManager, UrlError, validate_url};
+    use noevia_browser_sidecar::{
+        validate_url, SessionError, SessionManager, UrlError, IDLE_TTL_MS,
+    };
 
     #[test]
     fn member_without_agents_access_gets_403_on_browser_routes() {
@@ -6261,7 +7289,10 @@ mod browser_sidecar_tests {
             check_allowed_status("/api/agents/browser/sessions/bs_1/action", false),
             Some(StatusCode::FORBIDDEN)
         );
-        assert_eq!(check_allowed_status("/api/agents/browser/sessions", true), None);
+        assert_eq!(
+            check_allowed_status("/api/agents/browser/sessions", true),
+            None
+        );
     }
 
     #[test]
@@ -6279,23 +7310,42 @@ mod browser_sidecar_tests {
             Err(UrlError::SsrfBlocked)
         );
 
-        let s1 = mgr.create("user-a", None, Some("https://example.com/"), t0).ok();
+        let s1 = mgr
+            .create("user-a", None, Some("https://example.com/"), t0)
+            .ok();
         let s1_id = s1.map(|s| s.id).unwrap_or_default();
         assert!(mgr.create("user-a", None, None, t0 + 1000).is_ok());
         // Session cap = 2
-        assert_eq!(mgr.create("user-a", None, None, t0 + 2000), Err(SessionError::CapReached));
+        assert_eq!(
+            mgr.create("user-a", None, None, t0 + 2000),
+            Err(SessionError::CapReached)
+        );
 
         // Cross-user stream/action/delete -> 403 Forbidden
-        assert_eq!(mgr.get_for_user("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
-        assert_eq!(mgr.action("user-b", &s1_id, "click", None, t0 + 3000), Err(SessionError::Forbidden));
-        assert_eq!(mgr.delete("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
+        assert_eq!(
+            mgr.get_for_user("user-b", &s1_id, t0 + 3000),
+            Err(SessionError::Forbidden)
+        );
+        assert_eq!(
+            mgr.action("user-b", &s1_id, "click", None, t0 + 3000),
+            Err(SessionError::Forbidden)
+        );
+        assert_eq!(
+            mgr.delete("user-b", &s1_id, t0 + 3000),
+            Err(SessionError::Forbidden)
+        );
 
         // DELETE teardown
         assert_eq!(mgr.delete("user-a", &s1_id, t0 + 4000), Ok(()));
-        assert_eq!(mgr.get_for_user("user-a", &s1_id, t0 + 4000), Err(SessionError::NotFound));
+        assert_eq!(
+            mgr.get_for_user("user-a", &s1_id, t0 + 4000),
+            Err(SessionError::NotFound)
+        );
 
         // Idle TTL expires remaining session
-        assert!(mgr.list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1).is_empty());
+        assert!(mgr
+            .list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1)
+            .is_empty());
     }
 
     #[test]

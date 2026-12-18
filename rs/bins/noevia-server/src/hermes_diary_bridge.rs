@@ -15,10 +15,13 @@
 //!   service credential (`X-Noevia-Service-Token: nvs_...`), verifies the server's active upstream
 //!   under BOTH `provider_egress` op 1 (`external_row`) AND op 7 (`diary_external`) (never trusts
 //!   client model/provider headers), re-checks live account status (`users.disabled_at`,
-//!   `role='admin'`, `user_features.diary_enabled`, `legacy_pending`) on every call, taints the
-//!   caller's service credential persistently across restarts until `grant.exp_ms + 15 min` (fail
-//!   closed on corrupt store) so every gateway/web/forwarding route refuses external upstreams at
-//!   dispatch time, enforces read-only operations/scopes/bounds/caps/rate-limits, and writes
+//!   `role='admin'`, `user_features.diary_enabled`, `legacy_pending`) on every call, enforces a
+//!   persistent TENANT-WIDE taint across restarts (refusing external upstreams & web egress for
+//!   EVERY credential of that owner — all `nvs_` scopes, `nva_` device tokens, and browser sessions
+//!   — failing closed on corrupt store) until explicit owner reset on Surface A
+//!   (`POST /api/diary/hermes-bridge/taint/clear`, hard 24h minimum after last read, no auto-expiry),
+//!   requires `NOEVIA_GATEWAY=1` + local gate on Surface B (`503` fail-closed), enforces read-only
+//!   operations/scopes/bounds/caps/rate-limits, and writes
 //!   strictly metadata-only per-tenant audit logs.
 
 use crate::{identity, reply, serve as http_serve, App};
@@ -67,10 +70,10 @@ pub const DEFAULT_TTL_MINUTES: u64 = 15;
 pub const MAX_TTL_MINUTES: u64 = 60;
 pub const IDLE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 const CLOCK_SKEW_MS: i64 = 15_000;
-/// Taint grace period past grant expiry (15 minutes).
-pub const TAINT_GRACE_MS: i64 = 15 * 60 * 1000;
-/// Bounded maximum active tainted credentials stored per tenant.
-pub const MAX_TAINTED_CREDENTIALS_PER_TENANT: usize = 64;
+/// Hard minimum wait (24 hours) after the last Diary read before the owner may explicitly clear
+/// tenant-wide taint on Surface A (`POST /api/diary/hermes-bridge/taint/clear`). Taint never
+/// auto-expires before an explicit owner-confirmed reset.
+pub const MIN_TAINT_CLEAR_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// Maximum size of persisted `hermes-diary-tainted.json` (fail closed above this).
 const MAX_TAINT_FILE_BYTES: usize = 64 * 1024;
 
@@ -734,19 +737,27 @@ struct GrantRecord {
     in_flight: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Persistent tenant-wide Diary egress taint record (`users/<uid>/hermes-diary-tainted.json`, v3).
+/// Once `tainted == true`, EVERY credential of `user_id` (`nvs_*`, `nva_*`, browser sessions) is
+/// refused for any external dispatch until the owner explicitly clears taint on Surface A after
+/// `min_clear_at_ms` (`last_read_at_ms + 24h`). Never auto-expires.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaintedCredential {
-    pub token_id: String,
-    pub tainted_at_ms: i64,
-    pub tainted_until_ms: i64,
+pub struct TenantTaintRecord {
+    pub tainted: bool,
+    pub first_tainted_at_ms: i64,
+    pub last_read_at_ms: i64,
+    pub min_clear_at_ms: i64,
+    pub last_grant_id: Option<String>,
+    pub last_token_id: Option<String>,
+    pub cleared_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PersistedTaintFile {
+struct PersistedTenantTaintFile {
     version: u32,
-    credentials: Vec<TaintedCredential>,
+    taint: TenantTaintRecord,
 }
 
 /// Metadata-only audit entry — NEVER contains Diary text, fact text, or grant/lease tokens.
@@ -795,9 +806,9 @@ pub struct FactProposal {
 #[derive(Default)]
 struct InnerState {
     grants: HashMap<String, GrantRecord>,
-    /// Per-tenant credential taint ledger: `user_id -> (service_token_id -> TaintedCredential)`.
-    /// Bounded to `MAX_TAINTED_CREDENTIALS_PER_TENANT` per tenant; mirrored atomically on disk.
-    tainted_by_user: HashMap<String, HashMap<String, TaintedCredential>>,
+    /// Per-tenant persistent taint cache: `user_id -> TenantTaintRecord` (O(1) per tenant,
+    /// mirrored atomically on disk before RAM commit).
+    tainted_tenants: HashMap<String, TenantTaintRecord>,
     /// Per-tenant bounded audit buffers so unauthenticated/other-tenant calls can NEVER evict an owner's entries.
     audit_by_user: HashMap<String, VecDeque<AuditEntry>>,
     unknown_audit: VecDeque<AuditEntry>,
@@ -832,26 +843,21 @@ impl BridgeState {
         }
     }
 
-    /// Blocking check: returns `true` if `token_id` for `user_id` is currently tainted (before
-    /// `tainted_until_ms`), OR if `users/<uid>/hermes-diary-tainted.json` is corrupt/unreadable
-    /// (**fails closed**: treats every credential for that tenant as tainted!).
-    pub fn is_credential_tainted_blocking(
-        &self,
-        data_dir: Option<&Path>,
-        user_id: &str,
-        token_id: &str,
-        now_ms: i64,
-    ) -> bool {
-        if !is_safe_ascii_id(user_id) || !is_safe_ascii_id(token_id) {
+    /// Blocking tenant-wide taint check (shared by `identity::service_scope_check` and
+    /// [`diary_egress_tainted`]): returns `true` if `user_id` has active Diary bridge taint in RAM
+    /// or on disk (`users/<uid>/hermes-diary-tainted.json`), OR if the taint file is corrupt /
+    /// unreadable / wrong version, OR if the lock is poisoned (**FAIL CLOSED**).
+    /// Taint NEVER auto-expires — it stays `true` until explicit owner clear after the 24h floor.
+    pub fn is_tenant_tainted_blocking(&self, data_dir: Option<&Path>, user_id: &str) -> bool {
+        if !is_safe_ascii_id(user_id) {
             return true;
         }
         match self.inner.lock() {
             Ok(guard) => {
                 if guard
-                    .tainted_by_user
+                    .tainted_tenants
                     .get(user_id)
-                    .and_then(|m| m.get(token_id))
-                    .is_some_and(|t| now_ms < t.tainted_until_ms)
+                    .is_some_and(|rec| rec.tainted)
                 {
                     return true;
                 }
@@ -860,125 +866,54 @@ impl BridgeState {
         }
         if let Some(dir) = data_dir {
             match load_persisted_taint_file(dir, user_id) {
-                Err(()) => return true, // Corrupt or unreadable taint file -> FAIL CLOSED (all tainted)
-                Ok(Some(list)) => {
-                    if list
-                        .iter()
-                        .any(|t| t.token_id == token_id && now_ms < t.tainted_until_ms)
-                    {
-                        return true;
-                    }
-                }
-                Ok(None) => {}
+                Err(()) => return true, // Corrupt or unreadable taint file -> FAIL CLOSED
+                Ok(Some(rec)) if rec.tainted => return true,
+                Ok(_) => {}
             }
         }
         false
     }
 
-    /// Async wrapper for [`Self::is_credential_tainted_blocking`] that runs disk I/O off the
-    /// async worker thread via `spawn_blocking`. Fails closed on task join failure.
-    pub async fn is_credential_tainted(
+    /// Async wrapper for [`Self::is_tenant_tainted_blocking`] that runs disk I/O off the async
+    /// worker thread via `spawn_blocking`. Fails closed (`true`) on join error.
+    pub async fn diary_egress_tainted(
         self: &Arc<Self>,
         data_dir: Option<PathBuf>,
         user_id: String,
-        token_id: String,
-        now_ms: i64,
     ) -> bool {
         let state = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            state.is_credential_tainted_blocking(data_dir.as_deref(), &user_id, &token_id, now_ms)
+            state.is_tenant_tainted_blocking(data_dir.as_deref(), &user_id)
         })
         .await
         .unwrap_or(true)
     }
 
-    /// Blocking check for external web egress (`/api/web/*`): returns `true` if `token_id` is
-    /// tainted OR if `user_id` has ANY active (unexpired) tainted credential OR if the tenant's
-    /// taint file is corrupt/unreadable (**fails closed**). Necessary because `web_search` is a
-    /// standalone service-token scope held on a separate `token_id` from `inference`.
-    pub fn is_web_egress_tainted_blocking(
-        &self,
-        data_dir: Option<&Path>,
-        user_id: &str,
-        token_id: &str,
-        now_ms: i64,
-    ) -> bool {
-        if self.is_credential_tainted_blocking(data_dir, user_id, token_id, now_ms) {
-            return true;
-        }
-        match self.inner.lock() {
-            Ok(guard) => {
-                if guard
-                    .tainted_by_user
-                    .get(user_id)
-                    .is_some_and(|m| m.values().any(|t| now_ms < t.tainted_until_ms))
-                {
-                    return true;
-                }
-            }
-            Err(_) => return true,
-        }
-        if let Some(dir) = data_dir {
-            match load_persisted_taint_file(dir, user_id) {
-                Err(()) => return true,
-                Ok(Some(list)) => {
-                    if list.iter().any(|t| now_ms < t.tainted_until_ms) {
-                        return true;
-                    }
-                }
-                Ok(None) => {}
-            }
-        }
-        false
-    }
-
-    /// Async wrapper for [`Self::is_web_egress_tainted_blocking`]. Fails closed on join error.
-    pub async fn is_web_egress_tainted(
-        self: &Arc<Self>,
-        data_dir: Option<PathBuf>,
-        user_id: String,
-        token_id: String,
-        now_ms: i64,
-    ) -> bool {
-        let state = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            state.is_web_egress_tainted_blocking(data_dir.as_deref(), &user_id, &token_id, now_ms)
-        })
-        .await
-        .unwrap_or(true)
-    }
-
-    /// Test-only helper to adjust a credential's `tainted_until_ms` in RAM and on disk for
-    /// deterministic expiry testing without sleeping 15 minutes.
-    pub fn test_set_taint_until_for_verification(
+    /// Test-only helper to adjust a tenant's persisted + RAM `last_read_at_ms` / `min_clear_at_ms`
+    /// for deterministic 24h-floor and no-auto-expiry testing without sleeping 24 hours.
+    pub fn test_set_tenant_taint_times_for_verification(
         &self,
         data_dir: &Path,
         user_id: &str,
-        token_id: &str,
-        new_until_ms: i64,
+        last_read_at_ms: i64,
+        min_clear_at_ms: i64,
     ) {
         let Ok(_io) = self.io_lock.lock() else {
             return;
         };
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(slot) = guard
-                .tainted_by_user
-                .get_mut(user_id)
-                .and_then(|m| m.get_mut(token_id))
-            {
-                slot.tainted_until_ms = new_until_ms;
+            if let Some(rec) = guard.tainted_tenants.get_mut(user_id) {
+                rec.last_read_at_ms = last_read_at_ms;
+                rec.min_clear_at_ms = min_clear_at_ms;
             }
         }
-        if let Ok(Some(mut list)) = load_persisted_taint_file(data_dir, user_id) {
-            for item in &mut list {
-                if item.token_id == token_id {
-                    item.tainted_until_ms = new_until_ms;
-                }
-            }
+        if let Ok(Some(mut rec)) = load_persisted_taint_file(data_dir, user_id) {
+            rec.last_read_at_ms = last_read_at_ms;
+            rec.min_clear_at_ms = min_clear_at_ms;
             let dir = data_dir.join("users").join(user_id);
-            if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTaintFile {
-                version: 2,
-                credentials: list,
+            if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+                version: 3,
+                taint: rec,
             }) {
                 let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
             }
@@ -1028,6 +963,27 @@ impl BridgeState {
             .get(gid)
             .map(|r| r.last_used_ms)
     }
+}
+
+/// Shared tenant-wide egress taint check called by EVERY external dispatch route (`gateway::serve`,
+/// `gateway_embed`, `web_search_routes`, `chat_turn`, `agents_routes`, `cli_provider_routes`,
+/// `browser_routes`, `research_routes`, `missions_routes`). Fails closed (`true`) on corrupt taint
+/// store, poisoned lock, or task error.
+pub async fn diary_egress_tainted(app: &Arc<App>, user_id: &str) -> bool {
+    app.hermes_diary_bridge
+        .diary_egress_tainted(app.config.data_dir.clone(), user_id.to_owned())
+        .await
+}
+
+/// Standard `403` refusal response for external dispatch blocked by active tenant-wide Diary taint.
+pub fn diary_tainted_refused_response() -> Response<Body> {
+    no_store_json(
+        StatusCode::FORBIDDEN,
+        json!({
+            "error": "diary_tainted_external_refused",
+            "code": "diary_tainted_external_refused",
+        }),
+    )
 }
 
 /// Whether `path` belongs to either Surface A or Surface B.
@@ -1228,14 +1184,15 @@ fn load_persisted_approved_facts(data_dir: &Path, user_id: &str) -> Vec<FactProp
         .collect()
 }
 
-/// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json`.
-/// - `Ok(None)`: file does not exist yet (no persisted taint).
-/// - `Ok(Some(list))`: valid v2 taint file.
-/// - `Err(())`: corrupt JSON, wrong version/schema, oversized file, or I/O error -> **FAIL CLOSED**.
+/// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json` (schema v3).
+/// - `Ok(None)`: file does not exist yet (never tainted).
+/// - `Ok(Some(rec))`: valid v3 tenant taint record.
+/// - `Err(())`: corrupt JSON, wrong version/schema (including legacy v1/v2), oversized file,
+///   invalid timestamps, or I/O error -> **FAIL CLOSED** (treated as tainted).
 fn load_persisted_taint_file(
     data_dir: &Path,
     user_id: &str,
-) -> Result<Option<Vec<TaintedCredential>>, ()> {
+) -> Result<Option<TenantTaintRecord>, ()> {
     if !is_safe_ascii_id(user_id) {
         return Err(());
     }
@@ -1255,28 +1212,40 @@ fn load_persisted_taint_file(
     if bytes.len() > MAX_TAINT_FILE_BYTES {
         return Err(());
     }
-    let parsed: PersistedTaintFile = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    if parsed.version != 2 || parsed.credentials.len() > MAX_TAINTED_CREDENTIALS_PER_TENANT {
+    let parsed: PersistedTenantTaintFile = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if parsed.version != 3 {
         return Err(());
     }
-    for c in &parsed.credentials {
-        if !is_safe_ascii_id(&c.token_id) || c.tainted_until_ms <= 0 || c.tainted_at_ms <= 0 {
+    let rec = parsed.taint;
+    if rec.first_tainted_at_ms <= 0
+        || rec.last_read_at_ms <= 0
+        || rec.min_clear_at_ms < rec.last_read_at_ms
+    {
+        return Err(());
+    }
+    if let Some(ref gid) = rec.last_grant_id {
+        if !is_safe_ascii_id(gid) {
             return Err(());
         }
     }
-    Ok(Some(parsed.credentials))
+    if let Some(ref tid) = rec.last_token_id {
+        if !is_safe_ascii_id(tid) {
+            return Err(());
+        }
+    }
+    Ok(Some(rec))
 }
 
-/// Atomically persists credential taint `(user_id, token_id)` until `tainted_until_ms` BEFORE
-/// updating RAM. Never overwrites a corrupt taint file, never evicts an active (unexpired) taint,
-/// and caps storage to `MAX_TAINTED_CREDENTIALS_PER_TENANT` per tenant.
-async fn record_credential_taint(
+/// Atomically persists tenant-wide Diary taint for `user_id` BEFORE updating RAM or returning
+/// any Diary bytes. Never overwrites a corrupt taint file (`500 taint_store_corrupt`) and sets
+/// `min_clear_at_ms = max(existing, now_ms + MIN_TAINT_CLEAR_WAIT_MS)` (24h hard minimum).
+async fn record_tenant_taint(
     app: &Arc<App>,
     data_dir: PathBuf,
     user_id: String,
+    grant_id: String,
     token_id: String,
     now_ms: i64,
-    tainted_until_ms: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
     let state = Arc::clone(&app.hermes_diary_bridge);
     tokio::task::spawn_blocking(move || {
@@ -1289,74 +1258,60 @@ async fn record_credential_taint(
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
         // 1. Read existing disk store; fail closed on corruption (never silently overwrite).
-        let disk_list = match load_persisted_taint_file(&data_dir, &user_id) {
-            Ok(Some(v)) => v,
-            Ok(None) => Vec::new(),
+        let existing_disk = match load_persisted_taint_file(&data_dir, &user_id) {
+            Ok(opt) => opt,
             Err(()) => return Err((StatusCode::INTERNAL_SERVER_ERROR, "taint_store_corrupt")),
         };
-
-        // 2. Merge active (unexpired) entries from disk + RAM for this tenant.
-        let mut active: HashMap<String, TaintedCredential> = HashMap::new();
-        for c in disk_list {
-            if now_ms < c.tainted_until_ms {
-                active.insert(c.token_id.clone(), c);
-            }
-        }
-        {
+        let existing_ram = {
             let guard = state
                 .inner
                 .lock()
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
-            if let Some(mem) = guard.tainted_by_user.get(&user_id) {
-                for (tid, c) in mem {
-                    if now_ms < c.tainted_until_ms {
-                        active
-                            .entry(tid.clone())
-                            .and_modify(|e| {
-                                e.tainted_until_ms = e.tainted_until_ms.max(c.tainted_until_ms);
-                            })
-                            .or_insert_with(|| c.clone());
-                    }
-                }
-            }
-        }
+            guard.tainted_tenants.get(&user_id).cloned()
+        };
+        let prev = existing_disk.or(existing_ram);
+        let first_tainted_at_ms = prev
+            .as_ref()
+            .filter(|r| r.tainted)
+            .map(|r| r.first_tainted_at_ms)
+            .unwrap_or(now_ms);
+        let last_read_at_ms = prev
+            .as_ref()
+            .map(|r| r.last_read_at_ms.max(now_ms))
+            .unwrap_or(now_ms);
+        let floor_ms = now_ms.saturating_add(MIN_TAINT_CLEAR_WAIT_MS);
+        let min_clear_at_ms = prev
+            .as_ref()
+            .filter(|r| r.tainted)
+            .map(|r| r.min_clear_at_ms.max(floor_ms))
+            .unwrap_or(floor_ms);
 
-        // 3. Enforce bounded per-tenant cap without ever dropping an active taint.
-        if let Some(existing) = active.get_mut(&token_id) {
-            existing.tainted_until_ms = existing.tainted_until_ms.max(tainted_until_ms);
-        } else {
-            if active.len() >= MAX_TAINTED_CREDENTIALS_PER_TENANT {
-                return Err((StatusCode::TOO_MANY_REQUESTS, "taint_store_full"));
-            }
-            active.insert(
-                token_id.clone(),
-                TaintedCredential {
-                    token_id: token_id.clone(),
-                    tainted_at_ms: now_ms,
-                    tainted_until_ms,
-                },
-            );
-        }
-
-        let mut credentials: Vec<TaintedCredential> = active.values().cloned().collect();
-        credentials.sort_by(|a, b| a.token_id.cmp(&b.token_id));
+        let rec = TenantTaintRecord {
+            tainted: true,
+            first_tainted_at_ms,
+            last_read_at_ms,
+            min_clear_at_ms,
+            last_grant_id: Some(grant_id),
+            last_token_id: Some(token_id),
+            cleared_at_ms: None,
+        };
         let dir = data_dir.join("users").join(&user_id);
-        let bytes = serde_json::to_vec_pretty(&PersistedTaintFile {
-            version: 2,
-            credentials,
+        let bytes = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+            version: 3,
+            taint: rec.clone(),
         })
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
-        // 4. Persist atomically BEFORE updating RAM (fail closed on any I/O error).
+        // 2. Persist atomically BEFORE updating RAM (fail closed on any I/O error).
         atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
-        // 5. Commit to RAM only after durable disk write succeeded.
+        // 3. Commit to RAM only after durable disk write succeeded.
         let mut guard = state
             .inner
             .lock()
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
-        guard.tainted_by_user.insert(user_id, active);
+        guard.tainted_tenants.insert(user_id, rec);
         Ok(())
     })
     .await
@@ -1548,8 +1503,14 @@ struct UnlockReq {
     confirmed: bool,
     ttl_minutes: Option<u64>,
     scope: Option<Vec<String>>,
-    /// Optional Hermes `nvs_` service token grant ID to pin at unlock time.
+    /// Required Hermes `nvs_` service token grant ID pinned at unlock time (R3-1).
     service_token_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClearTaintReq {
+    confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -1595,6 +1556,7 @@ async fn serve_owner(
         (&Method::POST, "/facts/reject") => {
             owner_decide_fact(app, &owner, peer_ip, body, false).await
         }
+        (&Method::POST, "/taint/clear") => owner_clear_taint(app, &owner, peer_ip, body).await,
         _ => no_store_json(
             StatusCode::METHOD_NOT_ALLOWED,
             json!({ "error": "method_not_allowed" }),
@@ -1683,9 +1645,16 @@ async fn owner_unlock(
         }
     };
     let token_hash = sha256_bytes(token.as_bytes());
+    // R3-1: serviceTokenId is REQUIRED at unlock and MUST name a live, non-expired `nvs_`
+    // service grant belonging to this owner with `Scope::Inference` or `Scope::InferenceLocal`.
     let pinned_svc_id = match req.service_token_id.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(tid) if is_safe_ascii_id(tid) => Some(tid.to_owned()),
+        None | Some("") => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "service_token_id_required" }),
+            );
+        }
+        Some(tid) if is_safe_ascii_id(tid) => tid.to_owned(),
         Some(_) => {
             return no_store_json(
                 StatusCode::BAD_REQUEST,
@@ -1693,6 +1662,54 @@ async fn owner_unlock(
             );
         }
     };
+    let app_for_tok = Arc::clone(app);
+    let tok_uid = owner.user.id.clone();
+    let tok_id_check = pinned_svc_id.clone();
+    let tok_valid = tokio::task::spawn_blocking(move || -> Result<bool, ()> {
+        let store = app_for_tok.identity.store_blocking().map_err(|_| ())?;
+        let sql = format!(
+            "SELECT device_grants.client_name, device_grants.expires_at              FROM device_grants              WHERE device_grants.id=?1 AND device_grants.user_id=?2 AND {}",
+            server_auth::service::REAL_GRANT_SQL
+        );
+        let row = store
+            .read(|r| {
+                r.row(&sql, [&tok_id_check, &tok_uid], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?))
+                })
+            })
+            .map_err(|_| ())?;
+        let Some((client_name, expires_at)) = row else {
+            return Ok(false);
+        };
+        if expires_at.is_some_and(|e| e <= now_ms as f64) {
+            return Ok(false);
+        }
+        let Some(parsed) = server_auth::service::parse_client_name(&client_name) else {
+            return Ok(false);
+        };
+        let has_inf = parsed.scopes.contains(&server_auth::service::Scope::Inference)
+            || parsed
+                .scopes
+                .contains(&server_auth::service::Scope::InferenceLocal);
+        Ok(has_inf)
+    })
+    .await;
+    match tok_valid {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_service_token" }),
+            );
+        }
+        _ => {
+            return no_store_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "auth_store_unavailable" }),
+            );
+        }
+    }
+    let pinned_svc_id = Some(pinned_svc_id);
     let record = GrantRecord {
         gid: gid.clone(),
         user_id: owner.user.id.clone(),
@@ -1872,7 +1889,7 @@ async fn owner_revoke(
 
 async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
     let now_ms = identity::now_ms();
-    let (active_grants, mem_tainted, pending_facts) = {
+    let (active_grants, mem_taint, pending_facts) = {
         let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1903,54 +1920,25 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
                 })
             })
             .collect();
-        let mem_tainted: Vec<TaintedCredential> = guard
-            .tainted_by_user
-            .get(&owner.user.id)
-            .map(|m| {
-                m.values()
-                    .filter(|t| now_ms < t.tainted_until_ms)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mem_taint = guard.tainted_tenants.get(&owner.user.id).cloned();
         let pending_facts = guard
             .proposals
             .values()
             .filter(|p| p.user_id == owner.user.id && p.status == FactStatus::Pending)
             .count();
-        (active_grants, mem_tainted, pending_facts)
+        (active_grants, mem_taint, pending_facts)
     };
 
-    let (tainted_credentials, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone()
-    {
+    let (taint_rec, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone() {
         let uid = owner.user.id.clone();
         match tokio::task::spawn_blocking(move || load_persisted_taint_file(&dir, &uid)).await {
-            Ok(Ok(disk_opt)) => {
-                let mut by_tid: HashMap<String, TaintedCredential> = HashMap::new();
-                if let Some(disk_list) = disk_opt {
-                    for t in disk_list {
-                        if now_ms < t.tainted_until_ms {
-                            by_tid.insert(t.token_id.clone(), t);
-                        }
-                    }
-                }
-                for t in mem_tainted {
-                    by_tid
-                        .entry(t.token_id.clone())
-                        .and_modify(|e| {
-                            e.tainted_until_ms = e.tainted_until_ms.max(t.tainted_until_ms);
-                        })
-                        .or_insert(t);
-                }
-                let mut v: Vec<TaintedCredential> = by_tid.into_values().collect();
-                v.sort_by(|a, b| a.token_id.cmp(&b.token_id));
-                (v, false)
-            }
-            _ => (mem_tainted, true),
+            Ok(Ok(disk_opt)) => (disk_opt.or(mem_taint), false),
+            _ => (mem_taint, true),
         }
     } else {
-        (mem_tainted, false)
+        (mem_taint, false)
     };
+    let diary_tainted = taint_store_corrupt || taint_rec.as_ref().is_some_and(|r| r.tainted);
 
     no_store_json(
         StatusCode::OK,
@@ -1962,11 +1950,247 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
                 .as_ref()
                 .is_some_and(|c| c.bind_addr.is_some()),
             "activeGrants": active_grants,
-            "taintedCredentials": tainted_credentials,
+            "diaryTainted": diary_tainted,
+            "taintLastReadAtMs": taint_rec.as_ref().map(|r| r.last_read_at_ms),
+            "taintMinClearAtMs": taint_rec.as_ref().map(|r| r.min_clear_at_ms),
             "taintStoreCorrupt": taint_store_corrupt,
             "pendingFacts": pending_facts,
         }),
     )
+}
+
+/// Explicit owner taint clear (`POST /api/diary/hermes-bridge/taint/clear`, R3-2).
+/// Requires authenticated owner session + `{"confirmed": true}`, refuses while any active grant
+/// exists (`409 active_grants_present`), enforces a hard 24h minimum after `last_read_at_ms`
+/// (`409 taint_clear_too_early`), refuses without overwriting corrupt disk files (`500`),
+/// persists atomically before updating RAM, and writes a metadata-only audit entry.
+async fn owner_clear_taint(
+    app: &Arc<App>,
+    owner: &server_auth::Identity,
+    peer_ip: IpAddr,
+    body: Body,
+) -> Response<Body> {
+    let bytes = match read_bounded_body(body).await {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let req: ClearTaintReq = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(_) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_taint_clear_request" }),
+            );
+        }
+    };
+    if !req.confirmed {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "owner_confirmation_required" }),
+        );
+    }
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "diary_unavailable" }),
+        );
+    };
+    let now_ms = identity::now_ms();
+    let uid = owner.user.id.clone();
+    let state = Arc::clone(&app.hermes_diary_bridge);
+
+    let has_active_grant = {
+        let Ok(guard) = state.inner.lock() else {
+            return no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "state_unavailable" }),
+            );
+        };
+        guard.grants.values().any(|g| {
+            g.user_id == uid
+                && g.revoked_at_ms.is_none()
+                && now_ms < g.exp_ms
+                && now_ms - g.last_used_ms < g.idle_ms
+        })
+    };
+    if has_active_grant {
+        record_audit(
+            app,
+            AuditEntry {
+                id: random_uuid_v4(),
+                ts_utc: now_utc_iso(),
+                user_id: uid,
+                grant_id: None,
+                hermes_session_id: None,
+                event_type: "taint_clear_denied".into(),
+                operation: "taint_clear".into(),
+                scope_summary: None,
+                entries_returned: 0,
+                bytes_returned: 0,
+                model_id: None,
+                provider_class: "owner".into(),
+                decision: "deny".into(),
+                deny_reason: Some("active_grants_present".into()),
+                source_ip: peer_ip.to_string(),
+            },
+        );
+        return no_store_json(
+            StatusCode::CONFLICT,
+            json!({ "error": "active_grants_present" }),
+        );
+    }
+
+    let uid_io = uid.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _io_guard = state.io_lock.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "taint_persist_failed",
+                None,
+            )
+        })?;
+        let disk_opt = match load_persisted_taint_file(&data_dir, &uid_io) {
+            Ok(opt) => opt,
+            Err(()) => {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "taint_store_corrupt",
+                    None,
+                ))
+            }
+        };
+        let ram_opt = {
+            let guard = state
+                .inner
+                .lock()
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable", None))?;
+            guard.tainted_tenants.get(&uid_io).cloned()
+        };
+        let Some(prev) = disk_opt.or(ram_opt) else {
+            return Ok(false);
+        };
+        if !prev.tainted {
+            return Ok(false);
+        }
+        let hard_floor = prev
+            .last_read_at_ms
+            .saturating_add(MIN_TAINT_CLEAR_WAIT_MS)
+            .max(prev.min_clear_at_ms);
+        if now_ms < hard_floor {
+            return Err((
+                StatusCode::CONFLICT,
+                "taint_clear_too_early",
+                Some(hard_floor),
+            ));
+        }
+        let cleared = TenantTaintRecord {
+            tainted: false,
+            first_tainted_at_ms: prev.first_tainted_at_ms,
+            last_read_at_ms: prev.last_read_at_ms,
+            min_clear_at_ms: hard_floor,
+            last_grant_id: prev.last_grant_id,
+            last_token_id: prev.last_token_id,
+            cleared_at_ms: Some(now_ms),
+        };
+        let dir = data_dir.join("users").join(&uid_io);
+        let bytes = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+            version: 3,
+            taint: cleared.clone(),
+        })
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "taint_persist_failed",
+                None,
+            )
+        })?;
+        atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "taint_persist_failed",
+                None,
+            )
+        })?;
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable", None))?;
+        guard.tainted_tenants.insert(uid_io, cleared);
+        Ok(true)
+    })
+    .await
+    .unwrap_or(Err((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "taint_persist_failed",
+        None,
+    )));
+
+    match outcome {
+        Ok(was_tainted) => {
+            record_audit(
+                app,
+                AuditEntry {
+                    id: random_uuid_v4(),
+                    ts_utc: now_utc_iso(),
+                    user_id: uid,
+                    grant_id: None,
+                    hermes_session_id: None,
+                    event_type: "taint_cleared".into(),
+                    operation: "taint_clear".into(),
+                    scope_summary: None,
+                    entries_returned: 0,
+                    bytes_returned: 0,
+                    model_id: None,
+                    provider_class: "owner".into(),
+                    decision: "allow".into(),
+                    deny_reason: None,
+                    source_ip: peer_ip.to_string(),
+                },
+            );
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "cleared": true,
+                    "wasTainted": was_tainted,
+                    "clearedAtMs": now_ms,
+                }),
+            )
+        }
+        Err((status, code, floor_opt)) => {
+            record_audit(
+                app,
+                AuditEntry {
+                    id: random_uuid_v4(),
+                    ts_utc: now_utc_iso(),
+                    user_id: uid,
+                    grant_id: None,
+                    hermes_session_id: None,
+                    event_type: "taint_clear_denied".into(),
+                    operation: "taint_clear".into(),
+                    scope_summary: None,
+                    entries_returned: 0,
+                    bytes_returned: 0,
+                    model_id: None,
+                    provider_class: "owner".into(),
+                    decision: "deny".into(),
+                    deny_reason: Some(code.into()),
+                    source_ip: peer_ip.to_string(),
+                },
+            );
+            if let Some(min_clear_at_ms) = floor_opt {
+                no_store_json(
+                    status,
+                    json!({
+                        "error": code,
+                        "minClearAtMs": min_clear_at_ms,
+                        "retryAfterMs": min_clear_at_ms.saturating_sub(now_ms),
+                    }),
+                )
+            } else {
+                no_store_json(status, json!({ "error": code }))
+            }
+        }
+    }
 }
 
 async fn owner_audit(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
@@ -2964,14 +3188,14 @@ async fn serve_internal(
             "account_not_eligible",
         );
     }
-    let grant_exp_ms = {
-        let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() else {
+    {
+        let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({ "error": "state_unavailable" }),
             );
         };
-        let Some(slot) = guard.grants.get_mut(&payload.gid) else {
+        let Some(slot) = guard.grants.get(&payload.gid) else {
             return deny(
                 StatusCode::UNAUTHORIZED,
                 &payload.uid,
@@ -2982,30 +3206,38 @@ async fn serve_internal(
                 "grant_invalid",
             );
         };
-        if let Some(ref bound_tid) = slot.service_token_id {
-            if bound_tid != &svc_info.token_id {
-                drop(guard);
-                return deny(
-                    StatusCode::FORBIDDEN,
-                    &payload.uid,
-                    Some(payload.gid.clone()),
-                    Some(payload.sid.clone()),
-                    op_name,
-                    "unknown_refused",
-                    "credential_mismatch",
-                );
-            }
-        } else {
-            slot.service_token_id = Some(svc_info.token_id.clone());
+        // R3-1: service_token_id is pinned at unlock; refuse if absent or mismatched.
+        if slot.service_token_id.as_deref() != Some(svc_info.token_id.as_str()) {
+            drop(guard);
+            return deny(
+                StatusCode::FORBIDDEN,
+                &payload.uid,
+                Some(payload.gid.clone()),
+                Some(payload.sid.clone()),
+                op_name,
+                "unknown_refused",
+                "credential_mismatch",
+            );
         }
-        slot.exp_ms
-    };
+    }
     let Some(data_dir) = app.config.data_dir.clone() else {
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "diary_unavailable" }),
         );
     };
+    // R3-3: Surface B requires NOEVIA_GATEWAY=1 AND a configured local inference gate; fail closed 503.
+    if !app.config.gateway || app.config.maint.gate.is_none() {
+        return deny(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &payload.uid,
+            Some(payload.gid.clone()),
+            Some(payload.sid.clone()),
+            op_name,
+            "unknown_refused",
+            "local_gateway_required",
+        );
+    }
     // Verify the server's active default upstream row & gate are strictly local (BOTH op 1 + op 7).
     if verify_app_default_upstream_local(app).is_err() {
         return deny(
@@ -3019,7 +3251,6 @@ async fn serve_internal(
         );
     }
     let model_id = format!("local:{}", app.config.default_provider_row.0);
-    let taint_until_ms = grant_exp_ms.saturating_add(TAINT_GRACE_MS);
 
     // 10. Live DB account eligibility re-check on EVERY Surface B call (F5).
     let owner_role = match check_live_account_eligibility(app, &payload.uid).await {
@@ -3150,13 +3381,13 @@ async fn serve_internal(
                 bounded.push(f);
             }
             let count = u32::try_from(bounded.len()).unwrap_or(u32::MAX);
-            if let Err((st, code)) = record_credential_taint(
+            if let Err((st, code)) = record_tenant_taint(
                 app,
                 data_dir.clone(),
                 payload.uid.clone(),
+                payload.gid.clone(),
                 svc_info.token_id.clone(),
                 now_ms,
-                taint_until_ms,
             )
             .await
             {
@@ -3509,13 +3740,17 @@ async fn serve_internal(
                 let today_str = reply
                     .body
                     .as_ref()
-                    .and_then(|b| b.get("today").as_str())
+                    .and_then(|b| b.get("day").as_str().or_else(|| b.get("today").as_str()))
                     .unwrap_or("today")
                     .to_owned();
                 let log = reply
                     .body
                     .as_ref()
-                    .and_then(|b| b.get("log").as_str())
+                    .and_then(|b| {
+                        b.get("today_log")
+                            .as_str()
+                            .or_else(|| b.get("log").as_str())
+                    })
                     .unwrap_or("");
                 let cap = MAX_DAY_BYTES.min(remaining_budget);
                 let (text, truncated) = clip_utf8(log, cap);
@@ -3712,14 +3947,14 @@ async fn serve_internal(
         }
     };
 
-    // 13. Persist credential taint BEFORE returning a single byte of Diary content!
-    if let Err((st, code)) = record_credential_taint(
+    // 13. Persist tenant-wide Diary taint BEFORE returning a single byte of Diary content!
+    if let Err((st, code)) = record_tenant_taint(
         app,
         data_dir,
         payload.uid.clone(),
+        payload.gid.clone(),
         svc_info.token_id,
         now_ms,
-        taint_until_ms,
     )
     .await
     {
@@ -3962,58 +4197,66 @@ mod tests {
     }
 
     #[test]
-    fn taint_store_fails_closed_on_corrupt_json_and_respects_expiry() {
+    fn taint_store_fails_closed_on_corrupt_json_and_persists_until_explicit_clear() {
         let tmp = tempfile::tempdir().unwrap();
         let uid = "00000000-0000-4000-8000-0000000000a1";
         let state = BridgeState::new();
         let now = 1_700_000_000_000i64;
-        assert!(!state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+        assert!(!state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
-        // Write corrupt JSON -> MUST fail closed (treat ANY credential as tainted!)
+        // Corrupt JSON -> MUST fail closed (tainted = true!)
         let user_dir = tmp.path().join("users").join(uid);
         std::fs::create_dir_all(&user_dir).unwrap();
         std::fs::write(user_dir.join("hermes-diary-tainted.json"), b"{corrupt json").unwrap();
-        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
-        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-other", now));
-        assert!(state.is_web_egress_tainted_blocking(Some(tmp.path()), uid, "tok-web", now));
+        assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
-        // Wrong schema version -> also fails closed!
+        // Wrong / legacy schema version (v1 / v2) -> also fails closed!
         std::fs::write(
             user_dir.join("hermes-diary-tainted.json"),
-            br#"{"version":1,"sessions":[]}"#,
+            br#"{"version":2,"credentials":[]}"#,
         )
         .unwrap();
-        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+        assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
-        // Valid v2 file with expiry -> tainted before until, untainted after until
+        // Valid v3 active taint -> tainted with NO auto-expiry!
         std::fs::write(
             user_dir.join("hermes-diary-tainted.json"),
-            serde_json::to_vec(&PersistedTaintFile {
-                version: 2,
-                credentials: vec![TaintedCredential {
-                    token_id: "tok-1".into(),
-                    tainted_at_ms: now - 1000,
-                    tainted_until_ms: now + 60_000,
-                }],
+            serde_json::to_vec(&PersistedTenantTaintFile {
+                version: 3,
+                taint: TenantTaintRecord {
+                    tainted: true,
+                    first_tainted_at_ms: now - 10 * MIN_TAINT_CLEAR_WAIT_MS,
+                    last_read_at_ms: now - 10 * MIN_TAINT_CLEAR_WAIT_MS,
+                    min_clear_at_ms: now - 9 * MIN_TAINT_CLEAR_WAIT_MS,
+                    last_grant_id: Some("grant-1".into()),
+                    last_token_id: Some("tok-1".into()),
+                    cleared_at_ms: None,
+                },
             })
             .unwrap(),
         )
         .unwrap();
-        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
-        assert!(!state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-2", now));
-        assert!(state.is_web_egress_tainted_blocking(Some(tmp.path()), uid, "tok-web", now));
-        assert!(!state.is_credential_tainted_blocking(
-            Some(tmp.path()),
-            uid,
-            "tok-1",
-            now + 60_001
-        ));
-        assert!(!state.is_web_egress_tainted_blocking(
-            Some(tmp.path()),
-            uid,
-            "tok-web",
-            now + 60_001
-        ));
+        assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
+
+        // Valid v3 explicitly cleared -> untainted!
+        std::fs::write(
+            user_dir.join("hermes-diary-tainted.json"),
+            serde_json::to_vec(&PersistedTenantTaintFile {
+                version: 3,
+                taint: TenantTaintRecord {
+                    tainted: false,
+                    first_tainted_at_ms: now - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+                    last_read_at_ms: now - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+                    min_clear_at_ms: now - MIN_TAINT_CLEAR_WAIT_MS,
+                    last_grant_id: Some("grant-1".into()),
+                    last_token_id: Some("tok-1".into()),
+                    cleared_at_ms: Some(now),
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
     }
 
     #[test]

@@ -14,8 +14,8 @@ use axum::{
 use noevia_server::config::Config;
 use noevia_server::hermes_diary_bridge::{
     self, IDLE_TIMEOUT_MS, MAX_APPROVED_FACTS_BYTES, MAX_BYTES_PER_GRANT, MAX_CALLS_PER_GRANT,
-    MAX_CONTEXT_BYTES, MAX_DAY_BYTES, MAX_POLICY_PER_MIN, MAX_TAINTED_CREDENTIALS_PER_TENANT,
-    TAINT_GRACE_MS,
+    MAX_CONTEXT_BYTES, MAX_DAY_BYTES, MAX_POLICY_PER_MIN, MAX_READS_PER_MIN,
+    MIN_TAINT_CLEAR_WAIT_MS,
 };
 use noevia_server::App;
 use serde_json::{json, Value};
@@ -43,7 +43,10 @@ const DEVICE_A: &str = "nva_qa-device-access-owner-a";
 const SERVICE_INF_A: &str = "nvs_qa-service-inference-owner-a";
 const SERVICE_INF_A2: &str = "nvs_qa-service-inference-owner-a2";
 const SERVICE_WEB_A: &str = "nvs_qa-service-websearch-owner-a";
+const SERVICE_CHAT_A: &str = "nvs_qa-service-chat-owner-a";
+const SERVICE_AGENT_A: &str = "nvs_qa-service-agent-owner-a";
 const SERVICE_INF_B: &str = "nvs_qa-service-inference-owner-b";
+const SERVICE_WEB_B: &str = "nvs_qa-service-websearch-owner-b";
 const SERVICE_INF_MEMBER: &str = "nvs_qa-service-inference-member";
 const LEGACY_TOKEN: &str = "qa-synthetic-legacy-admin-token-0123456789";
 
@@ -113,21 +116,28 @@ async fn mock_day(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
-    let date = q
-        .get("date")
-        .cloned()
-        .unwrap_or_else(|| "2026-12-18".into());
-    record_mock_call(&st, "GET", &format!("/api/day?date={date}"), &headers);
-    let content = st.large_day_log.lock().unwrap().clone().unwrap_or_else(|| {
-        format!(
-            "# 2026-12\n\n## Tuesday, December 1, 2026\nOlder synthetic entry.\n\n## Thursday, December 10, 2026\nMiddle synthetic entry.\n\n## Friday, December 18, 2026\nToday synthetic entry: {SYNTHETIC_SECRET_LINE}\n"
-        )
-    });
-    Json(json!({
-        "date": date,
-        "month": "2026-12",
-        "log": content,
-    }))
+    if let Some(month) = q.get("month").cloned() {
+        record_mock_call(&st, "GET", &format!("/api/day?month={month}"), &headers);
+        let content = st.large_day_log.lock().unwrap().clone().unwrap_or_else(|| {
+            format!(
+                "# 2026-12\n\n## Tuesday, December 1, 2026\nOlder synthetic entry.\n\n## Thursday, December 10, 2026\nMiddle synthetic entry.\n\n## Friday, December 18, 2026\nToday synthetic entry: {SYNTHETIC_SECRET_LINE}\n"
+            )
+        });
+        Json(json!({
+            "month": month,
+            "log": content,
+        }))
+    } else {
+        record_mock_call(&st, "GET", "/api/day", &headers);
+        let content =
+            st.large_day_log.lock().unwrap().clone().unwrap_or_else(|| {
+                format!("Today synthetic no-date entry: {SYNTHETIC_SECRET_LINE}\n")
+            });
+        Json(json!({
+            "day": "2026-12-18",
+            "today_log": content,
+        }))
+    }
 }
 
 async fn mock_read_file(
@@ -290,10 +300,28 @@ fn seed(dir: &Path) {
             SERVICE_WEB_A,
         ),
         (
+            "qa-svc-chat-a",
+            OWNER_A,
+            "service:hermes-chat:chat",
+            SERVICE_CHAT_A,
+        ),
+        (
+            "qa-svc-agent-a",
+            OWNER_A,
+            "service:hermes-agent:agent",
+            SERVICE_AGENT_A,
+        ),
+        (
             "qa-svc-inf-b",
             OWNER_B,
             "service:hermes:inference",
             SERVICE_INF_B,
+        ),
+        (
+            "qa-svc-web-b",
+            OWNER_B,
+            "service:hermes-web:web_search",
+            SERVICE_WEB_B,
         ),
         (
             "qa-svc-inf-m",
@@ -651,11 +679,55 @@ async fn surface_a_auth_csrf_and_credential_isolation() {
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":false}"#,
+        r#"{"hermesSessionId":"sess-1","confirmed":false,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(no_confirm.status, 400);
     assert_eq!(no_confirm.json()["error"], "owner_confirmation_required");
+
+    // 10. R3-1: serviceTokenId is REQUIRED and validated against live inference grants of owner.
+    for body in [
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-1","confirmed":true,"serviceTokenId":"   "}"#,
+    ] {
+        let missing_tok = send(
+            b.public_addr,
+            "POST",
+            "/api/diary/hermes-bridge/unlock",
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            body,
+        )
+        .await;
+        assert_eq!(missing_tok.status, 400, "body={body}");
+        assert_eq!(missing_tok.json()["error"], "service_token_id_required");
+    }
+
+    for bad_tid in [
+        "nonexistent-grant",
+        "qa-svc-inf-b",
+        "qa-svc-chat-a",
+        "qa-svc-web-a",
+        "qa-dev-a",
+    ] {
+        let bad_tok = send(
+            b.public_addr,
+            "POST",
+            "/api/diary/hermes-bridge/unlock",
+            &cookie_hdrs(b.public_addr, COOKIE_A),
+            &json!({
+                "hermesSessionId": "sess-1",
+                "confirmed": true,
+                "serviceTokenId": bad_tid,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            bad_tok.status, 400,
+            "expected 400 for serviceTokenId={bad_tid}"
+        );
+        assert_eq!(bad_tok.json()["error"], "invalid_service_token");
+    }
 
     assert!(b.mock.calls.lock().unwrap().is_empty());
 }
@@ -681,7 +753,7 @@ async fn network_isolation_empty_bind_off_public_refusal_forwarding_headers_and_
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b_no_bind.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-nb","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-nb","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock_nb.status, 200);
@@ -715,7 +787,7 @@ async fn network_isolation_empty_bind_off_public_refusal_forwarding_headers_and_
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-net","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-net","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
@@ -782,37 +854,36 @@ async fn network_isolation_empty_bind_off_public_refusal_forwarding_headers_and_
 }
 
 #[tokio::test]
-async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() {
+async fn tenant_taint_pinning_egress_persistence_and_explicit_owner_clear() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
     let b = boot_default(tmp.path(), true).await;
-
-    // 0. Self-service lease endpoint is DELETED (404 not_found).
-    let lease_gone = send(
-        b.public_addr,
-        "POST",
-        "/v1/diary-bridge/lease",
-        &[
-            format!("Authorization: Bearer {SERVICE_INF_A}"),
-            "Content-Type: application/json".into(),
-        ],
-        r#"{"hermesSessionId":"sess-t","model":"fast"}"#,
-    )
-    .await;
-    assert_eq!(lease_gone.status, 404);
 
     let unlock = send(
         b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-t","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-t","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
+    let gid = unlock.json()["grantId"].as_str().unwrap().to_owned();
     let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
 
-    // 1. Surface B requires valid, same-tenant, admin `X-Noevia-Service-Token`.
+    // 1. R3-1 + R3-5 #4: Grant is pinned to `qa-svc-inf-a` from creation — BEFORE any read,
+    //    using SERVICE_INF_A2 (another inference token of OWNER_A) MUST fail 403 credential_mismatch!
+    let pre_mismatch = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-t", Some(SERVICE_INF_A2)),
+        "",
+    )
+    .await;
+    assert_eq!(pre_mismatch.status, 403);
+    assert_eq!(pre_mismatch.json()["error"], "credential_mismatch");
+
     let no_svc = send(
         b.internal_addr,
         "GET",
@@ -846,26 +917,31 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
     assert_eq!(member_svc.status, 403);
     assert!(b.mock.calls.lock().unwrap().is_empty());
 
-    // 2. Before any Surface B read succeeds, SERVICE_INF_A is NOT tainted (sees `smart` external role).
-    let pre_models = send(
+    // 2. Before any Surface B read succeeds, OWNER_A is NOT tainted (sees `smart`).
+    let pre_status = send(
         b.public_addr,
         "GET",
-        "/v1/models",
-        &[format!("Authorization: Bearer {SERVICE_INF_A}")],
+        "/api/diary/hermes-bridge/status",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
         "",
     )
     .await;
-    assert_eq!(pre_models.status, 200);
-    let pre_json = pre_models.json();
-    let pre_ids: Vec<&str> = pre_json["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .collect();
-    assert!(pre_ids.contains(&"smart"));
+    assert_eq!(pre_status.status, 200);
+    assert_eq!(pre_status.json()["diaryTainted"], false);
 
-    // 3. Perform ONE valid Surface B read with SERVICE_INF_A -> taints `qa-svc-inf-a` until exp + 15m!
+    for tok in [SERVICE_INF_A, SERVICE_INF_A2] {
+        let pre_m = send(
+            b.public_addr,
+            "GET",
+            "/v1/models/smart",
+            &[format!("Authorization: Bearer {tok}")],
+            "",
+        )
+        .await;
+        assert_eq!(pre_m.status, 200);
+    }
+
+    // 3. Perform ONE valid Surface B read with SERVICE_INF_A -> taints ALL credentials of OWNER_A!
     let ok_read = send(
         b.internal_addr,
         "GET",
@@ -876,107 +952,172 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
     .await;
     assert_eq!(ok_read.status, 200);
 
-    // Grant is now bound to `qa-svc-inf-a`: using a DIFFERENT service token of OWNER_A -> 403 credential_mismatch!
-    let wrong_cred = send(
-        b.internal_addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-t", Some(SERVICE_INF_A2)),
-        "",
-    )
-    .await;
-    assert_eq!(wrong_cred.status, 403);
-    assert_eq!(wrong_cred.json()["error"], "credential_mismatch");
-
-    // 4. Credential taint enforcement WITHOUT ANY voluntary X-Hermes-Session-Id header!
-    // 4a. GET /v1/models strips external roles (`smart`) and `provider:*` rows.
-    let models_tainted = send(
+    let post_status = send(
         b.public_addr,
         "GET",
-        "/v1/models",
-        &[format!("Authorization: Bearer {SERVICE_INF_A}")],
+        "/api/diary/hermes-bridge/status",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
         "",
     )
     .await;
-    assert_eq!(models_tainted.status, 200);
-    let models_json = models_tainted.json();
-    let ids: Vec<&str> = models_json["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .collect();
-    assert!(
-        !ids.iter()
-            .any(|id| id.starts_with("provider:") || *id == "smart"),
-        "tainted credential must hide external providers and external roles, got {ids:?}"
-    );
+    assert_eq!(post_status.status, 200);
+    assert_eq!(post_status.json()["diaryTainted"], true);
+    let last_read_ms = post_status.json()["taintLastReadAtMs"].as_i64().unwrap();
+    let min_clear_ms = post_status.json()["taintMinClearAtMs"].as_i64().unwrap();
+    assert!(min_clear_ms >= last_read_ms + MIN_TAINT_CLEAR_WAIT_MS);
 
-    // 4b. N6: GET /v1/models/{id} strips tainted external role & provider:* (404 model_not_found).
-    for ext_id in ["smart", "provider:custom-openai/gpt-4o"] {
-        let m_by_id = send(
+    // 4. R3-1 Tenant-wide taint across EVERY credential of OWNER_A (including sibling SERVICE_INF_A2!).
+    for tok in [SERVICE_INF_A, SERVICE_INF_A2] {
+        let models_tainted = send(
             b.public_addr,
             "GET",
-            &format!("/v1/models/{ext_id}"),
-            &[format!("Authorization: Bearer {SERVICE_INF_A}")],
+            "/v1/models",
+            &[format!("Authorization: Bearer {tok}")],
             "",
         )
         .await;
-        assert_eq!(m_by_id.status, 404, "expected 404 on /v1/models/{ext_id}");
-    }
-
-    // 4c. POST /v1/chat/completions (both stream: false AND stream: true!) -> 403 diary_tainted_external_refused!
-    for (req_m, stream) in [
-        ("provider:custom-openai/gpt-4o", false),
-        ("provider:custom-openai/gpt-4o", true),
-        ("smart", false),
-        ("smart", true),
-    ] {
-        let chat_ext = send(
-            b.public_addr,
-            "POST",
-            "/v1/chat/completions",
-            &[
-                format!("Authorization: Bearer {SERVICE_INF_A}"),
-                "Content-Type: application/json".into(),
-            ],
-            &json!({
-                "model": req_m,
-                "stream": stream,
-                "messages": [{"role": "user", "content": "hi"}]
-            })
-            .to_string(),
-        )
-        .await;
-        assert_eq!(
-            chat_ext.status, 403,
-            "expected 403 for model={req_m} stream={stream}, got {}",
-            chat_ext.body
+        assert_eq!(models_tainted.status, 200);
+        let models_json = models_tainted.json();
+        let ids: Vec<&str> = models_json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert!(
+            !ids.iter()
+                .any(|id| id.starts_with("provider:") || *id == "smart"),
+            "tainted tenant must hide external providers and roles for every token, got {ids:?}"
         );
-        assert_eq!(
-            chat_ext.json()["error"]["code"],
-            "diary_tainted_external_refused"
-        );
+
+        for ext_id in ["smart", "provider:custom-openai/gpt-4o"] {
+            let m_by_id = send(
+                b.public_addr,
+                "GET",
+                &format!("/v1/models/{ext_id}"),
+                &[format!("Authorization: Bearer {tok}")],
+                "",
+            )
+            .await;
+            assert_eq!(m_by_id.status, 404, "expected 404 on /v1/models/{ext_id}");
+        }
+
+        for (req_m, stream) in [
+            ("provider:custom-openai/gpt-4o", false),
+            ("provider:custom-openai/gpt-4o", true),
+            ("smart", false),
+            ("smart", true),
+        ] {
+            let chat_ext = send(
+                b.public_addr,
+                "POST",
+                "/v1/chat/completions",
+                &[
+                    format!("Authorization: Bearer {tok}"),
+                    "Content-Type: application/json".into(),
+                ],
+                &json!({
+                    "model": req_m,
+                    "stream": stream,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })
+                .to_string(),
+            )
+            .await;
+            assert_eq!(chat_ext.status, 403, "model={req_m} stream={stream}");
+            assert_eq!(
+                chat_ext.json()["error"]["code"],
+                "diary_tainted_external_refused"
+            );
+        }
+
+        for extra_path in ["/v1/completions", "/v1/responses"] {
+            let r = send(
+                b.public_addr,
+                "POST",
+                extra_path,
+                &[
+                    format!("Authorization: Bearer {tok}"),
+                    "Content-Type: application/json".into(),
+                ],
+                r#"{"model":"smart","prompt":"hi"}"#,
+            )
+            .await;
+            assert_eq!(r.status, 403, "expected 403 on {extra_path}");
+            assert_eq!(r.json()["error"]["code"], "diary_tainted_external_refused");
+        }
     }
 
-    // 4d. /v1/completions and /v1/responses -> 403 diary_tainted_external_refused!
-    for extra_path in ["/v1/completions", "/v1/responses"] {
-        let r = send(
-            b.public_addr,
-            "POST",
-            extra_path,
-            &[
-                format!("Authorization: Bearer {SERVICE_INF_A}"),
-                "Content-Type: application/json".into(),
-            ],
-            r#"{"model":"smart","prompt":"hi"}"#,
-        )
-        .await;
-        assert_eq!(r.status, 403, "expected 403 on {extra_path}");
-        assert_eq!(r.json()["error"]["code"], "diary_tainted_external_refused");
-    }
+    // 4b. R3-5 #2: `gateway_embed.rs` `target.base_url` check with LOCAL `INFERENCE_BASE_URL`
+    //     and an external `embedding-config.json` active `baseUrl`!
+    let embed_cfg_path = tmp.path().join("embedding-config.json");
+    std::fs::write(
+        &embed_cfg_path,
+        serde_json::to_string(&json!({
+            "version": 1,
+            "active": {
+                "model": "qa-embed-real",
+                "profile": "embeddinggemma-2",
+                "baseUrl": "https://api.openai.com/v1"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let embed_ext_target = send(
+        b.public_addr,
+        "POST",
+        "/v1/embeddings",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A2}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"embed","input":"hello"}"#,
+    )
+    .await;
+    let _ = std::fs::remove_file(&embed_cfg_path);
+    assert_eq!(
+        embed_ext_target.status, 403,
+        "external embedding target.base_url must be refused: {}",
+        embed_ext_target.body
+    );
+    assert_eq!(
+        embed_ext_target.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
 
-    // 4e. /api/web/search and /api/web/fetch -> 403 diary_tainted_external_refused!
+    // 4c. R3-5 #1 (`identity::service_scope_check`): SERVICE_CHAT_A and SERVICE_AGENT_A are refused!
+    //     Note: NOEVIA_AGENTS_FEED is OFF here, so POST /api/agents/runs hits ONLY `service_scope_check`
+    //     (without taint check it would return 501, NOT 403 diary_tainted_external_refused).
+    let svc_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &[
+            format!("Authorization: Bearer {SERVICE_CHAT_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(svc_chat.status, 403, "SERVICE_CHAT_A: {}", svc_chat.body);
+    assert_eq!(svc_chat.json()["code"], "diary_tainted_external_refused");
+
+    let svc_agent = send(
+        b.public_addr,
+        "POST",
+        "/api/agents/runs",
+        &[
+            format!("Authorization: Bearer {SERVICE_AGENT_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"prompt":"hi"}"#,
+    )
+    .await;
+    assert_eq!(svc_agent.status, 403, "SERVICE_AGENT_A: {}", svc_agent.body);
+    assert_eq!(svc_agent.json()["code"], "diary_tainted_external_refused");
+
+    // 4d. /api/web/search and /api/web/fetch -> 403 diary_tainted_external_refused!
     for (web_path, web_body) in [
         ("/api/web/search", r#"{"query":"weather"}"#),
         ("/api/web/fetch", r#"{"url":"https://example.com"}"#),
@@ -996,28 +1137,109 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
         assert_eq!(r.json()["code"], "diary_tainted_external_refused");
     }
 
-    // 4f. Untainted credentials (OWNER_A's separate SERVICE_INF_A2 and OWNER_B's SERVICE_INF_B) still see `smart`.
-    for untainted_tok in [SERVICE_INF_A2, SERVICE_INF_B] {
-        let r = send(
-            b.public_addr,
-            "GET",
-            "/v1/models/smart",
-            &[format!("Authorization: Bearer {untainted_tok}")],
-            "",
-        )
-        .await;
-        assert_eq!(r.status, 200, "untainted token must still resolve smart");
-    }
+    // 4e. R3-1 Session-auth (browser cookie) AND `nva_` device token on POST /api/chat -> 403!
+    let cookie_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        cookie_chat.status, 403,
+        "COOKIE_A /api/chat: {}",
+        cookie_chat.body
+    );
+    assert_eq!(cookie_chat.json()["code"], "diary_tainted_external_refused");
 
-    // 5. Server restart preserves credential taint on disk!
+    let dev_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &[
+            format!("Authorization: Bearer {DEVICE_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        dev_chat.status, 403,
+        "DEVICE_A /api/chat: {}",
+        dev_chat.body
+    );
+    assert_eq!(dev_chat.json()["code"], "diary_tainted_external_refused");
+
+    // 4f. Mid-session `auto-roles.json` re-pointing: overwrite `fast` -> external provider AFTER read!
+    let roles_path = server_projects::store::user_dir(tmp.path(), OWNER_A)
+        .unwrap()
+        .join("auto-roles.json");
+    std::fs::write(
+        &roles_path,
+        serde_json::to_string(&json!({
+            "fast": "provider:custom-openai/gpt-4o",
+            "smart": "provider:custom-openai/gpt-4o",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let repointed_fast = send(
+        b.public_addr,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"fast","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    std::fs::write(
+        &roles_path,
+        serde_json::to_string(&json!({
+            "fast": "local-qwen",
+            "smart": "provider:custom-openai/gpt-4o",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(repointed_fast.status, 403);
+    assert_eq!(
+        repointed_fast.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
+
+    // 4g. Tenant isolation: OWNER_B is NOT tainted by OWNER_A!
+    let b_ok = send(
+        b.public_addr,
+        "GET",
+        "/v1/models/smart",
+        &[format!("Authorization: Bearer {SERVICE_INF_B}")],
+        "",
+    )
+    .await;
+    assert_eq!(b_ok.status, 200);
+
+    // 5. Server restart preserves tenant taint on disk AND session-auth `POST /api/agents/runs` is refused!
+    let _ = gid;
     drop(b);
-    let b2 = boot_default(tmp.path(), true).await;
+    let b2 = boot_with_env(
+        tmp.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[("NOEVIA_AGENTS_FEED", "1")],
+    )
+    .await;
     let post_restart = send(
         b2.public_addr,
         "POST",
         "/v1/chat/completions",
         &[
-            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            format!("Authorization: Bearer {SERVICE_INF_A2}"),
             "Content-Type: application/json".into(),
         ],
         r#"{"model":"smart","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
@@ -1028,11 +1250,79 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
         post_restart.json()["error"]["code"],
         "diary_tainted_external_refused"
     );
+    let cookie_agents = send(
+        b2.public_addr,
+        "POST",
+        "/api/agents/runs",
+        &cookie_hdrs(b2.public_addr, COOKIE_A),
+        r#"{"prompt":"hi"}"#,
+    )
+    .await;
+    assert_eq!(
+        cookie_agents.status, 403,
+        "COOKIE_A /api/agents/runs: {}",
+        cookie_agents.body
+    );
+    assert_eq!(
+        cookie_agents.json()["code"],
+        "diary_tainted_external_refused"
+    );
+
+    let dev_agents = send(
+        b2.public_addr,
+        "POST",
+        "/api/agents/runs",
+        &[
+            format!("Authorization: Bearer {DEVICE_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"prompt":"hi"}"#,
+    )
+    .await;
+    assert_eq!(
+        dev_agents.status, 403,
+        "DEVICE_A /api/agents/runs: {}",
+        dev_agents.body
+    );
+    assert_eq!(dev_agents.json()["code"], "diary_tainted_external_refused");
     drop(b2);
 
-    // 6. Item 2 / N2: Cloud INFERENCE_BASE_URL (`https://api.openai.com/v1`) is classified as EXTERNAL!
-    //    - Surface B refuses with 403 local_model_required (0 sidecar calls)
-    //    - Tainted SERVICE_INF_A hitting /v1/chat/completions (even `fast`!) AND /v1/embeddings -> 403!
+    // 6. R3-5 #3 (`gateway_chat.rs` `gate.base()` check):
+    //    LOCAL `INFERENCE_BASE_URL` + EXTERNAL `MODEL_MANAGER_BASE_URL` (`http://1.1.1.1:8099`)!
+    //    `verify_app_default_upstream_local` passes, so ONLY `verify_upstream_url_local(gate.base())` blocks!
+    let b_ext_gate = boot_with_env(
+        tmp.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[("MODEL_MANAGER_BASE_URL", "http://1.1.1.1:8099")],
+    )
+    .await;
+    let chat_ext_gate = send(
+        b_ext_gate.public_addr,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"fast","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        chat_ext_gate.status, 403,
+        "external gate.base() must be refused: {}",
+        chat_ext_gate.body
+    );
+    assert_eq!(
+        chat_ext_gate.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
+    drop(b_ext_gate);
+
+    // 7. Cloud INFERENCE_BASE_URL (`https://api.openai.com/v1`) is classified as EXTERNAL!
     let b_cloud = boot_with_env(
         tmp.path(),
         true,
@@ -1048,10 +1338,11 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-cloud","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-cloud","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock_c.status, 200);
+    let gid_c = unlock_c.json()["grantId"].as_str().unwrap().to_owned();
     let tok_c = unlock_c.json()["grantToken"].as_str().unwrap().to_owned();
     let surf_b_cloud = send(
         b_cloud.internal_addr,
@@ -1099,18 +1390,91 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
         "diary_tainted_external_refused"
     );
 
-    // 7. After grant expiry + 15 min (`TAINT_GRACE_MS`), taint expires cleanly.
-    assert_eq!(TAINT_GRACE_MS, 15 * 60 * 1000);
+    // 8. R3-2: Persistent taint until EXPLICIT owner clear with 24h hard floor (NO auto-expiry!).
+    assert_eq!(MIN_TAINT_CLEAR_WAIT_MS, 24 * 60 * 60 * 1000);
+
+    // 8a. confirmed: false -> 400
+    let clear_unconf = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        r#"{"confirmed":false}"#,
+    )
+    .await;
+    assert_eq!(clear_unconf.status, 400);
+    assert_eq!(clear_unconf.json()["error"], "owner_confirmation_required");
+
+    // 8b. Non-owner / non-session credentials cannot clear taint -> 403
+    for hdrs in [
+        cookie_hdrs(b_cloud.public_addr, COOKIE_MEMBER),
+        vec![
+            format!("Authorization: Bearer {DEVICE_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        vec![
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+    ] {
+        let r = send(
+            b_cloud.public_addr,
+            "POST",
+            "/api/diary/hermes-bridge/taint/clear",
+            &hdrs,
+            r#"{"confirmed":true}"#,
+        )
+        .await;
+        assert_eq!(r.status, 403);
+    }
+
+    // 8c. Active grant present (`gid_c`) -> 409 active_grants_present
+    let clear_active = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        r#"{"confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(clear_active.status, 409);
+    assert_eq!(clear_active.json()["error"], "active_grants_present");
+
+    // Revoke active grant, then immediately try clearing (< 24h) -> 409 taint_clear_too_early!
+    let rev = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/revoke",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        &json!({ "grantId": gid_c }).to_string(),
+    )
+    .await;
+    assert_eq!(rev.status, 200);
+
+    let clear_early = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        r#"{"confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(clear_early.status, 409);
+    assert_eq!(clear_early.json()["error"], "taint_clear_too_early");
+    assert!(clear_early.json()["retryAfterMs"].as_i64().unwrap() > 0);
+
+    // 8d. Advance timestamps > 24h WITHOUT calling clear -> STILL TAINTED (NO auto-expiry)!
+    let n = now_ms();
     b_cloud
         .app
         .hermes_diary_bridge
-        .test_set_taint_until_for_verification(
+        .test_set_tenant_taint_times_for_verification(
             tmp.path(),
             OWNER_A,
-            "qa-svc-inf-a",
-            now_ms() - 1000,
+            n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+            n - MIN_TAINT_CLEAR_WAIT_MS,
         );
-    let after_exp = send(
+    let still_tainted_model = send(
         b_cloud.public_addr,
         "GET",
         "/v1/models/smart",
@@ -1118,11 +1482,63 @@ async fn credential_taint_gateway_embeddings_web_and_cloud_inference_base_url() 
         "",
     )
     .await;
-    assert_eq!(after_exp.status, 200);
+    assert_eq!(
+        still_tainted_model.status, 404,
+        "taint MUST NOT auto-expire after 24h without explicit owner clear"
+    );
+    let still_tainted_chat = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/chat",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(still_tainted_chat.status, 403);
+
+    // 8e. Owner explicitly clears taint after the 24h floor -> 200 + audited + external allowed again!
+    let clear_ok = send(
+        b_cloud.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        r#"{"confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(clear_ok.status, 200, "clear_ok: {}", clear_ok.body);
+    assert_eq!(clear_ok.json()["cleared"], true);
+    assert_eq!(clear_ok.json()["wasTainted"], true);
+
+    let audit_after = send(
+        b_cloud.public_addr,
+        "GET",
+        "/api/diary/hermes-bridge/audit",
+        &cookie_hdrs(b_cloud.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(audit_after.status, 200);
+    assert!(audit_after.json()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["eventType"] == "taint_cleared"));
+
+    for tok in [SERVICE_INF_A, SERVICE_INF_A2] {
+        let after_clear = send(
+            b_cloud.public_addr,
+            "GET",
+            "/v1/models/smart",
+            &[format!("Authorization: Bearer {tok}")],
+            "",
+        )
+        .await;
+        assert_eq!(after_clear.status, 200);
+    }
 }
 
 #[tokio::test]
-async fn corrupt_taint_store_fails_closed_and_per_tenant_cap_enforced() {
+async fn corrupt_or_legacy_taint_store_fails_closed_and_never_overwrites() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
     let b = boot_default(tmp.path(), true).await;
@@ -1166,16 +1582,28 @@ async fn corrupt_taint_store_fails_closed_and_per_tenant_cap_enforced() {
     assert_eq!(web_a.status, 403);
     assert_eq!(web_a.json()["code"], "diary_tainted_external_refused");
 
+    let cookie_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(cookie_chat.status, 403);
+    assert_eq!(cookie_chat.json()["code"], "diary_tainted_external_refused");
+
     // Surface B MUST refuse with 500 taint_store_corrupt (never releases Diary bytes or overwrites corrupt file).
     let unlock = send(
         b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-corrupt","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-corrupt","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
+    let gid = unlock.json()["grantId"].as_str().unwrap().to_owned();
     let tok = unlock.json()["grantToken"].as_str().unwrap().to_owned();
     let surf_b = send(
         b.internal_addr,
@@ -1189,6 +1617,27 @@ async fn corrupt_taint_store_fails_closed_and_per_tenant_cap_enforced() {
     assert_eq!(surf_b.json()["error"], "taint_store_corrupt");
     assert_eq!(std::fs::read(&taint_path).unwrap(), b"{corrupt json");
 
+    // Revoke grant -> POST /taint/clear ALSO refuses 500 taint_store_corrupt without overwriting!
+    let _ = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/revoke",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "grantId": gid }).to_string(),
+    )
+    .await;
+    let clear_corrupt = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/taint/clear",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(clear_corrupt.status, 500);
+    assert_eq!(clear_corrupt.json()["error"], "taint_store_corrupt");
+    assert_eq!(std::fs::read(&taint_path).unwrap(), b"{corrupt json");
+
     // OWNER_B is unaffected by OWNER_A's corrupt file (per-tenant isolation).
     let ok_b = send(
         b.public_addr,
@@ -1200,32 +1649,28 @@ async fn corrupt_taint_store_fails_closed_and_per_tenant_cap_enforced() {
     .await;
     assert_eq!(ok_b.status, 200);
 
-    // 2. Bounded per-tenant taint store: 64 active entries -> 65th credential gets 429 taint_store_full!
-    let future = now_ms() + 600_000;
-    let creds: Vec<Value> = (0..MAX_TAINTED_CREDENTIALS_PER_TENANT)
-        .map(|i| {
-            json!({
-                "tokenId": format!("qa-filled-tok-{i}"),
-                "taintedAtMs": now_ms(),
-                "taintedUntilMs": future,
-            })
-        })
-        .collect();
+    // 2. Legacy v2 taint file format MUST fail closed (cannot silently downgrade v3 taint store!).
     std::fs::write(
         &taint_path,
-        serde_json::to_vec(&json!({ "version": 2, "credentials": creds })).unwrap(),
+        serde_json::to_vec(&json!({ "version": 2, "credentials": [] })).unwrap(),
     )
     .unwrap();
-    let full = send(
-        b.internal_addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&tok, "sess-corrupt", Some(SERVICE_INF_A)),
-        "",
+    let legacy_chat = send(
+        b.public_addr,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"smart","messages":[{"role":"user","content":"hi"}]}"#,
     )
     .await;
-    assert_eq!(full.status, 429);
-    assert_eq!(full.json()["error"], "taint_store_full");
+    assert_eq!(legacy_chat.status, 403);
+    assert_eq!(
+        legacy_chat.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
 }
 
 #[tokio::test]
@@ -1239,7 +1684,7 @@ async fn read_only_narrow_scope_cross_tenant_audit_isolation_and_atomic_revoke()
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-probes","confirmed":true,"ttlMinutes":15}"#,
+        r#"{"hermesSessionId":"sess-probes","confirmed":true,"ttlMinutes":15,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
@@ -1251,7 +1696,7 @@ async fn read_only_narrow_scope_cross_tenant_audit_isolation_and_atomic_revoke()
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-narrow","confirmed":true,"scope":["months"]}"#,
+        r#"{"hermesSessionId":"sess-narrow","confirmed":true,"scope":["months"],"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock_narrow.status, 200);
@@ -1418,7 +1863,7 @@ async fn read_only_narrow_scope_cross_tenant_audit_isolation_and_atomic_revoke()
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_B),
-        r#"{"hermesSessionId":"sess-b","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-b","confirmed":true,"serviceTokenId":"qa-svc-inf-b"}"#,
     )
     .await;
     assert_eq!(unlock_b.status, 200);
@@ -1491,7 +1936,7 @@ async fn n6_range_span_context_traversal_policy_rate_and_facts_clipping() {
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-n6","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-n6","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
@@ -1527,6 +1972,22 @@ async fn n6_range_span_context_traversal_policy_rate_and_facts_clipping() {
         assert_eq!(r.json()["error"], "path_forbidden");
     }
     assert!(b.mock.calls.lock().unwrap().is_empty());
+
+    // 2b. Op::Day with NO ?date= reads noevia-diary's `day` + `today_log` fields cleanly.
+    let day_today = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/day",
+        &bridge_hdrs(&token, "sess-n6", Some(SERVICE_INF_A)),
+        "",
+    )
+    .await;
+    assert_eq!(day_today.status, 200);
+    assert_eq!(day_today.json()["date"], "2026-12-18");
+    assert!(day_today.json()["content"]
+        .as_str()
+        .unwrap()
+        .contains("Today synthetic no-date entry"));
 
     // 3. N6: MAX_APPROVED_FACTS_BYTES clipping (seed > 36 KiB of approved facts -> truncated: true!).
     let fact_text = "x".repeat(250);
@@ -1605,13 +2066,13 @@ async fn bounded_reads_d6_fact_flow_and_loud_persist_failure() {
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":true,"ttlMinutes":15}"#,
+        r#"{"hermesSessionId":"sess-1","confirmed":true,"ttlMinutes":15,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
     let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
 
-    // Valid bounded reads (day, range, context).
+    // Valid bounded reads (day with ?date=, day with NO ?date=, range, context).
     let day = send(
         b.internal_addr,
         "GET",
@@ -1701,7 +2162,7 @@ async fn bounded_reads_d6_fact_flow_and_loud_persist_failure() {
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_B),
-        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-1","confirmed":true,"serviceTokenId":"qa-svc-inf-b"}"#,
     )
     .await;
     assert_eq!(sid_hijack.status, 403);
@@ -1800,7 +2261,7 @@ async fn live_account_eligibility_legacy_pending_and_instant_revoke() {
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-elig","confirmed":true,"ttlMinutes":15}"#,
+        r#"{"hermesSessionId":"sess-elig","confirmed":true,"ttlMinutes":15,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
@@ -1945,7 +2406,7 @@ async fn rate_limits_lockout_caps_clipping_concurrency_expiry_restart_and_audit_
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-lim","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-lim","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
@@ -2149,7 +2610,7 @@ async fn rate_limits_lockout_caps_clipping_concurrency_expiry_restart_and_audit_
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &cookie_hdrs(b2.public_addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-after-restart","confirmed":true}"#,
+        r#"{"hermesSessionId":"sess-after-restart","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
     )
     .await;
     assert_eq!(unlock2.status, 200);
@@ -2181,4 +2642,173 @@ async fn rate_limits_lockout_caps_clipping_concurrency_expiry_restart_and_audit_
             .any(|e| e["hermesSessionId"] == "sess-lim"),
         "historical pre-restart entries hidden after 1 new post-restart event (N5)!"
     );
+}
+
+#[tokio::test]
+async fn r3_gateway_precondition_rate_limit_approved_facts_taint_and_store_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+
+    // 1. R3-3: NOEVIA_GATEWAY=0 -> Surface B MUST fail closed 503 local_gateway_required (0 sidecar calls)!
+    let b_no_gw = boot_with_env(
+        tmp.path(),
+        true,
+        "127.0.0.1/32,::1/128",
+        true,
+        true,
+        true,
+        &[("NOEVIA_GATEWAY", "0")],
+    )
+    .await;
+    let unlock_ng = send(
+        b_no_gw.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b_no_gw.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-nogw","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
+    )
+    .await;
+    assert_eq!(unlock_ng.status, 200);
+    let tok_ng = unlock_ng.json()["grantToken"].as_str().unwrap().to_owned();
+    let surf_ng = send(
+        b_no_gw.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&tok_ng, "sess-nogw", Some(SERVICE_INF_A)),
+        "",
+    )
+    .await;
+    assert_eq!(surf_ng.status, 503);
+    assert_eq!(surf_ng.json()["error"], "local_gateway_required");
+    assert!(b_no_gw.mock.calls.lock().unwrap().is_empty());
+    drop(b_no_gw);
+
+    // 2. Boot default (NOEVIA_GATEWAY=1 + local gate) for R3-5 #5, R3-5 #6, and R3-4!
+    let b = boot_default(tmp.path(), true).await;
+
+    // 2a. R3-5 #5: MAX_READS_PER_MIN (6/min) -> 6 succeed, 7th returns 429 rate_limited!
+    let unlock_a = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-rate","confirmed":true,"serviceTokenId":"qa-svc-inf-a"}"#,
+    )
+    .await;
+    assert_eq!(unlock_a.status, 200);
+    let tok_a = unlock_a.json()["grantToken"].as_str().unwrap().to_owned();
+    for i in 0..MAX_READS_PER_MIN {
+        let r = send(
+            b.internal_addr,
+            "GET",
+            "/api/internal/hermes-diary/v1/months",
+            &bridge_hdrs(&tok_a, "sess-rate", Some(SERVICE_INF_A)),
+            "",
+        )
+        .await;
+        assert_eq!(r.status, 200, "read #{i} failed: {}", r.body);
+    }
+    let over_rate = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&tok_a, "sess-rate", Some(SERVICE_INF_A)),
+        "",
+    )
+    .await;
+    assert_eq!(over_rate.status, 429);
+    assert_eq!(over_rate.json()["error"], "rate_limited");
+
+    // 2b. R3-5 #6: Op::FactsApproved taints fresh untainted OWNER_B (fresh boot so IP bucket is clean)!
+    drop(b);
+    let b = boot_default(tmp.path(), true).await;
+    let pre_b = send(
+        b.public_addr,
+        "GET",
+        "/v1/models/smart",
+        &[format!("Authorization: Bearer {SERVICE_INF_B}")],
+        "",
+    )
+    .await;
+    assert_eq!(pre_b.status, 200);
+
+    let unlock_b = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        r#"{"hermesSessionId":"sess-facts-b","confirmed":true,"serviceTokenId":"qa-svc-inf-b"}"#,
+    )
+    .await;
+    assert_eq!(unlock_b.status, 200);
+    let tok_b = unlock_b.json()["grantToken"].as_str().unwrap().to_owned();
+    let facts_b = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/facts/approved",
+        &bridge_hdrs(&tok_b, "sess-facts-b", Some(SERVICE_INF_B)),
+        "",
+    )
+    .await;
+    assert_eq!(facts_b.status, 200);
+
+    let post_b_model = send(
+        b.public_addr,
+        "GET",
+        "/v1/models/smart",
+        &[format!("Authorization: Bearer {SERVICE_INF_B}")],
+        "",
+    )
+    .await;
+    assert_eq!(
+        post_b_model.status, 404,
+        "Op::FactsApproved MUST taint OWNER_B immediately"
+    );
+    let post_b_chat = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(post_b_chat.status, 403);
+    assert_eq!(post_b_chat.json()["code"], "diary_tainted_external_refused");
+
+    let post_b_web = send(
+        b.public_addr,
+        "POST",
+        "/api/web/search",
+        &[
+            format!("Authorization: Bearer {SERVICE_WEB_B}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"query":"weather"}"#,
+    )
+    .await;
+    assert_eq!(post_b_web.status, 403);
+    assert_eq!(post_b_web.json()["code"], "diary_tainted_external_refused");
+
+    // 2c. R3-4: `identity::service_scope_check` fails CLOSED (500 auth_store_unavailable) on SQLite error!
+    let db = Connection::open(server_store::db_path(tmp.path())).unwrap();
+    db.execute_batch("DROP TABLE device_tokens;").unwrap();
+    drop(db);
+
+    let db_err = send(
+        b.public_addr,
+        "POST",
+        "/api/chat",
+        &[
+            format!("Authorization: Bearer {SERVICE_CHAT_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        db_err.status, 500,
+        "SQLite auth store error MUST fail closed 500, got {} {}",
+        db_err.status, db_err.body
+    );
+    assert_eq!(db_err.json()["error"], "auth_store_unavailable");
 }

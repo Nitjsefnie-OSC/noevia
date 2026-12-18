@@ -606,17 +606,9 @@ pub async fn serve(
     body: bytes::Bytes,
 ) -> Response<Body> {
     let path = path.trim_end_matches('/').to_owned();
-    // Credential-based Diary taint check: keyed strictly on the verified `(user_id, token_id)`
-    // from the Bearer service token — zero reliance on voluntary client headers.
-    let diary_tainted = app
-        .hermes_diary_bridge
-        .is_credential_tainted(
-            app.config.data_dir.clone(),
-            info.user_id.clone(),
-            info.token_id.clone(),
-            identity::now_ms(),
-        )
-        .await;
+    // R3-1: Tenant-wide Diary taint check (shared `diary_egress_tainted(user_id)` across EVERY
+    // credential of `info.user_id`, zero reliance on voluntary client headers).
+    let diary_tainted = crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await;
     let default_upstream_local =
         crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_ok();
     match (method, path.as_str()) {
