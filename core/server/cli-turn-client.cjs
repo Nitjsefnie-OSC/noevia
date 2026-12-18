@@ -12,6 +12,8 @@
 // Diary text reach the CLI (each turn starts fresh for now). The caller's abort signal reaches the Rust front, which
 // cancels the turn in the runner. Owner-started only: chat.cjs calls this for the signed-in person's own chat.
 
+const { readCappedJson } = require('./http.cjs');
+
 const PROVIDER_ID = 'claude-cli';
 const CODEX_PROVIDER_ID = 'codex-cli';
 const GEMINI_PROVIDER_ID = 'gemini-cli';
@@ -154,7 +156,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
       // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers).
       if (r.status === 409) {
         let code = '';
-        try { code = String((await r.json())?.code || ''); } catch { /* an empty or odd body is the old 409 */ }
+        try { code = String((await readCappedJson(r, 16 * 1024))?.code || ''); } catch { /* an empty, oversized, or odd body is the old 409 */ }
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
       }
       return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);

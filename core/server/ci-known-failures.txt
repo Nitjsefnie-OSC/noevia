@@ -4,15 +4,9 @@
 # so entries must be removed as they are fixed and this list can only shrink to zero.
 # No Diary, parity, scope, or egress test may be listed here.
 
-# #4134: chat.cjs finally block missing braces around tombstone check calls deleteChat unconditionally
-chat-interrupted-turn-679.test.cjs
-rust-chat-turn.test.cjs
-
 # #4253: index.cjs pre-auth source pin drift (10 files)
 rust-chat-mirror.test.cjs
-rust-chatgpt-oauth.test.cjs
 rust-google-drive.test.cjs
-rust-mcp-credentials.test.cjs
 rust-mcp-directory.test.cjs
 rust-provider-models.test.cjs
 rust-provider-test.test.cjs
@@ -30,10 +24,8 @@ llamacpp-presets.test.cjs
 project-create-files-687.test.cjs
 project-edit-in-place.test.cjs
 provider-migration.test.cjs
-response-read-guard-920.test.cjs
 specialist-page-save.chat.test.cjs
 specialist-page-save.test.cjs
-storage-login-check-770.test.cjs
 tool-exchange.test.cjs
 write-decline-666.test.cjs
 
@@ -43,4 +35,3 @@ gdrive-tools.test.cjs
 model-loader-contract.test.cjs
 project-docs-drive-659.test.cjs
 project-name-limit.test.cjs
-write-safety-658.test.cjs
