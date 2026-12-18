@@ -137,7 +137,8 @@ impl<H: Host> Turn<'_, H> {
         #[allow(clippy::cast_possible_truncation)]
         let now_i = started as i64;
         // Owner rule §3(b): run the pre-compaction save/checkpoint hook BEFORE compaction runs.
-        {
+        // #3627: skip when the newest message alone cannot fit — prepare() refuses immediately without compacting.
+        if p.compact_only || !context_fit::newest_message_too_long(&p.messages, &tools, limit) {
             let policy = context_fit::CompactionPolicy::for_hard_ctx(limit);
             let pre_meter = context_fit::measure(&p.messages, &tools, limit);
             if p.compact_only || pre_meter.used > policy.threshold {

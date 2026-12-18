@@ -1112,6 +1112,7 @@ async fn drive_prepared(
         pre_request_slot: Mutex::new(None),
         emit_slot: Mutex::new(Weak::new()),
         context_size: AtomicU64::new(model_ctx),
+        terminal_error_emitted: AtomicBool::new(false),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1634,6 +1635,9 @@ pub(crate) struct FrontHost {
     /// Weak handle to the active round's `TurnSlot` so `emit` marks it streaming on the first token without extending its lifetime.
     emit_slot: Mutex<Weak<crate::inference_queue::TurnSlot>>,
     context_size: AtomicU64,
+    /// #3627: set when a terminal `error` event is emitted while the client is still connected;
+    /// chat_wire ends the stream right away, so `tx.is_closed()` after that is not a client disconnect.
+    terminal_error_emitted: AtomicBool,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -2288,6 +2292,11 @@ impl Host for FrontHost {
             }
         }
         if !left {
+            if event.get("type").as_str() == Some("error") {
+                // #3627: chat_wire closes the client stream immediately after an error frame; record
+                // that the terminal error went out to a live client before `tx` closes.
+                self.terminal_error_emitted.store(true, Ordering::Release);
+            }
             let _ = push(
                 &self.tx,
                 &self.queued,
@@ -2311,6 +2320,13 @@ impl Host for FrontHost {
     }
 
     fn left(&self) -> bool {
+        // #3627: once the server emitted a terminal `error` to a live client, chat_wire closes the
+        // HTTP response immediately; do not mistake that intentional close for a client disconnect.
+        if self.terminal_error_emitted.load(Ordering::Acquire)
+            && !self.detach.as_ref().is_some_and(|d| d.stopped())
+        {
+            return false;
+        }
         // A held call (a card answered after the client left) keeps the turn only while it is still the
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
         turn_is_left(
@@ -4644,6 +4660,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -5098,6 +5115,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         };
         (host, rx)
     }
@@ -5617,6 +5635,7 @@ mod tests {
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
             };
             (host, rx)
         };
@@ -6069,6 +6088,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         });
 
         let host_in = Arc::clone(&host);
@@ -6241,6 +6261,7 @@ mod tests {
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
             };
             (Arc::new(host), rx)
         };

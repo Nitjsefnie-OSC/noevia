@@ -2237,7 +2237,7 @@ function createChatHandler({
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
       // #3603: a message too long for the model carries its code, so the client knows the turn was refused.
-      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});res.end();return;
+      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});eventWire.stop();res.end();return;
     }
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).

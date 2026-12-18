@@ -4758,3 +4758,105 @@ async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
     assert!(sse.contains(r#""route":"fast""#), "{sse}");
     assert!(!sse.contains("machineOff"), "{sse}");
 }
+
+/// #3627 acceptance: a 600,000-character message receives the `message_too_long` refusal and the
+/// HTTP response closes promptly (within a few seconds, with zero keep-alive heartbeats), while
+/// still saving the refusal on the kept path, skipping any pre-compaction checkpoint, and keeping
+/// the chat usable for the next short message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_600k_message_refuses_and_closes_stream_promptly_3627() {
+    const TOO_LONG: &str = "This message is too long for the loaded model";
+    let f = spawn_front(true, true, true, &[]).await;
+    let huge = "lorem ipsum ".repeat(50_000);
+    assert_eq!(huge.len(), 600_000);
+    let history = f.user_dir.join("history-qa-3627.json");
+    let saved = serde_json::json!({ "history": [{ "role": "user", "content": huge }] });
+    std::fs::write(&history, saved.to_string()).unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-3627",
+        "message": huge,
+        "history": []
+    })
+    .to_string();
+
+    let started = std::time::Instant::now();
+    let (st, sse) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body),
+    )
+    .await
+    .expect("POST /api/chat for a 600k message must close within 5 seconds");
+    let elapsed = started.elapsed();
+
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "600k refusal stream took {elapsed:?}, expected < 5s"
+    );
+    assert!(
+        !sse.contains(": keep-alive"),
+        "terminal refusal must close before any heartbeat: {sse}"
+    );
+    let evs = events(&sse);
+    let error = evs
+        .iter()
+        .find(|e| e["type"] == "error")
+        .unwrap_or_else(|| panic!("no refusal event in {sse}"));
+    assert_eq!(error["code"], "message_too_long", "{error}");
+    assert!(
+        error["text"].as_str().unwrap_or("").starts_with(TOO_LONG),
+        "{error}"
+    );
+    assert!(
+        f.engine.chat_requests.lock().unwrap().is_empty(),
+        "no inference call may be made for a 600k refused message"
+    );
+
+    // No compaction checkpoint should have been written for a message that never fits.
+    for file in std::fs::read_dir(&f.user_dir).unwrap().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with("compaction-checkpoint-"),
+            "unexpected compaction checkpoint written for refused 600k message: {name}"
+        );
+    }
+
+    // Even though the HTTP stream closed immediately on error, the kept turn still persists its refusal.
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2, "kept turn must still persist the refusal");
+    assert_eq!(entries[1]["error"], true, "{:?}", entries[1]);
+    assert!(
+        entries[1]["failure"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with(TOO_LONG),
+        "{:?}",
+        entries[1]
+    );
+
+    // Follow-up short message succeeds without re-sending the 600k message.
+    let next_body = serde_json::json!({
+        "chatId": "qa-3627",
+        "message": "QA synthetic: short follow-up",
+        "history": [{ "role": "user", "content": huge }]
+    })
+    .to_string();
+    let (next_st, next_sse) =
+        post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &next_body).await;
+    assert_eq!(next_st, 200, "{next_sse}");
+    assert!(
+        events(&next_sse).iter().any(|e| e["type"] == "done"),
+        "{next_sse}"
+    );
+}

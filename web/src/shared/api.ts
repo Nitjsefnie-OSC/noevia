@@ -1000,6 +1000,8 @@ export async function* streamChat(
         const event = JSON.parse(dataLine.slice(6));
         if (event.type === 'done' || event.type === 'error') completed = true;
         yield event;
+        // #3627: nothing follows a terminal error event; return immediately so `finally` cancels the reader.
+        if (event.type === 'error') return;
       }
     }
   }
