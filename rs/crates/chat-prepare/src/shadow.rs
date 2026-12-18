@@ -211,10 +211,10 @@ fn covered(
         return Err("code-route");
     }
     let space = body.get("spaceId");
-    if space.as_str().is_some_and(|s| s.starts_with("diary")) {
+    if space.as_str().is_some_and(crate::retrieval::is_diary_space) {
         return Err("diary");
     }
-    // `spaceId?.startsWith(...)` throws for a truthy value that is not text (core refuses it first).
+    // core/server/chat.cjs refuses any non-nullish, non-string `spaceId` with 400 before turn preparation (#4222).
     if !space.is_nullish() && space.as_str().is_none() {
         return Err("space");
     }
@@ -518,7 +518,7 @@ fn chat_and_turn(
     }
     let message = body.get("message").as_str().unwrap_or_default();
     let history = body.get("history");
-    let diary = space.as_str().is_some_and(|s| s.starts_with("diary"));
+    let diary = space.as_str().is_some_and(crate::retrieval::is_diary_space);
     let chat = obj(vec![
         ("id", chat_id.clone()),
         ("contextId", or(or(chat_id, space), &null).clone()),

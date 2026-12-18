@@ -190,6 +190,18 @@ fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
             "diary… space",
             scoped(&|p| p.space_id = Some("Diary-extras".into())),
         ),
+        (
+            "trimmed Diary-notes space",
+            scoped(&|p| p.space_id = Some("  Diary-notes  ".into())),
+        ),
+        (
+            "unicode folded DIARY space",
+            scoped(&|p| p.space_id = Some("D\u{0130}ARY".into())),
+        ),
+        (
+            "BOM Diary space",
+            scoped(&|p| p.space_id = Some("\u{FEFF}Diary".into())),
+        ),
         ("chat id", scoped(&|p| p.chat_id = Some("diary-abc".into()))),
         (
             "chat id, upper case",

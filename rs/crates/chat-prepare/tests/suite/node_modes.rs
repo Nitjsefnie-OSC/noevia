@@ -637,3 +637,90 @@ fn a_throwing_question_fails_closed_and_an_abort_writes_nothing() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn hard_local_holds_for_all_diary_space_variants_and_allows_ordinary_spaces() {
+    let settings = wtf16::parse(
+        r#"{"mode":"cloud","cloud":{"providerId":"cloud-1","smart":"cloud-smart","fast":"cloud-fast"}}"#,
+    )
+    .unwrap();
+    let provider =
+        wtf16::parse(r#"{"id":"cloud-1","baseUrl":"https://api.example.invalid/v1"}"#).unwrap();
+    let roles = wtf16::parse(r#"{"fast":"local-fast","smart":"local-smart"}"#).unwrap();
+    let empty_arr = JValue::Arr(Vec::new());
+    let empty_obj = JValue::Obj(Vec::new());
+    let chat = s("qa-chat-1");
+
+    let run = |space_id: &str| {
+        let space = s(space_id);
+        let turn = ModesTurn {
+            wants_auto: true,
+            project: &JValue::Null,
+            list_project: false,
+            chat_id: &chat,
+            space_id: &space,
+            message: "Synthetic question",
+            attachments: Some(&[]),
+            history: &empty_arr,
+            compact_only: false,
+            default_provider_id: "default",
+            diary_project_id: "cowork-diary-extras",
+            user: true,
+            open_choice: false,
+        };
+        let mut m = Modes::new(turn);
+        assert_eq!(m.step(Reply::Start), Step::Ask(Seam::Enabled));
+        assert_eq!(
+            m.step(Reply::Value(Ok(JValue::Bool(true)))),
+            Step::Ask(Seam::Settings)
+        );
+        assert_eq!(
+            m.step(Reply::Value(Ok(settings.clone()))),
+            Step::Ask(Seam::ChatList(None))
+        );
+        assert_eq!(
+            m.step(Reply::Value(Ok(empty_arr.clone()))),
+            Step::Ask(Seam::Provider(s("cloud-1")))
+        );
+        assert_eq!(
+            m.step(Reply::Value(Ok(provider.clone()))),
+            Step::Ask(Seam::AutoRoles)
+        );
+        let mut step = m.step(Reply::Value(Ok(roles.clone())));
+        loop {
+            match step {
+                Step::Ask(Seam::Log(_)) | Step::Ask(Seam::Line(_)) => {
+                    step = m.step(Reply::Done);
+                }
+                Step::Ask(Seam::PreRule(_)) => {
+                    step = m.step(Reply::Value(Ok(JValue::Null)));
+                }
+                Step::Ask(Seam::Sensitivity) => {
+                    step = m.step(Reply::Value(Ok(empty_obj.clone())));
+                }
+                Step::Ask(Seam::Aborted) => {
+                    step = m.step(Reply::Value(Ok(JValue::Bool(false))));
+                }
+                Step::Done(Ok(d)) => return d.target.expect("route target"),
+                other => panic!("{space_id:?}: unexpected step {other:?}"),
+            }
+        }
+    };
+
+    for space in [
+        "diary",
+        "Diary",
+        "DIARY",
+        "Diary-notes",
+        "  Diary-notes  ",
+        "\tDIARY\n",
+        "\u{FEFF}Diary",
+        "D\u{0130}ARY",
+    ] {
+        let target = run(space);
+        assert_eq!(target.route, "local", "{space:?} must stay hard-local");
+        assert_eq!(target.reason, s("sensitive-rule"), "{space:?}");
+    }
+    let ordinary = run("work-notes");
+    assert_eq!(ordinary.route, "cloud", "work-notes may route to cloud");
+}

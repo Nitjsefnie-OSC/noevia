@@ -465,7 +465,7 @@ impl<'a> Modes<'a> {
             && strict_eq(&prop(&self.row, "id")?, &id)
             && cloud_model(&cloud, "smart")?.truthy();
         let space = self.t.space_id.as_str();
-        self.hard_local = space.is_some_and(|s| s.starts_with("diary"))
+        self.hard_local = space.is_some_and(crate::retrieval::is_diary_space)
             || (self.t.project.truthy()
                 && self.t.project.get("id").as_str() == Some(self.t.diary_project_id))
             || has_diary_content(self.t.history)?;
