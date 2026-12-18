@@ -581,7 +581,7 @@ const CONVERTED = [
   { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) are translated too (#328): nothing in Agents.tsx stays English.
-  { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/BriefingScheduleLine.tsx' }, { file: 'surfaces/RunDetail.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'surfaces/TasksPanel.tsx' }, { file: 'surfaces/EverythingFeed.tsx' }, { file: 'components/PreviewNote.tsx' },
+  { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/BriefingScheduleLine.tsx' }, { file: 'surfaces/RunDetail.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'surfaces/TasksPanel.tsx' }, { file: 'surfaces/EverythingFeed.tsx' }, { file: 'components/AgentApprovalArgs.tsx' }, { file: 'components/PreviewNote.tsx' },
   // These two files are reached by the always-loaded availability probe, so they do not register the `agents` words themselves (that would put them in the first-paint chunk): the Agents surface does.
   { file: 'surfaces/AgentHarnesses.tsx' },
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-schedules-api.ts', registeredBy: 'surfaces/Agents.tsx' },
