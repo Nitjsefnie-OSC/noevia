@@ -2586,6 +2586,7 @@ function createChatHandler({
           });
           if (recovered.compacted) {
             roundMessages = recovered.messages; overflowPendingCompaction = false; overflowResumes++;
+            if (recovered.truncated > 0) send({ type: 'warning', text: `${recovered.truncated === 1 ? 'A tool result was' : `${recovered.truncated} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.` });
             continuationCompactedAt = Date.now(); continuationCovered = recovered.covered;
             const snap = context.read(chatWorkspace.dir, contextId);
             snap.meter = { ...recovered.meter, historyCount: prepared.meter.historyCount, compactedAt: continuationCompactedAt, covered: continuationCovered };
