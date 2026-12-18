@@ -4672,7 +4672,6 @@ mod tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
-            time_zone: None,
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -6553,6 +6552,7 @@ mod engine_metrics_captured_fixture_tests {
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
+            time_zone: None,
         };
         host.emit(&js::obj([
             ("type", js::s("error")),
