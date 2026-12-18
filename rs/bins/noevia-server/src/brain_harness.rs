@@ -152,6 +152,9 @@ pub struct BrainHarnessState {
     decide_gen: AtomicU64,
     decide_flight: Arc<tokio::sync::Mutex<()>>,
     decide_constants_digest: Result<&'static str, autorouter::decide_speak::DecideSpeakError>,
+    attention_gen: AtomicU64,
+    attention_flight: Arc<tokio::sync::Mutex<()>>,
+    attention_constants_digest: Result<&'static str, autorouter::attention::AttentionError>,
     gate: Arc<Semaphore>,
 }
 
@@ -182,6 +185,9 @@ impl BrainHarnessState {
             decide_gen: AtomicU64::new(1),
             decide_flight: Arc::new(tokio::sync::Mutex::new(())),
             decide_constants_digest: autorouter::decide_speak::verify_compiled_constants(),
+            attention_gen: AtomicU64::new(1),
+            attention_flight: Arc::new(tokio::sync::Mutex::new(())),
+            attention_constants_digest: autorouter::attention::verify_compiled_constants(),
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
     }
@@ -230,6 +236,94 @@ impl BrainHarnessState {
                 Ordering::SeqCst,
             )
             .is_ok()
+    }
+
+    /// Startup-verified 64-char SHA-256 digest of the shared Attention & Waiting Room constants.
+    pub fn attention_constants_digest(
+        &self,
+    ) -> Result<&'static str, autorouter::attention::AttentionError> {
+        self.attention_constants_digest.clone()
+    }
+
+    /// Single-flight mutex serializing Waiting Room promote transitions.
+    #[must_use]
+    pub fn attention_flight(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.attention_flight)
+    }
+
+    /// Current monotonic CAS generation for Attention Budget & Waiting Room state.
+    #[must_use]
+    pub fn current_attention_gen(&self) -> u64 {
+        self.attention_gen.load(Ordering::SeqCst)
+    }
+
+    /// Bump the Attention & Waiting Room CAS generation.
+    pub fn bump_attention_gen(&self) -> u64 {
+        self.attention_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Compare-and-swap the Attention & Waiting Room generation; returns `true` only if unchanged.
+    #[must_use]
+    pub fn cas_attention_gen(&self, expected: u64) -> bool {
+        self.attention_gen
+            .compare_exchange(
+                expected,
+                expected.saturating_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    /// Current fatigue factor in milli-units (`0..=1000`), derived fail-closed from `TickEngine`.
+    #[must_use]
+    pub fn current_fatigue_milli(&self) -> u32 {
+        let f = self.tick.lock().map(|t| t.fatigue_factor()).unwrap_or(1.0);
+        autorouter::attention::fatigue_f32_to_milli(f)
+    }
+
+    /// Schedule Mechanic 1 delayed `after` effect (`quiet += 0.15` in 2h) after a proactive delivery.
+    pub fn schedule_after_quiet_boost(&self, family_wire: &str, now_ms: i64) {
+        let fam =
+            TickActionFamily::parse_wire(family_wire).unwrap_or(TickActionFamily::HealthCheck);
+        let due = u64::try_from(
+            now_ms
+                .max(0)
+                .saturating_add(autorouter::attention::AFTER_QUIET_DELAY_SECS * 1_000),
+        )
+        .unwrap_or(u64::MAX);
+        let mut need_deltas = std::collections::BTreeMap::new();
+        need_deltas.insert(
+            autorouter::tick::NeedKind::Quiet,
+            f64::from(autorouter::attention::AFTER_QUIET_BOOST_MILLI) / 1000.0,
+        );
+        let eff = autorouter::tick::DelayedEffect {
+            id: "proactive_quiet_boost".to_owned(),
+            due_at_utc_ms: due,
+            family: fam,
+            mood_delta: 0.0,
+            need_deltas,
+            felt: "settling after proactive update".to_owned(),
+        };
+        if let Ok(mut tick) = self.tick.lock() {
+            let _ = tick.schedule_after_effect(SessionPrivacy::StandardLocal, eff);
+            self.tick_gen.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Feed a mild habituation signal to Mechanic 1 when the owner dismisses a Waiting Room item.
+    pub fn record_waiting_room_dismissal(&self, family_wire: &str, now_ms: i64) {
+        let fam =
+            TickActionFamily::parse_wire(family_wire).unwrap_or(TickActionFamily::HealthCheck);
+        let ts = u64::try_from(now_ms.max(0)).unwrap_or(0);
+        let _ = self.record_tick_outcome(SessionPrivacy::StandardLocal, fam, false, false, ts);
+    }
+
+    /// Sync naturally faded Waiting Room count into `MindHarness::faded_total`.
+    pub fn record_waiting_room_faded(&self, count: u64) {
+        if let Ok(mut mind) = self.mind.lock() {
+            mind.faded_total = mind.faded_total.saturating_add(count);
+        }
     }
 
     /// Read the current monotonic CAS generation for `TickState`.

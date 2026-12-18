@@ -409,7 +409,13 @@ pub struct Service {
     approvals: Arc<crate::approval_registry::Registry>,
     /// Wave 4 Mechanic 2: `NOEVIA_DECIDE_SPEAK_V1` gate switch (default OFF).
     decide_speak_v1: std::sync::atomic::AtomicBool,
-    /// Configured owner local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
+    /// Wave 4 Mechanic 3: `NOEVIA_ATTENTION_WAITING_ROOM_V1` switch (default OFF).
+    attention_waiting_room_v1: std::sync::atomic::AtomicBool,
+    /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (default OFF).
+    npu_attention_hook_v1: std::sync::atomic::AtomicBool,
+    /// Optional injectable resident NPU decision advisor (only invoked when `npu_attention_hook_v1`).
+    npu_attention_advisor: Mutex<Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>>>,
+    /// Configured owner local timezone for Decide-Then-Speak & Attention quiet-hours evaluation.
     owner_tz: Mutex<chrono_tz::Tz>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
     decide_approval_receipts: Mutex<HashMap<String, DecideApprovalReceipt>>,
@@ -898,6 +904,9 @@ impl Service {
             tick_rejected: Mutex::new(std::collections::HashSet::new()),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
             decide_speak_v1: std::sync::atomic::AtomicBool::new(false),
+            attention_waiting_room_v1: std::sync::atomic::AtomicBool::new(false),
+            npu_attention_hook_v1: std::sync::atomic::AtomicBool::new(false),
+            npu_attention_advisor: Mutex::new(None),
             owner_tz: Mutex::new(chrono_tz::UTC),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
@@ -936,6 +945,10 @@ impl Service {
         let _ = self.tick_harness.set(harness);
     }
 
+    pub(crate) fn tick_harness_arc(&self) -> Option<Arc<crate::brain_harness::BrainHarnessState>> {
+        self.tick_harness.get().map(Arc::clone)
+    }
+
     /// Bump the Decide-Then-Speak CAS generation on the attached brain harness so any in-flight
     /// stale decision aborts before Phase-B tool side effects or Phase-C feed emission (`H4`).
     pub(crate) fn bump_decide_gen(&self) {
@@ -953,6 +966,47 @@ impl Service {
     #[must_use]
     pub fn decide_speak_v1(&self) -> bool {
         self.decide_speak_v1.load(Ordering::SeqCst)
+    }
+
+    /// Enable or disable Wave 4 Mechanic 3 (`NOEVIA_ATTENTION_WAITING_ROOM_V1`, default OFF).
+    pub fn set_attention_waiting_room_v1(&self, enabled: bool) {
+        self.attention_waiting_room_v1.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when `NOEVIA_ATTENTION_WAITING_ROOM_V1` is enabled (default `false`).
+    #[must_use]
+    pub fn attention_waiting_room_v1(&self) -> bool {
+        self.attention_waiting_room_v1.load(Ordering::SeqCst)
+    }
+
+    /// Enable or disable the optional resident NPU decision brain hook (default OFF).
+    pub fn set_npu_attention_hook_v1(&self, enabled: bool) {
+        self.npu_attention_hook_v1.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when `NOEVIA_NPU_ATTENTION_HOOK_V1` is enabled (default `false`).
+    #[must_use]
+    pub fn npu_attention_hook_v1(&self) -> bool {
+        self.npu_attention_hook_v1.load(Ordering::SeqCst)
+    }
+
+    /// Attach an optional resident NPU attention advisor (never called while hook is OFF).
+    pub fn set_npu_attention_advisor(
+        &self,
+        advisor: Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>>,
+    ) {
+        if let Ok(mut guard) = self.npu_attention_advisor.lock() {
+            *guard = advisor;
+        }
+    }
+
+    pub(crate) fn npu_attention_advisor_arc(
+        &self,
+    ) -> Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>> {
+        self.npu_attention_advisor
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(Arc::clone))
     }
 
     /// Configure the owner's local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
@@ -1699,6 +1753,47 @@ impl Service {
             }
         };
 
+        // Wave 4 Mechanic 3: when NOEVIA_ATTENTION_WAITING_ROOM_V1 is ON, apply the coupled
+        // attention cap + owner interruption budget (parking overflow visibly in Waiting Room).
+        if self.attention_waiting_room_v1() {
+            let gate_req = crate::agents_attention::ProactiveGateRequest {
+                user,
+                channel,
+                kind: autorouter::mind::MindItemKind::Want,
+                family,
+                target_id,
+                signature: &world_state_hash,
+                title,
+                summary: body_text,
+                priority: 50,
+                is_owner_started: false,
+                is_urgent_integrity: false,
+                is_brief,
+                is_night_pass: false,
+                source_run_id: None,
+                action_payload_json: None,
+                now_ms,
+            };
+            match crate::agents_attention::evaluate_and_apply_proactive_gate(
+                self,
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &gate_req,
+            ) {
+                Ok(crate::agents_attention::ProactiveGateOutcome::ParkedInWaitingRoom { .. })
+                | Ok(crate::agents_attention::ProactiveGateOutcome::SuppressedDuplicateUrgent) => {
+                    return Ok(false);
+                }
+                Ok(crate::agents_attention::ProactiveGateOutcome::Deliver { .. })
+                | Ok(crate::agents_attention::ProactiveGateOutcome::DeliverImmediate { .. }) => {}
+                Err(autorouter::attention::AttentionError::DiaryForbidden) => {
+                    return Err(crate::agents_decide::DecidePipelineError::DiaryForbidden);
+                }
+                Err(autorouter::attention::AttentionError::ControlCharsForbidden) => {
+                    return Err(crate::agents_decide::DecidePipelineError::ControlCharsForbidden);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
         self.store
             .commit_decide_speak_emission(
                 &server_agents::NewRepetitionRingEntry {
@@ -3708,10 +3803,20 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let f = facts.clone().unwrap_or_default();
-            let (b, source) = match brief::parse(text, &f.run_ids()) {
+            let (mut b, source) = match brief::parse(text, &f.run_ids()) {
                 Some(b) => (b, "model"),
                 None => (brief::fallback(&f), "facts"),
             };
+            // Wave 4 Mechanic 3: include 1-line Waiting Room summary in morning brief when ON.
+            if self.attention_waiting_room_v1() {
+                if let Some(wr_line) = crate::agents_attention::morning_brief_waiting_room_line(
+                    self,
+                    user,
+                    crate::identity::now_ms(),
+                ) {
+                    b.points.push(wr_line);
+                }
+            }
             self.step(user, run, "step.completed", "write", Some(source));
             // 5. post
             if self.paused(user) || *cancel.borrow() {

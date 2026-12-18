@@ -515,6 +515,55 @@ async fn execute_phase_b_moves(
                 }
                 any_failed = true;
                 let safe_reason = autorouter::decide_speak::clamp_chars(&reason, 160);
+                // Wave 4 Mechanic 3 (Decision A5): self-initiated background Ask proposals park
+                // in the visible Waiting Room when quiet hours, interruption cap, attention cap,
+                // or promise cap applies (owner-started task approval cards always surface immediately).
+                if pending_approval_id.is_none() && svc.attention_waiting_room_v1() {
+                    let proposal = crate::agents_attention::DeferredToolProposal {
+                        tool: mv.tool.clone(),
+                        args_json: args_str.clone(),
+                        loaded_model: loaded_model.to_owned(),
+                        reason: safe_reason.clone(),
+                    };
+                    if let Ok(payload_json) = serde_json::to_string(&proposal) {
+                        let gate_req = crate::agents_attention::ProactiveGateRequest {
+                            user,
+                            channel,
+                            kind: autorouter::mind::MindItemKind::WorkInProgress,
+                            family: family_wire,
+                            target_id: &mv.tool,
+                            signature: &mv.tool,
+                            title: &format!("Background approval proposal: {}", mv.tool),
+                            summary: &safe_reason,
+                            priority: 60,
+                            is_owner_started: false,
+                            is_urgent_integrity: false,
+                            is_brief: false,
+                            is_night_pass: false,
+                            source_run_id: None,
+                            action_payload_json: Some(&payload_json),
+                            now_ms,
+                        };
+                        if let Ok(
+                            crate::agents_attention::ProactiveGateOutcome::ParkedInWaitingRoom {
+                                ..
+                            },
+                        ) = crate::agents_attention::evaluate_and_apply_proactive_gate(
+                            svc,
+                            SessionPrivacy::StandardLocal,
+                            &gate_req,
+                        ) {
+                            move_results.push(MoveResult {
+                                tool: mv.tool.clone(),
+                                ok: false,
+                                error_code: Some("parked_waiting_room".to_owned()),
+                                summary: "Background approval proposal queued in Waiting Room."
+                                    .to_owned(),
+                            });
+                            continue;
+                        }
+                    }
+                }
                 // r2-HIGH-1 + r2-LOW-4: Open a REAL persisted run + approval_registry question
                 // using the tool's real Kind + spawned approval-execute waiter; never fabricate ID!
                 if pending_approval_id.is_none() {
@@ -1161,12 +1210,68 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
         let rhash_c = spoken.rationale_hash.clone();
         let fps_c = spoken.ngram_fp.clone();
         let text_c = spoken.text.clone();
-        let should_emit = emit_to_feed && spoken.should_emit;
+        let mut should_emit = emit_to_feed && spoken.should_emit;
         let reason_str = envelope.reason_code.as_str();
         let decision_str = envelope.decision.as_str();
-        let suppressed_final = spoken.suppressed_by.or(suppressed_tier);
+        let mut suppressed_final = spoken.suppressed_by.or(suppressed_tier);
         let run_id_c = receipt.run_id.clone();
         let title_c = autorouter::decide_speak::clamp_chars(&candidate.family, 80);
+
+        // Wave 4 Mechanic 3: gate non-Ask proactive feed emission through Attention Budget & Waiting Room
+        // when NOEVIA_ATTENTION_WAITING_ROOM_V1 is ON (zero overhead/DDL when OFF).
+        if should_emit && receipt.pending_approval_id.is_none() && svc.attention_waiting_room_v1() {
+            let gate_req = crate::agents_attention::ProactiveGateRequest {
+                user,
+                channel,
+                kind: autorouter::mind::MindItemKind::Want,
+                family: &candidate.family,
+                target_id: &candidate.target_id,
+                signature: &candidate.signature,
+                title: &title_c,
+                summary: &text_c,
+                priority: match envelope.urgency {
+                    autorouter::decide_speak::DecisionUrgency::High => 90,
+                    autorouter::decide_speak::DecisionUrgency::Normal => 50,
+                    autorouter::decide_speak::DecisionUrgency::Low => 20,
+                },
+                is_owner_started: false,
+                is_urgent_integrity: envelope.urgency
+                    == autorouter::decide_speak::DecisionUrgency::High
+                    && candidate.is_routine_alert,
+                is_brief: candidate.is_brief,
+                is_night_pass: false,
+                source_run_id: run_id_c.as_deref(),
+                action_payload_json: None,
+                now_ms,
+            };
+            match crate::agents_attention::evaluate_and_apply_proactive_gate(
+                svc, privacy, &gate_req,
+            ) {
+                Ok(crate::agents_attention::ProactiveGateOutcome::ParkedInWaitingRoom {
+                    reason,
+                    ..
+                }) => {
+                    should_emit = false;
+                    suppressed_final = Some(reason.as_str());
+                }
+                Ok(crate::agents_attention::ProactiveGateOutcome::SuppressedDuplicateUrgent) => {
+                    should_emit = false;
+                    suppressed_final = Some("urgent_signature_dedup");
+                }
+                Ok(crate::agents_attention::ProactiveGateOutcome::Deliver { .. })
+                | Ok(crate::agents_attention::ProactiveGateOutcome::DeliverImmediate { .. }) => {}
+                Err(autorouter::attention::AttentionError::DiaryForbidden) => {
+                    return Err(DecidePipelineError::DiaryForbidden);
+                }
+                Err(autorouter::attention::AttentionError::ControlCharsForbidden) => {
+                    return Err(DecidePipelineError::ControlCharsForbidden);
+                }
+                Err(_) => {
+                    should_emit = false;
+                    suppressed_final = Some("attention_gate_error");
+                }
+            }
+        }
         let kind_c = if candidate.is_brief {
             "brief.nudge"
         } else {

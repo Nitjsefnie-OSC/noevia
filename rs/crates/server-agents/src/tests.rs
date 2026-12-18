@@ -1696,3 +1696,134 @@ fn put_settings_performs_zero_ddl_when_flag_off_or_default_quiet_hours() {
     assert_eq!(after_on.quiet_start_hour, 23);
     assert_eq!(after_on.quiet_end_hour, 6);
 }
+
+#[test]
+fn waiting_room_zero_ddl_when_flag_off_cap64_atomic_transitions_and_72h_fade() {
+    use crate::waiting_room::{NewWaitingRoomItem, WaitingRoomTransition, DAY_MS, HOUR_MS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+
+    // Flag OFF: ZERO DDL on open, read, or settings save with allow_attention_ddl = false!
+    assert!(!s.has_waiting_room_tables().unwrap());
+    assert!(!s.has_attention_budget_columns().unwrap());
+    assert_eq!(s.proactive_budget_snapshot(A, 1_000).unwrap().used_in_last_24h, 0);
+    assert!(s.list_waiting_room(A, "waiting", 64).unwrap().is_empty());
+    assert_eq!(s.active_mind_summary(A).unwrap().waiting_count, 0);
+    assert_eq!(s.fade_expired_waiting_room(Some(A), 1_000).unwrap().faded_count, 0);
+
+    let mut cfg = s.settings(A).unwrap();
+    cfg.max_proactive_per_day = 5;
+    cfg.quiet_start_min = 1_320;
+    s.put_settings_with_flags(A, &cfg, false, false).unwrap();
+    assert!(
+        !s.has_attention_budget_columns().unwrap(),
+        "flag OFF must perform ZERO attention-budget ALTER TABLE DDL"
+    );
+    assert!(!s.has_waiting_room_tables().unwrap());
+
+    // Flag ON: attention-budget columns persist cleanly.
+    s.put_settings_with_flags(A, &cfg, false, true).unwrap();
+    assert!(s.has_attention_budget_columns().unwrap());
+    let loaded = s.settings(A).unwrap();
+    assert_eq!(loaded.max_proactive_per_day, 5);
+    assert_eq!(loaded.quiet_start_min, 1_320);
+
+    // Waiting Room 64-item cap: insert 65 items -> lowest-priority oldest evicted, 64 remain!
+    let t0 = 1_766_500_000_000_i64;
+    let first_id = s
+        .insert_waiting_room_item(&NewWaitingRoomItem {
+            user_id: A,
+            channel: "tasks",
+            kind: "want",
+            family: "wiki_garden",
+            target_id: "low-oldest",
+            signature: "sig-0",
+            title: "Lowest priority oldest",
+            summary: "Should be evicted at 65th insert.",
+            load_weight_milli: 400,
+            priority: 1,
+            status: "waiting",
+            deferred_reason: Some("interruption_budget"),
+            source_run_id: None,
+            approval_id: None,
+            action_payload_json: None,
+            created_at: t0,
+            expires_at: t0 + 72 * HOUR_MS,
+        })
+        .unwrap();
+    for i in 1..65_u8 {
+        s.insert_waiting_room_item(&NewWaitingRoomItem {
+            user_id: A,
+            channel: "tasks",
+            kind: "want",
+            family: "wiki_garden",
+            target_id: &format!("item-{i}"),
+            signature: &format!("sig-{i}"),
+            title: &format!("Synthetic item {i}"),
+            summary: "Queued synthetic item.",
+            load_weight_milli: 400,
+            priority: 50,
+            status: "waiting",
+            deferred_reason: Some("quiet_hours"),
+            source_run_id: None,
+            approval_id: None,
+            action_payload_json: None,
+            created_at: t0 + i64::from(i) * 1_000,
+            expires_at: t0 + 72 * HOUR_MS + i64::from(i) * 1_000,
+        })
+        .unwrap();
+    }
+    let waiting = s.list_waiting_room(A, "waiting", 128).unwrap();
+    assert_eq!(waiting.len(), 64, "Waiting Room must cap at 64 items per user");
+    assert!(
+        !waiting.iter().any(|w| w.id == first_id),
+        "lowest-priority oldest waiting item must be evicted on 65th insert"
+    );
+    // Waiting items contribute 0 to active_load_milli!
+    let summary = s.active_mind_summary(A).unwrap();
+    assert_eq!(summary.active_load_milli, 0);
+    assert_eq!(summary.waiting_count, 64);
+
+    // Cross-user isolation: B cannot see or transition A's item!
+    let target_id = waiting[0].id.clone();
+    assert!(s.list_waiting_room(B, "waiting", 64).unwrap().is_empty());
+    assert_eq!(
+        s.transition_waiting_room_item(B, &target_id, "promoted", t0 + 100_000).unwrap(),
+        WaitingRoomTransition::NotFound
+    );
+    assert_eq!(
+        s.defer_waiting_room_item(B, &target_id, 72, t0 + 100_000).unwrap(),
+        WaitingRoomTransition::NotFound
+    );
+
+    // Single-winner atomic CAS on promote: first wins, second returns AlreadyDecided("promoted")!
+    assert!(matches!(
+        s.transition_waiting_room_item(A, &target_id, "promoted", t0 + 100_000).unwrap(),
+        WaitingRoomTransition::Transitioned(_)
+    ));
+    assert_eq!(
+        s.transition_waiting_room_item(A, &target_id, "promoted", t0 + 100_001).unwrap(),
+        WaitingRoomTransition::AlreadyDecided("promoted".to_owned())
+    );
+
+    // 72h natural fading: at 71h59m -> 0 faded; at 72h02m -> all remaining 63 waiting items fade!
+    assert_eq!(
+        s.fade_expired_waiting_room(Some(A), t0 + 71 * HOUR_MS + 59 * 60_000)
+            .unwrap()
+            .faded_count,
+        0
+    );
+    let faded = s
+        .fade_expired_waiting_room(Some(A), t0 + 72 * HOUR_MS + 120_000)
+        .unwrap();
+    assert_eq!(faded.faded_count, 63);
+    assert!(s.list_waiting_room(A, "waiting", 64).unwrap().is_empty());
+
+    // 30-day archive prune cleans old faded/promoted rows.
+    let pruned = s
+        .fade_expired_waiting_room(Some(A), t0 + 35 * DAY_MS)
+        .unwrap();
+    assert!(pruned.pruned_count >= 64);
+}
+

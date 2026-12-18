@@ -11,6 +11,7 @@
 //!
 //! [`brief`]: the daily brief's strict JSON check (reject, never repair) and its facts-only fallback.
 pub mod brief;
+pub mod waiting_room;
 
 use rand_core::RngCore;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -124,6 +125,12 @@ impl Refusal {
 
 pub const DEFAULT_QUIET_START_HOUR: u8 = 22;
 pub const DEFAULT_QUIET_END_HOUR: u8 = 7;
+pub const DEFAULT_MAX_PROACTIVE_PER_DAY: u8 = 3;
+pub const DEFAULT_MIN_PROACTIVE_GAP_SECS: i64 = 7_200;
+pub const DEFAULT_QUIET_START_MIN: u16 = 1_350; // 22:30 local
+pub const DEFAULT_QUIET_END_MIN: u16 = 480; // 08:00 local
+pub const DEFAULT_WAITING_FADE_HOURS: u16 = 72;
+pub const DEFAULT_MAX_PROMISES: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -136,6 +143,18 @@ pub struct Settings {
     pub quiet_start_hour: u8,
     /// Owner-configured quiet-hours end (0..=23 local hour; exclusive).
     pub quiet_end_hour: u8,
+    /// Wave 4 Mechanic 3: max non-urgent proactive interruptions per rolling 24h (`1..=24`, default `3`).
+    pub max_proactive_per_day: u8,
+    /// Wave 4 Mechanic 3: min gap in seconds between proactive interruptions (`60..=86400`, default `7200`).
+    pub min_proactive_gap_secs: i64,
+    /// Wave 4 Mechanic 3: quiet-hours start in local minutes since midnight (`0..=1439`, default `1350` = 22:30).
+    pub quiet_start_min: u16,
+    /// Wave 4 Mechanic 3: quiet-hours end in local minutes since midnight (`0..=1439`, default `480` = 08:00).
+    pub quiet_end_min: u16,
+    /// Wave 4 Mechanic 3: hours before untouched Waiting Room items auto-fade (`1..=720`, default `72`).
+    pub waiting_fade_hours: u16,
+    /// Wave 4 Mechanic 3: separate cognitive promise cap (`1..=10`, default `4`).
+    pub max_promises: u8,
 }
 
 impl Default for Settings {
@@ -147,6 +166,12 @@ impl Default for Settings {
             max_run_secs: DEFAULT_MAX_RUN_SECS,
             quiet_start_hour: DEFAULT_QUIET_START_HOUR,
             quiet_end_hour: DEFAULT_QUIET_END_HOUR,
+            max_proactive_per_day: DEFAULT_MAX_PROACTIVE_PER_DAY,
+            min_proactive_gap_secs: DEFAULT_MIN_PROACTIVE_GAP_SECS,
+            quiet_start_min: DEFAULT_QUIET_START_MIN,
+            quiet_end_min: DEFAULT_QUIET_END_MIN,
+            waiting_fade_hours: DEFAULT_WAITING_FADE_HOURS,
+            max_promises: DEFAULT_MAX_PROMISES,
         }
     }
 }
@@ -874,7 +899,7 @@ impl Store {
     pub fn put_settings(&self, user: &str, s: &Settings) -> Result<()> {
         let non_default_quiet = s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
             || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR;
-        self.with(|c| put_settings_in(c, user, s, non_default_quiet))
+        self.with(|c| put_settings_in(c, user, s, non_default_quiet, false))
     }
 
     /// Persist user settings, running additive quiet-hours DDL only when `allow_quiet_ddl` is true
@@ -885,12 +910,30 @@ impl Store {
         s: &Settings,
         allow_quiet_ddl: bool,
     ) -> Result<()> {
-        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl))
+        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl, false))
+    }
+
+    /// Persist user settings with explicit feature-flag DDL gating for both Decide-Then-Speak
+    /// (`allow_quiet_ddl`) and Attention Budget & Waiting Room (`allow_attention_ddl`).
+    /// Performs ZERO DDL for any feature whose flag is OFF.
+    pub fn put_settings_with_flags(
+        &self,
+        user: &str,
+        s: &Settings,
+        allow_quiet_ddl: bool,
+        allow_attention_ddl: bool,
+    ) -> Result<()> {
+        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl, allow_attention_ddl))
     }
 
     /// Read-only check for whether additive `quiet_start_hour`/`quiet_end_hour` columns exist.
     pub fn has_quiet_hour_columns(&self) -> Result<bool> {
         self.with(|c| agent_settings_has_quiet_cols(c))
+    }
+
+    /// Read-only check for whether additive Wave 4 Mechanic 3 attention-budget columns exist.
+    pub fn has_attention_budget_columns(&self) -> Result<bool> {
+        self.with(|c| agent_settings_has_attention_cols(c))
     }
 
     // ---- runs ----
@@ -1822,20 +1865,31 @@ fn put_admin_in(c: &Connection, a: &Admin) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
-fn agent_settings_has_quiet_cols(c: &Connection) -> rusqlite::Result<bool> {
-    let mut st = c.prepare("PRAGMA table_info(agent_settings)")?;
-    let cols: Vec<String> = st
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(cols.iter().any(|k| k == "quiet_start_hour") && cols.iter().any(|k| k == "quiet_end_hour"))
-}
-
-fn ensure_agent_settings_quiet_cols(c: &Connection) -> rusqlite::Result<()> {
+fn agent_settings_col_set(c: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
     let mut st = c.prepare("PRAGMA table_info(agent_settings)")?;
     let cols: std::collections::HashSet<String> = st
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<_>>()?;
-    drop(st);
+    Ok(cols)
+}
+
+fn agent_settings_has_quiet_cols(c: &Connection) -> rusqlite::Result<bool> {
+    let cols = agent_settings_col_set(c)?;
+    Ok(cols.contains("quiet_start_hour") && cols.contains("quiet_end_hour"))
+}
+
+fn agent_settings_has_attention_cols(c: &Connection) -> rusqlite::Result<bool> {
+    let cols = agent_settings_col_set(c)?;
+    Ok(cols.contains("max_proactive_per_day")
+        && cols.contains("min_proactive_gap_secs")
+        && cols.contains("quiet_start_min")
+        && cols.contains("quiet_end_min")
+        && cols.contains("waiting_fade_hours")
+        && cols.contains("max_promises"))
+}
+
+fn ensure_agent_settings_quiet_cols(c: &Connection) -> rusqlite::Result<()> {
+    let cols = agent_settings_col_set(c)?;
     if !cols.contains("quiet_start_hour") {
         c.execute(
             "ALTER TABLE agent_settings ADD COLUMN quiet_start_hour INTEGER NOT NULL DEFAULT 22",
@@ -1851,8 +1905,60 @@ fn ensure_agent_settings_quiet_cols(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn ensure_agent_settings_attention_cols(c: &Connection) -> rusqlite::Result<()> {
+    let cols = agent_settings_col_set(c)?;
+    if !cols.contains("max_proactive_per_day") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN max_proactive_per_day INTEGER NOT NULL DEFAULT 3",
+            [],
+        )?;
+    }
+    if !cols.contains("min_proactive_gap_secs") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN min_proactive_gap_secs INTEGER NOT NULL DEFAULT 7200",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_start_min") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_start_min INTEGER NOT NULL DEFAULT 1350",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_end_min") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_end_min INTEGER NOT NULL DEFAULT 480",
+            [],
+        )?;
+    }
+    if !cols.contains("waiting_fade_hours") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN waiting_fade_hours INTEGER NOT NULL DEFAULT 72",
+            [],
+        )?;
+    }
+    if !cols.contains("max_promises") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN max_promises INTEGER NOT NULL DEFAULT 4",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn settings_has_non_default_attention(s: &Settings) -> bool {
+    s.max_proactive_per_day != DEFAULT_MAX_PROACTIVE_PER_DAY
+        || s.min_proactive_gap_secs != DEFAULT_MIN_PROACTIVE_GAP_SECS
+        || s.quiet_start_min != DEFAULT_QUIET_START_MIN
+        || s.quiet_end_min != DEFAULT_QUIET_END_MIN
+        || s.waiting_fade_hours != DEFAULT_WAITING_FADE_HOURS
+        || s.max_promises != DEFAULT_MAX_PROMISES
+}
+
 fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
-    if agent_settings_has_quiet_cols(c)? {
+    let has_quiet = agent_settings_has_quiet_cols(c)?;
+    let has_attn = agent_settings_has_attention_cols(c)?;
+    let mut s = if has_quiet {
         c.query_row(
             "SELECT paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour              FROM agent_settings WHERE user_id=?1",
             [user],
@@ -1868,11 +1974,12 @@ fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
                         .unwrap_or(DEFAULT_QUIET_START_HOUR),
                     quiet_end_hour: u8::try_from(qe.clamp(0, 23))
                         .unwrap_or(DEFAULT_QUIET_END_HOUR),
+                    ..Settings::default()
                 })
             },
         )
-        .optional()
-        .map(Option::unwrap_or_default)
+        .optional()?
+        .unwrap_or_default()
     } else {
         c.query_row(
             "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
@@ -1883,14 +1990,40 @@ fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
                     full_auto: r.get::<_, i64>(1)? != 0,
                     daily_token_cap: r.get(2)?,
                     max_run_secs: r.get(3)?,
-                    quiet_start_hour: DEFAULT_QUIET_START_HOUR,
-                    quiet_end_hour: DEFAULT_QUIET_END_HOUR,
+                    ..Settings::default()
                 })
             },
         )
-        .optional()
-        .map(Option::unwrap_or_default)
+        .optional()?
+        .unwrap_or_default()
+    };
+    if has_attn {
+        if let Some((mpd, gap, qsm, qem, fade, mp)) = c
+            .query_row(
+                "SELECT max_proactive_per_day,min_proactive_gap_secs,quiet_start_min,quiet_end_min,waiting_fade_hours,max_promises                  FROM agent_settings WHERE user_id=?1",
+                [user],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            s.max_proactive_per_day = u8::try_from(mpd.clamp(1, 24)).unwrap_or(DEFAULT_MAX_PROACTIVE_PER_DAY);
+            s.min_proactive_gap_secs = gap.clamp(60, 86_400);
+            s.quiet_start_min = u16::try_from(qsm.clamp(0, 1_439)).unwrap_or(DEFAULT_QUIET_START_MIN);
+            s.quiet_end_min = u16::try_from(qem.clamp(0, 1_439)).unwrap_or(DEFAULT_QUIET_END_MIN);
+            s.waiting_fade_hours = u16::try_from(fade.clamp(1, 720)).unwrap_or(DEFAULT_WAITING_FADE_HOURS);
+            s.max_promises = u8::try_from(mp.clamp(1, 10)).unwrap_or(DEFAULT_MAX_PROMISES);
+        }
     }
+    Ok(s)
 }
 
 fn put_settings_in(
@@ -1898,9 +2031,10 @@ fn put_settings_in(
     user: &str,
     s: &Settings,
     allow_quiet_ddl: bool,
+    allow_attention_ddl: bool,
 ) -> rusqlite::Result<()> {
-    let has_cols = agent_settings_has_quiet_cols(c)?;
-    let write_quiet = if has_cols {
+    let has_quiet = agent_settings_has_quiet_cols(c)?;
+    let write_quiet = if has_quiet {
         true
     } else if allow_quiet_ddl
         && (s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
@@ -1911,6 +2045,7 @@ fn put_settings_in(
     } else {
         false
     };
+
     if write_quiet {
         let qs = i64::from(s.quiet_start_hour % 24);
         let qe = i64::from(s.quiet_end_hour % 24);
@@ -1925,8 +2060,7 @@ fn put_settings_in(
                 qs,
                 qe
             ],
-        )
-        .map(|_| ())
+        )?;
     } else {
         c.execute(
             "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs)              VALUES(?1,?2,?3,?4,?5)              ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
@@ -1937,9 +2071,34 @@ fn put_settings_in(
                 s.daily_token_cap,
                 s.max_run_secs
             ],
-        )
-        .map(|_| ())
+        )?;
     }
+
+    let has_attn = agent_settings_has_attention_cols(c)?;
+    let write_attn = if has_attn {
+        true
+    } else if allow_attention_ddl && settings_has_non_default_attention(s) {
+        ensure_agent_settings_attention_cols(c)?;
+        true
+    } else {
+        false
+    };
+
+    if write_attn {
+        c.execute(
+            "UPDATE agent_settings              SET max_proactive_per_day=?2, min_proactive_gap_secs=?3, quiet_start_min=?4,                  quiet_end_min=?5, waiting_fade_hours=?6, max_promises=?7              WHERE user_id=?1",
+            params![
+                user,
+                i64::from(s.max_proactive_per_day.clamp(1, 24)),
+                s.min_proactive_gap_secs.clamp(60, 86_400),
+                i64::from(s.quiet_start_min.min(1_439)),
+                i64::from(s.quiet_end_min.min(1_439)),
+                i64::from(s.waiting_fade_hours.clamp(1, 720)),
+                i64::from(s.max_promises.clamp(1, 10)),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn tokens_since(c: &Connection, user: Option<&str>, since: i64) -> rusqlite::Result<i64> {
