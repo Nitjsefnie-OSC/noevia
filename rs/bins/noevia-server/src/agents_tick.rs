@@ -1443,9 +1443,15 @@ pub async fn run_sealed_tick_and_ingest(
     let stdout_bytes = execute_sealed_tick_container(cfg, &stdin_bytes).await?;
     let bundle = validate_runner_bundle_bytes(svc, user, privacy, &stdout_bytes, now_ms)?;
 
-    // H1 + M2: When `NOEVIA_DECIDE_SPEAK_V1` is enabled and the tick proposes an action, run the
-    // real end-to-end Decide -> Execute -> Speak pipeline (populating `agent_repetition_ring`,
-    // `feed_items`, and `agent_decision_events` atomically) and commit `bundle.state` via CAS.
+    // H1 + M2 + r2-MED-1 + r2-MED-2 + r2-LOW-4: When `NOEVIA_DECIDE_SPEAK_V1` is enabled and the
+    // tick proposes an action, run Decide -> Execute -> Speak as the gate (with deferred setback
+    // so Phase-B failures/Asks never race the tick state CAS!), then:
+    // - On `Silent` / `DeferToWaitingRoom`: CAS-commit `bundle.state` and dispatch NO task run.
+    // - On `NotifyOwner` / `RunToolProposal` with an open Phase-B Ask run: atomically CAS-commit
+    //   `bundle.state` + Phase-B setback and return the Ask run id.
+    // - On `NotifyOwner` / `RunToolProposal` without an Ask run: preserve full R91 two-phase
+    //   stage -> CAS commit -> spawn dispatch via `commit_validated_bundle_with_admission`, then
+    //   apply any deferred Phase-B setback right after CAS succeeds (`r2-MED-1`, `r2-MED-2`).
     if cfg.decide_speak_v1 {
         if let TickDecision::Propose { proposal, .. } = &bundle.decision {
             if harness.current_tick_gen() != snap_gen {
@@ -1460,16 +1466,22 @@ pub async fn run_sealed_tick_and_ingest(
             };
             let has_new_external_event =
                 !sig.is_empty() && prev_failure_sig.as_deref() != Some(raw_sig);
-            let quiet_hours = signals.local_hour >= 22 || signals.local_hour <= 6;
+            let local_hour = signals.local_hour;
             let svc_cap = Arc::clone(svc);
             let user_cap = user.to_owned();
-            let budget_cap_hit = tokio::task::spawn_blocking(move || {
-                matches!(
+            let (quiet_hours, budget_cap_hit) = tokio::task::spawn_blocking(move || {
+                let qh = svc_cap
+                    .store
+                    .settings(&user_cap)
+                    .map(|s| s.is_quiet_hour(local_hour))
+                    .unwrap_or(false);
+                let cap = matches!(
                     svc_cap
                         .store
                         .check_run_admission(&user_cap, now_ms, false, false),
                     Ok(Err(server_agents::Refusal::Cap))
-                )
+                );
+                (qh, cap)
             })
             .await
             .map_err(|_| TickDispatchError::StoreError("cap_check_join_failed".to_owned()))?;
@@ -1504,7 +1516,7 @@ pub async fn run_sealed_tick_and_ingest(
                 proposed_rationale: proposal.title.clone(),
                 summary_facts: proposal.prompt.clone(),
             };
-            let outcome = crate::agents_decide::run_decide_execute_speak(
+            let outcome = crate::agents_decide::run_decide_execute_speak_with_opts(
                 svc,
                 harness,
                 true,
@@ -1515,22 +1527,39 @@ pub async fn run_sealed_tick_and_ingest(
                 &[],
                 true,
                 now_ms,
+                true, // r2-MED-1: defer setback so tick_gen is NEVER bumped before our state CAS!
             )
             .await
             .map_err(map_decide_error_to_tick_error)?;
 
-            // M2: Always commit `bundle.state` via CAS (even on Tier-0/Tier-1 suppression) unless
-            // the Decide flight dropped as stale due to a concurrent state move.
-            if !outcome.dropped_stale {
+            if outcome.dropped_stale {
+                audit_denied(svc, user, now_ms, "tick_decide_stale");
+                return Ok((bundle, None));
+            }
+
+            let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
+            let setback_fam = outcome.phase_b_had_setback.then(|| proposal.family.clone());
+
+            // Suppressed / deferred by Phase A: commit TickState via CAS and skip task dispatch.
+            if matches!(
+                outcome.envelope.decision,
+                autorouter::decide_speak::DecisionKind::Silent
+                    | autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
+            ) {
                 let harness_cas = Arc::clone(harness);
                 let next_state = bundle.state.clone();
                 let cas_res = tokio::task::spawn_blocking(move || {
-                    harness_cas.apply_verified_tick_state_cas(snap_gen, next_state)
+                    harness_cas.apply_verified_tick_state_cas_with_setback(
+                        snap_gen, next_state, None, now_u64,
+                    )
                 })
                 .await
                 .map_err(|_| TickDispatchError::StoreError("cas_join_failed".to_owned()))?;
                 match cas_res {
-                    Ok(true) | Ok(false) => {}
+                    Ok(true) => {}
+                    Ok(false) => {
+                        audit_denied(svc, user, now_ms, "tick_state_cas_dropped");
+                    }
                     Err(TickError::ConstantsMismatch) => {
                         return Err(TickDispatchError::ConstantsMismatch);
                     }
@@ -1538,12 +1567,70 @@ pub async fn run_sealed_tick_and_ingest(
                         return Err(TickDispatchError::InvalidProposal("state_apply_failed"));
                     }
                 }
+                return Ok((bundle, None));
             }
-            let emitted_id = outcome
-                .receipt
-                .and_then(|r| r.run_id)
-                .or(outcome.feed_item_id);
-            return Ok((bundle, emitted_id));
+
+            // If Phase B already opened a real `needs-input` approval run (with spawned executor),
+            // atomically CAS-commit `bundle.state` + Phase-B setback in one lock acquisition and
+            // return that approval run id (avoiding double-dispatching a second run).
+            if let Some(ask_run_id) = outcome.receipt.as_ref().and_then(|r| r.run_id.clone()) {
+                let harness_cas = Arc::clone(harness);
+                let next_state = bundle.state.clone();
+                let cas_res = tokio::task::spawn_blocking(move || {
+                    harness_cas.apply_verified_tick_state_cas_with_setback(
+                        snap_gen,
+                        next_state,
+                        setback_fam,
+                        now_u64,
+                    )
+                })
+                .await
+                .map_err(|_| TickDispatchError::StoreError("cas_join_failed".to_owned()))?;
+                match cas_res {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        audit_denied(svc, user, now_ms, "tick_state_cas_dropped");
+                    }
+                    Err(TickError::ConstantsMismatch) => {
+                        return Err(TickDispatchError::ConstantsMismatch);
+                    }
+                    Err(_) => {
+                        return Err(TickDispatchError::InvalidProposal("state_apply_failed"));
+                    }
+                }
+                return Ok((bundle, Some(ask_run_id)));
+            }
+
+            // r2-MED-2: Approved proposal with no pending Ask run still dispatches through the
+            // full R91 two-phase stage -> CAS -> spawn path! Then apply any deferred Phase-B
+            // setback onto the freshly committed TickEngine state (`r2-MED-1`).
+            let svc_bg = Arc::clone(svc);
+            let harness_bg = Arc::clone(harness);
+            let user_bg = user.to_owned();
+            let dispatch_res = tokio::task::spawn_blocking(move || {
+                let res = commit_validated_bundle_with_admission(
+                    &svc_bg,
+                    &harness_bg,
+                    &user_bg,
+                    privacy,
+                    snap_gen,
+                    bundle,
+                    now_ms,
+                )?;
+                if let Some(fam) = setback_fam {
+                    let _ = harness_bg.record_tick_outcome(
+                        SessionPrivacy::StandardLocal,
+                        fam,
+                        false,
+                        false,
+                        now_u64,
+                    );
+                }
+                Ok(res)
+            })
+            .await
+            .map_err(|_| TickDispatchError::StoreError("commit_join_failed".to_owned()))?;
+            return dispatch_res;
         }
     }
 
@@ -2229,7 +2316,7 @@ pub(crate) mod tests {
         }
 
         let speak_json = serde_json::to_string(&serde_json::json!({
-            "summary": "Synthetic thread 1 is ready for review.",
+            "summary": "Heads up.",
             "claims": []
         }))
         .unwrap();
@@ -2249,6 +2336,11 @@ pub(crate) mod tests {
                     "model": "synth-model",
                     "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
                     "choices": [{ "message": { "content": speak_json } }]
+                }),
+                serde_json::json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 15 },
+                    "choices": [{ "message": { "content": "Reviewed synthetic thread 1." } }]
                 }),
             ])),
             calls: Arc::clone(&calls),
@@ -2328,22 +2420,42 @@ pub(crate) mod tests {
             1,
             "H1: production tick path MUST populate agent_repetition_ring"
         );
-        assert_eq!(store.feed("qa-member", None, None, 10).unwrap().len(), 1);
+        let feed1 = store.feed("qa-member", None, None, 10).unwrap();
+        assert!(
+            feed1.iter().any(|f| f.kind == "decide.speak"),
+            "H1: Decide-Then-Speak feed card must be persisted"
+        );
+        // r2-MED-2: Approved tick proposal ALSO dispatches a real R91 rhythm_tick run!
+        let dispatched_runs_1 = store.runs("qa-member", None, None, 10).unwrap();
+        assert_eq!(
+            dispatched_runs_1.len(),
+            1,
+            "r2-MED-2: approved rhythm_tick proposal must still dispatch a real run"
+        );
+        assert_eq!(dispatched_runs_1[0].trigger, RHYTHM_TICK_TRIGGER);
+        // Let Tick #1's dispatched R91 task complete naturally (proving full r2-MED-2 execution!)
+        // and settle its outcome hook before resetting TickState for Tick #2.
+        for _ in 0..100 {
+            if let Some(r) = store.run("qa-member", &dispatched_runs_1[0].id).unwrap() {
+                if !matches!(r.state.as_str(), "queued" | "running") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
         let calls_after_1 = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(calls_after_1, 2, "Tick #1 runs Tier 1 + Speak");
+        assert!(calls_after_1 >= 2, "Tick #1 runs Tier 1 + Speak");
 
         // Tick #2: unchanged workspace, persisted `last_failure_signature` STILL present in state.
         // Force TickState so the tick runner proposes again on the exact same unchanged workspace hash,
         // proving H1 (`has_new_external_event == false`) suppresses via Tier-0 `unchanged_state` AND
         // M2 still commits TickState via CAS!
-        let (mut st2, gen2) = harness.snapshot_tick_state_with_gen().unwrap();
+        let (_, gen2) = harness.snapshot_tick_state_with_gen().unwrap();
+        let mut st2 = autorouter::tick::TickState::default();
         st2.needs.follow_through = 0.95;
-        st2.last_world_state_hash = None;
         st2.last_failure_signature =
             Some("abababababababababababababababababababababababababababababababab".to_owned());
-        st2.pending_proposal = None;
-        st2.updated_at_utc_ms = 0;
-        st2.action_history.clear();
         assert!(harness.apply_verified_tick_state_cas(gen2, st2).unwrap());
 
         let t1 = t0 + 360_000;
@@ -2390,5 +2502,173 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].suppressed_by.as_deref(), Some("unchanged_state"));
+        assert_eq!(
+            store.runs("qa-member", None, None, 10).unwrap().len(),
+            1,
+            "r2-MED-2: suppressed Tick #2 must NOT dispatch a second run"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_sealed_tick_with_phase_b_setback_preserves_state_cas_and_honors_owner_quiet_hours()
+    {
+        let Some(img) = require_local_python_digest() else {
+            return;
+        };
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join("Wiki")).unwrap();
+        std::fs::write(
+            ws.path().join("Wiki/open-threads.md"),
+            "- [ ] Review setback thread (updated 2026-12-01)\n",
+        )
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+
+        struct SetbackTickEngine;
+        impl crate::agents_runner::Engine for SetbackTickEngine {
+            fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<serde_json::Value>>> {
+                Box::pin(async {
+                    Some(vec![serde_json::json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(
+                &self,
+                body: serde_json::Value,
+                _timeout: Duration,
+            ) -> crate::agents_runner::BoxFut<'_, Result<serde_json::Value, ()>> {
+                let s = body.to_string();
+                Box::pin(async move {
+                    if s.contains("execution_receipt") {
+                        Ok(serde_json::json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 15, "completion_tokens": 15 },
+                            "choices": [{
+                                "message": {
+                                    "content": "{\"summary\":\"Action needed.\",\"claims\":[{\"move_index\":0,\"tool\":\"nonexistent_tool\",\"ok\":false,\"error_code\":\"task_tools_disabled\",\"pending_approval_id\":null}]}"
+                                }
+                            }]
+                        }))
+                    } else {
+                        Ok(serde_json::json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
+                            "choices": [{
+                                "message": {
+                                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"nonexistent_tool\",\"args\":{}}],\"reason_code\":\"maintenance\",\"rationale\":\"Attempt tool move.\",\"urgency\":\"normal\"}"
+                                }
+                            }]
+                        }))
+                    }
+                })
+            }
+        }
+
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(Arc::new(SetbackTickEngine)),
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let harness = Arc::new(BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let cfg = TickRunnerConfig {
+            workspace_root: ws.path().to_path_buf(),
+            container_image: img,
+            instance_scope: "test-setback-cas".to_owned(),
+            timeout: Duration::from_secs(30),
+            max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: true,
+        };
+        let t0: i64 = 1_766_600_000_000;
+
+        // 1. r2-LOW-4: Owner sets quiet hours to 5..8 -> tick at local_hour=6 MUST defer as quiet_hours!
+        let mut set = store.settings("qa-member").unwrap();
+        set.quiet_start_hour = 5;
+        set.quiet_end_hour = 8;
+        store.put_settings("qa-member", &set).unwrap();
+
+        let (mut st_q, gen_q) = harness.snapshot_tick_state_with_gen().unwrap();
+        st_q.needs.follow_through = 0.95;
+        assert!(harness.apply_verified_tick_state_cas(gen_q, st_q).unwrap());
+        let sig_q =
+            TickContainerSignals::for_workspace_sensing(u64::try_from(t0).unwrap(), 6, false, true);
+        let (_, emitted_q) = run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            SessionPrivacy::StandardLocal,
+            &sig_q,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert!(
+            emitted_q.is_none(),
+            "r2-LOW-4: local_hour=6 inside owner 5..8 must defer"
+        );
+        let limits = crate::agents_decide::decide_retention_limits();
+        let evs = store
+            .decision_events("qa-member", Some("tasks"), t0, limits, 5)
+            .unwrap();
+        assert_eq!(evs[0].suppressed_by.as_deref(), Some("quiet_hours"));
+
+        // 2. r2-LOW-4 + r2-MED-1: Owner sets quiet hours to 23..6 -> local_hour=6 is NO LONGER quiet!
+        //    Tier 1 picks `nonexistent_tool` -> Phase B fails (`had_setback == true`) ->
+        //    TickState CAS MUST STILL SUCCEED (persisting bundle.state.last_world_state_hash) AND
+        //    apply the Phase-B failure backoff onto the committed TickEngine state!
+        set.quiet_start_hour = 23;
+        set.quiet_end_hour = 6;
+        store.put_settings("qa-member", &set).unwrap();
+
+        let (mut st_b, gen_b) = harness.snapshot_tick_state_with_gen().unwrap();
+        st_b.needs.follow_through = 0.95;
+        st_b.last_world_state_hash = None;
+        st_b.pending_proposal = None;
+        st_b.action_history.clear();
+        assert!(harness.apply_verified_tick_state_cas(gen_b, st_b).unwrap());
+
+        let t1 = t0 + 600_000;
+        let sig_b =
+            TickContainerSignals::for_workspace_sensing(u64::try_from(t1).unwrap(), 6, false, true);
+        let (bundle_b, emitted_b) = run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            SessionPrivacy::StandardLocal,
+            &sig_b,
+            t1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            emitted_b.is_some(),
+            "r2-LOW-4: local_hour=6 outside owner 23..6 must NOT defer"
+        );
+        let after_state = harness.snapshot_tick_state().unwrap();
+        assert_eq!(
+            after_state.last_world_state_hash, bundle_b.state.last_world_state_hash,
+            "r2-MED-1: Phase-B setback MUST NOT lose bundle.state CAS!"
+        );
+        assert!(
+            !after_state.family_failure_backoff.is_empty(),
+            "r2-MED-1: deferred Phase-B setback MUST still be applied onto the committed TickState"
+        );
     }
 }

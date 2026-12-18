@@ -597,6 +597,27 @@ impl Ports for ServerPorts<'_> {
                 .agents
                 .as_ref()
                 .ok_or_else(|| StepError::fixed("The Noevia feed is switched off."))?;
+            let now = now_ms();
+            if agents.decide_speak_v1() {
+                match agents.decide_gate_feed_post(
+                    self.user,
+                    "tasks",
+                    "flow_notify",
+                    "flow-note",
+                    false,
+                    title,
+                    body,
+                    now,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()),
+                    Err(_) => {
+                        return Err(StepError::fixed(
+                            "The note was blocked by Decide-Then-Speak policy.",
+                        ));
+                    }
+                }
+            }
             let body = json!({ "body": body });
             agents
                 .store
@@ -609,7 +630,7 @@ impl Ports for ServerPorts<'_> {
                         title,
                         body: &body,
                     },
-                    now_ms(),
+                    now,
                 )
                 .map(|_| ())
                 .map_err(|_| StepError::transient("The note could not be saved to the feed."))

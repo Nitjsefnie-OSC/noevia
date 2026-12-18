@@ -52,9 +52,10 @@ VALID_REASON_CODES = frozenset(
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 ISO_DATE_RE = re.compile(
-    r"(?<![a-z0-9])\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?z?)?(?![a-z0-9])"
+    r"(?<![a-z0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?z?)?(?![a-z0-9])",
+    re.ASCII,
 )
-NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
+NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
 
 
 def constants_digest() -> str:

@@ -1579,3 +1579,70 @@ fn commit_decide_speak_emission_is_atomic_and_rolls_back_all_tables_on_failure()
         "H5: feed_items write must roll back with failed ledger insert"
     );
 }
+
+
+#[test]
+fn needs_input_busy_is_user_scoped_and_owner_quiet_hours_persist_lazily() {
+    let (_d, s) = store();
+    s.update_admin(|a| {
+        a.enabled = true;
+        a.task_tools_enabled = true;
+        a.allowed_users = vec![A.to_owned(), B.to_owned()];
+    })
+    .unwrap();
+    let t0 = 1_766_200_000_000_i64;
+
+    // r2-HIGH-1: User A opens a needs-input approval run -> User A gets Busy, User B IS admitted!
+    let r_a = s
+        .create_decide_approval_run(A, "rhythm_tick", "tasks", "Approval A", t0)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(A, &r_a, "needs-input", Some("approval"), t0).unwrap());
+    assert_eq!(
+        s.create_decide_approval_run(A, "rhythm_tick", "tasks", "Second A", t0 + 1)
+            .unwrap(),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(
+        s.check_run_admission(A, t0 + 1, true, true).unwrap(),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(
+        s.check_run_admission(B, t0 + 1, true, true).unwrap(),
+        Ok(()),
+        "r2-HIGH-1: User A's needs-input approval run must NEVER block User B"
+    );
+    let r_b = s
+        .create_decide_approval_run(B, "rhythm_tick", "tasks", "Approval B", t0 + 2)
+        .unwrap()
+        .unwrap();
+    assert!(s.finish(A, &r_a, "done", None, t0 + 3).unwrap());
+    assert!(s.finish(B, &r_b, "cancelled", Some("approval_rejected"), t0 + 4).unwrap());
+    assert_eq!(s.check_run_admission(A, t0 + 5, true, true).unwrap(), Ok(()));
+
+    // r2-LOW-4: Owner quiet-hours settings default to [22, 7), persist cleanly, and honor custom windows.
+    let def = s.settings(A).unwrap();
+    assert_eq!(def.quiet_start_hour, 22);
+    assert_eq!(def.quiet_end_hour, 7);
+    assert!(def.is_quiet_hour(22));
+    assert!(def.is_quiet_hour(6));
+    assert!(!def.is_quiet_hour(7));
+
+    let mut custom = def;
+    custom.quiet_start_hour = 23;
+    custom.quiet_end_hour = 6;
+    s.put_settings(A, &custom).unwrap();
+    let loaded = s.settings(A).unwrap();
+    assert_eq!(loaded.quiet_start_hour, 23);
+    assert_eq!(loaded.quiet_end_hour, 6);
+    assert!(!loaded.is_quiet_hour(6), "06:30 must NOT be quiet when owner sets 23..6");
+    assert!(loaded.is_quiet_hour(23));
+
+    // Equal start/end disables quiet hours completely.
+    let mut disabled = loaded;
+    disabled.quiet_start_hour = 0;
+    disabled.quiet_end_hour = 0;
+    s.put_settings(A, &disabled).unwrap();
+    assert!(!s.settings(A).unwrap().is_quiet_hour(23));
+    assert!(!s.settings(A).unwrap().is_quiet_hour(3));
+}

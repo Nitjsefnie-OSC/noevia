@@ -122,12 +122,20 @@ impl Refusal {
     }
 }
 
+pub const DEFAULT_QUIET_START_HOUR: u8 = 22;
+pub const DEFAULT_QUIET_END_HOUR: u8 = 7;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub paused: bool,
     pub full_auto: bool,
     pub daily_token_cap: i64,
     pub max_run_secs: i64,
+    /// Owner-configured quiet-hours start (0..=23 local hour; half-open `[start, end)`).
+    /// When `quiet_start_hour == quiet_end_hour`, quiet-hours deferral is disabled.
+    pub quiet_start_hour: u8,
+    /// Owner-configured quiet-hours end (0..=23 local hour; exclusive).
+    pub quiet_end_hour: u8,
 }
 
 impl Default for Settings {
@@ -137,6 +145,27 @@ impl Default for Settings {
             full_auto: false,
             daily_token_cap: DEFAULT_DAILY_TOKEN_CAP,
             max_run_secs: DEFAULT_MAX_RUN_SECS,
+            quiet_start_hour: DEFAULT_QUIET_START_HOUR,
+            quiet_end_hour: DEFAULT_QUIET_END_HOUR,
+        }
+    }
+}
+
+impl Settings {
+    /// Returns `true` when `local_hour` (0..=23) falls inside the owner's configured half-open
+    /// quiet-hours window `[quiet_start_hour, quiet_end_hour)`. Equal start/end disables deferral.
+    #[must_use]
+    pub fn is_quiet_hour(&self, local_hour: u8) -> bool {
+        let h = local_hour % 24;
+        let start = self.quiet_start_hour % 24;
+        let end = self.quiet_end_hour % 24;
+        if start == end {
+            return false;
+        }
+        if start > end {
+            h >= start || h < end
+        } else {
+            h >= start && h < end
         }
     }
 }
@@ -920,8 +949,8 @@ impl Store {
                 return Ok(Err(Refusal::Paused));
             }
             let active: i64 = tx.query_row(
-                &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
-                [],
+                "SELECT COUNT(*) FROM runs                  WHERE state IN ('queued','running') OR (user_id = ?1 AND state = 'needs-input')",
+                [user],
                 |r| r.get(0),
             )?;
             if active > 0 {
@@ -991,8 +1020,8 @@ impl Store {
             }
             let active_count = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<i64> {
                 tx.query_row(
-                    &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
-                    [],
+                    "SELECT COUNT(*) FROM runs                      WHERE state IN ('queued','running') OR (user_id = ?1 AND state = 'needs-input')",
+                    [user],
                     |r| r.get(0),
                 )
             };
@@ -1026,6 +1055,72 @@ impl Store {
             )?;
             tx.commit()?;
             Ok(Ok((id, superseded)))
+        })
+    }
+
+    /// Creates a `queued` Decide-Then-Speak approval run for `user` with a strictly **user-scoped**
+    /// active-run/Busy check (`WHERE user_id = ?1 AND state IN ACTIVE`, `r2-HIGH-1`), so one
+    /// user's `needs-input` approval run never blocks another user and finishes cleanly on decide.
+    pub fn create_decide_approval_run(
+        &self,
+        user: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<std::result::Result<String, Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let adm = admin_in(&tx)?;
+            if !adm.allows(user) {
+                return Ok(Err(Refusal::NotAllowed));
+            }
+            if !adm.task_tools_enabled {
+                return Ok(Err(Refusal::TaskToolsDisabled));
+            }
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            if !BUILT_IN_CHANNELS.contains(&channel) {
+                let known: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM agent_channels WHERE user_id=?1 AND lower(name)=lower(?2)",
+                    params![user, channel],
+                    |r| r.get(0),
+                )?;
+                if known == 0 {
+                    return Ok(Err(Refusal::ChannelGone));
+                }
+            }
+            let active: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM runs WHERE user_id = ?1 AND state IN {ACTIVE}"),
+                [user],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)                  VALUES(?1,?2,?3,?4,'task','queued',?5,?6,?7)",
+                params![id, user, AGENT_ID, trigger, channel, title, now],
+            )?;
+            tx.commit()?;
+            Ok(Ok(id))
         })
     }
 
@@ -1709,33 +1804,91 @@ fn put_admin_in(c: &Connection, a: &Admin) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
+fn agent_settings_has_quiet_cols(c: &Connection) -> rusqlite::Result<bool> {
+    let mut st = c.prepare("PRAGMA table_info(agent_settings)")?;
+    let cols: Vec<String> = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(cols.iter().any(|k| k == "quiet_start_hour") && cols.iter().any(|k| k == "quiet_end_hour"))
+}
+
+fn ensure_agent_settings_quiet_cols(c: &Connection) -> rusqlite::Result<()> {
+    let mut st = c.prepare("PRAGMA table_info(agent_settings)")?;
+    let cols: std::collections::HashSet<String> = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(st);
+    if !cols.contains("quiet_start_hour") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_start_hour INTEGER NOT NULL DEFAULT 22",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_end_hour") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_end_hour INTEGER NOT NULL DEFAULT 7",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
-    c.query_row(
-        "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
-        [user],
-        |r| {
-            Ok(Settings {
-                paused: r.get::<_, i64>(0)? != 0,
-                full_auto: r.get::<_, i64>(1)? != 0,
-                daily_token_cap: r.get(2)?,
-                max_run_secs: r.get(3)?,
-            })
-        },
-    )
-    .optional()
-    .map(Option::unwrap_or_default)
+    if agent_settings_has_quiet_cols(c)? {
+        c.query_row(
+            "SELECT paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour              FROM agent_settings WHERE user_id=?1",
+            [user],
+            |r| {
+                let qs: i64 = r.get(4)?;
+                let qe: i64 = r.get(5)?;
+                Ok(Settings {
+                    paused: r.get::<_, i64>(0)? != 0,
+                    full_auto: r.get::<_, i64>(1)? != 0,
+                    daily_token_cap: r.get(2)?,
+                    max_run_secs: r.get(3)?,
+                    quiet_start_hour: u8::try_from(qs.clamp(0, 23))
+                        .unwrap_or(DEFAULT_QUIET_START_HOUR),
+                    quiet_end_hour: u8::try_from(qe.clamp(0, 23))
+                        .unwrap_or(DEFAULT_QUIET_END_HOUR),
+                })
+            },
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+    } else {
+        c.query_row(
+            "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
+            [user],
+            |r| {
+                Ok(Settings {
+                    paused: r.get::<_, i64>(0)? != 0,
+                    full_auto: r.get::<_, i64>(1)? != 0,
+                    daily_token_cap: r.get(2)?,
+                    max_run_secs: r.get(3)?,
+                    quiet_start_hour: DEFAULT_QUIET_START_HOUR,
+                    quiet_end_hour: DEFAULT_QUIET_END_HOUR,
+                })
+            },
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+    }
 }
 
 fn put_settings_in(c: &Connection, user: &str, s: &Settings) -> rusqlite::Result<()> {
+    ensure_agent_settings_quiet_cols(c)?;
+    let qs = i64::from(s.quiet_start_hour % 24);
+    let qe = i64::from(s.quiet_end_hour % 24);
     c.execute(
-        "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs) VALUES(?1,?2,?3,?4,?5) \
-         ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
+        "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour)          VALUES(?1,?2,?3,?4,?5,?6,?7)          ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5, quiet_start_hour=?6, quiet_end_hour=?7",
         params![
             user,
             i64::from(s.paused),
             i64::from(s.full_auto),
             s.daily_token_cap,
-            s.max_run_secs
+            s.max_run_secs,
+            qs,
+            qe
         ],
     )
     .map(|_| ())

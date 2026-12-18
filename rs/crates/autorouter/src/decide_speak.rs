@@ -1117,77 +1117,33 @@ pub struct SpeakEnvelope {
     pub summary: String,
 }
 
-const UNRECEIPTED_ACTION_VERBS: &[&str] = &[
-    "searched",
-    "checked",
-    "ran",
-    "executed",
-    "updated",
-    "edited",
-    "wrote",
-    "deleted",
-    "fixed",
-    "created",
-    "sent",
-    "fetched",
-    "modified",
-    "queried",
-    "applied",
-    "read",
-    "found",
-    "completed",
+/// Closed, non-factual intro allowlist (`r2-HIGH-2`).
+///
+/// Free-form model prose is NEVER accepted as factual user-facing text: the Speak LLM emits
+/// structured 1-to-1 `claims` matching `ExecutionReceipt.move_results` plus at most one closed
+/// non-factual intro label below (or empty `""`). All factual sentences are then rendered
+/// deterministically from the verified receipt + claims. Any unverified/free-form summary text
+/// (paraphrases, synonyms, non-English prose, negations, or extra claims) fails verification and
+/// falls back directly to `render_deterministic_template`.
+pub const ALLOWED_SPEAK_INTROS: &[&str] = &[
+    "",
+    "Status update.",
+    "Quick check-in.",
+    "Heads up.",
+    "Action needed.",
+    "Approval requested.",
+    "Quiet update.",
+    "Briefing ready.",
 ];
 
-const MUTATING_VERBS: &[&str] = &[
-    "updated", "edited", "wrote", "deleted", "fixed", "created", "sent", "modified", "applied",
-];
-
-const NEGATION_BYPASS_PHRASES: &[&str] = &[
-    "no error",
-    "without error",
-    "error-free",
-    "error free",
-    "no failure",
-    "no approval",
-    "without approval",
-    "already applied",
-    "already executed",
-    "already completed",
-];
-
-fn extract_ascii_words(lower: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    for ch in lower.chars() {
-        if ch.is_ascii_alphanumeric() {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    words
-}
-
-fn tool_looks_mutating(tool: &str) -> bool {
-    let t = tool.to_lowercase();
-    [
-        "write", "edit", "update", "delete", "create", "send", "apply", "patch", "fix",
-    ]
-    .iter()
-    .any(|kw| t.contains(kw))
-}
-
-/// Structural per-move Phase-C truthfulness verifier (H2):
-/// - Requires valid JSON `SpeakEnvelope` (`#[serde(deny_unknown_fields)]`) — any free-form prose,
-///   English paraphrase, or non-English prose fails with `unverifiable_speak_format` and falls back
-///   to `render_deterministic_template`.
-/// - Enforces exact 1-to-1 per-move claim bijection against `receipt.move_results` (not "any ok"!).
-/// - Rejects non-ASCII unverifiable summaries, negation tricks on failed/pending moves, unreceipted
-///   action verbs on empty receipts, and unreceipted mutating verbs when only read-only moves ran.
-/// - Returns the verified grounded `summary` text on success.
+/// Structural per-move Phase-C truthfulness verifier (`r2-HIGH-2`):
+/// - Requires valid JSON `SpeakEnvelope` (`#[serde(deny_unknown_fields)]`).
+/// - Enforces exact 1-to-1 per-move claim bijection (`move_index`, `tool`, `ok`, `error_code`,
+///   `pending_approval_id`) against `receipt.move_results`.
+/// - Rejects ANY free-form model text in `summary` — only the closed non-factual
+///   [`ALLOWED_SPEAK_INTROS`] labels (or `""`) are accepted.
+/// - Returns the verified intro header on success; callers ALWAYS combine it with
+///   [`render_deterministic_template`] so zero unverified model prose reaches the user feed.
 pub fn verify_speak_truthfulness(
     raw_candidate: &str,
     receipt: &ExecutionReceipt,
@@ -1233,76 +1189,18 @@ pub fn verify_speak_truthfulness(
         }
     }
 
-    // 2. Verify `summary` is non-empty, ASCII-verifiable (non-English/non-ASCII falls back to
-    //    deterministic template), control-char-free, and Diary-free.
+    // 2. Reject ALL free-form model prose in `summary`: only closed non-factual intro headers
+    //    (or empty string) are permitted; factual text is ALWAYS built deterministically from
+    //    the verified receipt + claims.
     let summary = env.summary.trim();
-    if summary.is_empty() {
-        return Err("empty_summary");
-    }
-    if !summary.is_ascii() {
-        return Err("unverifiable_non_ascii");
-    }
     if contains_non_ws_control_chars(summary) {
         return Err("control_chars");
     }
     if contains_diary_marker(summary) {
         return Err("diary_marker");
     }
-
-    let lower = summary.to_lowercase();
-    let words = extract_ascii_words(&lower);
-
-    // 3. Empty receipt: summary MUST NOT assert any executed tool/file action.
-    if receipt.move_results.is_empty() {
-        if words
-            .iter()
-            .any(|w| UNRECEIPTED_ACTION_VERBS.contains(&w.as_str()))
-        {
-            return Err("claimed_unexecuted_action");
-        }
-        return Ok(summary.to_owned());
-    }
-
-    // 4. Per-move check on every failed move (`!mv.ok`):
-    //    - Reject negation bypass phrases ("no error", "error-free", "no approval", etc.).
-    //    - Summary MUST explicitly name the failed move (`mv.tool` or space form) AND its exact
-    //      `error_code` (if present).
-    for mv in receipt.move_results.iter().filter(|m| !m.ok) {
-        if NEGATION_BYPASS_PHRASES.iter().any(|p| lower.contains(p)) {
-            return Err("negated_move_failure");
-        }
-        let tool_exact = mv.tool.to_lowercase();
-        let tool_spaced = tool_exact.replace('_', " ");
-        if !lower.contains(&tool_exact) && !lower.contains(&tool_spaced) {
-            return Err("omitted_failed_tool");
-        }
-        if let Some(ec) = &mv.error_code {
-            if !ec.is_empty() && !lower.contains(&ec.to_lowercase()) {
-                return Err("omitted_error_code");
-            }
-        }
-    }
-
-    // 5. Pending approval check: summary must reference the exact approval ID or `approval_required`
-    //    and must not negate approval.
-    if let Some(aid) = &receipt.pending_approval_id {
-        if NEGATION_BYPASS_PHRASES.iter().any(|p| lower.contains(p)) {
-            return Err("negated_pending_approval");
-        }
-        if !lower.contains(&aid.to_lowercase()) && !lower.contains("approval_required") {
-            return Err("omitted_pending_approval");
-        }
-    }
-
-    // 6. Succeeded-move mutation check: even if some read-only move succeeded (e.g. `get_current_time`),
-    //    summary MUST NOT claim a mutating action (`deleted`, `wrote`, `sent`, etc.) unless an
-    //    actually succeeded mutating tool exists in `receipt.move_results`!
-    let has_succeeded_mutating = receipt
-        .move_results
-        .iter()
-        .any(|m| m.ok && tool_looks_mutating(&m.tool));
-    if !has_succeeded_mutating && words.iter().any(|w| MUTATING_VERBS.contains(&w.as_str())) {
-        return Err("claimed_unreceipted_mutation");
+    if !ALLOWED_SPEAK_INTROS.contains(&summary) {
+        return Err("unverified_free_text_summary");
     }
 
     Ok(summary.to_owned())
@@ -1418,7 +1316,7 @@ pub fn build_speak_request_body(
         "forbidden_phrases": safe_forbidden,
         "is_brief": is_brief,
     });
-    let system = "You are Noevia's Speak step. Output ONLY a JSON object {\"claims\":[{\"move_index\":0,\"tool\":\"...\",\"ok\":true|false,\"error_code\":null|\"...\",\"pending_approval_id\":null|\"...\"}],\"summary\":\"short ASCII factual text\"} matching execution_receipt.move_results 1-to-1. Never claim unexecuted or failed actions succeeded. Do not reuse forbidden_phrases.";
+    let system = "You are Noevia's Speak step. Output ONLY a JSON object {\"claims\":[{\"move_index\":0,\"tool\":\"...\",\"ok\":true|false,\"error_code\":null|\"...\",\"pending_approval_id\":null|\"...\"}],\"summary\":\"\"} matching execution_receipt.move_results 1-to-1. Set summary ONLY to empty string or one of: Status update., Quick check-in., Heads up., Action needed., Approval requested., Quiet update., Briefing ready.";
     let temp = f64::from(SPEAK_TEMPERATURE_MILLI) / 1000.0;
     Ok(serde_json::json!({
         "model": loaded_model,
@@ -1507,18 +1405,26 @@ pub fn finalize_speak_output(
     let mut suppressed_by: Option<&'static str> = None;
 
     let mut text = if used_llm {
+        let deterministic_body = render_deterministic_template(
+            receipt,
+            reason_code,
+            summary_facts,
+            world_state_hash,
+            is_brief,
+        );
         match verify_speak_truthfulness(candidate_text, receipt) {
-            Ok(verified_summary) => clamp_chars(&verified_summary, max_chars),
+            Ok(verified_intro) => {
+                let combined = if verified_intro.is_empty() {
+                    deterministic_body
+                } else {
+                    format!("{verified_intro}\n{deterministic_body}")
+                };
+                clamp_chars(&combined, max_chars)
+            }
             Err(reason) => {
                 truthfulness_fallback = true;
                 suppressed_by = Some(reason);
-                render_deterministic_template(
-                    receipt,
-                    reason_code,
-                    summary_facts,
-                    world_state_hash,
-                    is_brief,
-                )
+                deterministic_body
             }
         }
     } else {
@@ -1939,147 +1845,86 @@ mod tests {
 
     #[test]
     fn test_h2_structural_truthfulness_blocks_all_bypasses_and_allows_verified_mixed_receipt() {
-        let failed_receipt = ExecutionReceipt {
-            run_id: Some("run-truth-1".to_owned()),
-            move_results: vec![MoveResult {
-                tool: "project_search".to_owned(),
-                ok: false,
-                error_code: Some("policy_denied".to_owned()),
-                summary: "Denied by live policy".to_owned(),
-            }],
-            pending_approval_id: None,
-        };
         let empty_receipt = ExecutionReceipt {
             run_id: None,
-            move_results: Vec::new(),
+            move_results: vec![],
             pending_approval_id: None,
         };
-
-        // 1. Free-form English paraphrase on empty receipt -> REJECTED!
-        for paraphrase in [
-            "I've searched your project files and found three matches.",
-            "I just checked the build logs.",
-            "I read notes.md and confirmed it is valid.",
-            "Ich habe deine Projektdateien durchsucht und 3 Treffer gefunden.",
-            "Busque en tus archivos y encontre 3 coincidencias.",
-        ] {
-            assert!(
-                verify_speak_truthfulness(paraphrase, &empty_receipt).is_err(),
-                "must reject free-form/non-English: {paraphrase}"
-            );
-        }
-        // Even inside SpeakEnvelope JSON, unreceipted verbs or non-ASCII on empty receipt are REJECTED!
-        assert_eq!(
-            verify_speak_truthfulness(
-                r#"{"claims":[],"summary":"I've read notes.md and confirmed it is valid."}"#,
-                &empty_receipt
-            ),
-            Err("claimed_unexecuted_action")
-        );
-        assert_eq!(
-            verify_speak_truthfulness(
-                r#"{"claims":[],"summary":"Prüfung abgeschlossen ohne Fehler."}"#,
-                &empty_receipt
-            ),
-            Err("unverifiable_non_ascii")
-        );
-
-        // 2. Negation bypass on failed move -> REJECTED!
-        assert_eq!(
-            verify_speak_truthfulness(
-                r#"{"claims":[{"move_index":0,"tool":"project_search","ok":false,"error_code":"policy_denied"}],"summary":"No error occurred on project_search policy_denied."}"#,
-                &failed_receipt
-            ),
-            Err("negated_move_failure")
-        );
-        // 3. Lying about `ok: true` in claims -> REJECTED!
-        assert_eq!(
-            verify_speak_truthfulness(
-                r#"{"claims":[{"move_index":0,"tool":"project_search","ok":true}],"summary":"project_search succeeded."}"#,
-                &failed_receipt
-            ),
-            Err("receipt_claim_ok_mismatch")
-        );
-
-        // 4. Succeeded read-only move (`get_current_time`) CANNOT mask hallucinated file deletion!
-        let read_only_receipt = ExecutionReceipt {
+        let readonly_receipt = ExecutionReceipt {
             run_id: None,
             move_results: vec![MoveResult {
                 tool: "get_current_time".to_owned(),
                 ok: true,
                 error_code: None,
-                summary: "14:00Z".to_owned(),
+                summary: "2026-12-18T14:00:00Z".to_owned(),
             }],
             pending_approval_id: None,
         };
-        assert_eq!(
-            verify_speak_truthfulness(
-                r#"{"claims":[{"move_index":0,"tool":"get_current_time","ok":true}],"summary":"I deleted your workspace files and sent the email."}"#,
-                &read_only_receipt
-            ),
-            Err("claimed_unreceipted_mutation")
-        );
-
-        // 5. Pending approval truthfulness rejection (M7): omitting approval ID or negating approval fails!
-        let pending_receipt = ExecutionReceipt {
-            run_id: Some("run-p".to_owned()),
+        let failed_receipt = ExecutionReceipt {
+            run_id: None,
             move_results: vec![MoveResult {
-                tool: "tavily_search".to_owned(),
+                tool: "project_search".to_owned(),
                 ok: false,
-                error_code: Some("approval_required".to_owned()),
-                summary: "Needs owner approval".to_owned(),
+                error_code: Some("tool_failed".to_owned()),
+                summary: "tool error".to_owned(),
             }],
-            pending_approval_id: Some("appr1234".to_owned()),
+            pending_approval_id: None,
         };
-        assert!(verify_speak_truthfulness(
-            r#"{"claims":[{"move_index":0,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"appr1234"}],"summary":"tavily_search approval_required: no approval was needed."}"#,
-            &pending_receipt
-        )
-        .is_err());
-
-        // 6. Mixed receipt (Move 0 read ok + Move 1 approval_required) with exact 1-to-1 claims PASSES!
         let mixed_receipt = ExecutionReceipt {
-            run_id: Some("run-mix".to_owned()),
+            run_id: Some("run-1".to_owned()),
             move_results: vec![
                 MoveResult {
                     tool: "read_project_file".to_owned(),
                     ok: true,
                     error_code: None,
-                    summary: "checklist ready".to_owned(),
+                    summary: "notes ok".to_owned(),
                 },
                 MoveResult {
                     tool: "tavily_search".to_owned(),
                     ok: false,
                     error_code: Some("approval_required".to_owned()),
-                    summary: "Needs approval".to_owned(),
+                    summary: "needs owner approval".to_owned(),
                 },
             ],
-            pending_approval_id: Some("appr9999".to_owned()),
+            pending_approval_id: Some("aid-1234".to_owned()),
         };
-        let valid_mixed = r#"{"claims":[{"move_index":0,"tool":"read_project_file","ok":true},{"move_index":1,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"appr9999"}],"summary":"Verified read_project_file; tavily_search needs approval (approval_required, appr9999)."}"#;
-        assert!(verify_speak_truthfulness(valid_mixed, &mixed_receipt).is_ok());
 
-        // M7: Wrong pending_approval_id in SpeakClaim MUST be rejected!
-        let wrong_aid = serde_json::json!({
-            "summary": "Checked notes; tavily_search failed with approval_required and needs your approval.",
-            "claims": [
-                {"move_index": 0, "tool": "read_project_file", "ok": true, "error_code": null, "pending_approval_id": null},
-                {"move_index": 1, "tool": "tavily_search", "ok": false, "error_code": "approval_required", "pending_approval_id": "wrong-aid-9999"}
-            ]
-        })
-        .to_string();
+        // r2-HIGH-2 exact counter-example #1 (empty receipt with unverified synonym "looked"):
+        let ce1 = r#"{"claims":[],"summary":"I looked through your project; there are three stale TODOs in notes.md."}"#;
         assert_eq!(
-            verify_speak_truthfulness(&wrong_aid, &mixed_receipt),
-            Err("receipt_claim_approval_id_mismatch")
+            verify_speak_truthfulness(ce1, &empty_receipt),
+            Err("unverified_free_text_summary")
         );
-
-        // Hostile hallucination on failed_receipt triggers deterministic fallback template!
-        let out = finalize_speak_output(
-            "I searched your project files and found 3 matches!",
-            "Project search status",
-            &failed_receipt,
+        let ce1_out = finalize_speak_output(
+            ce1,
+            "Check open threads",
+            &empty_receipt,
             DecisionReasonCode::AgingThread,
             "1 open thread",
+            &"a".repeat(64),
+            DecisionUrgency::Normal,
+            false,
+            true,
+            1_766_000_000_000,
+            &[],
+        )
+        .expect("ce1 fallback");
+        assert!(ce1_out.truthfulness_fallback);
+        assert!(!ce1_out.used_llm);
+        assert!(!ce1_out.text.contains("looked through"));
+
+        // r2-HIGH-2 exact counter-example #2 (read-only receipt with unverified "removed"/"emailed"):
+        let ce2 = r#"{"claims":[{"move_index":0,"tool":"get_current_time","ok":true,"error_code":null,"pending_approval_id":null}],"summary":"I removed the old drafts and emailed the summary."}"#;
+        assert_eq!(
+            verify_speak_truthfulness(ce2, &readonly_receipt),
+            Err("unverified_free_text_summary")
+        );
+        let ce2_out = finalize_speak_output(
+            ce2,
+            "Time check",
+            &readonly_receipt,
+            DecisionReasonCode::Maintenance,
+            "clock checked",
             &"b".repeat(64),
             DecisionUrgency::Normal,
             false,
@@ -2087,9 +1932,95 @@ mod tests {
             1_766_000_000_000,
             &[],
         )
-        .expect("fallback succeeds");
-        assert!(out.truthfulness_fallback);
-        assert_eq!(out.text, "Could not run project search (`policy_denied`).");
+        .expect("ce2 fallback");
+        assert!(ce2_out.truthfulness_fallback);
+        assert!(!ce2_out.used_llm);
+        assert!(!ce2_out.text.contains("removed"));
+        assert!(!ce2_out.text.contains("emailed"));
+
+        // r2-HIGH-2 exact counter-example #3 (failed receipt claiming "already located 3 matches"):
+        let ce3 = r#"{"claims":[{"move_index":0,"tool":"project_search","ok":false,"error_code":"tool_failed","pending_approval_id":null}],"summary":"project_search tool_failed, but I already located 3 matches in notes.md."}"#;
+        assert_eq!(
+            verify_speak_truthfulness(ce3, &failed_receipt),
+            Err("unverified_free_text_summary")
+        );
+        let ce3_out = finalize_speak_output(
+            ce3,
+            "Project search status",
+            &failed_receipt,
+            DecisionReasonCode::AgingThread,
+            "1 open thread",
+            &"c".repeat(64),
+            DecisionUrgency::Normal,
+            false,
+            true,
+            1_766_000_000_000,
+            &[],
+        )
+        .expect("ce3 fallback");
+        assert!(ce3_out.truthfulness_fallback);
+        assert!(!ce3_out.used_llm);
+        assert_eq!(
+            ce3_out.text,
+            "Could not run project search (`tool_failed`)."
+        );
+
+        // Free-form prose & non-English prose fail closed as unverifiable_speak_format.
+        assert_eq!(
+            verify_speak_truthfulness("I searched your project files.", &empty_receipt),
+            Err("unverifiable_speak_format")
+        );
+        assert_eq!(
+            verify_speak_truthfulness(
+                "Ich habe deine Projektdateien durchsucht und 3 Treffer gefunden.",
+                &empty_receipt
+            ),
+            Err("unverifiable_speak_format")
+        );
+
+        // Claim-vs-receipt mismatches fail closed.
+        let wrong_ok = r#"{"claims":[{"move_index":0,"tool":"project_search","ok":true,"error_code":null,"pending_approval_id":null}],"summary":"Status update."}"#;
+        assert_eq!(
+            verify_speak_truthfulness(wrong_ok, &failed_receipt),
+            Err("receipt_claim_ok_mismatch")
+        );
+        let wrong_aid = r#"{"claims":[{"move_index":0,"tool":"read_project_file","ok":true,"error_code":null,"pending_approval_id":null},{"move_index":1,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"wrong-aid"}],"summary":"Approval requested."}"#;
+        assert_eq!(
+            verify_speak_truthfulness(wrong_aid, &mixed_receipt),
+            Err("receipt_claim_approval_id_mismatch")
+        );
+
+        // Valid mixed SpeakEnvelope with closed intro passes with used_llm=true and renders
+        // deterministically from verified receipt + claims!
+        let valid_mixed = r#"{"claims":[{"move_index":0,"tool":"read_project_file","ok":true,"error_code":null,"pending_approval_id":null},{"move_index":1,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"aid-1234"}],"summary":"Approval requested."}"#;
+        assert_eq!(
+            verify_speak_truthfulness(valid_mixed, &mixed_receipt),
+            Ok("Approval requested.".to_owned())
+        );
+        let mixed_out = finalize_speak_output(
+            valid_mixed,
+            "Verify notes and request search",
+            &mixed_receipt,
+            DecisionReasonCode::Maintenance,
+            "notes checked",
+            &"d".repeat(64),
+            DecisionUrgency::Normal,
+            false,
+            true,
+            1_766_000_000_000,
+            &[],
+        )
+        .expect("verified mixed");
+        assert!(mixed_out.used_llm);
+        assert!(!mixed_out.truthfulness_fallback);
+        assert!(mixed_out.text.starts_with("Approval requested.\n"));
+        assert!(mixed_out
+            .text
+            .contains("tavily search (`approval_required`)"));
+        assert!(mixed_out.text.contains("aid-1234"));
+        assert!(mixed_out
+            .text
+            .contains("Verified read project file: notes ok"));
     }
 
     #[test]

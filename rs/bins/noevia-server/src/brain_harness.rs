@@ -260,8 +260,25 @@ impl BrainHarnessState {
         expected_gen: u64,
         state: TickState,
     ) -> Result<bool, TickError> {
+        self.apply_verified_tick_state_cas_with_setback(expected_gen, state, None, 0)
+    }
+
+    /// Atomically replace server `TickEngine` state with a verified runner state ONLY if
+    /// `tick_gen == expected_gen`, and optionally apply a Phase-B setback onto the newly committed
+    /// state in the **same** lock acquisition (`r2-MED-1`: a Phase-B failed/Ask move never causes
+    /// the tick runner's state CAS to fail or lose `TickState`).
+    pub fn apply_verified_tick_state_cas_with_setback(
+        &self,
+        expected_gen: u64,
+        state: TickState,
+        setback_family: Option<TickActionFamily>,
+        now_ms: u64,
+    ) -> Result<bool, TickError> {
         self.tick_constants_digest.as_ref().map_err(|e| e.clone())?;
-        let engine = TickEngine::try_from_state(state)?;
+        let mut engine = TickEngine::try_from_state(state)?;
+        if let Some(fam) = setback_family {
+            engine.record_outcome(SessionPrivacy::StandardLocal, fam, false, false, now_ms)?;
+        }
         let fatigue = engine.fatigue_factor();
         {
             let mut tick = self

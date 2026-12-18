@@ -100,6 +100,7 @@ pub struct DecideSpeakFlightOutcome {
     pub feed_item_id: Option<String>,
     pub suppressed_by: Option<String>,
     pub dropped_stale: bool,
+    pub phase_b_had_setback: bool,
     pub latency_ms: u64,
     pub tokens_out: u64,
 }
@@ -112,8 +113,13 @@ enum IdleModelCheck {
 }
 
 enum PhaseBOutcome {
-    Completed(ExecutionReceipt),
-    DroppedStale,
+    Completed {
+        receipt: ExecutionReceipt,
+        had_setback: bool,
+    },
+    DroppedStale {
+        ask_run_id: Option<String>,
+    },
 }
 
 fn audit_decide_denied(svc: &Service, user: &str, now_ms: i64, code: &str) {
@@ -137,7 +143,7 @@ fn contains_non_ws_control_chars(s: &str) -> bool {
 }
 
 /// Canonical Rust Diary + control-char guard applied to every prompt-entering or persisted string (`H3`).
-fn verify_str_canonical_diary(s: &str) -> Result<(), DecidePipelineError> {
+pub(crate) fn verify_str_canonical_diary(s: &str) -> Result<(), DecidePipelineError> {
     if contains_non_ws_control_chars(s) {
         return Err(DecidePipelineError::ControlCharsForbidden);
     }
@@ -301,14 +307,34 @@ fn map_ring_rows(rows: Vec<server_agents::RepetitionRingRow>) -> Vec<RepetitionR
         .collect()
 }
 
+async fn cancel_ask_run_async(
+    svc: &Arc<Service>,
+    user: &str,
+    run_id: &str,
+    reason: &str,
+    now_ms: i64,
+) {
+    let svc_bg = Arc::clone(svc);
+    let user_bg = user.to_owned();
+    let rid_bg = run_id.to_owned();
+    let reason_bg = reason.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        svc_bg.cancel_decide_approval_run(&user_bg, &rid_bg, &reason_bg, now_ms);
+    })
+    .await;
+}
+
 /// Phase B: Verify & Execute every move in `envelope.moves` through the governed `#4245`/`#4268`
 /// `ToolHost` + `decide_tool_call(..., "ask")` BEFORE Phase C (Speak) can ever run.
 ///
 /// - Checks `harness.current_decide_gen() != snap_gen` before starting and before each move (`H4`).
 /// - Propagates mid-flight `UserPaused` / `NotAllowed` / `StoreError` immediately (`M1`); ONLY
 ///   `TaskToolsDisabled` or an absent `ToolHost` maps to `error_code: "task_tools_disabled"`.
-/// - On `ToolDecision::Ask`, opens a real persisted run + `approval_registry` question + approval
-///   feed card via `Service::create_decide_approval_request` (`H5`), NEVER fabricating an ID.
+/// - On `ToolDecision::Ask`, opens a real persisted run + `approval_registry` question with the
+///   tool's real `Kind` (`r2-LOW-4`) + spawned approval-execute waiter (`r2-HIGH-1`), NEVER
+///   fabricating an ID. If the flight later aborts/errors/drops stale, cancels that Ask run.
+/// - When `defer_setback_to_caller` is `true` (`r2-MED-1`), returns `had_setback` without bumping
+///   `tick_gen` mid-flight so the tick runner applies the setback atomically with its state CAS.
 #[allow(clippy::too_many_arguments)]
 async fn execute_phase_b_moves(
     svc: &Arc<Service>,
@@ -320,16 +346,20 @@ async fn execute_phase_b_moves(
     family_wire: &str,
     snap_gen: u64,
     now_ms: i64,
+    defer_setback_to_caller: bool,
 ) -> Result<PhaseBOutcome, DecidePipelineError> {
     if harness.current_decide_gen() != snap_gen {
-        return Ok(PhaseBOutcome::DroppedStale);
+        return Ok(PhaseBOutcome::DroppedStale { ask_run_id: None });
     }
     if envelope.moves.is_empty() {
-        return Ok(PhaseBOutcome::Completed(ExecutionReceipt {
-            run_id: None,
-            move_results: Vec::new(),
-            pending_approval_id: None,
-        }));
+        return Ok(PhaseBOutcome::Completed {
+            receipt: ExecutionReceipt {
+                run_id: None,
+                move_results: Vec::new(),
+                pending_approval_id: None,
+            },
+            had_setback: false,
+        });
     }
 
     // M1: Propagate UserPaused / NotAllowed / StoreError immediately — NEVER swallow into
@@ -340,7 +370,7 @@ async fn execute_phase_b_moves(
         Err(e) => return Err(e),
     };
     if harness.current_decide_gen() != snap_gen {
-        return Ok(PhaseBOutcome::DroppedStale);
+        return Ok(PhaseBOutcome::DroppedStale { ask_run_id: None });
     }
     let Some(host) = (if tools_allowed {
         svc.tool_host_arc()
@@ -356,12 +386,17 @@ async fn execute_phase_b_moves(
                 summary: "Task tools are disabled.".to_owned(),
             });
         }
-        record_phase_b_setback(harness, family_wire, now_ms);
-        return Ok(PhaseBOutcome::Completed(ExecutionReceipt {
-            run_id: None,
-            move_results: results,
-            pending_approval_id: None,
-        }));
+        if !defer_setback_to_caller {
+            record_phase_b_setback(harness, family_wire, now_ms);
+        }
+        return Ok(PhaseBOutcome::Completed {
+            receipt: ExecutionReceipt {
+                run_id: None,
+                move_results: results,
+                pending_approval_id: None,
+            },
+            had_setback: true,
+        });
     };
     let resolved = host.resolve(user, loaded_model, None).await;
     let live_policy = host.policy_snapshot(user, None).await;
@@ -386,16 +421,26 @@ async fn execute_phase_b_moves(
                 });
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                if let Some(ref rid) = receipt_run_id {
+                    cancel_ask_run_async(svc, user, rid, "governance_revoked", now_ms).await;
+                }
+                return Err(e);
+            }
         }
         if harness.current_decide_gen() != snap_gen {
-            return Ok(PhaseBOutcome::DroppedStale);
+            return Ok(PhaseBOutcome::DroppedStale {
+                ask_run_id: receipt_run_id,
+            });
         }
 
         // H3: Canonical Diary + control-char guard on tool name + decoded JSON args right before execution.
         if verify_str_canonical_diary(&mv.tool).is_err()
             || verify_json_canonical_diary(&mv.args).is_err()
         {
+            if let Some(ref rid) = receipt_run_id {
+                cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+            }
             audit_decide_denied(svc, user, now_ms, "diary_move");
             return Err(DecidePipelineError::DiaryForbidden);
         }
@@ -428,6 +473,9 @@ async fn execute_phase_b_moves(
                         .execute(user, route, None, jargs, Arc::new(|| false))
                         .await;
                     if let Err(err) = verify_str_canonical_diary(&out.text) {
+                        if let Some(ref rid) = receipt_run_id {
+                            cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+                        }
                         audit_decide_denied(svc, user, now_ms, "diary_tool_output");
                         return Err(err);
                     }
@@ -459,33 +507,38 @@ async fn execute_phase_b_moves(
             ToolDecision::Ask { reason } => {
                 // H3: Check Ask reason before persisting or forwarding into Speak prompt.
                 if let Err(err) = verify_str_canonical_diary(&reason) {
+                    if let Some(ref rid) = receipt_run_id {
+                        cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+                    }
                     audit_decide_denied(svc, user, now_ms, "diary_ask_reason");
                     return Err(err);
                 }
                 any_failed = true;
                 let safe_reason = autorouter::decide_speak::clamp_chars(&reason, 160);
-                // H5: Open a REAL persisted run + approval_registry question + approval feed card;
-                // never fabricate an unbacked approval ID!
+                // r2-HIGH-1 + r2-LOW-4: Open a REAL persisted run + approval_registry question
+                // using the tool's real Kind + spawned approval-execute waiter; never fabricate ID!
                 if pending_approval_id.is_none() {
-                    let svc_bg = Arc::clone(svc);
-                    let user_bg = user.to_owned();
-                    let chan_bg = channel.to_owned();
-                    let fam_bg = family_wire.to_owned();
-                    let tool_bg = mv.tool.clone();
-                    let args_bg = autorouter::decide_speak::clamp_chars(&args_str, 512);
-                    let reason_bg = safe_reason.clone();
-                    let created = tokio::task::spawn_blocking(move || {
-                        svc_bg.create_decide_approval_request(
-                            &user_bg, &chan_bg, &fam_bg, &tool_bg, &args_bg, &reason_bg, now_ms,
+                    let route_kind =
+                        Service::approval_kind_for_route(resolved.routes.get(&mv.tool));
+                    let created = svc
+                        .create_decide_approval_request(
+                            user,
+                            channel,
+                            family_wire,
+                            loaded_model,
+                            &mv.tool,
+                            jargs,
+                            route_kind,
+                            user_dir.clone(),
+                            &safe_reason,
+                            now_ms,
                         )
-                    })
-                    .await
-                    .map_err(|_| {
-                        DecidePipelineError::StoreError("approval_create_join_failed".to_owned())
-                    })?
-                    .map_err(|e| {
-                        DecidePipelineError::StoreError(format!("approval_create_failed: {e:?}"))
-                    })?;
+                        .await
+                        .map_err(|e| {
+                            DecidePipelineError::StoreError(format!(
+                                "approval_create_failed: {e:?}"
+                            ))
+                        })?;
                     if let Some((rid, aid)) = created {
                         receipt_run_id = Some(rid);
                         pending_approval_id = Some(aid);
@@ -514,10 +567,16 @@ async fn execute_phase_b_moves(
             }
             ToolDecision::Deny { message, is_diary } => {
                 if is_diary {
+                    if let Some(ref rid) = receipt_run_id {
+                        cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+                    }
                     audit_decide_denied(svc, user, now_ms, "diary_denied");
                     return Err(DecidePipelineError::DiaryForbidden);
                 }
                 if let Err(err) = verify_str_canonical_diary(&message) {
+                    if let Some(ref rid) = receipt_run_id {
+                        cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+                    }
                     audit_decide_denied(svc, user, now_ms, "diary_deny_message");
                     return Err(err);
                 }
@@ -532,15 +591,18 @@ async fn execute_phase_b_moves(
         }
     }
 
-    if any_failed {
+    if any_failed && !defer_setback_to_caller {
         record_phase_b_setback(harness, family_wire, now_ms);
     }
 
-    Ok(PhaseBOutcome::Completed(ExecutionReceipt {
-        run_id: receipt_run_id,
-        move_results,
-        pending_approval_id,
-    }))
+    Ok(PhaseBOutcome::Completed {
+        receipt: ExecutionReceipt {
+            run_id: receipt_run_id,
+            move_results,
+            pending_approval_id,
+        },
+        had_setback: any_failed,
+    })
 }
 
 fn record_phase_b_setback(harness: &BrainHarnessState, family_wire: &str, now_ms: i64) {
@@ -593,6 +655,7 @@ async fn drop_stale_flight(
         feed_item_id: None,
         suppressed_by: Some("stale_decide_gen".to_owned()),
         dropped_stale: true,
+        phase_b_had_setback: false,
         latency_ms,
         tokens_out: tokens_total,
     }
@@ -612,6 +675,36 @@ pub async fn run_decide_execute_speak(
     forbidden_phrases: &[String],
     emit_to_feed: bool,
     now_ms: i64,
+) -> Result<DecideSpeakFlightOutcome, DecidePipelineError> {
+    run_decide_execute_speak_with_opts(
+        svc,
+        harness,
+        enabled,
+        user,
+        channel,
+        privacy,
+        candidate,
+        forbidden_phrases,
+        emit_to_feed,
+        now_ms,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_decide_execute_speak_with_opts(
+    svc: &Arc<Service>,
+    harness: &Arc<BrainHarnessState>,
+    enabled: bool,
+    user: &str,
+    channel: &str,
+    privacy: SessionPrivacy,
+    candidate: &DecideCandidate,
+    forbidden_phrases: &[String],
+    emit_to_feed: bool,
+    now_ms: i64,
+    defer_setback_to_caller: bool,
 ) -> Result<DecideSpeakFlightOutcome, DecidePipelineError> {
     if !enabled {
         return Err(DecidePipelineError::Disabled);
@@ -814,6 +907,7 @@ pub async fn run_decide_execute_speak(
             feed_item_id: None,
             suppressed_by: suppressed_tier.map(str::to_owned),
             dropped_stale: false,
+            phase_b_had_setback: false,
             latency_ms,
             tokens_out: tokens_total,
         });
@@ -842,7 +936,7 @@ pub async fn run_decide_execute_speak(
 
     // 6. Phase B — Verify & Execute moves BEFORE Phase C (Speak) can ever run!
     let model_for_b = resolved_model.as_deref().unwrap_or("");
-    let receipt = match execute_phase_b_moves(
+    let (receipt, phase_b_had_setback) = match execute_phase_b_moves(
         svc,
         harness,
         user,
@@ -852,17 +946,24 @@ pub async fn run_decide_execute_speak(
         &candidate.family,
         snap_gen,
         now_ms,
+        defer_setback_to_caller,
     )
     .await?
     {
-        PhaseBOutcome::Completed(r) => r,
-        PhaseBOutcome::DroppedStale => {
+        PhaseBOutcome::Completed {
+            receipt,
+            had_setback,
+        } => (receipt, had_setback),
+        PhaseBOutcome::DroppedStale { ask_run_id } => {
+            if let Some(ref rid) = ask_run_id {
+                cancel_ask_run_async(svc, user, rid, "stale_decide_gen", now_ms).await;
+            }
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             return Ok(drop_stale_flight(
                 svc,
                 user,
                 channel,
-                None,
+                ask_run_id.as_deref(),
                 now_ms,
                 tier,
                 envelope,
@@ -876,9 +977,18 @@ pub async fn run_decide_execute_speak(
         }
     };
 
-    // 7. H4: Pre-Phase-C governance + CAS staleness check BEFORE Speak LLM call!
-    check_decide_governance_async(svc, user, false).await?;
+    // 7. H4 + r2-HIGH-1: Pre-Phase-C governance + CAS staleness check BEFORE Speak LLM call!
+    //    If an Ask run was created in Phase B and we abort here, cancel it immediately!
+    if let Err(err) = check_decide_governance_async(svc, user, false).await {
+        if let Some(ref rid) = receipt.run_id {
+            cancel_ask_run_async(svc, user, rid, "governance_revoked", now_ms).await;
+        }
+        return Err(err);
+    }
     if harness.current_decide_gen() != snap_gen {
+        if let Some(ref rid) = receipt.run_id {
+            cancel_ask_run_async(svc, user, rid, "stale_decide_gen", now_ms).await;
+        }
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let rid = receipt.run_id.clone();
         return Ok(drop_stale_flight(
@@ -979,6 +1089,9 @@ pub async fn run_decide_execute_speak(
                 let (txt, tok) = extract_completion_text_and_tokens(&resp);
                 tokens_total = tokens_total.saturating_add(tok);
                 if let Err(err) = verify_str_canonical_diary(&txt) {
+                    if let Some(ref rid) = receipt.run_id {
+                        cancel_ask_run_async(svc, user, rid, "diary_denied", now_ms).await;
+                    }
                     audit_decide_denied(svc, user, now_ms, "diary_speak_output");
                     return Err(err);
                 }
@@ -1017,9 +1130,17 @@ pub async fn run_decide_execute_speak(
     }
 
     // 9. Re-check governance + CAS commit BEFORE atomically persisting ring + feed + ledger (`H4`, `H5`).
-    check_decide_governance_async(svc, user, false).await?;
+    if let Err(err) = check_decide_governance_async(svc, user, false).await {
+        if let Some(ref rid) = receipt.run_id {
+            cancel_ask_run_async(svc, user, rid, "governance_revoked", now_ms).await;
+        }
+        return Err(err);
+    }
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if !harness.cas_decide_gen(snap_gen) {
+        if let Some(ref rid) = receipt.run_id {
+            cancel_ask_run_async(svc, user, rid, "stale_decide_gen", now_ms).await;
+        }
         let rid = receipt.run_id.clone();
         return Ok(drop_stale_flight(
             svc,
@@ -1132,6 +1253,7 @@ pub async fn run_decide_execute_speak(
         feed_item_id: commit_res,
         suppressed_by: suppressed_final.map(str::to_owned),
         dropped_stale: false,
+        phase_b_had_setback,
         latency_ms,
         tokens_out: tokens_total,
     })

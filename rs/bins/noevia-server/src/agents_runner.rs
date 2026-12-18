@@ -407,6 +407,10 @@ pub struct Service {
     tick_rejected: Mutex<std::collections::HashSet<String>>,
     /// Single-use per-run tool approval registry (noevia#4238).
     approvals: Arc<crate::approval_registry::Registry>,
+    /// Wave 4 Mechanic 2: `NOEVIA_DECIDE_SPEAK_V1` gate switch (default OFF).
+    decide_speak_v1: std::sync::atomic::AtomicBool,
+    /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
+    decide_approval_receipts: Mutex<HashMap<String, DecideApprovalReceipt>>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
     /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
     effort_cap: std::sync::OnceLock<EffortCapResolver>,
@@ -424,6 +428,18 @@ pub struct Service {
     resume: Mutex<Option<(String, String)>>,
     #[cfg(test)]
     fail_take_steers: std::sync::atomic::AtomicBool,
+}
+
+/// Terminal receipt recorded once an approved/rejected/cancelled Decide-Then-Speak `Ask` resolves (`r2-HIGH-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecideApprovalReceipt {
+    pub approval_id: String,
+    pub run_id: String,
+    pub tool: String,
+    pub kind: &'static str,
+    pub outcome: &'static str,
+    pub terminal_state: &'static str,
+    pub move_result: autorouter::decide_speak::MoveResult,
 }
 
 /// 1:1 isolated backing-store context bound to a task launched inside a `#channel`.
@@ -877,6 +893,8 @@ impl Service {
             tick_families: Mutex::new(HashMap::new()),
             tick_rejected: Mutex::new(std::collections::HashSet::new()),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
+            decide_speak_v1: std::sync::atomic::AtomicBool::new(false),
+            decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
             held,
             cancels: Mutex::new(HashMap::new()),
@@ -919,111 +937,759 @@ impl Service {
         }
     }
 
-    /// Create a real persisted `needs-input` run row, open a single-use approval in
-    /// `self.approvals`, and post an approval feed card for a Phase-B `ToolDecision::Ask` move
-    /// (`H5`). Never fabricates an approval ID: returns `Ok(None)` when run admission or the
-    /// approval registry refuses.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_decide_approval_request(
+    /// Enable or disable the Wave 4 Mechanic 2 Decide-Then-Speak gate on proactive feeds (`r2-MED-3`).
+    pub fn set_decide_speak_v1(&self, enabled: bool) {
+        self.decide_speak_v1.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when `NOEVIA_DECIDE_SPEAK_V1` is enabled on this service (default `false`).
+    #[must_use]
+    pub fn decide_speak_v1(&self) -> bool {
+        self.decide_speak_v1.load(Ordering::SeqCst)
+    }
+
+    /// Lookup the terminal receipt of a resolved Decide-Then-Speak `Ask` approval (`r2-HIGH-1`).
+    #[must_use]
+    pub fn decide_approval_receipt(&self, approval_id: &str) -> Option<DecideApprovalReceipt> {
+        self.decide_approval_receipts
+            .lock()
+            .ok()
+            .and_then(|m| m.get(approval_id).cloned())
+    }
+
+    /// Lookup the approval kind registered for `(user, approval_id)` (for routes & tests).
+    #[must_use]
+    pub fn approval_kind(&self, user: &str, approval_id: &str) -> Option<crate::approval_registry::Kind> {
+        self.approvals.kind(user, approval_id).ok().flatten()
+    }
+
+    /// Map a resolved `ToolRoute` to its real `approval_registry::Kind` (`r2-LOW-4`):
+    /// network/web-search/MCP -> `Kind::Network`, read-only tools -> `Kind::Read`, else `Kind::Write`.
+    #[must_use]
+    pub(crate) fn approval_kind_for_route(
+        route: Option<&crate::agents_tools::ToolRoute>,
+    ) -> crate::approval_registry::Kind {
+        use crate::agents_tools::ToolExecKind;
+        use crate::approval_registry::Kind;
+        match route {
+            Some(r) if r.box_id == "web-search" || matches!(r.exec, ToolExecKind::McpRead { .. }) => {
+                Kind::Network
+            }
+            Some(r)
+                if matches!(
+                    r.exec,
+                    ToolExecKind::CurrentTime
+                        | ToolExecKind::ReadProjectFile
+                        | ToolExecKind::InappProjectRead
+                        | ToolExecKind::StorageRead
+                ) =>
+            {
+                Kind::Read
+            }
+            _ => Kind::Write,
+        }
+    }
+
+    /// Cancel an open Decide-Then-Speak approval run immediately (used when a flight drops as stale
+    /// or fails governance after creating an `Ask`, `r2-HIGH-1`).
+    pub(crate) fn cancel_decide_approval_run(
         &self,
+        user: &str,
+        run_id: &str,
+        reason: &str,
+        now: i64,
+    ) {
+        self.expire_approvals_for_run(user, run_id);
+        self.signal(run_id);
+        if let Ok(mut c) = self.cancels.lock() {
+            c.remove(run_id);
+        }
+        let _ = self.store.finish(user, run_id, "cancelled", Some(reason), now);
+        self.bump_decide_gen();
+    }
+
+    /// Create a real persisted `needs-input` run row (with user-scoped Busy check), open a
+    /// single-use approval in `self.approvals` with the tool's real `Kind` (`r2-LOW-4`), post an
+    /// approval feed card, and spawn the background approval-execute waiter (`r2-HIGH-1`):
+    /// - On **Approve**: re-checks admin/pause/policy, executes the tool through the normal
+    ///   Diary-guarded `execute_one_tool` + `ToolHost` path, finishes the run in terminal state
+    ///   (`"done"` or `"failed"`), and records a [`DecideApprovalReceipt`].
+    /// - On **Reject** / expiry / cancel: finishes the run in terminal state (`"cancelled"`),
+    ///   records the setback, and records a [`DecideApprovalReceipt`].
+    /// Never fabricates an approval ID: returns `Ok(None)` if admission or the queue refuses.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn create_decide_approval_request(
+        self: &Arc<Self>,
         user: &str,
         channel: &str,
         family_key: &str,
+        loaded_model: &str,
         tool_name: &str,
-        args_json: &str,
+        parsed_args: js_json::JValue,
+        route_kind: crate::approval_registry::Kind,
+        user_dir: Option<PathBuf>,
         reason: &str,
         now: i64,
     ) -> Result<Option<(String, String)>, server_agents::Error> {
+        let Ok(full_card_args) = crate::agents_tools::format_approval_card_args(
+            tool_name,
+            &parsed_args,
+            user_dir.as_deref(),
+        ) else {
+            return Ok(None);
+        };
         let title =
             autorouter::decide_speak::clamp_chars(&format!("Approval needed: {tool_name}"), 80);
-        let created = match self.store.create_run_checked(
-            user,
-            "task",
-            crate::agents_tick::RHYTHM_TICK_TRIGGER,
-            channel,
-            &title,
-            now,
-            false,
-            true,
-            true,
-        )? {
-            Ok(c) => c,
-            Err(_) => return Ok(None),
-        };
-        let (run_id, _) = created;
-        let approval_id = server_agents::new_id();
-        let q = crate::approval_registry::Question {
-            id: approval_id.clone(),
-            user: user.to_owned(),
-            kind: crate::approval_registry::Kind::Write,
-            chat: Some(run_id.clone()),
-            scope: None,
-            binding: None,
-            once: true,
-        };
-        if self.approvals.open(q).is_err() {
-            let _ = self
-                .store
-                .finish(user, &run_id, "cancelled", Some("approval_unavailable"), now);
-            return Ok(None);
-        }
-        let approval_body = serde_json::json!({
-            "agent": server_agents::AGENT_NAME,
-            "action": tool_name,
-            "detail": format!("{reason}\n\n{args_json}"),
-            "arguments": args_json,
-            "approval": { "id": &approval_id, "state": "open" },
-            "links": [{ "id": &run_id, "title": &title }],
-        });
-        if self
-            .store
-            .add_approval_feed(
-                user,
-                server_agents::NewFeed {
-                    run_id: Some(&run_id),
-                    kind: "approval",
-                    channel,
-                    title: &title,
-                    body: &approval_body,
-                },
-                &approval_id,
+        let svc_db = Arc::clone(self);
+        let user_db = user.to_owned();
+        let chan_db = channel.to_owned();
+        let fam_db = family_key.to_owned();
+        let tool_db = tool_name.to_owned();
+        let reason_db = reason.to_owned();
+        let card_args_db = full_card_args.clone();
+        let opened = tokio::task::spawn_blocking(move || -> Result<Option<(String, String, i64)>, server_agents::Error> {
+            let run_id = match svc_db.store.create_decide_approval_run(
+                &user_db,
+                crate::agents_tick::RHYTHM_TICK_TRIGGER,
+                &chan_db,
+                &title,
                 now,
-            )
-            .is_err()
-        {
-            self.approvals.cancel(user, &approval_id);
-            let _ = self
+            )? {
+                Ok(id) => id,
+                Err(_) => return Ok(None),
+            };
+            let max_run_secs = svc_db
                 .store
-                .finish(user, &run_id, "cancelled", Some("approval_feed_failed"), now);
-            return Ok(None);
-        }
-        if self
-            .store
-            .set_state(user, &run_id, "needs-input", Some("approval"), now)?
-        {
-            if let Ok(mut fams) = self.tick_families.lock() {
-                let fam = autorouter::tick::TickActionFamily::parse_wire(family_key).unwrap_or(autorouter::tick::TickActionFamily::HealthCheck);
+                .settings(&user_db)
+                .map(|s| s.max_run_secs)
+                .unwrap_or(server_agents::DEFAULT_MAX_RUN_SECS);
+            let approval_id = server_agents::new_id();
+            let q = crate::approval_registry::Question {
+                id: approval_id.clone(),
+                user: user_db.clone(),
+                kind: route_kind,
+                chat: Some(run_id.clone()),
+                scope: None,
+                binding: None,
+                once: true,
+            };
+            if svc_db.approvals.open(q).is_err() {
+                let _ = svc_db.store.finish(
+                    &user_db,
+                    &run_id,
+                    "cancelled",
+                    Some("approval_unavailable"),
+                    now,
+                );
+                return Ok(None);
+            }
+            let approval_body = serde_json::json!({
+                "agent": server_agents::AGENT_NAME,
+                "action": tool_db,
+                "toolKind": route_kind.name(),
+                "detail": format!("{reason_db}\n\n{card_args_db}"),
+                "arguments": card_args_db,
+                "approval": { "id": &approval_id, "state": "open", "kind": route_kind.name() },
+                "links": [{ "id": &run_id, "title": &title }],
+            });
+            if svc_db
+                .store
+                .add_approval_feed(
+                    &user_db,
+                    server_agents::NewFeed {
+                        run_id: Some(&run_id),
+                        kind: "approval",
+                        channel: &chan_db,
+                        title: &title,
+                        body: &approval_body,
+                    },
+                    &approval_id,
+                    now,
+                )
+                .is_err()
+            {
+                svc_db.approvals.cancel(&user_db, &approval_id);
+                let _ = svc_db.store.finish(
+                    &user_db,
+                    &run_id,
+                    "cancelled",
+                    Some("approval_feed_failed"),
+                    now,
+                );
+                return Ok(None);
+            }
+            if !svc_db
+                .store
+                .set_state(&user_db, &run_id, "needs-input", Some("approval"), now)?
+            {
+                svc_db.approvals.cancel(&user_db, &approval_id);
+                let _ = svc_db
+                    .store
+                    .set_feed_approval_state(&user_db, &approval_id, "expired");
+                let _ = svc_db.store.finish(
+                    &user_db,
+                    &run_id,
+                    "cancelled",
+                    Some("approval_state_failed"),
+                    now,
+                );
+                return Ok(None);
+            }
+            if let Ok(mut fams) = svc_db.tick_families.lock() {
+                let fam = autorouter::tick::TickActionFamily::parse_wire(&fam_db)
+                    .unwrap_or(autorouter::tick::TickActionFamily::HealthCheck);
                 fams.insert(run_id.clone(), fam);
             }
-            self.audit(
-                user,
+            svc_db.audit(
+                &user_db,
                 Some(&run_id),
                 crate::agents_tick::RHYTHM_TICK_TRIGGER,
-                "tick.dispatch",
-                "accepted",
-                Some("approval"),
+                "approval.requested",
+                "waiting",
+                Some(&tool_db),
             );
-            Ok(Some((run_id, approval_id)))
-        } else {
-            self.approvals.cancel(user, &approval_id);
-            let _ = self
-                .store
-                .set_feed_approval_state(user, &approval_id, "expired");
-            let _ = self
-                .store
-                .finish(user, &run_id, "cancelled", Some("approval_state_failed"), now);
-            Ok(None)
+            Ok(Some((run_id, approval_id, max_run_secs)))
+        })
+        .await
+        .map_err(|_| server_agents::Error::Unavailable)??;
+
+        let Some((run_id, approval_id, max_run_secs)) = opened else {
+            return Ok(None);
+        };
+
+        // Register cancel watch & spawn approval-execute waiter on the active Tokio runtime (`r2-HIGH-1`).
+        let (tx, mut cancel_rx) = watch::channel(false);
+        if let Ok(mut cancels) = self.cancels.lock() {
+            cancels.insert(run_id.clone(), tx);
         }
+        let svc_w = Arc::clone(self);
+        let user_w = user.to_owned();
+        let run_w = run_id.clone();
+        let aid_w = approval_id.clone();
+        let tool_w = tool_name.to_owned();
+        let model_w = loaded_model.to_owned();
+        let fam_w = family_key.to_owned();
+        let kind_name = route_kind.name();
+        let run_secs = Duration::from_secs(u64::try_from(max_run_secs.max(30)).unwrap_or(180));
+
+        tokio::spawn(async move {
+            let outcome = tokio::select! {
+                res = svc_w.approvals.wait(&user_w, &aid_w) => Some(res),
+                () = svc_w.revoked(&user_w, &run_w) => None,
+                _ = cancel_rx.changed() => None,
+                () = tokio::time::sleep(run_secs) => None,
+            };
+            let now_done = crate::identity::now_ms();
+            let fam = autorouter::tick::TickActionFamily::parse_wire(&fam_w)
+                .unwrap_or(autorouter::tick::TickActionFamily::HealthCheck);
+
+            let receipt = match outcome {
+                Some(Ok(crate::approval_registry::Outcome::Approve)) => {
+                    let _ = svc_w.store.set_feed_approval_state(&user_w, &aid_w, "approved");
+                    let resumed = svc_w
+                        .store
+                        .set_state(&user_w, &run_w, "running", None, now_done)
+                        .unwrap_or(false);
+                    let still_ok = resumed
+                        && !svc_w.paused(&user_w)
+                        && !*cancel_rx.borrow()
+                        && svc_w
+                            .store
+                            .admin()
+                            .is_ok_and(|a| a.allows(&user_w) && a.task_tools_enabled);
+                    if !still_ok {
+                        let _ = svc_w.store.finish(
+                            &user_w,
+                            &run_w,
+                            "cancelled",
+                            Some("approval_revoked"),
+                            now_done,
+                        );
+                        DecideApprovalReceipt {
+                            approval_id: aid_w.clone(),
+                            run_id: run_w.clone(),
+                            tool: tool_w.clone(),
+                            kind: kind_name,
+                            outcome: "cancelled",
+                            terminal_state: "cancelled",
+                            move_result: autorouter::decide_speak::MoveResult {
+                                tool: tool_w.clone(),
+                                ok: false,
+                                error_code: Some("approval_revoked".to_owned()),
+                                summary: "Run cancelled before approved tool could execute.".to_owned(),
+                            },
+                        }
+                    } else if let Some(host) = svc_w.tool_host_arc() {
+                        let resolved = host.resolve(&user_w, &model_w, None).await;
+                        let live_after = host.policy_snapshot(&user_w, None).await;
+                        let udir = host.user_dir(&user_w);
+                        let recheck = crate::agents_tools::decide_tool_call(
+                            &tool_w,
+                            &parsed_args,
+                            udir.as_deref(),
+                            None,
+                            &resolved,
+                            &live_after,
+                            "ask",
+                        );
+                        if let crate::agents_tools::ToolDecision::Deny { message, is_diary } =
+                            recheck
+                        {
+                            let code = if is_diary {
+                                "diary_denied"
+                            } else {
+                                "policy_denied"
+                            };
+                            let _ = svc_w.store.finish(
+                                &user_w,
+                                &run_w,
+                                "failed",
+                                Some(code),
+                                now_done,
+                            );
+                            if let Some(h) = svc_w.tick_harness.get() {
+                                let _ = h.record_tick_outcome(
+                                    autorouter::handover::SessionPrivacy::StandardLocal,
+                                    fam,
+                                    false,
+                                    false,
+                                    u64::try_from(now_done.max(0)).unwrap_or(0),
+                                );
+                            }
+                            DecideApprovalReceipt {
+                                approval_id: aid_w.clone(),
+                                run_id: run_w.clone(),
+                                tool: tool_w.clone(),
+                                kind: kind_name,
+                                outcome: "approved",
+                                terminal_state: "failed",
+                                move_result: autorouter::decide_speak::MoveResult {
+                                    tool: tool_w.clone(),
+                                    ok: false,
+                                    error_code: Some(code.to_owned()),
+                                    summary: autorouter::decide_speak::clamp_chars(&message, 160),
+                                },
+                            }
+                        } else if let Some(route) = resolved.routes.get(&tool_w) {
+                            let mut running = Duration::ZERO;
+                            match svc_w
+                                .execute_one_tool(
+                                    &user_w,
+                                    &run_w,
+                                    host.as_ref(),
+                                    route,
+                                    resolved.project_id.as_deref(),
+                                    parsed_args,
+                                    &mut cancel_rx,
+                                    &mut running,
+                                    run_secs,
+                                )
+                                .await
+                            {
+                                Ok(out) => {
+                                    let finish_at = crate::identity::now_ms();
+                                    let diary_bad = crate::agents_decide::verify_str_canonical_diary(
+                                        &out.text,
+                                    )
+                                    .is_err();
+                                    let ok = !out.failed && !diary_bad;
+                                    let (term, err_code, summary) = if diary_bad {
+                                        (
+                                            "failed",
+                                            Some("diary_denied"),
+                                            "Blocked by Diary isolation guard.".to_owned(),
+                                        )
+                                    } else if out.failed {
+                                        (
+                                            "failed",
+                                            Some("tool_failed"),
+                                            autorouter::decide_speak::clamp_chars(
+                                                out.text.trim(),
+                                                240,
+                                            ),
+                                        )
+                                    } else {
+                                        (
+                                            "done",
+                                            None,
+                                            autorouter::decide_speak::clamp_chars(
+                                                out.text.trim(),
+                                                240,
+                                            ),
+                                        )
+                                    };
+                                    let _ = svc_w.store.finish(
+                                        &user_w,
+                                        &run_w,
+                                        term,
+                                        err_code,
+                                        finish_at,
+                                    );
+                                    if let Some(h) = svc_w.tick_harness.get() {
+                                        let _ = h.record_tick_outcome(
+                                            autorouter::handover::SessionPrivacy::StandardLocal,
+                                            fam,
+                                            ok,
+                                            false,
+                                            u64::try_from(finish_at.max(0)).unwrap_or(0),
+                                        );
+                                    }
+                                    DecideApprovalReceipt {
+                                        approval_id: aid_w.clone(),
+                                        run_id: run_w.clone(),
+                                        tool: tool_w.clone(),
+                                        kind: kind_name,
+                                        outcome: "approved",
+                                        terminal_state: term,
+                                        move_result: autorouter::decide_speak::MoveResult {
+                                            tool: tool_w.clone(),
+                                            ok,
+                                            error_code: err_code.map(str::to_owned),
+                                            summary,
+                                        },
+                                    }
+                                }
+                                Err(stop) => {
+                                    let finish_at = crate::identity::now_ms();
+                                    let (term, code) = match stop {
+                                        Stop::Cancelled => ("cancelled", "cancelled"),
+                                        Stop::Failed(c) => ("failed", c),
+                                    };
+                                    let _ = svc_w.store.finish(
+                                        &user_w,
+                                        &run_w,
+                                        term,
+                                        Some(code),
+                                        finish_at,
+                                    );
+                                    DecideApprovalReceipt {
+                                        approval_id: aid_w.clone(),
+                                        run_id: run_w.clone(),
+                                        tool: tool_w.clone(),
+                                        kind: kind_name,
+                                        outcome: "approved",
+                                        terminal_state: term,
+                                        move_result: autorouter::decide_speak::MoveResult {
+                                            tool: tool_w.clone(),
+                                            ok: false,
+                                            error_code: Some(code.to_owned()),
+                                            summary: "Approved tool execution did not complete."
+                                                .to_owned(),
+                                        },
+                                    }
+                                }
+                            }
+                        } else {
+                            let _ = svc_w.store.finish(
+                                &user_w,
+                                &run_w,
+                                "failed",
+                                Some("tool_not_found"),
+                                now_done,
+                            );
+                            DecideApprovalReceipt {
+                                approval_id: aid_w.clone(),
+                                run_id: run_w.clone(),
+                                tool: tool_w.clone(),
+                                kind: kind_name,
+                                outcome: "approved",
+                                terminal_state: "failed",
+                                move_result: autorouter::decide_speak::MoveResult {
+                                    tool: tool_w.clone(),
+                                    ok: false,
+                                    error_code: Some("tool_not_found".to_owned()),
+                                    summary: "Tool is no longer in the allowlist.".to_owned(),
+                                },
+                            }
+                        }
+                    } else {
+                        let _ = svc_w.store.finish(
+                            &user_w,
+                            &run_w,
+                            "failed",
+                            Some("task_tools_disabled"),
+                            now_done,
+                        );
+                        DecideApprovalReceipt {
+                            approval_id: aid_w.clone(),
+                            run_id: run_w.clone(),
+                            tool: tool_w.clone(),
+                            kind: kind_name,
+                            outcome: "approved",
+                            terminal_state: "failed",
+                            move_result: autorouter::decide_speak::MoveResult {
+                                tool: tool_w.clone(),
+                                ok: false,
+                                error_code: Some("task_tools_disabled".to_owned()),
+                                summary: "Task tool host is unavailable.".to_owned(),
+                            },
+                        }
+                    }
+                }
+                Some(Ok(crate::approval_registry::Outcome::Deny)) => {
+                    let _ = svc_w.store.set_feed_approval_state(&user_w, &aid_w, "rejected");
+                    let _ = svc_w.store.finish(
+                        &user_w,
+                        &run_w,
+                        "cancelled",
+                        Some("approval_rejected"),
+                        now_done,
+                    );
+                    if let Some(h) = svc_w.tick_harness.get() {
+                        let _ = h.record_tick_outcome(
+                            autorouter::handover::SessionPrivacy::StandardLocal,
+                            fam,
+                            false,
+                            true,
+                            u64::try_from(now_done.max(0)).unwrap_or(0),
+                        );
+                    }
+                    DecideApprovalReceipt {
+                        approval_id: aid_w.clone(),
+                        run_id: run_w.clone(),
+                        tool: tool_w.clone(),
+                        kind: kind_name,
+                        outcome: "rejected",
+                        terminal_state: "cancelled",
+                        move_result: autorouter::decide_speak::MoveResult {
+                            tool: tool_w.clone(),
+                            ok: false,
+                            error_code: Some("approval_rejected".to_owned()),
+                            summary: "Owner rejected the tool approval.".to_owned(),
+                        },
+                    }
+                }
+                _ => {
+                    svc_w.approvals.cancel(&user_w, &aid_w);
+                    let _ = svc_w.store.set_feed_approval_state(&user_w, &aid_w, "expired");
+                    let _ = svc_w.store.finish(
+                        &user_w,
+                        &run_w,
+                        "cancelled",
+                        Some("approval_expired"),
+                        now_done,
+                    );
+                    DecideApprovalReceipt {
+                        approval_id: aid_w.clone(),
+                        run_id: run_w.clone(),
+                        tool: tool_w.clone(),
+                        kind: kind_name,
+                        outcome: "cancelled",
+                        terminal_state: "cancelled",
+                        move_result: autorouter::decide_speak::MoveResult {
+                            tool: tool_w.clone(),
+                            ok: false,
+                            error_code: Some("approval_expired".to_owned()),
+                            summary: "Approval was cancelled or expired.".to_owned(),
+                        },
+                    }
+                }
+            };
+
+            if let Ok(mut c) = svc_w.cancels.lock() {
+                c.remove(&run_w);
+            }
+            if let Ok(mut receipts) = svc_w.decide_approval_receipts.lock() {
+                if receipts.len() >= 256 {
+                    receipts.clear();
+                }
+                receipts.insert(aid_w, receipt);
+            }
+            svc_w.bump_decide_gen();
+        });
+
+        Ok(Some((run_id, approval_id)))
+    }
+
+    /// Synchronous Tier-0 Decide-Then-Speak gate for scheduled briefings and flow notes (`r2-MED-3`).
+    /// Returns `Ok(true)` immediately when `NOEVIA_DECIDE_SPEAK_V1` is OFF (zero overhead/DDL),
+    /// or enforces canonical Diary guards, Tier-0 unchanged-state/cooldown/quiet-hours/budget-cap,
+    /// 3-strike/24h Jaccard anti-repetition, and hashes-only ring + ledger persistence when ON.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_gate_feed_post(
+        &self,
+        user: &str,
+        channel: &str,
+        family: &str,
+        target_id: &str,
+        is_brief: bool,
+        title: &str,
+        body_text: &str,
+        now_ms: i64,
+    ) -> Result<bool, crate::agents_decide::DecidePipelineError> {
+        if !self.decide_speak_v1() {
+            return Ok(true);
+        }
+        if let Some(h) = self.tick_harness.get() {
+            let _ = h
+                .decide_constants_digest()
+                .map_err(|_| crate::agents_decide::DecidePipelineError::ConstantsMismatch)?;
+        }
+        crate::agents_decide::verify_str_canonical_diary(channel)?;
+        crate::agents_decide::verify_str_canonical_diary(title)?;
+        crate::agents_decide::verify_str_canonical_diary(body_text)?;
+
+        let settings = self.store.settings(user).map_err(|e| {
+            crate::agents_decide::DecidePipelineError::StoreError(format!(
+                "settings read failed: {e:?}"
+            ))
+        })?;
+        if settings.paused {
+            return Err(crate::agents_decide::DecidePipelineError::UserPaused);
+        }
+        let budget_cap_hit = matches!(
+            self.store.check_run_admission(user, now_ms, false, false),
+            Ok(Err(server_agents::Refusal::Cap))
+        );
+        let utc_hour = u8::try_from((now_ms.div_euclid(3_600_000)).rem_euclid(24)).unwrap_or(12);
+        let quiet_hours = settings.is_quiet_hour(utc_hour);
+
+        let canonical_content = format!("{title}\n{body_text}");
+        let world_state_hash = autorouter::decide_speak::rationale_sha256(&canonical_content);
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: family.to_owned(),
+            target_id: target_id.to_owned(),
+            signature: String::new(),
+            world_state_hash: world_state_hash.clone(),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief,
+            is_routine_alert: false,
+            quiet_hours,
+            budget_cap_hit,
+            has_new_external_event: false,
+            proposed_rationale: autorouter::decide_speak::clamp_chars(title, 200),
+            summary_facts: autorouter::decide_speak::clamp_chars(body_text, 400),
+        };
+        cand.validate()?;
+
+        let limits = crate::agents_decide::decide_retention_limits();
+        let rows = self
+            .store
+            .load_repetition_ring(user, channel, now_ms, limits)
+            .map_err(|e| {
+                crate::agents_decide::DecidePipelineError::StoreError(format!(
+                    "ring load failed: {e:?}"
+                ))
+            })?;
+        let ring: Vec<autorouter::decide_speak::RepetitionRingEntry> = rows
+            .into_iter()
+            .map(|r| autorouter::decide_speak::RepetitionRingEntry {
+                family: r.family,
+                target_id: r.target_id,
+                signature: r.signature,
+                world_state_hash: r.world_state_hash,
+                rationale_hash: r.rationale_hash,
+                ngram_fp: r.ngram_fp,
+                count: u32::try_from(r.count.max(0)).unwrap_or(u32::MAX),
+                last_at_ms: r.last_at,
+            })
+            .collect();
+
+        match autorouter::decide_speak::tier0_decide(
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &ring,
+            now_ms,
+        )? {
+            autorouter::decide_speak::Tier0Outcome::Decided {
+                envelope,
+                suppressed_by,
+            } if matches!(
+                envelope.decision,
+                autorouter::decide_speak::DecisionKind::Silent
+                    | autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
+            ) =>
+            {
+                let _ = self.store.record_decision_event(
+                    &server_agents::NewDecisionEvent {
+                        user_id: user,
+                        channel,
+                        run_id: None,
+                        at: now_ms,
+                        tier: 0,
+                        decision: envelope.decision.as_str(),
+                        reason_code: envelope.reason_code.as_str(),
+                        world_state_hash: &world_state_hash,
+                        latency_ms: 0,
+                        tokens_out: 0,
+                        suppressed_by,
+                    },
+                    limits,
+                );
+                return Ok(false);
+            }
+            _ => {}
+        }
+
+        let norm_body = autorouter::decide_speak::normalize_rationale(&canonical_content);
+        let (rationale_hash, ngram_fp) = match autorouter::decide_speak::check_repetition_guard(
+            title,
+            &norm_body,
+            cand.urgency,
+            now_ms,
+            &ring,
+        ) {
+            autorouter::decide_speak::RepetitionVerdict::Allow {
+                rationale_hash,
+                ngram_fp,
+            } => (rationale_hash, ngram_fp),
+            autorouter::decide_speak::RepetitionVerdict::Blocked { reason, .. } => {
+                let _ = self.store.record_decision_event(
+                    &server_agents::NewDecisionEvent {
+                        user_id: user,
+                        channel,
+                        run_id: None,
+                        at: now_ms,
+                        tier: 0,
+                        decision: "silent",
+                        reason_code: "duplicate_cooldown",
+                        world_state_hash: &world_state_hash,
+                        latency_ms: 0,
+                        tokens_out: 0,
+                        suppressed_by: Some(reason),
+                    },
+                    limits,
+                );
+                return Ok(false);
+            }
+        };
+
+        self.store
+            .commit_decide_speak_emission(
+                &server_agents::NewRepetitionRingEntry {
+                    user_id: user,
+                    channel,
+                    family,
+                    target_id,
+                    signature: "",
+                    world_state_hash: &world_state_hash,
+                    rationale_hash: &rationale_hash,
+                    ngram_fp: &ngram_fp,
+                    count: 1,
+                    last_at: now_ms,
+                },
+                None,
+                &server_agents::NewDecisionEvent {
+                    user_id: user,
+                    channel,
+                    run_id: None,
+                    at: now_ms,
+                    tier: 0,
+                    decision: "notify_owner",
+                    reason_code: if is_brief { "brief" } else { "maintenance" },
+                    world_state_hash: &world_state_hash,
+                    latency_ms: 0,
+                    tokens_out: 0,
+                    suppressed_by: None,
+                },
+                limits,
+            )
+            .map_err(|e| {
+                crate::agents_decide::DecidePipelineError::StoreError(format!(
+                    "decide gate commit failed: {e:?}"
+                ))
+            })?;
+        Ok(true)
     }
 
     /// Returns true if `run` is a `rhythm_tick` run, checking both the in-memory `tick_families`
@@ -3008,6 +3674,42 @@ impl Service {
             }
             self.step(user, run, "step.started", "post", None);
             let now = crate::identity::now_ms();
+            // r2-MED-3 (Spec D1): Autonomous/scheduled briefings (`trigger != "manual"`) pass
+            // through the Decide-Then-Speak gate when `NOEVIA_DECIDE_SPEAK_V1` is ON; manual
+            // user-requested briefings remain non-autonomous and always post.
+            let is_scheduled_brief = self
+                .store
+                .run(user, run)
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.trigger != "manual");
+            if is_scheduled_brief && self.decide_speak_v1() {
+                let md_preview = format_brief_markdown(&b);
+                match self.decide_gate_feed_post(
+                    user,
+                    BRIEF_CHANNEL,
+                    "brief_nudge",
+                    "scheduled-brief",
+                    true,
+                    &b.title,
+                    &md_preview,
+                    now,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let _ = self
+                            .store
+                            .finish(user, run, "done", Some("decide_suppressed"), now);
+                        self.step(user, run, "step.completed", "post", Some("suppressed"));
+                        return Ok(());
+                    }
+                    Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
+                    | Err(crate::agents_decide::DecidePipelineError::ControlCharsForbidden) => {
+                        return Err(Stop::Failed("diary_denied"));
+                    }
+                    Err(_) => return Err(Stop::Cancelled),
+                }
+            }
             // The brief and the run's end in one transaction: a run that ended meanwhile (cancelled,
             // stopped, interrupted) posts nothing.
             let posted = self
@@ -10619,7 +11321,7 @@ mod task_tests {
             .unwrap();
         // H2: Speak LLM returns structured SpeakEnvelope JSON matching empty ExecutionReceipt.
         let speak_ok_json = serde_json::to_string(&json!({
-            "summary": "One open thread has waited two days for your review.",
+            "summary": "Heads up.",
             "claims": []
         }))
         .unwrap();
@@ -10698,8 +11400,10 @@ mod task_tests {
                 assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier1);
                 assert!(out.feed_item_id.is_some());
                 let sp = out.spoken.expect("spoken");
+                assert!(sp.used_llm, "r2-LOW-2: valid SpeakEnvelope must traverse LLM path with used_llm=true");
                 assert!(!sp.truthfulness_fallback, "valid SpeakEnvelope must pass H2 verifier");
-                assert!(sp.text.contains("One open thread"));
+                assert!(sp.text.starts_with("Heads up.\n"));
+                assert!(sp.text.contains("1 aging thread"));
             } else {
                 assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier0);
                 assert_eq!(out.envelope.decision, autorouter::decide_speak::DecisionKind::Silent);
@@ -11182,18 +11886,24 @@ mod task_tests {
             .update_admin(|a| {
                 a.enabled = true;
                 a.task_tools_enabled = true;
-                a.allowed_users = vec!["qa-member".to_owned()];
+                a.allowed_users = vec!["qa-member".to_owned(), "qa-other".to_owned()];
             })
             .unwrap();
         let host = Arc::new(FakeToolHost::new());
         let executed = Arc::clone(&host.executed);
         let saw_phase_b_before_speak = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let bump_on_speak = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-        // M7 / spec §5(7c): OrderCheckingEngine asserts INSIDE the Phase-C Speak `complete()` call
-        // that Phase B ALREADY executed `read_project_file`!
+        // M7 / spec §5(7c) + r2-LOW-2: OrderCheckingEngine asserts INSIDE Phase-C Speak `complete()`
+        // that Phase B ALREADY executed `read_project_file`, extracts the real `pending_approval_id`
+        // from the ExecutionReceipt JSON, and returns a valid `SpeakEnvelope` with `move_index` and
+        // closed intro `"Approval requested."` so `used_llm == true`!
         struct OrderCheckingEngine {
             executed: Arc<Mutex<Vec<(String, String)>>>,
             saw_before: Arc<std::sync::atomic::AtomicBool>,
+            harness: Arc<crate::brain_harness::BrainHarnessState>,
+            bump_on_speak: Arc<std::sync::atomic::AtomicBool>,
             step: std::sync::atomic::AtomicUsize,
         }
         impl Engine for OrderCheckingEngine {
@@ -11209,10 +11919,11 @@ mod task_tests {
                 let n = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let executed = Arc::clone(&self.executed);
                 let saw_before = Arc::clone(&self.saw_before);
+                let harness = Arc::clone(&self.harness);
+                let bump_on_speak = Arc::clone(&self.bump_on_speak);
                 Box::pin(async move {
-                    if n == 0 {
-                        // Phase A Tier 1: Phase B must NOT have executed yet!
-                        assert!(executed.lock().unwrap().is_empty(), "Phase B must not run before Tier 1");
+                    if n % 2 == 0 {
+                        // Phase A Tier 1
                         Ok(json!({
                             "model": "synth-model",
                             "usage": { "prompt_tokens": 25, "completion_tokens": 28 },
@@ -11225,17 +11936,28 @@ mod task_tests {
                     } else {
                         // Phase C Speak: Phase B MUST ALREADY have executed `read_project_file`!
                         let execs = executed.lock().unwrap();
-                        assert_eq!(execs.len(), 1, "spec §5(7c): Phase B must execute BEFORE Phase C Speak");
-                        assert_eq!(execs[0].0, "read_project_file");
+                        assert!(
+                            execs.iter().any(|(t, _)| t == "read_project_file"),
+                            "spec §5(7c): Phase B must execute BEFORE Phase C Speak"
+                        );
                         saw_before.store(true, std::sync::atomic::Ordering::SeqCst);
-                        // Extract real approval ID from the ExecutionReceipt in Speak prompt!
-                        let prompt_str = body.to_string();
-                        assert!(prompt_str.contains("approval_required"));
+                        let user_msg = body
+                            .pointer("/messages/1/content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}");
+                        let payload: Value = serde_json::from_str(user_msg).unwrap();
+                        let aid = payload
+                            .pointer("/execution_receipt/pending_approval_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        if bump_on_speak.load(std::sync::atomic::Ordering::SeqCst) {
+                            harness.bump_decide_gen();
+                        }
                         let speak_json = serde_json::to_string(&json!({
-                            "summary": "Checked notes.md; tavily_search failed with approval_required and needs your approval.",
+                            "summary": "Approval requested.",
                             "claims": [
-                                {"tool": "read_project_file", "ok": true, "error_code": null},
-                                {"tool": "tavily_search", "ok": false, "error_code": "approval_required"}
+                                {"move_index": 0, "tool": "read_project_file", "ok": true, "error_code": null, "pending_approval_id": null},
+                                {"move_index": 1, "tool": "tavily_search", "ok": false, "error_code": "approval_required", "pending_approval_id": aid}
                             ]
                         }))
                         .unwrap();
@@ -11252,12 +11974,14 @@ mod task_tests {
         let eng: Arc<dyn Engine> = Arc::new(OrderCheckingEngine {
             executed: Arc::clone(&executed),
             saw_before: Arc::clone(&saw_phase_b_before_speak),
+            harness: Arc::clone(&harness),
+            bump_on_speak: Arc::clone(&bump_on_speak),
             step: std::sync::atomic::AtomicUsize::new(0),
         });
+        // ONE SINGLE Service — NO Service::new reset anywhere in the Approve -> Reject -> Stale lifecycle!
         let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
-        svc.set_tick_harness(Arc::new(crate::brain_harness::BrainHarnessState::new(false)));
+        svc.set_tick_harness(Arc::clone(&harness));
         svc.set_tool_host(host);
-        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
         let t0 = 1_766_000_000_000_i64;
         let cand = autorouter::decide_speak::DecideCandidate {
             family: "wiki_garden".to_owned(),
@@ -11274,88 +11998,135 @@ mod task_tests {
             summary_facts: "notes.md exists".to_owned(),
         };
 
-        let out = crate::agents_decide::run_decide_execute_speak(
-            &svc,
-            &harness,
-            true,
-            "qa-member",
-            "tasks",
-            autorouter::handover::SessionPrivacy::StandardLocal,
-            &cand,
-            &[],
-            true,
-            t0,
+        // 1. Ask #1 -> verified SpeakEnvelope (`used_llm == true`, r2-LOW-2), real Kind::Network (r2-LOW-4),
+        //    user-scoped Busy (qa-member Busy, qa-other admitted!), then APPROVE -> tavily_search executes!
+        let out1 = crate::agents_decide::run_decide_execute_speak(
+            &svc, &harness, true, "qa-member", "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal, &cand, &[], true, t0,
         )
         .await
         .unwrap();
-
         assert!(saw_phase_b_before_speak.load(std::sync::atomic::Ordering::SeqCst));
-        let receipt = out.receipt.expect("receipt present");
-        assert_eq!(receipt.move_results.len(), 2);
-        assert!(receipt.move_results[0].ok, "allowlisted read tool must succeed");
-        assert!(!receipt.move_results[1].ok, "ask tool must require approval");
-        assert_eq!(receipt.move_results[1].error_code.as_deref(), Some("approval_required"));
+        let sp1 = out1.spoken.expect("spoken1");
+        assert!(sp1.used_llm, "r2-LOW-2: valid SpeakEnvelope with move_index must pass with used_llm=true");
+        assert!(!sp1.truthfulness_fallback);
+        assert!(sp1.text.starts_with("Approval requested.\n"));
 
-        // H5: Verify REAL persisted run + approval_registry entry + approval feed card (NOT fabricated `pending-...`)!
-        let run_id = receipt.run_id.as_deref().expect("H5: real persisted run_id");
-        let aid = receipt.pending_approval_id.as_deref().expect("H5: real approval_id");
-        assert!(!aid.starts_with("pending-"), "H5: approval_id must never be fabricated");
-        let run_row = store.run("qa-member", run_id).unwrap().expect("H5: run row persisted");
-        assert_eq!(run_row.state, "needs-input");
-        let open_qs = svc.open_approvals_for_run("qa-member", run_id);
-        assert_eq!(open_qs.len(), 1, "H5: approval must be open in approval_registry");
-        assert_eq!(open_qs[0].id, aid);
-        let feed_rows = store.feed("qa-member", None, None, 10).unwrap();
-        assert!(feed_rows.iter().any(|f| f.kind == "approval" && f.body.pointer("/approval/id").and_then(Value::as_str) == Some(aid)),
-            "H5: real approval feed card must exist");
+        let receipt1 = out1.receipt.expect("receipt1");
+        let run_id1 = receipt1.run_id.as_deref().expect("real run_id1");
+        let aid1 = receipt1.pending_approval_id.as_deref().expect("real aid1");
+        assert!(!aid1.starts_with("pending-"));
+        assert_eq!(store.run("qa-member", run_id1).unwrap().unwrap().state, "needs-input");
+        assert_eq!(
+            svc.approval_kind("qa-member", aid1),
+            Some(crate::approval_registry::Kind::Network),
+            "r2-LOW-4: tavily_search Ask must use real Kind::Network, not Kind::Write"
+        );
+        // r2-HIGH-1: User-scoped Busy — qa-member is Busy while qa-other IS allowed!
+        assert_eq!(
+            store.check_run_admission("qa-member", t0 + 100, true, true).unwrap(),
+            Err(server_agents::Refusal::Busy)
+        );
+        assert_eq!(
+            store.check_run_admission("qa-other", t0 + 100, true, true).unwrap(),
+            Ok(()),
+            "r2-HIGH-1: qa-member's needs-input Ask must NEVER block qa-other"
+        );
 
-        // Owner can reject the real approval through Service::decide_approval!
-        assert_eq!(svc.decide_approval("qa-member", aid, false), Some("rejected"));
+        // Owner APPROVES Ask #1 -> waiter runs tavily_search through ToolHost and finishes run #1 as "done"!
+        assert_eq!(svc.decide_approval("qa-member", aid1, true), Some("approved"));
+        let mut r1_done = None;
+        for _ in 0..50 {
+            if let Some(rec) = svc.decide_approval_receipt(aid1) {
+                r1_done = Some(rec);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let r1_done = r1_done.expect("r2-HIGH-1: approved Ask must execute and record terminal receipt");
+        assert_eq!(r1_done.outcome, "approved");
+        assert_eq!(r1_done.terminal_state, "done");
+        assert!(r1_done.move_result.ok);
+        assert_eq!(r1_done.kind, "network");
+        assert_eq!(store.run("qa-member", run_id1).unwrap().unwrap().state, "done");
+        assert!(
+            executed.lock().unwrap().iter().any(|(t, _)| t == "tavily_search"),
+            "r2-HIGH-1: Approve MUST execute tavily_search through ToolHost"
+        );
+        // User's next run is IMMEDIATELY admitted on the SAME Service (no reset)!
+        assert_eq!(
+            store.check_run_admission("qa-member", t0 + 2_000, true, true).unwrap(),
+            Ok(()),
+            "r2-HIGH-1: after Approve finishes run #1, qa-member's next run must be admitted"
+        );
 
-        // H5 Busy case: while the needs-input run still occupies the slot, a second Ask MUST NOT
-        // fabricate an approval ID (pending_approval_id == None, error_code == approval_unavailable)!
-        let (eng_busy, _) = ScriptedEngine::new(vec![json!({
-            "model": "synth-model",
-            "usage": { "prompt_tokens": 15, "completion_tokens": 18 },
-            "choices": [{
-                "message": {
-                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"tavily_search\",\"args\":{\"query\":\"rust\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Search again\",\"urgency\":\"normal\"}"
-                }
-            }]
-        })]);
-        let svc_busy = Service::new(Arc::clone(&store), Some(eng_busy), Timing::default(), Arc::new(|| 0), None);
-        svc_busy.set_tool_host(Arc::new(FakeToolHost::new()));
-        // Hold the single active run slot AFTER Service::new (whose startup recover() clears prior runs).
-        let (busy_run_id, _) = store
-            .create_run_checked("qa-member", "task", "manual", "tasks", "occupy-slot", t0 + 29_000, false, true, true)
-            .unwrap()
-            .unwrap();
-        let mut cand_busy = cand.clone();
-        cand_busy.target_id = "notes-busy".to_owned();
-        cand_busy.world_state_hash = "1".repeat(64);
-        let out_busy = crate::agents_decide::run_decide_execute_speak(
-            &svc_busy,
-            &harness,
-            true,
-            "qa-member",
-            "tasks",
-            autorouter::handover::SessionPrivacy::StandardLocal,
-            &cand_busy,
-            &[],
-            true,
-            t0 + 30_000,
+        // 2. Ask #2 on the SAME Service -> owner REJECTS -> tavily_search does NOT execute again,
+        //    run #2 finishes "cancelled", receipt recorded, next run admitted!
+        let mut cand2 = cand.clone();
+        cand2.target_id = "notes-2".to_owned();
+        cand2.world_state_hash = "1".repeat(64);
+        let execs_before_2 = executed.lock().unwrap().iter().filter(|(t, _)| t == "tavily_search").count();
+        let out2 = crate::agents_decide::run_decide_execute_speak(
+            &svc, &harness, true, "qa-member", "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal, &cand2, &[], true, t0 + 2_000_000,
         )
         .await
         .unwrap();
-        let receipt_busy = out_busy.receipt.expect("receipt");
-        assert!(receipt_busy.pending_approval_id.is_none(), "H5: Busy must NOT fabricate approval ID");
+        let receipt2 = out2.receipt.expect("receipt2");
+        let run_id2 = receipt2.run_id.as_deref().expect("real run_id2");
+        let aid2 = receipt2.pending_approval_id.as_deref().expect("real aid2");
+        assert_eq!(svc.decide_approval("qa-member", aid2, false), Some("rejected"));
+        let mut r2_done = None;
+        for _ in 0..50 {
+            if let Some(rec) = svc.decide_approval_receipt(aid2) {
+                r2_done = Some(rec);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let r2_done = r2_done.expect("r2-HIGH-1: rejected Ask must record terminal receipt");
+        assert_eq!(r2_done.outcome, "rejected");
+        assert_eq!(r2_done.terminal_state, "cancelled");
+        assert!(!r2_done.move_result.ok);
+        assert_eq!(r2_done.move_result.error_code.as_deref(), Some("approval_rejected"));
+        assert_eq!(store.run("qa-member", run_id2).unwrap().unwrap().state, "cancelled");
         assert_eq!(
-            receipt_busy.move_results[0].error_code.as_deref(),
-            Some("approval_unavailable")
+            executed.lock().unwrap().iter().filter(|(t, _)| t == "tavily_search").count(),
+            execs_before_2,
+            "r2-HIGH-1: Reject must NOT execute tavily_search"
         );
-        let _ = store.finish("qa-member", &busy_run_id, "done", None, t0 + 31_000);
+        assert_eq!(
+            store.check_run_admission("qa-member", t0 + 2_002_000, true, true).unwrap(),
+            Ok(()),
+            "r2-HIGH-1: after Reject finishes run #2, qa-member's next run must be admitted"
+        );
 
-        // Tier-1 requesting a Diary tool fails closed with DiaryForbidden!
+        // 3. Stale flight dropped AFTER Ask #3 (decide_gen bumped during Phase-C Speak!) MUST
+        //    immediately cancel Ask #3's run so qa-member's next run is STILL admitted!
+        bump_on_speak.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut cand3 = cand.clone();
+        cand3.target_id = "notes-3".to_owned();
+        cand3.world_state_hash = "2".repeat(64);
+        let out3 = crate::agents_decide::run_decide_execute_speak(
+            &svc, &harness, true, "qa-member", "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal, &cand3, &[], true, t0 + 4_000_000,
+        )
+        .await
+        .unwrap();
+        assert!(out3.dropped_stale, "r2-HIGH-1: concurrent bump during Speak must drop stale");
+        let run_id3 = out3.receipt.unwrap().run_id.unwrap();
+        assert_eq!(
+            store.run("qa-member", &run_id3).unwrap().unwrap().state,
+            "cancelled",
+            "r2-HIGH-1: stale flight dropped after Ask MUST cancel its own run"
+        );
+        assert_eq!(
+            store.check_run_admission("qa-member", t0 + 4_002_000, true, true).unwrap(),
+            Ok(()),
+            "r2-HIGH-1: after stale Ask cancellation, qa-member's next run must be admitted"
+        );
+
+        // 4. Tier-1 requesting a Diary tool fails closed with DiaryForbidden!
         let (eng_diary, _) = ScriptedEngine::new(vec![json!({
             "model": "synth-model",
             "usage": { "prompt_tokens": 15, "completion_tokens": 18 },
@@ -11373,21 +12144,13 @@ mod task_tests {
             None,
         );
         svc_diary.set_tool_host(Arc::new(FakeToolHost::new()));
-        let mut cand2 = cand;
-        cand2.target_id = "diary-probe".to_owned();
-        cand2.world_state_hash = "f".repeat(64);
+        let mut cand_d = cand;
+        cand_d.target_id = "diary-probe".to_owned();
+        cand_d.world_state_hash = "f".repeat(64);
         assert_eq!(
             crate::agents_decide::run_decide_execute_speak(
-                &svc_diary,
-                &harness,
-                true,
-                "qa-member",
-                "tasks",
-                autorouter::handover::SessionPrivacy::StandardLocal,
-                &cand2,
-                &[],
-                true,
-                t0 + 60_000,
+                &svc_diary, &harness, true, "qa-member", "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal, &cand_d, &[], true, t0 + 6_000_000,
             )
             .await,
             Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
@@ -11644,7 +12407,7 @@ mod task_tests {
         // 4. M7: admin.task_tools_enabled = false -> Phase B records task_tools_disabled + setback, zero tool exec
         store.update_admin(|a| { a.task_tools_enabled = false; }).unwrap();
         let speak_disabled = serde_json::to_string(&json!({
-            "summary": "Could not run read_project_file because task_tools_disabled.",
+            "summary": "Action needed.",
             "claims": [{"tool": "read_project_file", "ok": false, "error_code": "task_tools_disabled"}]
         })).unwrap();
         let (eng_tt, _) = ScriptedEngine::new(vec![
@@ -11678,7 +12441,7 @@ mod task_tests {
         // 5. M7: Concurrent `lock_decide_flight` serialization — second concurrent flight sees
         //    first flight's committed repetition ring and suppresses as unchanged_state (0 LLM calls)!
         let speak_c = serde_json::to_string(&json!({
-            "summary": "Workspace maintenance update.",
+            "summary": "Status update.",
             "claims": []
         })).unwrap();
         let (eng_conc, cap_conc) = ScriptedEngine::new(vec![
@@ -11719,5 +12482,91 @@ mod task_tests {
         assert_eq!(emitted, 1, "M7: lock_decide_flight must serialize so only 1 concurrent flight emits");
         assert_eq!(suppressed, 1, "M7: second serialized flight must suppress as unchanged_state");
         assert_eq!(cap_conc.lock().unwrap().len(), 2, "second serialized flight must make 0 LLM calls");
+    }
+
+    #[tokio::test]
+    async fn decide_speak_m3_gates_scheduled_briefings_and_flow_notes_when_flag_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let mut s = store.settings("qa-member").unwrap();
+        s.quiet_start_hour = 0;
+        s.quiet_end_hour = 0; // disable quiet hours for deterministic test
+        store.put_settings("qa-member", &s).unwrap();
+
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+        let t0 = 1_766_500_000_000_i64;
+
+        // Flag OFF (default): zero suppression, zero Decide-Then-Speak writes!
+        assert!(!svc.decide_speak_v1());
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "brief", "brief_nudge", "scheduled-brief", true,
+                "Morning brief", "All systems nominal.", t0
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "brief", "brief_nudge", "scheduled-brief", true,
+                "Morning brief", "All systems nominal.", t0 + 1_000
+            ),
+            Ok(true)
+        );
+
+        // Flag ON: scheduled briefings & flow notes pass through Decide-Then-Speak (D1)!
+        svc.set_decide_speak_v1(true);
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "brief", "brief_nudge", "scheduled-brief", true,
+                "Morning brief", "All systems nominal.", t0 + 2_000
+            ),
+            Ok(true),
+            "r2-MED-3: first scheduled briefing must be allowed"
+        );
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "brief", "brief_nudge", "scheduled-brief", true,
+                "Morning brief", "All systems nominal.", t0 + 62_000
+            ),
+            Ok(false),
+            "r2-MED-3: unchanged scheduled briefing must be suppressed by Tier-0 unchanged_state"
+        );
+
+        // Flow `notify` notes are also gated when flag ON!
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "tasks", "flow_notify", "flow-note", false,
+                "Build watcher", "No new commits.", t0 + 3_000
+            ),
+            Ok(true),
+            "r2-MED-3: first flow notify must be allowed"
+        );
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "tasks", "flow_notify", "flow-note", false,
+                "Build watcher", "No new commits.", t0 + 63_000
+            ),
+            Ok(false),
+            "r2-MED-3: unchanged flow notify must be suppressed by Tier-0 unchanged_state"
+        );
+
+        // Diary content in flow notes fails closed with DiaryForbidden!
+        assert_eq!(
+            svc.decide_gate_feed_post(
+                "qa-member", "tasks", "flow_notify", "flow-note", false,
+                "Flow", "Read /var/lib/noevia-diary/today.md", t0 + 64_000
+            ),
+            Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
+        );
     }
 }

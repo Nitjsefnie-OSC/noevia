@@ -111,6 +111,14 @@
       "normalized": "",
       "rationale_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "trigram_fps": []
+    },
+    {
+      "raw": "build ١٢٣ failed",
+      "normalized": "build ١٢٣ failed",
+      "rationale_sha256": "e3ce5a6e87a26cacdf966c62622d507d1c0ddfa6dda51e66caca18c001e4a22d",
+      "trigram_fps": [
+        384966296344107657
+      ]
     }
   ],
   "jaccard_vectors": [
