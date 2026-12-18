@@ -183,16 +183,7 @@ fn gpu(card: u32, dir: &Path) -> Gpu {
         .and_then(|entries| entries.flatten().map(|e| e.path()).min());
     let sensor = |kind: &str, label: &str| labelled(hwmon.as_deref()?, kind, label);
     let mem_used_bytes = number(&device.join("mem_info_vram_used"));
-    let mem_total_bytes = number(&device.join("mem_info_vram_total")).or_else(|| {
-        (!integrated)
-            .then(|| {
-                text(&device.join("resource"))
-                    .and_then(|res| crate::engine_facts::bar2_mib(&res))
-                    .filter(|mib| *mib >= crate::engine_facts::MIN_BAR2_MIB)
-                    .and_then(|mib| mib.checked_mul(1024 * 1024))
-            })
-            .flatten()
-    });
+    let mem_total_bytes = number(&device.join("mem_info_vram_total"));
     Gpu {
         card,
         integrated,
@@ -587,13 +578,15 @@ mod tests {
     }
 
     #[test]
-    fn gpu_vram_reads_sysfs_counters_and_bar2_fallback() {
+    fn gpu_vram_reads_real_sysfs_counters_only_and_never_reads_suspended_cards() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let drm = dir.path().join("drm");
         let xe = dir.path().join("drivers/xe");
         fs::create_dir_all(&xe).unwrap();
 
-        // Card 0: discrete xe GPU with PCI BAR2 = 16 GiB (no mem_info_vram_used)
+        // Card 0: discrete xe GPU with only PCI BAR2 (resource) — BAR2 is not VRAM capacity.
         let c0 = drm.join("card0/device");
         fs::create_dir_all(c0.join("tile0/gt0/gtidle")).unwrap();
         symlink(&xe, c0.join("driver")).unwrap();
@@ -610,12 +603,44 @@ mod tests {
         fs::write(c1.join("mem_info_vram_used"), "8589934592\n").unwrap();
         fs::write(c1.join("mem_info_vram_total"), "17179869184\n").unwrap();
 
+        // Card 2: suspended card with resource + mem_info files present — must never be read
+        let c2 = drm.join("card2/device");
+        fs::create_dir_all(c2.join("power")).unwrap();
+        fs::create_dir_all(c2.join("tile0/gt0/gtidle")).unwrap();
+        symlink(&xe, c2.join("driver")).unwrap();
+        fs::write(c2.join("power/runtime_status"), "suspended\n").unwrap();
+        fs::write(c2.join("resource"), "0x0 0x0 0x0\n").unwrap();
+        fs::write(c2.join("mem_info_vram_used"), "8589934592\n").unwrap();
+        fs::write(c2.join("mem_info_vram_total"), "17179869184\n").unwrap();
+        let _ = fs::set_permissions(
+            c2.join("mem_info_vram_used"),
+            fs::Permissions::from_mode(0o000),
+        );
+        let _ = fs::set_permissions(
+            c2.join("mem_info_vram_total"),
+            fs::Permissions::from_mode(0o000),
+        );
+        let _ = fs::set_permissions(c2.join("resource"), fs::Permissions::from_mode(0o000));
+
         let (found, unread) = gpus(&drm);
+        // Restore permissions so tempdir cleanup always succeeds
+        let _ = fs::set_permissions(
+            c2.join("mem_info_vram_used"),
+            fs::Permissions::from_mode(0o644),
+        );
+        let _ = fs::set_permissions(
+            c2.join("mem_info_vram_total"),
+            fs::Permissions::from_mode(0o644),
+        );
+        let _ = fs::set_permissions(c2.join("resource"), fs::Permissions::from_mode(0o644));
+
         assert!(!unread);
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         assert_eq!(found[0].mem_used_bytes, None);
-        assert_eq!(found[0].mem_total_bytes, Some(16 * 1024 * 1024 * 1024));
+        assert_eq!(found[0].mem_total_bytes, None);
         assert_eq!(found[1].mem_used_bytes, Some(8 * 1024 * 1024 * 1024));
         assert_eq!(found[1].mem_total_bytes, Some(16 * 1024 * 1024 * 1024));
+        assert_eq!(found[2].mem_used_bytes, None);
+        assert_eq!(found[2].mem_total_bytes, None);
     }
 }

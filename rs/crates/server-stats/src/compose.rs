@@ -338,8 +338,8 @@ fn general_body(r: &Reads) -> Result<Vec<u8>, Fault> {
         vram_gb: sn("vram_gb")?,
         memory_gb: sn("memory_gb")?,
         vram_total_gb: None,
-            gpus: Vec::new(),
-        };
+        gpus: Vec::new(),
+    };
     let mut out = b"{\"up\":".to_vec();
     out.extend_from_slice(if r.gen.ok_body().is_some() {
         b"true"
@@ -472,8 +472,16 @@ mod tests {
             memory_gb: Some(8.0),
             vram_total_gb: Some(32.0),
             gpus: vec![
-                GpuVram { id: "gpu0".into(), vram_used_gb: Some(8.0), vram_total_gb: Some(16.0) },
-                GpuVram { id: "gpu1".into(), vram_used_gb: Some(4.0), vram_total_gb: Some(16.0) },
+                GpuVram {
+                    id: "gpu0".into(),
+                    vram_used_gb: Some(8.0),
+                    vram_total_gb: Some(16.0),
+                },
+                GpuVram {
+                    id: "gpu1".into(),
+                    vram_used_gb: Some(4.0),
+                    vram_total_gb: Some(16.0),
+                },
             ],
         };
         let body = llamacpp_with_host(Ok(None), host).body;

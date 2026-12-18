@@ -94,3 +94,68 @@ test("drawer keeps honest Not measured fallback when VRAM used is unavailable", 
     assert.match(vramEl.textContent, /Not measured/i, `expected honest Not measured fallback, got ${vramEl.textContent}`);
   });
 });
+
+test("drawer never renders bare GPU0 16 GiB when used is null and total is 16 GiB", async () => {
+  const handler = makeHandler({
+    statsPayload: {
+      up: true, tokensPerSecond: null, timeToFirstToken: null, inputTokens: null, outputTokens: null,
+      inputTokensTotal: null, outputTokensTotal: null, requestCount: null,
+      cpuPercent: 10, gpuPercent: 20, vramGb: null, vramTotalGb: 32.0, memoryGb: 6.0,
+      gpus: [
+        { id: "gpu0", vramUsedGb: null, vramTotalGb: 16.0 },
+        { id: "gpu1", vramUsedGb: null, vramTotalGb: 16.0 },
+      ],
+    },
+    devicesPayload: {
+      measuredAt: new Date().toISOString(),
+      machines: [{
+        machineId: "engine", name: "engine", kind: "engine", source: "agent", windowMs: 500,
+        devices: [
+          { id: "gpu0", kind: "gpu", name: null, utilPct: 20, memUsedBytes: null, memTotalBytes: 16 * GIB },
+          { id: "gpu1", kind: "gpu", name: null, utilPct: 10, memUsedBytes: null, memTotalBytes: 16 * GIB },
+        ],
+      }],
+    },
+  });
+  await withDom(server, { role: "admin", hash: "#/chat", handler }, async (d) => {
+    await mountDrawer(d);
+    const vramEl = d.q("[data-metric=\"vram\"]");
+    assert.match(vramEl.textContent, /Not measured/i, `headline must say Not measured when used is null, got ${vramEl.textContent}`);
+    const perGpuEl = d.q("[data-metric=\"vram-per-gpu\"]");
+    assert.ok(perGpuEl, "per-GPU rows rendered");
+    const rows = [...perGpuEl.children].map((el) => el.textContent.trim());
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.match(row, /Not measured/i, `per-GPU row must not render bare capacity without Not measured, got "${row}"`);
+    }
+  });
+});
+
+test("drawer draws headline and per-GPU rows from one source snapshot (never 1-GPU headline over stale 2-GPU breakdown)", async () => {
+  const handler = makeHandler({
+    statsPayload: {
+      up: true, tokensPerSecond: 30, timeToFirstToken: 0.5, inputTokens: null, outputTokens: null,
+      inputTokensTotal: null, outputTokensTotal: null, requestCount: null,
+      cpuPercent: 12, gpuPercent: 50, vramGb: 20.0, vramTotalGb: 32.0, memoryGb: 10.0,
+      gpus: [
+        { id: "gpu0", vramUsedGb: 12.0, vramTotalGb: 16.0 },
+        { id: "gpu1", vramUsedGb: 8.0, vramTotalGb: 16.0 },
+      ],
+    },
+    devicesPayload: {
+      measuredAt: new Date().toISOString(),
+      machines: [{
+        machineId: "engine", name: "engine", kind: "engine", source: "agent", windowMs: 500,
+        devices: [
+          { id: "gpu0", kind: "gpu", name: null, utilPct: 50, memUsedBytes: 8 * GIB, memTotalBytes: 16 * GIB },
+        ],
+      }],
+    },
+  });
+  await withDom(server, { role: "admin", hash: "#/chat", handler }, async (d) => {
+    await mountDrawer(d);
+    const vramEl = d.q("[data-metric=\"vram\"]");
+    assert.match(vramEl.textContent, /8(\.0)?\s*GiB\s*\/\s*16(\.0)?\s*GiB/, `headline uses devices 1-GPU reading, got ${vramEl.textContent}`);
+    assert.equal(d.q("[data-metric=\"vram-per-gpu\"]"), null, "must NOT show stale 2-GPU breakdown from stats under 1-GPU devices headline");
+  });
+});

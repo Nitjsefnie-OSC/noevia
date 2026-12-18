@@ -190,24 +190,44 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       }
       if (any) placementGpuBytes = sum;
     }
+    // Draw headline VRAM and per-GPU breakdown from ONE single source snapshot so a 1-GPU
+    // headline never sits above a stale 2-GPU breakdown from another endpoint.
+    const GIB = 1024 ** 3;
     const deviceTotalOnly = activeGpus.map((g) => g.memTotalBytes).filter((n): n is number => n != null && n > 0);
-    const anyDeviceVramTotal = deviceVramTotal ?? (deviceTotalOnly.length > 0 ? deviceTotalOnly.reduce((a, b) => a + b, 0) : null);
-    const statsVramTotalBytes = stats?.vramTotalGb != null && stats.vramTotalGb > 0 ? stats.vramTotalGb * 1024 ** 3 : null;
-    const vramUsedBytes = deviceVramUsed ?? (stats?.vramGb != null ? stats.vramGb * 1024 ** 3 : placementGpuBytes);
-    const vramTotalBytes = deviceVramUsed != null ? deviceVramTotal : (statsVramTotalBytes ?? anyDeviceVramTotal);
+    const statsHasVram = stats != null && (stats.vramGb != null || (stats.vramTotalGb != null && stats.vramTotalGb > 0) || (stats.gpus != null && stats.gpus.length > 0));
+    let vramUsedBytes: number | null = null;
+    let vramTotalBytes: number | null = null;
+    let perGpuVram: { id: string; usedBytes: number | null; totalBytes: number | null }[] = [];
+    if (pairedGpus.length > 0 || deviceVramUsed != null) {
+      vramUsedBytes = deviceVramUsed;
+      vramTotalBytes = pairedGpus.length > 0 ? deviceVramTotal : null;
+      if (activeGpus.length > 1) {
+        perGpuVram = activeGpus.map((g) => ({ id: g.id, usedBytes: g.memUsedBytes, totalBytes: g.memTotalBytes }));
+      }
+    } else if (statsHasVram) {
+      vramUsedBytes = stats.vramGb != null ? stats.vramGb * GIB : null;
+      vramTotalBytes = stats.vramTotalGb != null && stats.vramTotalGb > 0 ? stats.vramTotalGb * GIB : null;
+      if (stats.gpus && stats.gpus.length > 1) {
+        perGpuVram = stats.gpus.map((g) => ({
+          id: g.id,
+          usedBytes: g.vramUsedGb != null ? g.vramUsedGb * GIB : null,
+          totalBytes: g.vramTotalGb != null && g.vramTotalGb > 0 ? g.vramTotalGb * GIB : null,
+        }));
+      }
+    } else if (deviceTotalOnly.length > 0) {
+      vramUsedBytes = null;
+      vramTotalBytes = deviceTotalOnly.reduce((a, b) => a + b, 0);
+      if (activeGpus.length > 1) {
+        perGpuVram = activeGpus.map((g) => ({ id: g.id, usedBytes: g.memUsedBytes, totalBytes: g.memTotalBytes }));
+      }
+    } else {
+      vramUsedBytes = placementGpuBytes;
+      vramTotalBytes = null;
+      perGpuVram = [];
+    }
     const vramPct = vramUsedBytes != null && vramTotalBytes != null && vramTotalBytes > 0
       ? Math.min(100, Math.max(0, (vramUsedBytes / vramTotalBytes) * 100))
       : null;
-
-    const perGpuVram: { id: string; usedBytes: number | null; totalBytes: number | null }[] = pairedGpus.length > 1
-      ? pairedGpus.map((g) => ({ id: g.id, usedBytes: g.memUsedBytes, totalBytes: g.memTotalBytes }))
-      : (stats?.gpus && stats.gpus.length > 1)
-        ? stats.gpus.map((g) => ({
-            id: g.id,
-            usedBytes: g.vramUsedGb != null ? g.vramUsedGb * 1024 ** 3 : null,
-            totalBytes: g.vramTotalGb != null ? g.vramTotalGb * 1024 ** 3 : null,
-          }))
-        : [];
 
     const deviceCpuPct = cpuDev?.readouts.util ?? null;
     const cpuPct = deviceCpuPct ?? stats?.cpuPercent ?? null;
@@ -483,7 +503,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                       : g.usedBytes != null
                         ? formatBinaryBytes(g.usedBytes, locale)
                         : g.totalBytes != null
-                          ? formatBinaryBytes(g.totalBytes, locale)
+                          ? `${t('engine.live.notMeasured')} · ${formatBinaryBytes(g.totalBytes, locale)}`
                           : t('engine.live.notMeasured');
                     return (
                       <div key={g.id} className="flex flex-wrap items-baseline justify-between gap-x-1.5 font-mono text-xs tabular-nums text-fg-subtle">
