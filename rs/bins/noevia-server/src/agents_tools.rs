@@ -117,18 +117,36 @@ pub fn diary_arg_refusal(user_dir: Option<&Path>, args: &JValue) -> Option<&'sta
     None
 }
 
-fn has_unsafe_display_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
+/// Strict visibly-printable character allowlist for approval card display (review r2 finding 2).
+///
+/// Allows ONLY printable ASCII (`\x20-\x7E`), JSON pretty-print newline (`\n`), and Unicode
+/// visibly printable characters in General Categories `L`, `M`, `N`, `P`, and `S`, while rejecting
+/// every `Default_Ignorable_Code_Point`, `Variation_Selector`, Hangul filler (`U+115F`, `U+1160`,
+/// `U+3164`, `U+FFA0`), and Braille Pattern Blank (`U+2800`). Any other character (`Cc`, `Cf`,
+/// `Cs`, `Co`, `Cn`, `Zl`, `Zp`, non-ASCII `Zs`, tag characters `U+E0000..=U+E007F`, variation
+/// selectors `U+FE00..=U+FE0F` / `U+E0100..=U+E01EF`, `U+2060..=U+2064`, `U+00AD`, `U+034F`,
+/// `U+180E`, etc.) fails this check so the call is DENIED instead of opening a misleading card.
+fn is_visibly_printable_approval_text(pretty: &str) -> bool {
+    static ALLOWED: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    static INVISIBLE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let Some(allowed) = ALLOWED
+        .get_or_init(|| regex::Regex::new(r"^[\x20-\x7E\n\p{L}\p{M}\p{N}\p{P}\p{S}]*$").ok())
+        .as_ref()
+    else {
+        return false;
+    };
+    let Some(invisible) = INVISIBLE
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"[\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]",
             )
-    })
+            .ok()
+        })
+        .as_ref()
+    else {
+        return false;
+    };
+    allowed.is_match(pretty) && !invisible.is_match(pretty)
 }
 
 /// Formats the FULL pretty-printed JSON arguments for an owner-only approval card (review finding 1).
@@ -156,9 +174,9 @@ pub fn format_approval_card_args(
     if crate::agents_routes::touches_diary(Some(tool), Some(&pretty)) {
         return Err("That folder is private and cannot be used in agent runs.");
     }
-    if has_unsafe_display_char(&pretty) {
+    if !is_visibly_printable_approval_text(&pretty) {
         return Err(
-            "Tool call arguments contain unprintable characters and cannot be shown in full; tool call denied.",
+            "Tool call arguments contain invisible or unprintable characters and cannot be shown in full; tool call denied.",
         );
     }
     if pretty.chars().count() > APPROVAL_ARG_MAX_CHARS {
@@ -254,7 +272,9 @@ pub enum ToolDecision {
 pub struct ResolveInput {
     pub boxes: Vec<Toolbox>,
     pub writes: HashSet<String>,
-    pub prefs: server_account::ToolPrefs,
+    /// `None` when `preferences.json` could not be read or parsed -> fail closed with web search
+    /// and storage tools OFF for that run (review r2 finding 3).
+    pub prefs: Option<server_account::ToolPrefs>,
     /// `None` when `tool_policies` could not be read -> fails closed (offers zero tools).
     pub tool_policies: Option<HashMap<String, String>>,
     pub code_policy: code_policy::Known,
@@ -399,11 +419,14 @@ pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
         .map(str::to_owned);
 
     // L38 F8 live personal-tools gate: diary_context is ALWAYS false in agent runs.
-    let policy = ToolPolicy::for_turn(
-        false,
-        input.prefs.personal.clone(),
-        input.prefs.off.clone(),
-    );
+    let effective_prefs = match input.prefs.as_ref() {
+        Some(p) => p.clone(),
+        None => server_account::ToolPrefs {
+            personal: Vec::new(),
+            off: vec![WEB_SEARCH_BOX.to_owned(), "storage-files".to_owned()],
+        },
+    };
+    let policy = ToolPolicy::for_turn(false, effective_prefs.personal, effective_prefs.off);
 
     let mut entries: Vec<(String, String, Value, ToolRoute)> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -555,13 +578,23 @@ pub fn decide_tool_call(
         };
     };
 
-    // 4. Live account prefs, storage switch, and MCP credential readiness (review finding 4).
-    let Some(prefs) = live.prefs.as_ref() else {
-        return ToolDecision::Deny {
-            message: "ERROR: account tool settings could not be read; tool call refused."
-                .to_owned(),
-            is_diary: false,
-        };
+    // 4. Live account prefs (fail closed for web-search & storage-files when unreadable, review r2
+    //    finding 3), storage switch, and MCP credential readiness (review finding 4).
+    let effective_live_prefs = match live.prefs.as_ref() {
+        Some(p) => p.clone(),
+        None => {
+            if route.box_id == WEB_SEARCH_BOX || route.box_id == "storage-files" {
+                return ToolDecision::Deny {
+                    message: "ERROR: account tool settings could not be read; web search and storage tools are disabled."
+                        .to_owned(),
+                    is_diary: false,
+                };
+            }
+            server_account::ToolPrefs {
+                personal: Vec::new(),
+                off: vec![WEB_SEARCH_BOX.to_owned(), "storage-files".to_owned()],
+            }
+        }
     };
     if route.box_id == "storage-files" && !live.storage_tools_offered {
         return ToolDecision::Deny {
@@ -569,7 +602,11 @@ pub fn decide_tool_call(
             is_diary: false,
         };
     }
-    let live_box_policy = ToolPolicy::for_turn(false, prefs.personal.clone(), prefs.off.clone());
+    let live_box_policy = ToolPolicy::for_turn(
+        false,
+        effective_live_prefs.personal,
+        effective_live_prefs.off,
+    );
     let explicitly_picked = live.project_toolboxes.iter().any(|p| p == &route.box_id);
     if !live_box_policy.allows(&route.box_id, explicitly_picked) {
         return ToolDecision::Deny {
@@ -822,7 +859,7 @@ impl ToolHost for AppToolHost {
                     return None;
                 }
                 let user_dir = server_projects::store::user_dir(data_dir, &user_b).ok()?;
-                let prefs = server_account::tool_prefs(&user_dir);
+                let prefs = server_account::try_tool_prefs(&user_dir);
                 // Fail closed when `tool_policies` cannot be read (review finding 2).
                 let tool_policies = load_tool_policies_blocking(&app_b, &user_b)?;
                 let code_policy = crate::code_policy_routes::load(&app_b, &user_b);
@@ -910,7 +947,7 @@ impl ToolHost for AppToolHost {
                 }
                 let prefs = server_projects::store::user_dir(data_dir, &user_b)
                     .ok()
-                    .map(|dir| server_account::tool_prefs(&dir));
+                    .and_then(|dir| server_account::try_tool_prefs(&dir));
                 let tool_policies = load_tool_policies_blocking(&app, &user_b);
                 let code_policy = crate::code_policy_routes::load(&app, &user_b);
                 let (server_auth, signed_in_servers, key_ready_servers) =
@@ -1339,7 +1376,7 @@ mod tests {
                 "storage_write_file".to_owned(),
                 "storage_delete_file".to_owned(),
             ]),
-            prefs: server_account::ToolPrefs::default(),
+            prefs: Some(server_account::ToolPrefs::default()),
             tool_policies: Some(HashMap::new()),
             code_policy: code_policy::Known::Profile(code_policy::Profile::default()),
             template_allows_tools: true,
@@ -1518,13 +1555,122 @@ mod tests {
         let huge_args = wtf16::parse(&format!(r#"{{"urls":["{huge_url}"]}}"#)).unwrap();
         assert!(format_approval_card_args("tavily_extract", &huge_args, None).is_err());
 
-        // Bidi/control character -> Err (denied).
-        let bidi_args = wtf16::parse(r#"{"query":"safe\u202eevil"}"#).unwrap();
-        assert!(format_approval_card_args("tavily_search", &bidi_args, None).is_err());
+        // Review r2 finding 2: ASCII-smuggling tag characters after normal query -> DENIED.
+        let tag_smuggle: String = "rust borrow checker"
+            .chars()
+            .chain("secret_project_data".bytes().map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()))
+            .collect();
+        let tag_args = JValue::obj([("query", JValue::from(tag_smuggle.as_str()))]);
+        assert!(
+            format_approval_card_args("tavily_search", &tag_args, None).is_err(),
+            "Unicode tag characters (U+E0000-E007F) must be denied"
+        );
+
+        // Variation selectors, Default_Ignorable, Hangul fillers, Cf/Co/Cn/Zl/Zp, non-ASCII Zs -> DENIED.
+        for (label, bad_char) in [
+            ("variation selector VS16", '\u{FE0F}'),
+            ("variation selector supplement", '\u{E0100}'),
+            ("Mongolian FVS1", '\u{180B}'),
+            ("word joiner U+2060", '\u{2060}'),
+            ("invisible times U+2062", '\u{2062}'),
+            ("soft hyphen U+00AD", '\u{00AD}'),
+            ("combining grapheme joiner U+034F", '\u{034F}'),
+            ("Mongolian vowel separator U+180E", '\u{180E}'),
+            ("Hangul choseong filler U+115F", '\u{115F}'),
+            ("Hangul jungseong filler U+1160", '\u{1160}'),
+            ("Hangul filler U+3164", '\u{3164}'),
+            ("Halfwidth Hangul filler U+FFA0", '\u{FFA0}'),
+            ("RLO bidi override U+202E", '\u{202E}'),
+            ("ZWSP U+200B", '\u{200B}'),
+            ("BOM U+FEFF", '\u{FEFF}'),
+            ("Private Use Co U+E000", '\u{E000}'),
+            ("Unassigned Cn U+0378", '\u{0378}'),
+            ("Line separator Zl U+2028", '\u{2028}'),
+            ("Paragraph separator Zp U+2029", '\u{2029}'),
+            ("NBSP Zs U+00A0", '\u{00A0}'),
+            ("Ideographic space Zs U+3000", '\u{3000}'),
+            ("Braille blank U+2800", '\u{2800}'),
+        ] {
+            let s = format!("rust borrow checker{bad_char}tail");
+            let bad_args = JValue::obj([("query", JValue::from(s.as_str()))]);
+            assert!(
+                format_approval_card_args("tavily_search", &bad_args, None).is_err(),
+                "{label} must be denied"
+            );
+        }
+
+        // Normal accented Latin, CJK, Greek/Cyrillic, and ordinary emoji -> ALLOWED.
+        for ok_query in [
+            "café résumé naïve über Łódź",
+            "日本語テスト 中文 한국어",
+            "Ελληνικά Кириллица",
+            "rust borrow checker 🦀🔍✅",
+        ] {
+            let ok_args = JValue::obj([("query", JValue::from(ok_query))]);
+            let formatted = format_approval_card_args("tavily_search", &ok_args, None);
+            assert!(formatted.is_ok(), "expected {ok_query:?} to be allowed, got: {formatted:?}");
+            assert!(formatted.unwrap().contains(ok_query));
+        }
 
         // Diary hit -> Err (denied).
         let diary_args = wtf16::parse(r#"{"urls":["https://example.org/?p=/var/lib/noevia-diary"]}"#).unwrap();
         assert!(format_approval_card_args("tavily_extract", &diary_args, None).is_err());
+    }
+
+    #[test]
+    fn unreadable_preferences_fail_closed_with_web_search_and_storage_off() {
+        // Review r2 finding 3: prefs == None -> web-search and storage-files OFF at resolve and decide.
+        let mut input = base_input();
+        input.prefs = None;
+        input.project_toolboxes = vec!["storage-files".to_owned(), "web-search".to_owned()];
+        let resolved = resolve_task_tools(&input);
+        assert!(
+            !resolved.routes.contains_key("tavily_search"),
+            "web-search must be OFF when prefs are unreadable"
+        );
+        assert!(
+            !resolved.routes.contains_key("storage_list_folder"),
+            "storage-files must be OFF when prefs are unreadable"
+        );
+        assert!(
+            resolved.routes.contains_key("get_current_time"),
+            "core tools remain available"
+        );
+
+        // Even against an already-resolved route table, live prefs == None denies web & storage.
+        let mut full_input = base_input();
+        full_input.prefs.as_mut().unwrap().personal.push("storage-files".to_owned());
+        let full_resolved = resolve_task_tools(&full_input);
+        assert!(full_resolved.routes.contains_key("tavily_search"));
+        assert!(full_resolved.routes.contains_key("storage_list_folder"));
+
+        let mut live_unreadable = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live_unreadable.prefs = None;
+
+        let dec_web = decide_tool_call(
+            "tavily_search",
+            &wtf16::parse(r#"{"query":"rust"}"#).unwrap(),
+            None,
+            Some("proj-alpha"),
+            &full_resolved,
+            &live_unreadable,
+            "ask",
+        );
+        assert!(matches!(dec_web, ToolDecision::Deny { is_diary: false, .. }));
+
+        let dec_storage = decide_tool_call(
+            "storage_list_folder",
+            &JValue::Obj(Vec::new()),
+            None,
+            Some("proj-alpha"),
+            &full_resolved,
+            &live_unreadable,
+            "ask",
+        );
+        assert!(matches!(dec_storage, ToolDecision::Deny { is_diary: false, .. }));
     }
 
     #[test]

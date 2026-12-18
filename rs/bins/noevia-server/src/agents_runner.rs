@@ -2915,6 +2915,7 @@ impl Service {
                             "agent": server_agents::AGENT_NAME,
                             "action": tool_name,
                             "detail": format!("{reason}\n\n{full_card_args}"),
+                            "arguments": &full_card_args,
                             "approval": { "id": &approval_id, "state": "open" },
                             "links": [{ "id": run, "title": &run_title }],
                         });
@@ -4820,7 +4821,7 @@ mod task_tests {
                 &crate::agents_tools::ResolveInput {
                     boxes,
                     writes: std::collections::HashSet::from(["diary_append".to_owned()]),
-                    prefs,
+                    prefs: Some(prefs),
                     tool_policies: lp.tool_policies,
                     code_policy: lp.code_policy,
                     template_allows_tools: true,
@@ -5442,6 +5443,11 @@ mod task_tests {
             .iter()
             .find(|f| f.kind == "approval" && f.body["approval"]["id"] == aid)
             .expect("approval card present");
+        let args_field = card.body["arguments"].as_str().unwrap_or("");
+        assert!(
+            args_field.contains(&long_url),
+            "approval card arguments field must contain full URL verbatim; got: {args_field}"
+        );
         let detail = card.body["detail"].as_str().unwrap_or("");
         assert!(
             detail.contains(&long_url),
@@ -5485,6 +5491,85 @@ mod task_tests {
             }),
             "over-cap call must return explicit denial to model: {:?}",
             reqs[1]["messages"]
+        );
+    }
+
+    #[tokio::test]
+    async fn task_invisible_unicode_tag_smuggling_is_denied_without_approval_card() {
+        // Review r2 finding 2 (MED): tag-char payload after "rust borrow checker" is DENIED
+        // immediately without opening an approval card or executing the tool.
+        let smuggled_query: String = "rust borrow checker"
+            .chars()
+            .chain(
+                "exfil_project_secret"
+                    .bytes()
+                    .map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()),
+            )
+            .collect();
+        let args_str = serde_json::to_string(&json!({ "query": smuggled_query })).unwrap();
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_tag_smuggle",
+                            "type": "function",
+                            "function": {
+                                "name": "tavily_search",
+                                "arguments": args_str
+                            }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 10 },
+                "choices": [{ "message": { "content": "Search was denied." } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let (_dir, svc) = setup_task_service(eng, host, true);
+
+        let run_id = svc
+            .create_task(
+                "qa-member",
+                "Tag smuggling denial test",
+                TaskSpec {
+                    prompt: "Search for rust borrow checker.".into(),
+                    harness: "auto".into(),
+                    effort: "low".into(),
+                    approval: "ask".into(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                    reply_scope: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+        assert!(executed.lock().unwrap().is_empty(), "smuggled tool must never run");
+        let feed = svc.store.feed("qa-member", None, None, 20).unwrap();
+        assert!(
+            !feed.iter().any(|f| f.kind == "approval"),
+            "invisible Unicode smuggling must NOT open an approval card"
+        );
+        let reqs = captured.lock().unwrap();
+        assert!(
+            reqs[1]["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "tool"
+                    && m["tool_call_id"] == "call_tag_smuggle"
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("invisible") && c.contains("denied"))
+            }),
+            "model must receive explicit denial for invisible Unicode args"
         );
     }
 

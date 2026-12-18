@@ -71,6 +71,10 @@
 .needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .needs-row .m code { color: var(--text-muted) }
 .needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
+.needs-row.needs-row-approval { align-items: flex-start }
+.needs-row.needs-row-approval .m { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word }
+.needs-row.needs-row-approval .acts { align-self: flex-start }
+.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
 .needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
 @media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }

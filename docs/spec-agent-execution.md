@@ -949,9 +949,14 @@ Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed
   follow their Code policy / `tool_policies` category defaults (`read_workspace` is allowed unless set
   to `ask`/`never`; `network` always asks unless `never`), and `auto` never skips a required approval.
 - **Approval cards:** every approval card (`needs-input`, answered via `POST /api/agents/approvals/{id}`)
-  shows the owning account the full pretty-printed call arguments (Diary-checked, printable, capped at
-  2,048 characters). If the arguments cannot be displayed in full, the call is denied without opening a
-  card; run logs and steps stay redacted.
+  sends the full pretty-printed call arguments (`arguments` field and `detail`) checked against Diary
+  guards, a strict visibly-printable Unicode allowlist (`L`/`M`/`N`/`P`/`S` + ASCII printable/newline,
+  rejecting all `Default_Ignorable_Code_Point`, variation selectors, Hangul fillers, and `Cf`/`Co`/`Cn`/
+  `Zl`/`Zp`/non-ASCII `Zs`), and a 2,048-character cap. Every approval UI surface renders `arguments` in
+  an unclamped, wrapping `<pre>` next to Approve/Deny. If arguments cannot be displayed in full, the call
+  is denied without opening a card; run logs and steps stay redacted.
+- **Unreadable preferences:** if an account's `preferences.json` exists but cannot be read or parsed,
+  the run fails closed with `web-search` and `storage-files` OFF.
 - **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
   Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked
   before every tool call and re-checked after Approve before execution.
