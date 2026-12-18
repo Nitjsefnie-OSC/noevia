@@ -6776,6 +6776,17 @@ check "monorepo layout requires rs/" '[ $rc -ne 0 ] && grep -q "rs/ is missing" 
 printf 'NOEVIA_LAYOUT=split\n' > "$mrepo/release/versions.lock"; gm add -A; gm commit -qm bad-layout
 PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "an unknown NOEVIA_LAYOUT is refused" '[ $rc -ne 0 ] && grep -q "NOEVIA_LAYOUT" "$work/err"'
+# #4216: dav-parse.lock may pin a monorepo commit using NOEVIA_RS_SUBTREE=rs, exporting rs/ at rs-pins/<ref>/ root.
+gm reset -q --hard "$mcommit"
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SUBTREE=rs\nDAV_PARSE_WASM_SHA256=%064d\n' "$mcommit" 0 > "$mrepo/core/server/dav-parse.lock"
+gm commit -qam dav-parse-subtree-pin; msub="$(gm rev-parse HEAD)"
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msub" "$mout" >/dev/null 2>"$work/err"; rc=$?
+ms="$work/msub"; mkdir -p "$ms"; tar -xzf "$mout/noevia-release-$msub.tar.gz" -C "$ms" 2>/dev/null
+check "dav-parse pin with NOEVIA_RS_SUBTREE=rs exports rs/ into rs-pins/<ref>/" '[ $rc -eq 0 ] && [ -f "$ms/rs-pins/$mcommit/Cargo.toml" ] && [ "$(cat "$ms/rs-pins/$mcommit/marker")" = old-rs ]'
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SUBTREE=other\nDAV_PARSE_WASM_SHA256=%064d\n' "$mcommit" 0 > "$mrepo/core/server/dav-parse.lock"
+gm commit -qam dav-parse-bad-subtree
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "dav-parse pin refuses unsupported NOEVIA_RS_SUBTREE" '[ $rc -ne 0 ] && grep -q "unsupported NOEVIA_RS_SUBTREE" "$work/err"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]
