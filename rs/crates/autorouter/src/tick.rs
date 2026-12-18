@@ -66,12 +66,21 @@ pub const DEFAULT_WAKE_THRESHOLD_MILLI: i32 = 750;
 pub const BRIEF_AFTER_DELAY_MS: u64 = 7_200_000;
 /// Milliseconds per UTC day.
 pub const DAY_MS: u64 = 86_400_000;
+/// Shared drift constants (must stay identical to `tools/rhythm-tick/parity_cases.v1.json`).
+pub const NIGHT_START_HOUR: u8 = 22;
+pub const NIGHT_END_HOUR: u8 = 8;
+pub const IDLE_NEED_DRIFT_PER_HR_MILLI: i32 = 10;
+pub const NIGHT_QUIET_DRIFT_PER_HR_MILLI: i32 = 150;
+pub const DAY_QUIET_DRIFT_PER_HR_MILLI: i32 = -50;
+pub const ENERGY_DRIFT_PER_HR_MILLI: i32 = 20;
+pub const MAX_ELAPSED_MINUTES: i32 = 240;
 
 /// Hard bounds on persisted queues and JSON payload size (`< 32 KiB` per spec §4).
 pub const MAX_DELAYED_EFFECTS: usize = 32;
 pub const MAX_ACTION_HISTORY: usize = 64;
 pub const MAX_EMITTED_SIGS: usize = 32;
 pub const MAX_TICK_STATE_BYTES: usize = 32 * 1024;
+pub const MAX_NOW_JSON_BYTES: usize = 8 * 1024;
 pub const MAX_FAILURE_SIG_CHARS: usize = 64;
 pub const MAX_NOTE_CHARS: usize = 200;
 pub const MAX_EFFECT_ID_CHARS: usize = 64;
@@ -567,6 +576,63 @@ impl TickProposal {
             .map_err(|_| TickError::InvalidNumericField("proposal_json"))?;
         proposal.validate_no_diary()?;
         Ok(proposal)
+    }
+}
+
+/// Single bounded STDOUT JSON bundle emitted by the sealed runner (`<= 32 KiB`, zero `:rw` mounts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TickRunnerOutput {
+    pub v: u32,
+    pub state: TickState,
+    pub now: TickNowTelemetry,
+    pub decision: TickDecision,
+}
+
+impl TickRunnerOutput {
+    /// Single-authority fail-closed parser for raw STDOUT bytes from `run-sealed-tick.sh`.
+    /// Enforces `<= 32 KiB`, valid UTF-8, no control chars, and canonical Diary scan across
+    /// `state`, `now`, and `decision`/`proposal`.
+    pub fn from_json_bytes(raw: &[u8]) -> Result<Self, TickError> {
+        if raw.len() > MAX_TICK_STATE_BYTES {
+            return Err(TickError::StateTooLarge);
+        }
+        let text = std::str::from_utf8(raw).map_err(|_| TickError::NonUtf8Input)?;
+        if contains_non_ws_control_chars(text) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if contains_diary_marker_json(text) {
+            return Err(TickError::DiaryMarkerDetected);
+        }
+        let mut out: Self = serde_json::from_str(text)
+            .map_err(|_| TickError::InvalidNumericField("runner_output_json"))?;
+        if out.v != TICK_SCHEMA_VERSION {
+            return Err(TickError::InvalidNumericField("runner_output_version"));
+        }
+        out.state.validate_no_diary()?;
+        if contains_control_chars(&out.now.feeling.words) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if contains_diary_marker(&out.now.feeling.words) {
+            return Err(TickError::DiaryMarkerDetected);
+        }
+        for fam in out
+            .now
+            .habituated_families
+            .iter()
+            .chain(out.now.backed_off_families.iter())
+        {
+            if contains_control_chars(fam) {
+                return Err(TickError::ControlCharsForbidden);
+            }
+            if contains_diary_marker(fam) {
+                return Err(TickError::DiaryMarkerDetected);
+            }
+        }
+        if let TickDecision::Propose { ref proposal, .. } = out.decision {
+            proposal.validate_no_diary()?;
+        }
+        out.state.normalize();
+        Ok(out)
     }
 }
 
@@ -1136,23 +1202,31 @@ impl TickEngine {
         } else {
             now.saturating_sub(self.state.updated_at_utc_ms)
         };
-        let elapsed_min = i32::try_from((elapsed_ms / 60_000).min(240)).unwrap_or(240);
+        let max_min_u64 = u64::try_from(MAX_ELAPSED_MINUTES).unwrap_or(240);
+        let elapsed_min =
+            i32::try_from((elapsed_ms / 60_000).min(max_min_u64)).unwrap_or(MAX_ELAPSED_MINUTES);
         if elapsed_min > 0 {
+            self.state.needs.add_milli(
+                NeedKind::Curiosity,
+                (IDLE_NEED_DRIFT_PER_HR_MILLI * elapsed_min) / 60,
+            );
+            self.state.needs.add_milli(
+                NeedKind::Creation,
+                (IDLE_NEED_DRIFT_PER_HR_MILLI * elapsed_min) / 60,
+            );
+            let q_rate =
+                if signals.local_hour >= NIGHT_START_HOUR || signals.local_hour < NIGHT_END_HOUR {
+                    NIGHT_QUIET_DRIFT_PER_HR_MILLI
+                } else {
+                    DAY_QUIET_DRIFT_PER_HR_MILLI
+                };
             self.state
                 .needs
-                .add_milli(NeedKind::Curiosity, (10 * elapsed_min) / 60);
-            self.state
-                .needs
-                .add_milli(NeedKind::Creation, (10 * elapsed_min) / 60);
-            let q_delta = if signals.local_hour >= 22 || signals.local_hour < 8 {
-                (150 * elapsed_min) / 60
-            } else {
-                -((50 * elapsed_min) / 60)
-            };
-            self.state.needs.add_milli(NeedKind::Quiet, q_delta);
+                .add_milli(NeedKind::Quiet, (q_rate * elapsed_min) / 60);
             let e_now = float_to_milli_clamped(self.state.feeling.energy, -1_000, 1_000, 600);
-            self.state.feeling.energy =
-                milli_to_float((e_now + (20 * elapsed_min) / 60).clamp(-1_000, 1_000));
+            self.state.feeling.energy = milli_to_float(
+                (e_now + (ENERGY_DRIFT_PER_HR_MILLI * elapsed_min) / 60).clamp(-1_000, 1_000),
+            );
         }
 
         // 3. Sense structural world deltas into needs (no LLM).
@@ -1617,6 +1691,7 @@ impl TickEngine {
     ) -> TickDecision {
         self.state.wake_skipped_total = self.state.wake_skipped_total.saturating_add(1);
         self.state.last_reason_code = reason_code;
+        self.state.trim_to_byte_budget();
         TickDecision::SkipKeepGoing {
             reason_code,
             world_state_hash,
@@ -2416,11 +2491,146 @@ mod tests {
 
     #[test]
     fn shared_parity_fixture_matches_rust_engine_full() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../tools/rhythm-tick/parity_cases.v1.json");
-        let raw = std::fs::read_to_string(&fixture_path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
-        let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid parity JSON");
+        let raw = include_str!("../../../../tools/rhythm-tick/parity_cases.v1.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("valid parity JSON");
+
+        // R3-2: Verify ALL shared constants in parity_cases.v1.json match Rust constants exactly.
+        let c = doc["constants"].as_object().expect("constants object");
+        assert_eq!(
+            c["schema_version"].as_u64().unwrap(),
+            u64::from(TICK_SCHEMA_VERSION)
+        );
+        assert_eq!(c["milli_scale"].as_i64().unwrap(), i64::from(MILLI_SCALE));
+        assert_eq!(
+            c["win_mood_milli"].as_i64().unwrap(),
+            i64::from(WIN_MOOD_MILLI)
+        );
+        assert_eq!(
+            c["setback_mood_milli"].as_i64().unwrap(),
+            i64::from(SETBACK_MOOD_MILLI)
+        );
+        assert_eq!(
+            c["setback_energy_milli"].as_i64().unwrap(),
+            i64::from(SETBACK_ENERGY_MILLI)
+        );
+        assert_eq!(
+            c["setback_need_relief_milli"].as_i64().unwrap(),
+            i64::from(SETBACK_NEED_RELIEF_MILLI)
+        );
+        assert_eq!(
+            c["win_energy_milli"].as_i64().unwrap(),
+            i64::from(WIN_ENERGY_MILLI)
+        );
+        assert_eq!(
+            c["garden_energy_milli"].as_i64().unwrap(),
+            i64::from(GARDEN_ENERGY_MILLI)
+        );
+        assert_eq!(
+            c["habituation_floor_milli"].as_i64().unwrap(),
+            i64::from(HABITUATION_FLOOR_MILLI)
+        );
+        assert_eq!(
+            c["habituation_lockout_relief_milli"].as_i64().unwrap(),
+            i64::from(HABITUATION_LOCKOUT_RELIEF_MILLI)
+        );
+        assert_eq!(
+            c["habituation_threshold_penalty_milli"].as_i64().unwrap(),
+            i64::from(HABITUATION_THRESHOLD_PENALTY_MILLI)
+        );
+        assert_eq!(
+            c["habituation_window_ms"].as_u64().unwrap(),
+            HABITUATION_WINDOW_MS
+        );
+        assert_eq!(
+            c["failure_backoff_base_ms"].as_u64().unwrap(),
+            FAILURE_BACKOFF_BASE_MS
+        );
+        assert_eq!(
+            c["failure_backoff_max_ms"].as_u64().unwrap(),
+            FAILURE_BACKOFF_MAX_MS
+        );
+        assert_eq!(
+            c["max_consecutive_failures"].as_u64().unwrap(),
+            u64::from(MAX_CONSECUTIVE_FAILURES)
+        );
+        assert_eq!(
+            c["pending_proposal_cooldown_ms"].as_u64().unwrap(),
+            PENDING_PROPOSAL_COOLDOWN_MS
+        );
+        assert_eq!(
+            c["quiet_suppress_milli"].as_i64().unwrap(),
+            i64::from(QUIET_SUPPRESS_MILLI)
+        );
+        assert_eq!(
+            c["default_wake_threshold_milli"].as_i64().unwrap(),
+            i64::from(DEFAULT_WAKE_THRESHOLD_MILLI)
+        );
+        assert_eq!(
+            c["brief_after_delay_ms"].as_u64().unwrap(),
+            BRIEF_AFTER_DELAY_MS
+        );
+        assert_eq!(c["day_ms"].as_u64().unwrap(), DAY_MS);
+        assert_eq!(
+            c["night_start_hour"].as_u64().unwrap(),
+            u64::from(NIGHT_START_HOUR)
+        );
+        assert_eq!(
+            c["night_end_hour"].as_u64().unwrap(),
+            u64::from(NIGHT_END_HOUR)
+        );
+        assert_eq!(
+            c["idle_need_drift_per_hr_milli"].as_i64().unwrap(),
+            i64::from(IDLE_NEED_DRIFT_PER_HR_MILLI)
+        );
+        assert_eq!(
+            c["night_quiet_drift_per_hr_milli"].as_i64().unwrap(),
+            i64::from(NIGHT_QUIET_DRIFT_PER_HR_MILLI)
+        );
+        assert_eq!(
+            c["day_quiet_drift_per_hr_milli"].as_i64().unwrap(),
+            i64::from(DAY_QUIET_DRIFT_PER_HR_MILLI)
+        );
+        assert_eq!(
+            c["energy_drift_per_hr_milli"].as_i64().unwrap(),
+            i64::from(ENERGY_DRIFT_PER_HR_MILLI)
+        );
+        assert_eq!(
+            c["max_elapsed_minutes"].as_i64().unwrap(),
+            i64::from(MAX_ELAPSED_MINUTES)
+        );
+        assert_eq!(
+            c["max_delayed_effects"].as_u64().unwrap(),
+            MAX_DELAYED_EFFECTS as u64
+        );
+        assert_eq!(
+            c["max_action_history"].as_u64().unwrap(),
+            MAX_ACTION_HISTORY as u64
+        );
+        assert_eq!(
+            c["max_emitted_sigs"].as_u64().unwrap(),
+            MAX_EMITTED_SIGS as u64
+        );
+        assert_eq!(
+            c["max_tick_state_bytes"].as_u64().unwrap(),
+            MAX_TICK_STATE_BYTES as u64
+        );
+        assert_eq!(
+            c["max_now_json_bytes"].as_u64().unwrap(),
+            MAX_NOW_JSON_BYTES as u64
+        );
+        assert_eq!(
+            c["max_failure_sig_chars"].as_u64().unwrap(),
+            MAX_FAILURE_SIG_CHARS as u64
+        );
+        assert_eq!(c["max_note_chars"].as_u64().unwrap(), MAX_NOTE_CHARS as u64);
+        assert_eq!(
+            c["max_effect_id_chars"].as_u64().unwrap(),
+            MAX_EFFECT_ID_CHARS as u64
+        );
+        assert_eq!(
+            c["max_tool_slug_chars"].as_u64().unwrap(),
+            MAX_TOOL_SLUG_CHARS as u64
+        );
 
         if let Some(round_cases) = doc.get("rounding_cases").and_then(|v| v.as_array()) {
             for case in round_cases {
@@ -2519,6 +2729,87 @@ mod tests {
                 };
                 assert_eq!(got_hash, exp_hash, "hash mismatch on {}", case["name"]);
             }
+            if let Some(exp_energy) = case["expected_energy"].as_f64() {
+                assert!(
+                    (eng.state().feeling.energy - exp_energy).abs() < 1e-9,
+                    "post-step energy mismatch on {}: got {}",
+                    case["name"],
+                    eng.state().feeling.energy
+                );
+            }
+            if let Some(exp_words) = case["expected_feeling_words"].as_str() {
+                assert_eq!(
+                    eng.state().feeling.words,
+                    exp_words,
+                    "post-step feeling.words mismatch on {}",
+                    case["name"]
+                );
+            }
+        }
+
+        // R3-2: Cover ALL 24 hours (0..=23) for night/day quiet drift, energy drift, and describe_feeling.
+        let hourly = doc["hourly_drift_cases"]
+            .as_array()
+            .expect("hourly_drift_cases");
+        assert_eq!(hourly.len(), 24);
+        for case in hourly {
+            let hour = u8::try_from(case["local_hour"].as_u64().unwrap()).unwrap();
+            let elapsed_min = case["elapsed_minutes"].as_u64().unwrap();
+            let t0 = 1_766_000_000_000_u64;
+            let mut st = TickState::default();
+            st.updated_at_utc_ms = t0;
+            st.feeling.mood = 0.20;
+            st.feeling.energy = 0.50;
+            st.needs.maintenance = 0.20;
+            st.needs.curiosity = 0.85;
+            st.needs.creation = 0.20;
+            st.needs.follow_through = 0.20;
+            st.needs.quiet = 0.65;
+            let mut eng = TickEngine::try_from_state(st).unwrap();
+            let mut sig = base_signals(t0 + elapsed_min * 60_000);
+            sig.local_hour = hour;
+            sig.active_plan_count = 0;
+            let dec = eng.step(SessionPrivacy::StandardLocal, &sig).unwrap();
+            let dec_val = serde_json::to_value(&dec).unwrap();
+            assert_eq!(
+                dec_val["decision"].as_str().unwrap(),
+                case["expected_decision"].as_str().unwrap(),
+                "hour {hour} decision mismatch"
+            );
+            let got_reason = if dec_val["decision"] == "propose" {
+                dec_val["proposal"]["reason_code"].as_str().unwrap()
+            } else {
+                dec_val["reason_code"].as_str().unwrap()
+            };
+            assert_eq!(
+                got_reason,
+                case["expected_reason_code"].as_str().unwrap(),
+                "hour {hour} reason_code mismatch"
+            );
+            assert!(
+                (eng.state().needs.quiet - case["expected_quiet"].as_f64().unwrap()).abs() < 1e-9,
+                "hour {hour} quiet"
+            );
+            assert!(
+                (eng.state().needs.curiosity - case["expected_curiosity"].as_f64().unwrap()).abs()
+                    < 1e-9,
+                "hour {hour} curiosity"
+            );
+            assert!(
+                (eng.state().needs.creation - case["expected_creation"].as_f64().unwrap()).abs()
+                    < 1e-9,
+                "hour {hour} creation"
+            );
+            assert!(
+                (eng.state().feeling.energy - case["expected_energy"].as_f64().unwrap()).abs()
+                    < 1e-9,
+                "hour {hour} energy"
+            );
+            assert_eq!(
+                eng.state().feeling.words,
+                case["expected_feeling_words"].as_str().unwrap(),
+                "hour {hour} feeling.words"
+            );
         }
     }
 
@@ -2809,5 +3100,106 @@ mod tests {
         );
         // Round-trip of trimmed state succeeds.
         assert!(TickEngine::from_json_bytes(trimmed_json.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn emit_skip_trims_near_budget_state_under_32kib_and_runner_output_validates_fail_closed() {
+        // R3-4: construct a state sitting right near 32 KiB after normalize(), then step into
+        // FlapDedupSuppressed (adding 64-char hash + 64-char failure_signature before emit_skip).
+        let t0 = 1_766_000_000_000_u64;
+        let utc_day = t0 / DAY_MS;
+        let flap_sig = "f".repeat(64);
+        let mut st = TickState::default();
+        st.emitted_failure_sigs_day
+            .insert(flap_sig.clone(), utc_day);
+        for i in 0..MAX_ACTION_HISTORY {
+            st.action_history.push(ActionHistoryEntry {
+                family: TickActionFamily::ToolTask(format!("near-cap-hist-{i:02}-abcdefghijklm")),
+                at_utc_ms: t0.saturating_sub((i as u64) * 1_000),
+                ok: true,
+            });
+            st.family_failure_backoff.insert(
+                format!("tool_task:near-cap-bo-{i:02}-abcdefghijklm"),
+                FailureBackoff {
+                    consecutive_failures: 2,
+                    cooldown_until_utc_ms: t0 + (i as u64) * 60_000,
+                },
+            );
+        }
+        for i in 0..30_u64 {
+            st.emitted_failure_sigs_day
+                .insert(format!("{i:064x}"), utc_day);
+        }
+        for i in 0..MAX_DELAYED_EFFECTS {
+            let mut nd = BTreeMap::new();
+            nd.insert(NeedKind::Quiet, 0.05);
+            st.delayed_effects.push(DelayedEffect {
+                id: format!("near-cap-eff-{i:02}-{}", "b".repeat(36)),
+                due_at_utc_ms: t0 + 999_999_999,
+                family: TickActionFamily::ToolTask(format!("eff-b-{i:02}-abcdefgh")),
+                mood_delta: 0.01,
+                need_deltas: nd,
+                felt: "x".repeat(190),
+            });
+        }
+        let mut eng = TickEngine::try_from_state(st).unwrap();
+        // Pad last_habituation_note so normalized state sits strictly within 20 bytes of 32 KiB:
+        // then adding 64-char world_state_hash + 64-char failure_signature during emit_skip
+        // MUST cross 32,768 bytes and require emit_skip() to call trim_to_byte_budget()!
+        let base_len = eng.to_json_string().unwrap().len();
+        let pad_need = MAX_TICK_STATE_BYTES
+            .saturating_sub(base_len)
+            .saturating_sub(12);
+        let mut padded_st = eng.state().clone();
+        padded_st.last_habituation_note = Some("p".repeat(pad_need.min(MAX_NOTE_CHARS)));
+        let padded_len = serde_json::to_string_pretty(&padded_st).unwrap().len();
+        assert!(
+            padded_len <= MAX_TICK_STATE_BYTES && padded_len + 100 > MAX_TICK_STATE_BYTES,
+            "padded state must sit within 100 bytes of 32 KiB cap (got {padded_len})"
+        );
+        eng = TickEngine::try_from_state(padded_st).unwrap();
+        let mut sig = base_signals(t0 + 60_000);
+        sig.run_all_exit_code = 1;
+        sig.failure_signature = flap_sig;
+        let dec = eng.step(SessionPrivacy::StandardLocal, &sig).unwrap();
+        assert!(matches!(
+            dec,
+            TickDecision::SkipKeepGoing {
+                reason_code: TickReasonCode::FlapDedupSuppressed,
+                ..
+            }
+        ));
+        let json_out = eng.to_json_string().expect("emit_skip must trim <= 32 KiB");
+        assert!(json_out.len() <= MAX_TICK_STATE_BYTES);
+
+        // R3-1: TickRunnerOutput single-authority parser accepts valid bundle and rejects Diary/non-UTF-8/oversized.
+        let bundle = TickRunnerOutput {
+            v: TICK_SCHEMA_VERSION,
+            state: TickState::default(),
+            now: TickEngine::new().telemetry_now(t0),
+            decision: TickDecision::SkipKeepGoing {
+                reason_code: TickReasonCode::NoChangeKeepGoing,
+                world_state_hash: "a".repeat(64),
+                fired_after_count: 0,
+            },
+        };
+        let bytes = serde_json::to_vec(&bundle).unwrap();
+        assert!(TickRunnerOutput::from_json_bytes(&bytes).is_ok());
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&[0xff, 0xfe]),
+            Err(TickError::NonUtf8Input)
+        );
+        let oversized = vec![b' '; MAX_TICK_STATE_BYTES + 1];
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&oversized),
+            Err(TickError::StateTooLarge)
+        );
+        let mut bad_bundle = bundle;
+        bad_bundle.now.feeling.words = "read %25252fdiary".to_owned();
+        let bad_bytes = serde_json::to_vec(&bad_bundle).unwrap();
+        assert_eq!(
+            TickRunnerOutput::from_json_bytes(&bad_bytes),
+            Err(TickError::DiaryMarkerDetected)
+        );
     }
 }

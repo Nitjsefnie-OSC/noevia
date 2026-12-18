@@ -3,22 +3,21 @@
 
 Pure Python standard-library implementation of the deterministic zero-LLM tick engine
 with bit-exact integer milli-unit parity against `rs/crates/autorouter/src/tick.rs`:
-- Zero network calls, zero LLM calls, zero third-party packages.
+- Loads ALL shared numeric/window/budget constants directly from `parity_cases.v1.json`
+  (single source of truth shared with Rust — zero duplicated drift constants).
 - Structural Diary isolation:
   1. In production, invoked via `run-sealed-tick.sh` inside a read-only container with
-     ONLY the non-Diary workspace (:ro) and tick output dir (:rw) mounted, so the Diary
-     is physically absent from the container mount namespace.
-  2. Rust (`autorouter::tick` + `noevia-server::agents_tick`) is the single authority
-     running canonical Unicode/percent Diary matching and control-char/non-UTF-8 rejection
-     on everything this runner returns.
-  3. Here, `verify_workspace_diary_seal` acts as a structural defence-in-depth filesystem
-     seal: resolves realpath of the workspace root and every entry (all must stay strictly
-     under root), refuses symlinks outright via `lstat`/`O_NOFOLLOW`, refuses non-regular
-     files (FIFOs/sockets/devices) and `.db`/`.sqlite*` files, and fails closed on `OSError`.
-- Exact integer milli-unit math (`1000 == 1.000`, IEEE half-to-even rounding) with
-  pre-scale float clamping, flat `"tool_task:<slug>"` wire format, pending-proposal
-  cooldown, per-family AND per-need exponential failure backoff, deterministic `< 32 KiB`
-  state trimming, fail-closed stale proposal cleanup, and `--record-outcome` / `--gpu-idle`.
+     ONLY read-only mounts (script dir, operator-configured workspace dir, optional prior
+     state file) and ZERO `:rw` host mounts; outputs ONE bounded JSON bundle (`<= 32 KiB`)
+     to STDOUT (`--stdout-bundle`).
+  2. Rust (`autorouter::tick::TickRunnerOutput::from_json_bytes` + `agents_tick`) is the
+     single authority validating UTF-8, control chars, and canonical Diary matching on
+     everything returned by this runner.
+  3. Here, `verify_workspace_diary_seal` provides structural defence-in-depth: resolves
+     realpath of workspace root and every entry (all must stay strictly under root),
+     refuses symlinks outright via `lstat`/`O_NOFOLLOW`, refuses non-regular files and
+     `.db`/`.sqlite*`, and refuses any `--out` path with symlink ancestors or outside
+     its configured sandbox (`NOEVIA_TICK_OUT_SANDBOX` / `--out-sandbox`).
 """
 
 from __future__ import annotations
@@ -36,39 +35,58 @@ import time
 from pathlib import Path
 from typing import Any
 
-TICK_SCHEMA_VERSION = 1
 
-MILLI_SCALE = 1000
-WIN_MOOD_MILLI = 40
+def _load_shared_constants() -> dict[str, int]:
+    fixture = Path(__file__).resolve().parent / "parity_cases.v1.json"
+    doc = json.loads(fixture.read_text(encoding="utf-8"))
+    constants = doc["constants"]
+    if not isinstance(constants, dict):
+        raise RuntimeError("parity_cases.v1.json missing constants object")
+    return {str(k): int(v) for k, v in constants.items()}
+
+
+SHARED_CONSTANTS = _load_shared_constants()
+
+TICK_SCHEMA_VERSION = SHARED_CONSTANTS["schema_version"]
+MILLI_SCALE = SHARED_CONSTANTS["milli_scale"]
+WIN_MOOD_MILLI = SHARED_CONSTANTS["win_mood_milli"]
 LOSS_AVERSION_RATIO = 7.5
-SETBACK_MOOD_MILLI = -300
-SETBACK_ENERGY_MILLI = -100
-SETBACK_NEED_RELIEF_MILLI = -100
-WIN_ENERGY_MILLI = -40
-GARDEN_ENERGY_MILLI = 80
+SETBACK_MOOD_MILLI = SHARED_CONSTANTS["setback_mood_milli"]
+SETBACK_ENERGY_MILLI = SHARED_CONSTANTS["setback_energy_milli"]
+SETBACK_NEED_RELIEF_MILLI = SHARED_CONSTANTS["setback_need_relief_milli"]
+WIN_ENERGY_MILLI = SHARED_CONSTANTS["win_energy_milli"]
+GARDEN_ENERGY_MILLI = SHARED_CONSTANTS["garden_energy_milli"]
 
-HABITUATION_FLOOR_MILLI = 150
-HABITUATION_LOCKOUT_RELIEF_MILLI = 250
-HABITUATION_THRESHOLD_PENALTY_MILLI = 250
-HABITUATION_WINDOW_MS = 86_400_000
-FAILURE_BACKOFF_BASE_MS = 3_600_000
-FAILURE_BACKOFF_MAX_MS = 86_400_000
-MAX_CONSECUTIVE_FAILURES = 10
-PENDING_PROPOSAL_COOLDOWN_MS = 6 * 3_600_000
+HABITUATION_FLOOR_MILLI = SHARED_CONSTANTS["habituation_floor_milli"]
+HABITUATION_LOCKOUT_RELIEF_MILLI = SHARED_CONSTANTS["habituation_lockout_relief_milli"]
+HABITUATION_THRESHOLD_PENALTY_MILLI = SHARED_CONSTANTS["habituation_threshold_penalty_milli"]
+HABITUATION_WINDOW_MS = SHARED_CONSTANTS["habituation_window_ms"]
+FAILURE_BACKOFF_BASE_MS = SHARED_CONSTANTS["failure_backoff_base_ms"]
+FAILURE_BACKOFF_MAX_MS = SHARED_CONSTANTS["failure_backoff_max_ms"]
+MAX_CONSECUTIVE_FAILURES = SHARED_CONSTANTS["max_consecutive_failures"]
+PENDING_PROPOSAL_COOLDOWN_MS = SHARED_CONSTANTS["pending_proposal_cooldown_ms"]
 
-QUIET_SUPPRESS_MILLI = 700
-DEFAULT_WAKE_THRESHOLD_MILLI = 750
-BRIEF_AFTER_DELAY_MS = 7_200_000
-DAY_MS = 86_400_000
+QUIET_SUPPRESS_MILLI = SHARED_CONSTANTS["quiet_suppress_milli"]
+DEFAULT_WAKE_THRESHOLD_MILLI = SHARED_CONSTANTS["default_wake_threshold_milli"]
+BRIEF_AFTER_DELAY_MS = SHARED_CONSTANTS["brief_after_delay_ms"]
+DAY_MS = SHARED_CONSTANTS["day_ms"]
+NIGHT_START_HOUR = SHARED_CONSTANTS["night_start_hour"]
+NIGHT_END_HOUR = SHARED_CONSTANTS["night_end_hour"]
+IDLE_NEED_DRIFT_PER_HR_MILLI = SHARED_CONSTANTS["idle_need_drift_per_hr_milli"]
+NIGHT_QUIET_DRIFT_PER_HR_MILLI = SHARED_CONSTANTS["night_quiet_drift_per_hr_milli"]
+DAY_QUIET_DRIFT_PER_HR_MILLI = SHARED_CONSTANTS["day_quiet_drift_per_hr_milli"]
+ENERGY_DRIFT_PER_HR_MILLI = SHARED_CONSTANTS["energy_drift_per_hr_milli"]
+MAX_ELAPSED_MINUTES = SHARED_CONSTANTS["max_elapsed_minutes"]
 
-MAX_DELAYED_EFFECTS = 32
-MAX_ACTION_HISTORY = 64
-MAX_EMITTED_SIGS = 32
-MAX_TICK_STATE_BYTES = 32 * 1024
-MAX_FAILURE_SIG_CHARS = 64
-MAX_NOTE_CHARS = 200
-MAX_EFFECT_ID_CHARS = 64
-MAX_TOOL_SLUG_CHARS = 40
+MAX_DELAYED_EFFECTS = SHARED_CONSTANTS["max_delayed_effects"]
+MAX_ACTION_HISTORY = SHARED_CONSTANTS["max_action_history"]
+MAX_EMITTED_SIGS = SHARED_CONSTANTS["max_emitted_sigs"]
+MAX_TICK_STATE_BYTES = SHARED_CONSTANTS["max_tick_state_bytes"]
+MAX_NOW_JSON_BYTES = SHARED_CONSTANTS["max_now_json_bytes"]
+MAX_FAILURE_SIG_CHARS = SHARED_CONSTANTS["max_failure_sig_chars"]
+MAX_NOTE_CHARS = SHARED_CONSTANTS["max_note_chars"]
+MAX_EFFECT_ID_CHARS = SHARED_CONSTANTS["max_effect_id_chars"]
+MAX_TOOL_SLUG_CHARS = SHARED_CONSTANTS["max_tool_slug_chars"]
 MAX_WORKSPACE_SCAN_FILE_BYTES = 2 * 1024 * 1024
 MAX_WORKSPACE_SCAN_ENTRIES = 10_000
 
@@ -81,6 +99,21 @@ BUILTIN_FAMILIES = (
     "thread_followup",
     "wiki_garden",
 )
+VALID_REASON_CODES = frozenset(
+    (
+        "no_change_keep_going",
+        "quiet_suppressed",
+        "habituation_cooled_down",
+        "failure_backoff_active",
+        "pending_proposal_active",
+        "flap_dedup_suppressed",
+        "brief_already_emitted_today",
+        "gpu_busy_deferred",
+        "new_failure_signature",
+        "scheduled_brief",
+        "need_threshold_crossed",
+    )
+)
 
 FORBIDDEN_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm")
 FORBIDDEN_PATH_SEGMENTS = (
@@ -92,6 +125,19 @@ FORBIDDEN_PATH_SEGMENTS = (
     "diary-ro",
     "diary-reader",
     "cowork-diary-extras",
+)
+FORBIDDEN_PROSE_MARKERS = (
+    "/var/lib/noevia-diary",
+    "noevia-diary",
+    "noevia_diary",
+    "diary.db",
+    "/diary",
+    "diary-reader",
+    "diaryro",
+    "cowork-diary-extras",
+)
+FORBIDDEN_SYSTEM_ROOTS = frozenset(
+    ("/", "/var", "/var/lib", "/home", "/etc", "/srv", "/opt", "/usr", "/root", "/proc", "/sys", "/dev")
 )
 
 HEX_RE = re.compile(r"\A[0-9a-fA-F]{1,64}\Z")
@@ -139,6 +185,70 @@ def _path_has_forbidden_segment(path_str: str) -> bool:
     return False
 
 
+def _text_has_obvious_diary_marker(text: str) -> bool:
+    lower = text.replace("\\", "/").lower()
+    return any(marker in lower for marker in FORBIDDEN_PROSE_MARKERS)
+
+
+def _assert_no_symlink_ancestors(path: Path) -> None:
+    """Walk every existing ancestor of `path` using `lstat` and refuse any symlink."""
+    # Check from root down through every existing component without resolving symlinks first.
+    p = path if path.is_absolute() else (Path.cwd() / path)
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise DiarySealError("parent_traversal_refused")
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            # Remaining tail does not exist yet; none of the existing ancestors were symlinks.
+            return
+        except OSError as exc:
+            raise DiarySealError(f"ancestor_lstat_failed:{exc.errno}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise DiarySealError(f"ancestor_symlink_refused:{part}")
+
+
+def validate_out_dir_sandbox(out_dir: Path, sandbox: Path | None = None) -> Path:
+    """Fail-closed validation of `--out`: refuses symlink ancestors, Diary paths, system roots,
+    and any `realpath` outside the configured sandbox (`sandbox` or `NOEVIA_TICK_OUT_SANDBOX`)."""
+    if _path_has_forbidden_segment(str(out_dir)):
+        raise DiarySealError("forbidden_out_dir")
+    _assert_no_symlink_ancestors(out_dir)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        st = os.lstat(out_dir)
+        out_real = os.path.realpath(out_dir, strict=True)
+    except OSError as exc:
+        raise DiarySealError(f"out_dir_realpath_failed:{exc.errno}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise DiarySealError("out_dir_not_real_directory")
+    if _path_has_forbidden_segment(out_real) or out_real in FORBIDDEN_SYSTEM_ROOTS:
+        raise DiarySealError("forbidden_out_dir_realpath")
+    if "/var/lib/noevia-diary".startswith(out_real.rstrip("/") + "/"):
+        raise DiarySealError("out_dir_is_diary_ancestor")
+
+    effective_sandbox = sandbox
+    if effective_sandbox is None:
+        env_sb = os.environ.get("NOEVIA_TICK_OUT_SANDBOX", "").strip()
+        if env_sb:
+            effective_sandbox = Path(env_sb)
+    if effective_sandbox is not None:
+        _assert_no_symlink_ancestors(effective_sandbox)
+        try:
+            sb_real = os.path.realpath(effective_sandbox, strict=True)
+        except OSError as exc:
+            raise DiarySealError(f"out_sandbox_realpath_failed:{exc.errno}") from exc
+        sb_prefix = sb_real if sb_real.endswith(os.sep) else sb_real + os.sep
+        if out_real != sb_real and not out_real.startswith(sb_prefix):
+            raise DiarySealError("out_dir_outside_sandbox")
+    return Path(out_real)
+
+
 def _milli_to_float(milli: int) -> float:
     return milli / float(MILLI_SCALE)
 
@@ -149,7 +259,6 @@ def _float_to_milli_clamped(val: Any, lo_m: int, hi_m: int, default_m: int) -> i
     f = float(val)
     if not math.isfinite(f):
         return default_m
-    # Clamp BEFORE multiplying by 1000 so huge finite floats like 1e306 never overflow.
     lo_f = lo_m / float(MILLI_SCALE)
     hi_f = hi_m / float(MILLI_SCALE)
     if f < lo_f:
@@ -180,10 +289,10 @@ def parse_family_wire(raw: Any) -> str:
         return trimmed
     if trimmed.startswith("tool_task:"):
         rest = trimmed[len("tool_task:") :]
-        if not rest or _path_has_forbidden_segment(rest):
+        if not rest or _path_has_forbidden_segment(rest) or "diary" in rest.lower():
             raise TickValidationError("invalid_tool_task_family")
         slug = _sanitize_slug(rest)
-        if slug == "unknown":
+        if slug == "unknown" or "diary" in slug:
             raise TickValidationError("invalid_tool_task_slug")
         return f"tool_task:{slug}"
     raise TickValidationError(f"unknown_family:{trimmed[:32]}")
@@ -276,23 +385,11 @@ def verify_workspace_diary_seal(
     workspace: Path,
     capture_rel_paths: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """Structural defence-in-depth filesystem seal over `workspace` (fail-closed).
-
-    - Refuses symlink workspace root or non-directory root (`lstat`).
-    - Resolves `ws_real = os.path.realpath(workspace, strict=True)` and checks root path.
-    - Walks subdirectories strictly via `dir_fd` + `O_NOFOLLOW | O_DIRECTORY`:
-      - refuses ALL symlinks outright (files AND directories),
-      - refuses ALL non-regular files (FIFOs, sockets, device nodes),
-      - enforces `os.path.realpath` containment strictly under `ws_real + os.sep`,
-      - refuses `.db`/`.sqlite*` files and forbidden Diary path segments,
-      - opens regular files via `O_NOFOLLOW` + `fstat` identity check,
-      - fails closed on ANY `OSError`.
-    - Optionally captures UTF-8 text of requested relative workspace files in the SAME
-      `dir_fd` + `O_NOFOLLOW` pass, eliminating any double-open TOCTOU in `sense_workspace`.
-    """
+    """Structural defence-in-depth filesystem seal over `workspace` (fail-closed)."""
     ws_str = str(workspace)
     if _path_has_forbidden_segment(ws_str):
         raise DiarySealError("forbidden_workspace_root_path")
+    _assert_no_symlink_ancestors(workspace)
     try:
         root_lst = os.lstat(workspace)
     except OSError as exc:
@@ -309,7 +406,7 @@ def verify_workspace_diary_seal(
         raise DiarySealError(f"workspace_realpath_failed:{exc.errno}") from exc
     if not stat.S_ISDIR(real_lst.st_mode):
         raise DiarySealError("workspace_real_not_directory")
-    if _path_has_forbidden_segment(ws_real):
+    if _path_has_forbidden_segment(ws_real) or ws_real in FORBIDDEN_SYSTEM_ROOTS:
         raise DiarySealError("forbidden_workspace_realpath")
 
     wanted = set(capture_rel_paths)
@@ -376,6 +473,8 @@ def verify_workspace_diary_seal(
                         text = raw.decode("utf-8")
                     except UnicodeDecodeError as exc:
                         raise DiarySealError(f"non_utf8_workspace_file:{rel}") from exc
+                    if _text_has_obvious_diary_marker(text):
+                        raise DiarySealError(f"diary_marker_in_workspace_file:{rel}")
                     captured[rel] = text
             else:
                 raise DiarySealError(f"non_regular_file_refused:{rel}")
@@ -410,35 +509,54 @@ def habituation_relief_for_count(recent_count: int) -> float:
 
 
 def describe_feeling(mood: float, energy: float, needs: dict[str, float]) -> str:
+    """Bit-exact parity with Rust `autorouter::tick::describe_feeling`."""
     mood_m = _float_to_milli_clamped(mood, -1000, 1000, 200)
     energy_m = _float_to_milli_clamped(energy, -1000, 1000, 600)
-    quiet_m = _float_to_milli_clamped(needs.get("quiet", 0.2), 0, 1000, 200)
 
-    if quiet_m >= QUIET_SUPPRESS_MILLI:
-        return "Quietly holding back and giving space."
-    if mood_m <= -300:
-        return "Bruised from a recent setback; cautious and reflective."
-    if energy_m <= 150:
-        return "Low energy; preferring rest or light tidying."
+    if mood_m >= 350:
+        mood_phrase = "Steady and buoyant."
+    elif mood_m >= 0:
+        mood_phrase = "Calm and even."
+    elif mood_m >= -350:
+        mood_phrase = "Cautious after a recent setback."
+    else:
+        mood_phrase = "Low morale; keep the next step small and concrete."
 
+    if energy_m >= 450:
+        energy_phrase = "Alert with room to work."
+    elif energy_m >= 0:
+        energy_phrase = "Energy is moderate."
+    else:
+        energy_phrase = "Running low on steam; keep it light."
+
+    defaults_m = {
+        "maintenance": 250,
+        "curiosity": 350,
+        "creation": 300,
+        "follow_through": 250,
+        "quiet": 200,
+    }
     best_k = "maintenance"
     best_v = _float_to_milli_clamped(needs.get("maintenance", 0.25), 0, 1000, 250)
     for k in NEED_KINDS:
-        v = _float_to_milli_clamped(needs.get(k, 0.25), 0, 1000, 250)
+        v = _float_to_milli_clamped(needs.get(k, defaults_m[k] / 1000.0), 0, 1000, defaults_m[k])
         if v > best_v:
             best_k, best_v = k, v
 
-    if best_k == "maintenance" and best_v >= 650:
-        return "Noticing unfinished maintenance; eager to keep the workspace clean."
-    if best_k == "curiosity" and best_v >= 650:
-        return "Curious and alert; ready to explore an open thread."
-    if best_k == "creation" and best_v >= 650:
-        return "Restless to build something useful next."
-    if best_k == "follow_through" and best_v >= 650:
-        return "Aware of aging threads that deserve follow-through."
-    if mood_m >= 400 and energy_m >= 500:
-        return "Steady, bright, and attentive."
-    return "Calm and watchful."
+    if best_v < 350:
+        need_phrase = "Needs feel balanced."
+    elif best_k == "maintenance":
+        need_phrase = "Pull toward checking health and tidying notes."
+    elif best_k == "curiosity":
+        need_phrase = "Pull toward exploring an open curiosity."
+    elif best_k == "creation":
+        need_phrase = "Pull toward advancing a concrete build step."
+    elif best_k == "follow_through":
+        need_phrase = "Pull toward closing an aging thread or promise."
+    else:
+        need_phrase = "Pull toward staying quiet and giving space."
+
+    return f"{mood_phrase} {energy_phrase} {need_phrase}"
 
 
 def default_state() -> dict[str, Any]:
@@ -478,11 +596,11 @@ def _serialize_state_pretty(state: dict[str, Any]) -> bytes:
     return (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def trim_state_to_byte_budget(state: dict[str, Any]) -> None:
-    """Deterministically trim oldest entries so serialized JSON fits <= MAX_TICK_STATE_BYTES."""
+def trim_state_to_byte_budget(state: dict[str, Any], *, max_bytes: int = MAX_TICK_STATE_BYTES) -> None:
+    """Deterministically trim oldest entries so serialized JSON fits <= max_bytes."""
     for _ in range(512):
         encoded = _serialize_state_pretty(state)
-        if len(encoded) <= MAX_TICK_STATE_BYTES:
+        if len(encoded) <= max_bytes:
             return
         hist = state.get("action_history", [])
         if hist:
@@ -594,13 +712,7 @@ def normalize_state(raw: dict[str, Any] | None) -> dict[str, Any]:
             at_ms = item.get("at_utc_ms", 0)
             if not isinstance(at_ms, int) or isinstance(at_ms, bool) or at_ms < 0:
                 continue
-            clean_hist.append(
-                {
-                    "family": fam,
-                    "at_utc_ms": at_ms,
-                    "ok": bool(item.get("ok", False)),
-                }
-            )
+            clean_hist.append({"family": fam, "at_utc_ms": at_ms, "ok": bool(item.get("ok", False))})
     if len(clean_hist) > MAX_ACTION_HISTORY:
         clean_hist = clean_hist[-MAX_ACTION_HISTORY:]
     st["action_history"] = clean_hist
@@ -711,9 +823,13 @@ def normalize_state(raw: dict[str, Any] | None) -> dict[str, Any]:
     else:
         st["last_habituation_note"] = None
 
+    # R3-4: strictly validate last_reason_code against TickReasonCode enum.
     reason = raw.get("last_reason_code", "no_change_keep_going")
-    if isinstance(reason, str) and not _has_control_chars(reason):
+    if isinstance(reason, str) and reason in VALID_REASON_CODES:
         st["last_reason_code"] = reason
+    else:
+        st["last_reason_code"] = "no_change_keep_going"
+
     wst = raw.get("wake_skipped_total", 0)
     st["wake_skipped_total"] = int(wst) if isinstance(wst, int) and not isinstance(wst, bool) and wst >= 0 else 0
     pet = raw.get("proposals_emitted_total", 0)
@@ -958,22 +1074,24 @@ def step_tick(state: dict[str, Any], signals: dict[str, Any]) -> tuple[dict[str,
     fired_after = _apply_due_after_effects(st, now)
     pre_drift_quiet_m = _need_milli(st, "quiet")
 
-    # 2. Deterministic integer time-based drift (backward clock skew yields 0 elapsed).
+    # 2. Deterministic integer time-based drift using SHARED_CONSTANTS (bit-exact with Rust).
     prev_ts = int(st.get("updated_at_utc_ms", 0))
     elapsed_ms = 0 if prev_ts == 0 else max(0, now - prev_ts)
-    elapsed_min = min(240, elapsed_ms // 60_000)
+    elapsed_min = min(MAX_ELAPSED_MINUTES, elapsed_ms // 60_000)
     local_hour = int(signals.get("local_hour", 11))
     if elapsed_min > 0:
-        _add_need_milli(st, "curiosity", _trunc_div(10 * elapsed_min, 60))
-        _add_need_milli(st, "creation", _trunc_div(10 * elapsed_min, 60))
+        _add_need_milli(st, "curiosity", _trunc_div(IDLE_NEED_DRIFT_PER_HR_MILLI * elapsed_min, 60))
+        _add_need_milli(st, "creation", _trunc_div(IDLE_NEED_DRIFT_PER_HR_MILLI * elapsed_min, 60))
+        q_rate = (
+            NIGHT_QUIET_DRIFT_PER_HR_MILLI
+            if (local_hour >= NIGHT_START_HOUR or local_hour < NIGHT_END_HOUR)
+            else DAY_QUIET_DRIFT_PER_HR_MILLI
+        )
+        _add_need_milli(st, "quiet", _trunc_div(q_rate * elapsed_min, 60))
         energy_m = _float_to_milli_clamped(st["feeling"]["energy"], -1000, 1000, 600)
-        if local_hour >= 22 or local_hour < 6:
-            _add_need_milli(st, "quiet", _trunc_div(150 * elapsed_min, 60))
-            st["feeling"]["energy"] = _milli_to_float(
-                max(-1000, min(1000, energy_m + _trunc_div(80 * elapsed_min, 60)))
-            )
-        else:
-            _add_need_milli(st, "quiet", -_trunc_div(50 * elapsed_min, 60))
+        st["feeling"]["energy"] = _milli_to_float(
+            max(-1000, min(1000, energy_m + _trunc_div(ENERGY_DRIFT_PER_HR_MILLI * elapsed_min, 60)))
+        )
 
     # 3. Sense structural world deltas into needs (no LLM).
     whash = world_state_hash(signals)
@@ -1002,23 +1120,21 @@ def step_tick(state: dict[str, Any], signals: dict[str, Any]) -> tuple[dict[str,
     if state_changed and int(signals.get("active_plan_count", 0)) > 0:
         _add_need_milli(st, "creation", 20)
 
-    # Clamp backward clock skew: updated_at_utc_ms never moves backwards.
     st["updated_at_utc_ms"] = max(prev_ts, now)
     st["feeling"]["words"] = describe_feeling(st["feeling"]["mood"], st["feeling"]["energy"], st["needs"])
 
-    # Prune stale previous-day failure signatures.
     min_day = max(0, utc_day - 1)
     st["emitted_failure_sigs_day"] = {
         k: d for k, d in st["emitted_failure_sigs_day"].items() if d >= min_day
     }
 
-    # 4. Pending-proposal gate: nothing re-emits while a previous proposal awaits decision/outcome.
+    # 4. Pending-proposal gate.
     if pending_active:
         st["last_world_state_hash"] = whash
         return st, _emit_skip(st, "pending_proposal_active", whash, fired_after)
     st.pop("pending_proposal", None)
 
-    # 5. Wake Gate: urgent failure & scheduled brief first, then GPU/quiet/backoff/habituation.
+    # 5. Wake Gate.
     if flap_deduped:
         st["last_failure_signature"] = validated_sig
         st["last_world_state_hash"] = whash
@@ -1114,8 +1230,6 @@ def record_outcome(
     st = normalize_state(state)
     fam_key = parse_family_wire(family)
     primary_need = primary_need_for_family(fam_key)
-
-    # Any resolved outcome clears the pending-proposal lock immediately.
     st.pop("pending_proposal", None)
 
     relief_m = habituation_relief_milli(st, fam_key, now_utc_ms)
@@ -1175,13 +1289,7 @@ def record_outcome(
                 }
             )
 
-    st["action_history"].append(
-        {
-            "family": fam_key,
-            "at_utc_ms": now_utc_ms,
-            "ok": not is_setback,
-        }
-    )
+    st["action_history"].append({"family": fam_key, "at_utc_ms": now_utc_ms, "ok": not is_setback})
     if len(st["action_history"]) > MAX_ACTION_HISTORY:
         st["action_history"] = st["action_history"][-MAX_ACTION_HISTORY:]
 
@@ -1225,6 +1333,9 @@ def build_now_telemetry(state: dict[str, Any], now_utc_ms: int) -> dict[str, Any
     ]
     pending = state.get("pending_proposal")
     pending_active = isinstance(pending, dict) and now_utc_ms < int(pending.get("cooldown_until_utc_ms", 0))
+    reason = state.get("last_reason_code", "no_change_keep_going")
+    if not isinstance(reason, str) or reason not in VALID_REASON_CODES:
+        reason = "no_change_keep_going"
 
     return {
         "v": TICK_SCHEMA_VERSION,
@@ -1238,15 +1349,56 @@ def build_now_telemetry(state: dict[str, Any], now_utc_ms: int) -> dict[str, Any
         "backed_off_families": sorted(set(backed_off)),
         "backed_off_needs": backed_off_needs,
         "pending_proposal_active": pending_active,
-        "last_reason_code": state["last_reason_code"],
+        "last_reason_code": reason,
     }
 
 
+def serialize_stdout_bundle(state: dict[str, Any], now_tel: dict[str, Any], decision: dict[str, Any]) -> str:
+    """Serialize ONE bounded STDOUT JSON bundle (`<= MAX_TICK_STATE_BYTES`), trimming state if needed."""
+    for _ in range(512):
+        bundle = {
+            "v": TICK_SCHEMA_VERSION,
+            "state": state,
+            "now": now_tel,
+            "decision": decision,
+        }
+        encoded = json.dumps(bundle, separators=(",", ":"), sort_keys=True) + "\n"
+        if len(encoded.encode("utf-8")) <= MAX_TICK_STATE_BYTES:
+            return encoded
+        # Trim oldest state entries to keep the combined stdout bundle <= 32 KiB.
+        hist = state.get("action_history", [])
+        if hist:
+            hist.pop(0)
+            continue
+        emitted = state.get("emitted_failure_sigs_day", {})
+        if emitted:
+            del emitted[min(emitted.items(), key=lambda kv: (kv[1], kv[0]))[0]]
+            continue
+        effects = state.get("delayed_effects", [])
+        if effects:
+            effects.pop(min(range(len(effects)), key=lambda i: (effects[i]["due_at_utc_ms"], i)))
+            continue
+        fam_bo = state.get("family_failure_backoff", {})
+        if fam_bo:
+            del fam_bo[min(fam_bo.items(), key=lambda kv: (kv[1]["cooldown_until_utc_ms"], kv[0]))[0]]
+            continue
+        need_bo = state.get("need_failure_backoff", {})
+        if need_bo:
+            del need_bo[min(need_bo.items(), key=lambda kv: (kv[1]["cooldown_until_utc_ms"], kv[0]))[0]]
+            continue
+        if state.get("last_habituation_note") is not None:
+            state["last_habituation_note"] = None
+            continue
+        break
+    raise TickValidationError("stdout_bundle_exceeds_32kib")
+
+
 def load_state_file(path: Path) -> dict[str, Any] | None:
-    """Fail-closed state loader: refuses symlink parent/file (even broken symlinks), non-regular
-    files, oversized files (>32 KiB), non-UTF-8 bytes, and control characters."""
+    """Fail-closed state loader: refuses symlink ancestors/file (including broken symlinks),
+    non-regular files, Diary paths, oversized files (>32 KiB), non-UTF-8, and control chars."""
     if _path_has_forbidden_segment(str(path)):
         raise DiarySealError("forbidden_state_path")
+    _assert_no_symlink_ancestors(path)
     try:
         parent_st = os.lstat(path.parent)
     except OSError as exc:
@@ -1265,6 +1417,13 @@ def load_state_file(path: Path) -> dict[str, Any] | None:
         raise DiarySealError("state_file_symlink_refused")
     if not stat.S_ISREG(st.st_mode):
         raise DiarySealError("state_file_not_regular")
+
+    try:
+        real_path = os.path.realpath(path, strict=True)
+    except OSError as exc:
+        raise DiarySealError(f"state_realpath_failed:{exc.errno}") from exc
+    if _path_has_forbidden_segment(real_path):
+        raise DiarySealError("forbidden_state_realpath")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -1305,6 +1464,7 @@ def load_state_file(path: Path) -> dict[str, Any] | None:
 def atomic_write_json(path: Path, data: dict[str, Any], *, max_bytes: int | None = None) -> None:
     if _path_has_forbidden_segment(str(path)):
         raise DiarySealError("forbidden_output_path")
+    _assert_no_symlink_ancestors(path)
     parent = path.parent
     try:
         pst = os.lstat(parent)
@@ -1357,7 +1517,19 @@ def remove_stale_proposal_fail_closed(proposal_path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Wave 4 zero-LLM background tick step")
     parser.add_argument("--workspace", type=Path, help="Read-only Noevia workspace root (never Diary)")
-    parser.add_argument("--out", required=True, type=Path, help="Output directory for tick_state.json / now.json")
+    parser.add_argument("--out", type=Path, default=None, help="Sandboxed output directory (local mode)")
+    parser.add_argument("--out-sandbox", type=Path, default=None, help="Allowed root sandbox for --out")
+    parser.add_argument(
+        "--stdout-bundle",
+        action="store_true",
+        help="Emit one bounded JSON bundle (<=32 KiB) to STDOUT with zero filesystem writes",
+    )
+    parser.add_argument(
+        "--state-file",
+        type=Path,
+        default=None,
+        help="Optional read-only prior tick_state.json for --stdout-bundle mode",
+    )
     parser.add_argument("--mode", choices=("day", "brief"), default="day")
     parser.add_argument("--run-all-exit", type=int, default=0)
     parser.add_argument("--failure-sig", default="")
@@ -1378,12 +1550,55 @@ def main(argv: list[str] | None = None) -> int:
     local_hour = args.local_hour if args.local_hour is not None else time.localtime(now_ms / 1000.0).tm_hour
 
     try:
-        out_dir = args.out
-        if _path_has_forbidden_segment(str(out_dir)):
-            raise DiarySealError("forbidden_out_dir")
-        if os.path.islink(out_dir):
-            raise DiarySealError("out_dir_symlink_refused")
-        out_dir.mkdir(parents=True, exist_ok=True)
+        if args.stdout_bundle:
+            if args.out is not None:
+                raise TickValidationError("stdout_bundle_forbids_out_dir")
+            state = load_state_file(args.state_file) if args.state_file is not None else None
+            if state is None:
+                state = default_state()
+            if args.record_outcome is not None:
+                if not args.family:
+                    raise TickValidationError("record_outcome_requires_family")
+                state = record_outcome(
+                    state,
+                    args.family,
+                    args.record_outcome == "ok",
+                    args.record_outcome == "rejected",
+                    now_ms,
+                )
+                now_tel = build_now_telemetry(state, now_ms)
+                decision = {
+                    "decision": "skip_keep_going",
+                    "reason_code": state["last_reason_code"],
+                    "world_state_hash": state.get("last_world_state_hash") or ("0" * 64),
+                    "fired_after_count": 0,
+                }
+                sys.stdout.write(serialize_stdout_bundle(state, now_tel, decision))
+                return 0
+            if args.workspace is None:
+                raise TickValidationError("workspace_required_for_step")
+            sensed = sense_workspace(args.workspace)
+            signals = {
+                "now_utc_ms": now_ms,
+                "local_hour": local_hour,
+                "run_all_exit_code": args.run_all_exit,
+                "failure_signature": args.failure_sig,
+                "aging_thread_count": sensed["aging_thread_count"],
+                "oldest_thread_hours": sensed["oldest_thread_hours"],
+                "passion_count": sensed["passion_count"],
+                "active_plan_count": sensed["active_plan_count"],
+                "waiting_room_count": max(0, args.waiting_room_count),
+                "is_brief_pass": args.mode == "brief",
+                "gpu_idle": bool(args.gpu_idle),
+            }
+            state, decision = step_tick(state, signals)
+            now_tel = build_now_telemetry(state, now_ms)
+            sys.stdout.write(serialize_stdout_bundle(state, now_tel, decision))
+            return 0
+
+        if args.out is None:
+            raise TickValidationError("out_or_stdout_bundle_required")
+        out_dir = validate_out_dir_sandbox(args.out, sandbox=args.out_sandbox)
         state_path = out_dir / "tick_state.json"
         proposal_path = out_dir / "tick_proposal.json"
 
@@ -1398,7 +1613,7 @@ def main(argv: list[str] | None = None) -> int:
             rej_flag = args.record_outcome == "rejected"
             state = record_outcome(state, args.family, ok_flag, rej_flag, now_ms)
             atomic_write_json(state_path, state, max_bytes=MAX_TICK_STATE_BYTES)
-            atomic_write_json(out_dir / "now.json", build_now_telemetry(state, now_ms))
+            atomic_write_json(out_dir / "now.json", build_now_telemetry(state, now_ms), max_bytes=MAX_NOW_JSON_BYTES)
             print(json.dumps({"recorded": args.record_outcome, "family": parse_family_wire(args.family)}))
             return 0
 
@@ -1420,7 +1635,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         state, decision = step_tick(state, signals)
         atomic_write_json(state_path, state, max_bytes=MAX_TICK_STATE_BYTES)
-        atomic_write_json(out_dir / "now.json", build_now_telemetry(state, now_ms))
+        atomic_write_json(out_dir / "now.json", build_now_telemetry(state, now_ms), max_bytes=MAX_NOW_JSON_BYTES)
         if decision["decision"] == "propose":
             atomic_write_json(proposal_path, decision["proposal"], max_bytes=MAX_TICK_STATE_BYTES)
         else:

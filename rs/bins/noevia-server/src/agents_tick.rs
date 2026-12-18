@@ -23,7 +23,8 @@ use crate::brain_path_deny;
 use crate::web_search_routes;
 use autorouter::handover::SessionPrivacy;
 use autorouter::tick::{
-    contains_diary_marker, TickActionFamily, TickEngine, TickError, TickProposal,
+    contains_diary_marker, TickActionFamily, TickDecision, TickEngine, TickError, TickProposal,
+    TickRunnerOutput,
 };
 use js_json::JValue;
 use std::sync::Arc;
@@ -202,6 +203,48 @@ pub fn dispatch_tick_proposal_bytes(
         }
     };
     dispatch_tick_proposal(svc, user, privacy, &proposal, now_ms)
+}
+
+/// Single-authority fail-closed ingestion of the sealed container's bounded STDOUT JSON bundle
+/// (`<= 32 KiB`, zero `:rw` host mounts). Validates the entire bundle via `TickRunnerOutput::from_json_bytes`
+/// BEFORE inspecting or dispatching any proposal through `dispatch_tick_proposal`.
+pub fn ingest_runner_bundle_bytes(
+    svc: &Arc<Service>,
+    user: &str,
+    privacy: SessionPrivacy,
+    raw_stdout_bytes: &[u8],
+    now_ms: i64,
+) -> Result<(TickRunnerOutput, Option<String>), TickDispatchError> {
+    let bundle = match TickRunnerOutput::from_json_bytes(raw_stdout_bytes) {
+        Ok(b) => b,
+        Err(TickError::NonUtf8Input) => {
+            audit_denied(svc, user, now_ms, "non_utf8");
+            return Err(TickDispatchError::NonUtf8Input);
+        }
+        Err(TickError::ControlCharsForbidden) => {
+            audit_denied(svc, user, now_ms, "control_chars");
+            return Err(TickDispatchError::ControlCharsForbidden);
+        }
+        Err(TickError::DiaryMarkerDetected | TickError::DiaryForbidden) => {
+            audit_denied(svc, user, now_ms, "diary_marker");
+            return Err(TickDispatchError::DiaryForbidden);
+        }
+        Err(TickError::StateTooLarge) => {
+            audit_denied(svc, user, now_ms, "bundle_too_large");
+            return Err(TickDispatchError::InvalidProposal("bundle_too_large"));
+        }
+        Err(_) => {
+            audit_denied(svc, user, now_ms, "invalid_bundle_json");
+            return Err(TickDispatchError::InvalidProposal("invalid_bundle_json"));
+        }
+    };
+    let dispatched = match &bundle.decision {
+        TickDecision::Propose { proposal, .. } => Some(dispatch_tick_proposal(
+            svc, user, privacy, proposal, now_ms,
+        )?),
+        TickDecision::SkipKeepGoing { .. } => None,
+    };
+    Ok((bundle, dispatched))
 }
 
 /// Feed a completed run or approval decision back into `TickEngine` (`7.5x` setback +

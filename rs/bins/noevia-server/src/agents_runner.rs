@@ -3339,6 +3339,10 @@ impl Service {
                                         "denied",
                                         Some("flag-off"),
                                     );
+                                    if self.is_tick_run(run) {
+                                        // R3-3: post-approval task_tools_enabled=false MUST halt, never continue to a false win.
+                                        return Err(Stop::Failed("task_tools_disabled"));
+                                    }
                                     messages.push(json!({
                                         "role": "tool",
                                         "tool_call_id": call_id,
@@ -3377,6 +3381,13 @@ impl Service {
                                         "denied",
                                         Some(if is_diary { "diary" } else { "policy-changed" }),
                                     );
+                                    if self.is_tick_run(run) {
+                                        return Err(Stop::Failed(if is_diary {
+                                            "diary_denied"
+                                        } else {
+                                            "policy_denied"
+                                        }));
+                                    }
                                     messages.push(json!({
                                         "role": "tool",
                                         "tool_call_id": call_id,
@@ -8746,5 +8757,124 @@ mod task_tests {
                 "must block obfuscated Diary prompt {obfuscated:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_post_approval_task_tools_disabled_halts_never_wins() {
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_find_web",
+                            "type": "function",
+                            "function": { "name": "find_tools", "arguments": "{\"query\":\"tavily web search\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_ask_1",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"workspace check\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                "choices": [{ "message": { "content": "Should never reach post-approval plain completion!" } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let exec = Arc::clone(&host.executed);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(60),
+            no_model_max: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60),
+        };
+        let svc = Service::new(Arc::clone(&store), Some(eng), timing, Arc::new(|| 0), None);
+        svc.set_tool_host(host);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::HealthCheck,
+            reason_code: autorouter::tick::TickReasonCode::NewFailureSignature,
+            urgency: autorouter::tick::TickUrgency::High,
+            title: "Workspace check failed".to_owned(),
+            prompt: "Inspect report digest deadbeef1234.".to_owned(),
+            world_state_hash: "a".repeat(64),
+            top_need: autorouter::tick::NeedKind::Maintenance,
+            top_need_value: 0.90,
+            feeling_words: "Calm and even.".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Synthetic,
+        };
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("admitted");
+
+        // Wait until the approval card is open in needs-input.
+        wait_run_state(&svc, "qa-member", &run_id, "needs-input").await;
+        let aid = svc.open_approvals_for_run("qa-member", &run_id)[0].id.clone();
+
+        // R3-3: admin disables task_tools_enabled WHILE paused on approval card, THEN user approves!
+        store
+            .update_admin(|a| {
+                a.task_tools_enabled = false;
+            })
+            .unwrap();
+        assert_eq!(svc.decide_approval("qa-member", &aid, true).as_deref(), Some("approved"));
+
+        wait_run_state(&svc, "qa-member", &run_id, "failed").await;
+        let run = store.run("qa-member", &run_id).unwrap().unwrap();
+        assert_eq!(run.error_code.as_deref(), Some("task_tools_disabled"));
+        assert!(exec.lock().unwrap().is_empty(), "post-approval disabled tool must never run");
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            2,
+            "must NOT make a 3rd LLM call after post-approval task_tools_enabled=false halt"
+        );
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        let tick_now = harness.readout_tick_now(now_u64 + 1_000).unwrap();
+        assert!(
+            tick_now.feeling.mood < 0.0,
+            "post-approval halt must record a setback, never a win (mood={})",
+            tick_now.feeling.mood
+        );
+        assert!(tick_now.backed_off_families.contains(&"health_check".to_owned()));
+        assert!(tick_now
+            .backed_off_needs
+            .contains(&autorouter::tick::NeedKind::Maintenance));
     }
 }
