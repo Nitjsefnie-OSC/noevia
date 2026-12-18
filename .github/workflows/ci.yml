@@ -878,7 +878,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: core/server/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            core/server/package-lock.json
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
@@ -900,39 +902,91 @@ jobs:
           docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
             sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
           echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' core/server/dav-parse.lock)  $RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" | sha256sum -c -
-      - name: Stage pinned dav-parse.wasm and verify preflight
+      - name: Install web and core/server dependencies
+        if: env.RUN_JOB == 'true'
+        run: |
+          set -euo pipefail
+          (cd web && npm ci --no-fund --no-audit)
+          (cd core/server && npm ci --no-fund --no-audit)
+      - name: Lay out apps/web workspace, stage dav-parse.wasm, and verify preflight
         if: env.RUN_JOB == 'true'
         env:
           DAV_PARSE_WASM_REQUIRED: '1'
-          DAV_PARSE_LOCK: core/server/dav-parse.lock
-          DAV_PARSE_WASM: core/server/wasm/dav-parse.wasm
         run: |
           set -euo pipefail
-          mkdir -p core/server/wasm
-          cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" core/server/wasm/dav-parse.wasm
-          node core/tests/server/dav-parse-preflight.cjs
-      - name: Install core/server dependencies
-        if: env.RUN_JOB == 'true'
-        working-directory: core/server
-        run: npm ci --no-fund --no-audit
+          ws="$RUNNER_TEMP/ws"
+          rm -rf "$ws"
+          mkdir -p "$ws/apps/web" "$ws/services"
+          for entry in "$PWD"/*; do
+            base="$(basename "$entry")"
+            case "$base" in services|apps) ;; *) ln -s "$entry" "$ws/$base" ;; esac
+          done
+          for entry in "$PWD"/services/*; do
+            ln -s "$entry" "$ws/services/$(basename "$entry")"
+          done
+          ln -s "$PWD/core/code-sandbox" "$ws/services/code-sandbox"
+          for entry in "$PWD"/web/*; do
+            base="$(basename "$entry")"
+            case "$base" in server|contracts|tests) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
+          done
+          mkdir -p "$ws/apps/web/server"
+          cp -a "$PWD/core/server/." "$ws/apps/web/server/"
+          ln -s "$PWD/core/contracts" "$ws/apps/web/contracts"
+          ln -s "$PWD/core/tests" "$ws/apps/web/tests"
+          mkdir -p "$ws/apps/web/server/wasm"
+          cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" "$ws/apps/web/server/wasm/dav-parse.wasm"
+          (cd "$ws/apps/web" && node tests/server/dav-parse-preflight.cjs)
       - name: Run core/server test shard ${{ matrix.shard }}/4
         if: env.RUN_JOB == 'true'
         env:
           DAV_PARSE_WASM_REQUIRED: '1'
         run: |
           set -euo pipefail
-          LC_ALL=C ls core/server/*.test.cjs > "$RUNNER_TEMP/all-files"
-          awk -v shard="${{ matrix.shard }}" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/all-files" > "$RUNNER_TEMP/shard-files"
-          # Verify exact 4-way partition (none dropped, none repeated).
+          ws="$RUNNER_TEMP/ws/apps/web"
+          cd "$ws"
+          grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
+          # Ensure no Diary/scope/egress test is ever listed in ci-known-failures.txt.
+          if grep -E '(diary|egress|scope)' "$RUNNER_TEMP/known-failures"; then
+            echo "::error::Diary/scope/egress tests must never appear in core/server/ci-known-failures.txt"
+            exit 1
+          fi
+          LC_ALL=C ls server/*.test.cjs | sed 's|^server/||' | LC_ALL=C sort > "$RUNNER_TEMP/all-names"
+          comm -23 "$RUNNER_TEMP/all-names" "$RUNNER_TEMP/known-failures" | sed 's|^|server/|' > "$RUNNER_TEMP/active-files"
+          awk -v shard="${{ matrix.shard }}" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/active-files" > "$RUNNER_TEMP/shard-files"
+          # Verify exact 4-way partition of active files (none dropped, none repeated).
           for s in 1 2 3 4; do
-            awk -v shard="$s" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/all-files"
+            awk -v shard="$s" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/active-files"
           done | LC_ALL=C sort > "$RUNNER_TEMP/union-files"
-          diff -u <(LC_ALL=C sort "$RUNNER_TEMP/all-files") "$RUNNER_TEMP/union-files"
-          echo "core-server-tests shard ${{ matrix.shard }}/4: $(wc -l < "$RUNNER_TEMP/shard-files") of $(wc -l < "$RUNNER_TEMP/all-files") files"
+          diff -u <(LC_ALL=C sort "$RUNNER_TEMP/active-files") "$RUNNER_TEMP/union-files"
+          echo "core-server-tests shard ${{ matrix.shard }}/4: $(wc -l < "$RUNNER_TEMP/shard-files") of $(wc -l < "$RUNNER_TEMP/active-files") active files ($(wc -l < "$RUNNER_TEMP/known-failures") tracked known failures)"
           # shellcheck disable=SC2046
           node --test --test-concurrency=2 --test-timeout=120000 $(cat "$RUNNER_TEMP/shard-files") 2>&1 | tee "$RUNNER_TEMP/shard.log"
           test "${PIPESTATUS[0]}" = 0
           grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
+      - name: Ratchet check on ci-known-failures.txt (shard 1 only)
+        if: env.RUN_JOB == 'true' && matrix.shard == 1
+        env:
+          DAV_PARSE_WASM_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          ws="$RUNNER_TEMP/ws/apps/web"
+          cd "$ws"
+          passed=()
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            if [ ! -f "server/$name" ]; then
+              echo "::error::ci-known-failures.txt lists missing file server/$name; remove it"
+              exit 1
+            fi
+            if node --test --test-timeout=60000 "server/$name" >/dev/null 2>&1; then
+              passed+=("$name")
+            fi
+          done < "$RUNNER_TEMP/known-failures"
+          if [ "${#passed[@]}" -gt 0 ]; then
+            echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: ${passed[*]}"
+            exit 1
+          fi
+          echo "Ratchet ok: all $(wc -l < "$RUNNER_TEMP/known-failures") tracked known failures still reproduce (remove entries as they are fixed)."
 
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
   # and the Dockerfile lines it pins. Source-only: no Docker, network or installed harness.

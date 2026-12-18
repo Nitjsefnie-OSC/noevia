@@ -122,7 +122,8 @@ test('tools-mode.cjs routes diary_ checks through shared isDiaryTool helper (#42
     'mcp__noevia_diary__search',
   ];
   for (const name of variants) {
-    assert.equal(tm.wantsWeb('tell me more', ['search the web for news', { tool: name }]), false, `wantsWeb stops on ${JSON.stringify(name)}`);
-    assert.deepEqual(tm.recentToolboxes([{ role: 'tool', name }], []), ['diary'], `recentToolboxes marks diary for ${JSON.stringify(name)}`);
+    assert.equal(tm.webOpenOnNode('auto', 'tell me more', ['search the web for news', { tool: name }], false, () => 'public'), false, `webOpenOnNode stops on ${JSON.stringify(name)}`);
+    assert.deepEqual(tm.carriedPublicBoxes({ history: [{ role: 'tool', name }], boxes: [] }), ['diary'], `carriedPublicBoxes marks diary for ${JSON.stringify(name)}`);
   }
+  assert.equal(tm.webOpenOnNode('auto', 'tell me more', ['search the web for news', { tool: 'wikipedia_search' }], false, () => 'public'), true, 'control: public tool carries web');
 });
