@@ -146,21 +146,8 @@ fn refusals_answer_before_the_stream_and_ask_nothing() {
 
 #[test]
 fn what_follows_an_error_depends_on_where_it_came_from() {
-    // A round that failed before or while its stream was read breaks the round loop: only the
-    // reply's closing events follow. A failed non-streaming retry of an empty stream does not break
-    // it, and the final-answer round streams after the error. A mid-stream error frame ends the
-    // stream at once, as do a failed preparation and a refused tool round.
-    // `gate_other_client_error`: a 4xx on the tool gate's forced round that is not about tool_choice (R15).
-    const BREAKS: [&str; 4] = [
-        "engine_http_500",
-        "engine_stalls",
-        "engine_unreachable",
-        "gate_other_client_error",
-    ];
-    const FALLBACK: &str = "fallback_fails_then_final_pass";
-    // A stream broken after reasoning only (here the forced answer after a thinking cut): the note follows.
-    const NOTED: &str = "thinking_cut_forced_fails";
-    let mut seen = BTreeSet::new();
+    // #3627: every error event is terminal — no round, telemetry, done, or title event follows an
+    // emitted error on either Node or Rust.
     for c in cases().iter().filter(|c| streamed(c)) {
         let name = c["name"].as_str().unwrap();
         let k = kinds(c);
@@ -168,31 +155,26 @@ fn what_follows_an_error_depends_on_where_it_came_from() {
             continue;
         };
         let rest = &k[at + 1..];
-        if rest.is_empty() {
-            continue;
-        }
-        seen.insert(name.to_string());
-        if BREAKS.contains(&name) {
-            assert_eq!(rest, ["telemetry", "done"], "{name}");
-        } else if name == NOTED {
-            assert_eq!(rest, ["delta", "telemetry", "done"], "{name}");
-        } else if name == FALLBACK {
-            assert_eq!(&rest[rest.len() - 2..], ["telemetry", "done"], "{name}");
-            assert!(
-                rest.iter().any(|t| t == "delta"),
-                "{name}: the final pass answers"
-            );
-            assert!(!rest.iter().any(|t| t == "tool_pending"), "{name}");
-        } else {
-            panic!("{name}: events after an error with no known source: {rest:?}");
-        }
+        assert!(
+            rest.is_empty(),
+            "{name}: nothing may follow a terminal error event, got {rest:?}"
+        );
     }
-    let mut expected: BTreeSet<String> = BREAKS.iter().map(|n| n.to_string()).collect();
-    expected.insert(FALLBACK.to_string());
-    expected.insert(NOTED.to_string());
-    assert_eq!(seen, expected);
     assert_eq!(kinds(&case("engine_stream_error")).last().unwrap(), "error");
     assert_eq!(kinds(&case("context_too_full")).last().unwrap(), "error");
+    assert_eq!(kinds(&case("engine_http_500")).last().unwrap(), "error");
+    assert_eq!(kinds(&case("engine_stalls")).last().unwrap(), "error");
+    assert_eq!(kinds(&case("engine_unreachable")).last().unwrap(), "error");
+    assert_eq!(
+        kinds(&case("fallback_fails_then_final_pass"))
+            .last()
+            .unwrap(),
+        "error"
+    );
+    assert_eq!(
+        kinds(&case("thinking_cut_forced_fails")).last().unwrap(),
+        "error"
+    );
 }
 
 #[test]

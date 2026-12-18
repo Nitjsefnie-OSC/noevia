@@ -901,8 +901,9 @@ impl<H: Host> Turn<'_, H> {
                 Err(e) => {
                     if !host.left() {
                         host.emit(&unreachable(&e));
+                        return Ended::Error;
                     }
-                    break;
+                    return Ended::Left;
                 }
             };
             // #1002: the engine refused the tools for the model's template: once more without them.
@@ -930,8 +931,9 @@ impl<H: Host> Turn<'_, H> {
                     Err(e) => {
                         if !host.left() {
                             host.emit(&unreachable(&e));
+                            return Ended::Error;
                         }
-                        break;
+                        return Ended::Left;
                     }
                 };
                 // #1015: remembered only when dropping the tools is what fixed it.
@@ -973,7 +975,7 @@ impl<H: Host> Turn<'_, H> {
                             .into_event(),
                     );
                 }
-                break;
+                return Ended::Error;
             };
             let mut current = Round::new(started);
             match self
@@ -1063,8 +1065,7 @@ impl<H: Host> Turn<'_, H> {
                         text
                     };
                     host.emit(&event("error", vec![("text", js::s(notice))]));
-                    s.last = current;
-                    break;
+                    return Ended::Error;
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
@@ -1077,8 +1078,12 @@ impl<H: Host> Turn<'_, H> {
                 // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
                 // on the final pass too, as there).
                 let forced = self.forced(&s, round);
-                self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
-                    .await;
+                if self
+                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await
+                {
+                    return Ended::Error;
+                }
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.

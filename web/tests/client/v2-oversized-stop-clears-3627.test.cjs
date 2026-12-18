@@ -19,14 +19,23 @@ function createWorld() {
   const store = { history: [], revision: 'rev-0' };
   let seq = 0;
   const posts = [];
+  const conflicts = [];
   const streams = [];
+
+  function serverAppend(entry) {
+    store.history = [...store.history, entry];
+    store.revision = `rev-${++seq}`;
+  }
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: CHAT, title: 'QA chat', updatedAt: 100, createdAt: 100 }] };
     if (rel === `/api/chats/${CHAT}/history`) {
       if (method === 'GET') return { history: store.history, revision: store.revision };
       if (method === 'POST') {
-        if (body.baseRevision && body.baseRevision !== store.revision) return json({ history: store.history, revision: store.revision }, 409);
+        if (body.baseRevision && body.baseRevision !== store.revision) {
+          conflicts.push({ base: body.baseRevision, current: store.revision });
+          return json({ history: store.history, revision: store.revision }, 409);
+        }
         store.history = body.history;
         store.revision = `rev-${++seq}`;
         posts.push(body.history);
@@ -69,7 +78,7 @@ function createWorld() {
     };
   }
 
-  return { store, posts, streams, handler, install };
+  return { store, posts, conflicts, streams, handler, serverAppend, install };
 }
 
 async function setup(d, world) {
@@ -126,7 +135,13 @@ test('#3627: kept web chat clears Stop and cancels stream immediately on message
     assert.equal(reply.error, true);
     assert.equal(reply.failure, REFUSAL);
 
-    // Follow-up short message can be sent right away.
+    // Wait for the client's turn-1 user-message save (rev-1), then simulate the server persisting
+    // the kept refusal (rev-2) so the follow-up turn exercises the 409 revision-conflict merge path.
+    await d.waitFor(() => world.posts.length >= 1, { what: 'turn 1 user message saved (rev-1)' });
+    world.serverAppend({ role: 'assistant', content: '', error: true, failure: REFUSAL });
+    assert.equal(world.store.revision, 'rev-2');
+
+    // Follow-up short message can be sent right away and reconciles cleanly across 409 conflict.
     await d.act(async () => { void h.chat.send('QA short follow-up'); });
     await d.waitFor(() => world.streams.length === 2, { what: 'follow-up turn starts immediately' });
     const s2 = world.streams[1];
@@ -136,7 +151,9 @@ test('#3627: kept web chat clears Stop and cancels stream immediately on message
       s2.push({ type: 'done', model: 'qa-model' });
       s2.close();
     });
-    await d.waitFor(() => h.chat.streaming === false, { what: 'follow-up done' });
+    await d.waitFor(() => h.chat.streaming === false && world.store.history.at(-1)?.content === 'HARBOR FOG', { what: 'follow-up done and merged after 409' });
+    assert.ok(world.conflicts.length >= 1, 'follow-up save must exercise 409 merge against server-saved refusal (rev-2)');
+    assert.ok(world.store.history.some((m) => m.role === 'assistant' && m.failure === REFUSAL), 'merged transcript keeps the server-saved refusal');
     assert.equal(h.chat.messages.at(-1)?.content, 'HARBOR FOG');
   });
 });

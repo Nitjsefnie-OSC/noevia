@@ -133,10 +133,31 @@ pub async fn stream(res: Response<Body>) -> Response<Body> {
     res
 }
 
+/// Completion signals shared with the admission lease and detach drain (#2494, #3627).
+pub struct WireSignals {
+    /// Set once `done` or `error` has been accepted by the wire (no failure frame on lease loss, #2494).
+    pub completed: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the final frame of a terminal `error` event has been popped out of the wire (#3627).
+    pub errored: Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// [`stream`], with the flag that is set once the turn is complete (for the lease's body, #2494).
 pub async fn stream_with_completion(
     res: Response<Body>,
 ) -> (Response<Body>, Arc<std::sync::atomic::AtomicBool>) {
+    let (res, signals) = stream_with_signals(res, true).await;
+    (res, signals.completed)
+}
+
+/// [`stream`], returning [`WireSignals`]. When `close_on_error` is `false` (detached turns wrapped
+/// by `chat_detach::drain`), `EventWire` stops heartbeats and silences trailing upstream output on
+/// `error` while keeping `inner` alive until upstream EOF so the drain guard and admission lease
+/// stay held until `drive_prepared` finishes persisting; `signals.errored` tells `chat_detach::drain`
+/// to close the client HTTP body as soon as the error frame has been forwarded (#3627).
+pub async fn stream_with_signals(
+    res: Response<Body>,
+    close_on_error: bool,
+) -> (Response<Body>, WireSignals) {
     let (mut parts, body) = res.into_parts();
     for name in [
         header::CONTENT_TYPE,
@@ -148,14 +169,14 @@ pub async fn stream_with_completion(
     for (name, value) in SSE_HEADERS {
         parts.headers.insert(name, HeaderValue::from_static(value));
     }
-    let mut wire = EventWire::new(body);
+    let mut wire = EventWire::with_mode(body, Arc::clone(&BUDGET), HEARTBEAT, close_on_error);
     std::future::poll_fn(|cx| wire.fill(cx)).await;
     if wire.complete {
         wire.completed
             .store(true, std::sync::atomic::Ordering::Release);
     }
-    let completed = wire.completed();
-    (Response::from_parts(parts, Body::new(wire)), completed)
+    let signals = wire.signals();
+    (Response::from_parts(parts, Body::new(wire)), signals)
 }
 
 /// Permits of the holdback budget, one per byte; given back when dropped.
@@ -999,6 +1020,13 @@ pub struct EventWire {
     complete: bool,
     /// `complete`, shared with whoever holds the stream (the admission lease's body, #2494).
     completed: Arc<std::sync::atomic::AtomicBool>,
+    /// #3627: whether a terminal `error` ends `inner` immediately (`true`, non-detached) or keeps
+    /// `inner` draining silently until upstream EOF while `chat_detach` closes the client body (`false`).
+    close_on_error: bool,
+    /// #3627: a terminal `error` frame has been queued in `pending`.
+    error_queued: bool,
+    /// #3627: set when the last chunk of the terminal `error` frame has been yielded by `poll_frame`.
+    errored: Arc<std::sync::atomic::AtomicBool>,
     /// The event streaming through, checked as it goes.
     json: Json,
     done: bool,
@@ -1181,6 +1209,15 @@ impl EventWire {
     }
 
     fn with(inner: Body, budget: Arc<Semaphore>, period: Duration) -> Self {
+        Self::with_mode(inner, budget, period, true)
+    }
+
+    fn with_mode(
+        inner: Body,
+        budget: Arc<Semaphore>,
+        period: Duration,
+        close_on_error: bool,
+    ) -> Self {
         EventWire {
             inner,
             held: Held::new(Arc::clone(&budget)),
@@ -1192,6 +1229,9 @@ impl EventWire {
             beat_due: false,
             complete: false,
             completed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            close_on_error,
+            error_queued: false,
+            errored: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             json: Json::new(Reservation {
                 budget: Arc::clone(&budget),
                 bytes: 0,
@@ -1210,6 +1250,14 @@ impl EventWire {
     /// Set once the turn is complete; read by the lease's body when the lease is lost (#2494).
     pub fn completed(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.completed)
+    }
+
+    /// Completion and terminal-error signals shared with the admission lease and detach drain (#3627).
+    pub fn signals(&self) -> WireSignals {
+        WireSignals {
+            completed: Arc::clone(&self.completed),
+            errored: Arc::clone(&self.errored),
+        }
     }
 
     /// The stream ends here with [`FAILED_FRAME`] (unless an event's start is already out, or the
@@ -1231,10 +1279,17 @@ impl EventWire {
         if let Some(c) = completion {
             self.complete = true;
             if c == Completion::Error {
-                // #3627: nothing follows a terminal `error` event (`title` only follows `done`), so
-                // end the client response as soon as the error frame is queued instead of waiting
-                // for upstream EOF or post-turn cleanup.
-                self.end();
+                // #3627: nothing follows a terminal `error` event (`title` only follows `done`).
+                // Stop heartbeats immediately; non-detached streams close at once, while detached
+                // streams keep `inner` draining silently until upstream EOF so `chat_detach::drain`
+                // closes the client body immediately while holding DRAINS + the admission lease
+                // until `drive_prepared` finishes persisting.
+                self.error_queued = true;
+                self.beat = None;
+                self.beat_due = false;
+                if self.close_on_error {
+                    self.end();
+                }
             }
         }
     }
@@ -1390,7 +1445,7 @@ impl EventWire {
 
     /// One read of Core's NDJSON: what of it goes out now, in [`Self::pending`].
     fn take(&mut self, mut data: Bytes) {
-        if self.done {
+        if self.done || self.error_queued {
             return;
         }
         if self.overflow {
@@ -1419,7 +1474,7 @@ impl EventWire {
             }
             self.overflow = false;
             self.note_completion(completion);
-            if self.done {
+            if self.done || self.error_queued {
                 return;
             }
             if std::mem::take(&mut self.beat_due) {
@@ -1437,7 +1492,7 @@ impl EventWire {
             if !ok {
                 return self.fail();
             }
-            if self.done {
+            if self.done || self.error_queued {
                 return;
             }
         }
@@ -1483,7 +1538,7 @@ impl EventWire {
     fn fill(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         loop {
             if !self.pending.is_empty() {
-                if self.beat.is_none() {
+                if self.beat.is_none() && !self.error_queued {
                     // The headers go out with this first frame: chat.cjs's heartbeat starts with them.
                     let mut beat = tokio::time::interval_at(
                         tokio::time::Instant::now() + self.period,
@@ -1547,7 +1602,14 @@ impl HttpBody for EventWire {
         }
         match polled {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(()) => Poll::Ready(self.pending.pop_front().map(|b| Ok(Frame::data(b)))),
+            Poll::Ready(()) => {
+                let next = self.pending.pop_front().map(|b| Ok(Frame::data(b)));
+                if self.error_queued && self.pending.is_empty() {
+                    self.errored
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                Poll::Ready(next)
+            }
         }
     }
 

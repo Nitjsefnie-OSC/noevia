@@ -4823,18 +4823,22 @@ async fn oversized_600k_message_refuses_and_closes_stream_promptly_3627() {
         );
     }
 
-    // Even though the HTTP stream closed immediately on error, the kept turn still persists its refusal.
-    let mut entries = Vec::new();
-    for _ in 0..100 {
-        let file: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
-        entries = file["history"].as_array().unwrap().clone();
-        if entries.len() > 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(entries.len(), 2, "kept turn must still persist the refusal");
+    // #3627 HIGH #1: calling chat_detach::idle() (graceful shutdown) right after the client
+    // receives EOF must wait until drive_prepared finishes persisting the refusal.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        noevia_server::chat_detach::idle(),
+    )
+    .await
+    .expect("chat_detach::idle() must resolve promptly once persistence completes");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+    let entries = file["history"].as_array().unwrap().clone();
+    assert_eq!(
+        entries.len(),
+        2,
+        "kept refusal must ALREADY be stored by the time chat_detach::idle() returns"
+    );
     assert_eq!(entries[1]["error"], true, "{:?}", entries[1]);
     assert!(
         entries[1]["failure"]
