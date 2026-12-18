@@ -15,6 +15,15 @@
 // the on-this-network fetch with no redirects. A machine that is not answering, or serves another model, skips the
 // classifier as an over-budget engine does: the rules default to fast, and the Fast turn then says what is wrong.
 // Fast here (or no `machine`): exactly as before.
+// Explicit reasoning/effort phrases shared between the smart-route heuristic and the #3635
+// Auto->Fast thinking-off override. Avoids bare "think"/"reason" so casual asks ("what do you
+// think?", "what is the reason?") stay on the Fast path.
+const EXPLICIT_REASONING_RE = /\b(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive|think\s+(?:(?:it|this|that|things)\s+)?through|think\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|hard|critically)|think\s+(?:out\s+loud|before\s+(?:you\s+)?answer(?:ing)?)|let'?s\s+think|reason\s+(?:(?:it|this|that)\s+)?through|reason\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|critically)|reason\s+out\s+loud|(?:show|explain|walk\s+(?:me\s+)?through|use)\s+(?:your\s+)?(?:thinking|reasoning))\b/i;
+
+function heuristicWantsReasoning(message) {
+  return typeof message === 'string' && EXPLICIT_REASONING_RE.test(message);
+}
+
 function createAutoRouter({ roles, provider, headers, fetchJson, log = console, admit = null, record = () => {}, machine = null }) {
 
   function heuristicWantsSmart(message) {
@@ -30,7 +39,7 @@ function createAutoRouter({ roles, provider, headers, fetchJson, log = console, 
     if (numbers && numbers.length >= 3) return true;
     // Explicit effort/length requests ("600 words", "step by step", ...).
     if (/\b\d{2,}\s*(words?|paragraphs?|pages?|sentences?)\b/i.test(m)) return true;
-    if (/\b(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive)\b/i.test(m)) return true;
+    if (heuristicWantsReasoning(m)) return true;
     return false;
   }
 
@@ -174,7 +183,7 @@ function createAutoRouter({ roles, provider, headers, fetchJson, log = console, 
     }
   }
 
-  return { classify: classifyFastOrSmart, heuristicWantsSmart, heuristicWantsCode, classifierVerdict, classifierBody, CLASSIFIER_MAX_TOKENS };
+  return { classify: classifyFastOrSmart, heuristicWantsSmart, heuristicWantsReasoning, heuristicWantsCode, classifierVerdict, classifierBody, CLASSIFIER_MAX_TOKENS };
 }
 
-module.exports = { createAutoRouter };
+module.exports = { createAutoRouter, heuristicWantsReasoning };

@@ -4758,3 +4758,140 @@ async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
     assert!(sse.contains(r#""route":"fast""#), "{sse}");
     assert!(!sse.contains("machineOff"), "{sse}");
 }
+
+/// #3635: explicit think/reason prompts in Auto override Auto->Fast thinking-off, while plain short
+/// prompts keep unchanged Fast behaviour, and admin reasoning_effort_default caps still apply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_fast_explicit_think_overrides_thinking_off_3635() {
+    // Mock System One always returning `fast` so we exercise the override even when the decision
+    // model judges a short prompt as Fast.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decision_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                    let _ = req.collect().await;
+                    let reply = serde_json::json!({
+                        "selected": "fast",
+                        "scores": { "fast": 0.92, "smart": 0.08 },
+                    })
+                    .to_string();
+                    Ok::<_, std::io::Error>(json_res(200, reply))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let decision_url = format!("http://{decision_addr}");
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("COWORK_DECISION_URL", decision_url.as_str()),
+        ],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-smart".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast","smart":"qwen-smart"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-3635-auto","name":"QA 3635 Auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]}]}"#,
+    )
+    .unwrap();
+
+    // 1. Explicit think prompt -> promoted to Smart with thinking ON (no enable_thinking:false)
+    // and server thinkingCap applied.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-3635-auto","chatId":"qa-3635-1","message":"12+7, think it through","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    assert_eq!(req["model"].as_str(), Some("qwen-smart"), "{req}");
+    assert_ne!(
+        req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+        Some(false),
+        "explicit think must keep thinking enabled: {req}"
+    );
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "thinking cap must still apply: {sse}"
+    );
+
+    // 2. Admin reasoning_effort_default=low still caps explicit think turns at low effort.
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('reasoning_effort_default','low')",
+        [],
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-3635-auto","chatId":"qa-3635-2","message":"12+7, think it through","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    assert_eq!(req["model"].as_str(), Some("qwen-smart"), "{req}");
+    assert_ne!(
+        req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+        Some(false),
+        "{req}"
+    );
+    assert!(
+        sse.contains(r#""reasoningEffort":"low""#),
+        "admin default cap applies: {sse}"
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":512"#),
+        "low thinking cap applies: {sse}"
+    );
+
+    // 3. Plain short prompt and casual "What do you think?" -> unchanged Fast thinking-off.
+    for (chat_id, msg) in [
+        ("qa-3635-3", "Say hello"),
+        ("qa-3635-4", "What do you think?"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-auto",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(req["model"].as_str(), Some("qwen-fast"), "{msg}: {req}");
+        assert_eq!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: Fast must keep enable_thinking:false: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            !sse.contains(r#""thinkingCap":"#),
+            "{msg}: no thinkingCap when thinking off: {sse}"
+        );
+    }
+}

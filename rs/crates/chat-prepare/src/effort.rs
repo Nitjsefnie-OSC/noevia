@@ -65,6 +65,20 @@ pub fn effort_for_route(effort: Effort, routed_role: Option<&str>) -> Effort {
     }
 }
 
+/// `effortForRoute(effort, routedRole, message)` (#3635): preserves the resolved effort on a Fast
+/// route when the user message explicitly asks to think/reason, never raising above it.
+pub fn effort_for_route_with_message(
+    effort: Effort,
+    routed_role: Option<&str>,
+    message: &str,
+) -> Effort {
+    if routed_role == Some("fast") && crate::router::wants_explicit_thinking(message) {
+        effort
+    } else {
+        effort_for_route(effort, routed_role)
+    }
+}
+
 /// `fastRouteThinkingOff({ auto, routedRole, projectEffort })`: an Automatic turn routed Fast whose
 /// project names no effort of its own.
 pub fn fast_route_thinking_off(
@@ -73,6 +87,18 @@ pub fn fast_route_thinking_off(
     project_effort: &JValue,
 ) -> bool {
     auto && routed_role == Some("fast") && !valid_effort(project_effort)
+}
+
+/// `fastRouteThinkingOff({ auto, routedRole, projectEffort, message })` (#3635): same rule,
+/// overridden when the user message explicitly asks to think/reason.
+pub fn fast_route_thinking_off_for_message(
+    auto: bool,
+    routed_role: Option<&str>,
+    project_effort: &JValue,
+    message: &str,
+) -> bool {
+    fast_route_thinking_off(auto, routed_role, project_effort)
+        && !crate::router::wants_explicit_thinking(message)
 }
 
 /// The two environment variables `localEngine` reads (`process.env`, as the server process holds

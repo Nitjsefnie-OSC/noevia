@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "issue": 3635,
+  "description": "Shared Node + Rust test table for Auto->Fast explicit think/reason override.",
+  "cases": [
+    {
+      "message": "12+7, think it through",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think this through before answering.",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think through this carefully",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think carefully about 12+7",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think hard about this riddle",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think deeply on this",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think critically about this claim",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think about it carefully",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think out loud on 9 * 8",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Think before you answer: 19 + 23",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Let's think about this",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Reason it through: 14 * 6",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Reason through this step",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Reason carefully about this",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Show your reasoning for 12+7",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Explain your thinking",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Walk me through your reasoning",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Use your reasoning on 12+7",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "count to 10, think it through",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "12+7 step by step",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "12+7 step-by-step",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Prove 1+1=2",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Explain in detail",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "hi",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "Say hello",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "12+7",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "What is 12+7?",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "What do you think?",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "I think it will rain tomorrow.",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "Do you think tea is better than coffee?",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "I don't think so",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "What is the reason the sky is blue?",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "Give me a reason to smile",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "count to 10",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": true,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "tell me a joke",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": true,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "write a 50-word poem",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": true,
+      "fastThinkingOff": true
+    }
+  ]
+}
