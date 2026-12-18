@@ -335,6 +335,8 @@ struct Rounds {
     tools_off: bool,
     final_pass: bool,
     announced_retried: bool,
+    /// #3567: one retry per reply when the model echoes the user's message word for word.
+    echo_retried: bool,
     paused: bool,
     applied: Vec<(String, Option<String>)>,
     gathered: Vec<String>,
@@ -629,6 +631,7 @@ impl<H: Host> Turn<'_, H> {
         let tool = self.p.gate_tool.as_deref()?;
         (!s.prefetched
             && !s.tools_off
+            && !s.echo_retried
             && round == 0
             && s.tools
                 .iter()
@@ -723,6 +726,7 @@ impl<H: Host> Turn<'_, H> {
             tools_off: false,
             final_pass: false,
             announced_retried: false,
+            echo_retried: false,
             paused: false,
             applied: Vec::new(),
             gathered: Vec::new(),
@@ -1223,6 +1227,32 @@ impl<H: Host> Turn<'_, H> {
                 }
                 self.exchange.tool_offset += next_offset(&current.tool_calls);
                 current.tool_calls.clear();
+            }
+            // #3567: never return a reply that repeats the user's message word for word (seen on
+            // Auto after a decision-model timeout). Move the echoed stream into narration, ask once
+            // for a direct answer, and if the retry still echoes, replace it with a plain retry notice.
+            if current.tool_calls.is_empty()
+                && current.saw_anything
+                && !host.left()
+                && crate::echo::is_user_message_echo(&current.content, &p.message)
+            {
+                host.emit(&event(
+                    "preamble",
+                    vec![("text", js::s(current.content.clone()))],
+                ));
+                if !s.echo_retried {
+                    s.echo_retried = true;
+                    with_user_note(&mut s.messages, crate::echo::ECHO_RETRY_NOTE);
+                    s.changed = true;
+                    s.last = Round::new(host.now_ms());
+                    continue;
+                }
+                let note = crate::echo::ECHO_FALLBACK_NOTE.to_string();
+                host.emit(&event("delta", vec![("text", js::s(note.clone()))]));
+                current.content = note;
+                current.has_content = true;
+                s.last = current;
+                break;
             }
             let calls = current.tool_calls.len();
             if calls > 0 {
