@@ -665,37 +665,45 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    // #3992: derive the turn footer (`tools_scope`) from the real per-turn enabled tool set (`resolved.tools`),
-    // so a box that was turned off, blocked by account policy, or dropped by budget is never listed.
-    let resolved_names: Vec<&str> = resolved
-        .tools
-        .iter()
-        .filter_map(|tool| tool.get("function").get("name").as_str())
-        .collect();
-    let enabled_ids: Vec<String> = ids
-        .iter()
-        .filter(|id| match t.boxes.iter().find(|b| &b.id == *id) {
-            Some(b) => b.tools.iter().any(|tool| {
-                tool.get("function")
-                    .get("name")
-                    .as_str()
-                    .is_some_and(|n| resolved_names.contains(&n))
-            }),
-            None => !t.policy.personal_gate,
-        })
-        .cloned()
-        .collect();
-    let added_enabled = sel.added.iter().any(|id| enabled_ids.contains(id));
-    let chip_enabled = chip_added(t, sel, &enabled_ids);
-    let personal_enabled = t.policy.personal_gate
-        && !t.policy.diary_context
-        && enabled_ids
+    // #3992: with the live policy (`personal_gate`), derive the turn footer (`tools_scope`) from
+    // the real per-turn enabled tool set (`resolved.tools`), so a box that was turned off, blocked
+    // by account policy, or dropped by budget is never listed. Legacy (`!personal_gate`) keeps the
+    // frozen PB41 Node oracle fixture behaviour.
+    let enabled_ids: Vec<String>;
+    let scope_ids = if t.policy.personal_gate {
+        let resolved_names: Vec<&str> = resolved
+            .tools
             .iter()
-            .any(|id| chat_egress::is_personal_box(id) && t.policy.personal_on.contains(id));
-    let scope_ids = if !enabled_ids.is_empty()
-        && (routing.narrowed || added_enabled || chip_enabled || personal_enabled)
-    {
-        Some(enabled_ids.as_slice())
+            .filter_map(|tool| tool.get("function").get("name").as_str())
+            .collect();
+        enabled_ids = ids
+            .iter()
+            .filter(|id| match t.boxes.iter().find(|b| &b.id == *id) {
+                Some(b) => b.tools.iter().any(|tool| {
+                    tool.get("function")
+                        .get("name")
+                        .as_str()
+                        .is_some_and(|n| resolved_names.contains(&n))
+                }),
+                None => false,
+            })
+            .cloned()
+            .collect();
+        let added_enabled = sel.added.iter().any(|id| enabled_ids.contains(id));
+        let chip_enabled = chip_added(t, sel, &enabled_ids);
+        let personal_enabled = !t.policy.diary_context
+            && enabled_ids
+                .iter()
+                .any(|id| chat_egress::is_personal_box(id) && t.policy.personal_on.contains(id));
+        if !enabled_ids.is_empty()
+            && (routing.narrowed || added_enabled || chip_enabled || personal_enabled)
+        {
+            Some(enabled_ids.as_slice())
+        } else {
+            None
+        }
+    } else if routing.narrowed || !sel.added.is_empty() || chip_added(t, sel, ids) {
+        Some(ids.as_slice())
     } else {
         None
     };

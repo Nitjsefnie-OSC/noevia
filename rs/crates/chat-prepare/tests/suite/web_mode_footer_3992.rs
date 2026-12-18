@@ -1,5 +1,11 @@
 //! #3992: Rust-native webMode (on/auto/off), account web permissions, routing pin,
 //! and turn footer (`tools_scope`) derived from the real per-turn enabled tool set.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 use chat_prepare::offer::{self, OfferInput, ToolPolicy, ToolTurn};
 use chat_prepare::toolboxes::{Toolbox, Writes};
 use chat_prepare::web_need::{self, Inputs, WebChoice};

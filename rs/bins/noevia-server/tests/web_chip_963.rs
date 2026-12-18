@@ -1124,8 +1124,8 @@ async fn account_without_web_permission_plus_web_mode_on_stays_off_3992() {
         let db = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
         for tool in ["tavily_search", "tavily_extract", "tavily_research"] {
             db.execute(
-                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,block,1)",
-                (A, tool),
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, tool, "block"),
             )
             .unwrap();
         }

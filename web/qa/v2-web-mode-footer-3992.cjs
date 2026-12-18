@@ -92,6 +92,7 @@ async function runOne(browser, { tag, opts }) {
     const sheet = p.locator('[data-tools-sheet]');
     await sheet.waitFor({ state: 'visible', timeout: 10000 });
     await sheet.locator('[role="radiogroup"][aria-label="Web search"]').waitFor({ state: 'visible', timeout: 10000 });
+    await p.waitForTimeout(400);
     const sheetMetrics = await sheet.evaluate((el) => {
       const r = el.getBoundingClientRect();
       const radios = [...el.querySelectorAll('[role="radio"]')].map((b) => {
@@ -122,17 +123,20 @@ async function runOne(browser, { tag, opts }) {
     await tap(sheet.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="off"]'));
     await p.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+    await p.waitForTimeout(450);
     await p.locator('textarea[aria-label="Message"]').fill(`QA web343 ${tag}`);
     await tap(p.locator('button[aria-label="Send"]:not([disabled])'));
     await p.locator('[data-role="assistant"]', { hasText: 'Web search is off' }).last().waitFor({ state: 'visible', timeout: 15000 });
     const card = p.locator('ul[aria-label="Tools used"] li', { hasText: 'Web search' }).last();
     await card.waitFor({ state: 'visible', timeout: 10000 });
-    await tap(card.locator('button').first());
-    await card.locator('pre').waitFor({ state: 'visible', timeout: 10000 });
+    const cardBtn = card.locator('button').first();
+    await cardBtn.scrollIntoViewIfNeeded();
+    await cardBtn.click();
+    await card.locator('pre').last().waitFor({ state: 'visible', timeout: 10000 });
     const cardText = await card.innerText();
     const cardMetrics = await card.evaluate((el) => {
       const hint = el.querySelector('[data-web-off-hint]');
-      const pre = el.querySelector('pre');
+      const pre = [...el.querySelectorAll('pre')].pop();
       return {
         overflow: el.scrollWidth > el.clientWidth + 1,
         hasHint: !!hint,
@@ -170,11 +174,11 @@ async function runOne(browser, { tag, opts }) {
 
     // 4. Reload with account web-search blocked -> Tools sheet disables Web search + shows note
     blockWeb = true;
-    await p.goto(`${BASE}/ui-v2.html#/chat/qa-p2`);
+    await p.reload();
     await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 });
     await tap(p.locator('.composer button[data-control="tools"]'));
     await sheet.waitFor({ state: 'visible', timeout: 10000 });
-    await p.waitForTimeout(300);
+    await p.waitForTimeout(450);
     const blockedMetrics = await sheet.evaluate((el) => {
       const note = el.querySelector('[data-web-blocked-note]');
       const rg = el.querySelector('[role="radiogroup"][aria-label="Web search"]');

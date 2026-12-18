@@ -414,11 +414,6 @@ fn refused_at(user: &str, name: &str, now: Instant) -> Option<String> {
     reason.map(|r| refusal_for(name, r))
 }
 
-/// The text of [`refused`] for tool `name` when web search is off for this message.
-fn refusal(name: &str) -> String {
-    refusal_for(name, RefusalReason::WebOff)
-}
-
 /// The text of [`refused`] for tool `name` and refusal `reason` (#3992: never mentions removed "Web chip").
 fn refusal_for(name: &str, reason: RefusalReason) -> String {
     match reason {
@@ -1394,6 +1389,7 @@ mod tests {
             user: USER.to_owned(),
             off: vec!["web-search"],
             mentioned: Vec::new(),
+            reason: RefusalReason::WebOff,
             until,
         };
         let mut map = HashMap::from([
