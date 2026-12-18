@@ -2803,7 +2803,20 @@ async fn serve(
                 Role::Fast
             };
         }
-        classified_role_for_thinking = Some(classified_role);
+        // #3635: an explicit think/reason request overrides Auto->Fast routing when Smart is
+        // configured (and fast_route_thinking_off_for_message below also keeps thinking on if no
+        // Smart role is configured).
+        let promoted_for_thinking = role == Role::Fast
+            && router::wants_explicit_thinking(message)
+            && roles.get("smart").truthy();
+        if promoted_for_thinking {
+            role = Role::Smart;
+        }
+        classified_role_for_thinking = Some(if promoted_for_thinking {
+            Role::Smart
+        } else {
+            classified_role
+        });
         // #4104 / #4118: prefer the already-loaded local chat model over a cold swap unless the
         // prompt clearly needs the colder role or capability/context gates forbid the warm option.
         let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
@@ -3381,7 +3394,11 @@ async fn serve(
     let chosen_effort = if effort::valid_effort(project_effort) {
         resolved_effort
     } else {
-        effort::effort_for_route(resolved_effort, role_str.filter(|_| wants_auto))
+        effort::effort_for_route_with_message(
+            resolved_effort,
+            role_str.filter(|_| wants_auto),
+            message,
+        )
     };
     let kind_env = std::env::var("MODEL_MANAGER_KIND")
         .ok()
@@ -3433,10 +3450,13 @@ async fn serve(
     } else {
         role_str
     };
-    let thinking_off =
-        (effort::fast_route_thinking_off(wants_auto, thinking_role_str, project_effort)
-            || explicit_role_off)
-            && local_engine;
+    let thinking_off = (effort::fast_route_thinking_off_for_message(
+        wants_auto,
+        thinking_role_str,
+        project_effort,
+        message,
+    ) || explicit_role_off)
+        && local_engine;
     let sampling_res = crate::chat_sampling::apply(
         sampling::select(
             role_str,

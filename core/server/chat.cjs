@@ -414,6 +414,8 @@ function createChatHandler({
     // provider prefill, not only the final upstream request's network time.
     const exchangeStartedAt = Date.now();
     const { spaceId, message, history } = body || {};
+    if (spaceId !== undefined && spaceId !== null && typeof spaceId !== 'string') return json(res, 400, { error: 'spaceId must be a string' });
+    const diarySpace = require('./diary-scope.cjs').isDiarySpace(spaceId);
     try { recordChatPath({ path: 'node', diary: spaceId === 'diary' || spaceId === 'diary-extras', compact: body?.compactOnly === true }); } catch { /* never fails a turn */ }
     if (spaceId === 'diary-extras') {
       if (body.extrasEnabled !== true) return json(res, 400, { error: 'Extra attachments and tools are off' });
@@ -687,7 +689,7 @@ function createChatHandler({
     // which images it can see at all); what the model gets for them is decided once the route is known.
     // #1736: never for the Diary (its extras project, a Diary chat's context project or a Diary space): Diary
     // images are not embedded, captioned or cached.
-    const multimodal = !!project && !body.compactOnly && !(typeof spaceId === 'string' && spaceId.startsWith('diary'))
+    const multimodal = !!project && !body.compactOnly && !diarySpace
       && !require('./multimodal-rag.cjs').diaryProject(project.id) && multimodalEnabled() === true ? require('./multimodal-rag.cjs') : null;
     let imageRetrieval = null; // { hits, indexed } when multimodal retrieval ran
     if (project && Array.isArray(project.files) && project.files.length) {
@@ -779,7 +781,7 @@ function createChatHandler({
 
     // #679: an ordinary chat's reply is followed here too, so it can be kept if the client leaves
     // before it ends. Diary exchanges have their own journal (diary-jobs.cjs) and are not touched.
-    const record = typeof body.chatId === 'string' && body.chatId && !spaceId?.startsWith('diary') && !body.compactOnly && chatWorkspace
+    const record = typeof body.chatId === 'string' && body.chatId && !diarySpace && !body.compactOnly && chatWorkspace
       ? require('./chat-interrupted-turn.cjs').createTurnRecord() : null;
     if (record) Object.assign(execution, { record, workspace: chatWorkspace, aborted: () => chatSignal.signal.aborted || cardWait.left() });
     // #1507: the partial reply is saved every few seconds, so a reload or a restart keeps what was written.
@@ -1285,6 +1287,9 @@ function createChatHandler({
       // A verdict with no model behind it falls back to smart rather than sending an
       // empty model name upstream.
       if (!roles[routedRole]) routedRole = roles.smart ? 'smart' : 'fast';
+      // #3635: an explicit think/reason request overrides Auto->Fast routing when Smart is configured
+      // (and fastRouteThinkingOff below also keeps thinking on if no Smart role is configured).
+      if (routedRole === 'fast' && roles.smart && require('./auto-router.cjs').heuristicWantsReasoning(message)) routedRole = 'smart';
       // #1667: a prompt the sampling classifier marks creative goes to the Creative role when one is assigned (local
       // route only: a cloud route keeps its own model). Unassigned, the router's pick stands with creative sampling.
       // #1816: the budget is one chat model at a time, so this move happens only when it costs no swap: the Creative model is
@@ -1590,12 +1595,12 @@ function createChatHandler({
     const effortFrom = turnEffort ? { ...project, reasoningEffort: turnEffort } : project;
     const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
     const effort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
-      : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null);
-    // #1788 reopen: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
+      : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null, message);
+    // #1788 reopen + #3635: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
     // Automatic turn routed Fast at the account-default effort runs with thinking OFF on the local engine, through the
     // template switch the describe call uses (enable_thinking: false; gemma-4 and Qwen3/3.5 templates read it, others
-    // ignore it). An explicit project effort, Smart, Code and explicit picks keep their thinking.
-    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort })
+    // ignore it). An explicit project effort, explicit think/reason request (#3635), Smart, Code and explicit picks keep their thinking.
+    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort, message })
       && ((provider.id === DEFAULT_PROVIDER_ID && typeof reasoningEffort.localEngine === 'function' && reasoningEffort.localEngine(provider)) || !!provider.machine);
     const thinkingOffFields = fastThinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {};
     // Task-aware sampling presets (issue #194): applied only when the operator has not turned
@@ -1884,9 +1889,9 @@ function createChatHandler({
       try {
         // A Diary space's rounds are never supervised (superviseNextStep below gets no supervisor for it), so neither
         // its refusal nor its frame asks for supervision (track R16).
-        supervisingNow = nativeHandoff.supervising() === true && !spaceId?.startsWith('diary');
+        supervisingNow = nativeHandoff.supervising() === true && !diarySpace;
         if (provenancePolicy) { try { provenanceOn = provenancePolicy.enabled() === true; } catch { provenanceOn = true; } }
-        const diaryTurn = (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras?.PROJECT_ID;
+        const diaryTurn = diarySpace || project?.id === diaryExtras?.PROJECT_ID;
         const egressRules = require('./provider-egress.cjs');
         // What more_tools would widen to (below, in the round loop), for a front that runs it: the project's whole
         // selection, resolved now. `asked`: each name the resolution read the account's policy for (`blocked`), in
@@ -2008,8 +2013,8 @@ function createChatHandler({
           title: { chatId: typeof chatId === 'string' ? chatId : '', listId: body.projectId && project ? project.id : null,
             firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history),
             // No title for a Diary turn, as below (track R16).
-            enabled: !!chatTitles && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID },
-          message, spaceId, projectId: project?.id, declineEndsReply: !spaceId?.startsWith('diary'), record: !!record, streamIdleMs, compactOnly: body.compactOnly === true,
+            enabled: !!chatTitles && !diarySpace && project?.id !== diaryExtras?.PROJECT_ID },
+          message, spaceId, projectId: project?.id, declineEndsReply: !diarySpace, record: !!record, streamIdleMs, compactOnly: body.compactOnly === true,
           sources: native.injectedSources({ injected: injectedEntries, placed: placedEntries, readable: readableFiles, reply: replySources }),
           diaryJournal, provenance: provenanceOn, widen, supervise: supervisingNow,
           // The tool chat.cjs would force below (forcedTool: an offered read the gate decided on), and the arguments
@@ -2168,7 +2173,7 @@ function createChatHandler({
     // the same round do not run, and the reply ends after that round with a fixed note instead of
     // more model text. Diary extras keep their earlier flow (their client has no note for it).
     const declinedWrites = [];
-    const declineEndsReply = !spaceId?.startsWith('diary');
+    const declineEndsReply = !diarySpace;
     // The exact results that mean "not approved" (declined or timed out) and "not run after a
     // decline": the chip is told explicitly (`declined` / `notRun`), never by reading tool text.
     const notApprovedResults = new Set(), notRunResults = new Set();
@@ -3089,7 +3094,7 @@ function createChatHandler({
       if (finalPass || round === toolRounds - 1 || toolCalls.size === 0) break; // last round or no tools requested
       if (skillRevocation) break; // revoked during this round's tools: no supervisor call, one error
       const supervised = await require('./step-supervision.cjs').superviseNextStep(
-        spaceId?.startsWith('diary') ? null : stepSupervision,
+        diarySpace ? null : stepSupervision,
         { round, messages: roundMessages, signal: chatSignal.signal, goal: message, wrote: roundWrote });
       roundMessages = supervised.messages;
       if (supervised.pause) {
@@ -3178,7 +3183,7 @@ function createChatHandler({
       try { return typeof chatTitles.autoNamed === 'function' && chatTitles.autoNamed(titleListId, titleChatId, firstMessage) === true; } catch { return false; }
     };
     if (chatTitles && !paused && roundHasContent && roundContent.trim() && titleChatId
-      && !body.compactOnly && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID
+      && !body.compactOnly && !diarySpace && project?.id !== diaryExtras?.PROJECT_ID
       && (provider.id === DEFAULT_PROVIDER_ID || provider.machine) && !offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })
       && titleDue() && titleAttempts.allowed(titleAttemptKey) && (provider.machine || !engineBusy())) {
       titleAttempts.record(titleAttemptKey);

@@ -29,3 +29,5 @@ NOEVIA_RUST_SUPERVISOR_NODE
 #     host prep (backup exclusion, key, profile start) and the live owner sign-in per CLI are the release gate's rows. Owner-started use only.
 #   NOEVIA_RUST_BROWSER: until the exfiltration test passes.
 NOEVIA_RUST_BROWSER
+# #4205: opt-in cutover from build/web-supervisor.sh to /usr/local/bin/noevia-web-supervisor; held until Opus-medium security review, live canary, and owner GO.
+NOEVIA_WEB_SUPERVISOR_RUST

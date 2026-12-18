@@ -77,8 +77,7 @@ impl SessionPrivacy {
 }
 
 fn is_diary_or_journal_marker(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("diary") || lower.starts_with("journal") || lower == "cowork-diary-extras"
+    policy_leaves::diary_scope::is_diary_or_journal_marker(raw)
 }
 
 /// Reason a brain-handover occurred.
@@ -677,4 +676,41 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
     out.push_str("...");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_privacy_catches_normalised_diary_and_journal_lookalikes() {
+        let proj = ProjectContext::default();
+        for marker in [
+            "diary",
+            "Diary-notes",
+            "\u{0085}Diary-notes",
+            "\u{200B}Diary",
+            "D\u{200B}iary",
+            "\u{FF24}\u{FF29}\u{FF21}\u{FF32}\u{FF39}",
+            "\u{FF44}iary",
+            "D\u{0130}ARY",
+            "\u{0085}Journal",
+            "\u{200B}cowork-diary-extras",
+        ] {
+            assert_eq!(
+                SessionPrivacy::from_markers(&proj, false, Some(marker), None, false, true),
+                SessionPrivacy::DiaryPrivate,
+                "space {marker:?}"
+            );
+            assert_eq!(
+                SessionPrivacy::from_markers(&proj, false, None, Some(marker), false, true),
+                SessionPrivacy::DiaryPrivate,
+                "project {marker:?}"
+            );
+        }
+        assert_eq!(
+            SessionPrivacy::from_markers(&proj, false, Some("work-notes"), None, false, true),
+            SessionPrivacy::StandardLocal
+        );
+    }
 }
