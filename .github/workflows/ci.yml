@@ -437,7 +437,6 @@ jobs:
       - name: Tree matches the lock; sidecar contexts and the model-manager and ocr pins
         if: env.RUN_JOB == 'true'
         env:
-          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
           WEB_REF: ${{ steps.assemble.outputs.web_ref }}
@@ -603,6 +602,7 @@ jobs:
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
           # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
