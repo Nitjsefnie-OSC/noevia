@@ -4,7 +4,7 @@
 //! Allowlist: `src/egress.rs` ONLY. Any new bypass anywhere else in `rs/bins/noevia-server/src/`
 //! fails CI immediately.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
 
