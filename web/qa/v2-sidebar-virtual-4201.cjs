@@ -99,11 +99,12 @@ function buildSyntheticWorkspace() {
   };
 }
 
-async function installSyntheticRoutes(ctx) {
+async function installSyntheticRoutes(ctx, state) {
   const ws = buildSyntheticWorkspace();
   await ctx.route('**/api/workspace', async (route) => {
     const req = route.request();
     if (req.method() === 'GET') {
+      if (state) state.wsFulfilledAt = Date.now();
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -113,19 +114,47 @@ async function installSyntheticRoutes(ctx) {
     }
     await route.continue();
   });
-  await ctx.route('**/api/workspace/chats/*/move', async (route) => {
+  await ctx.route('**/api/freechats', async (route) => {
+    if (route.request().method() === 'POST') {
+      let body = {};
+      try { body = route.request().postDataJSON() || {}; } catch { /* ignore */ }
+      if (Array.isArray(body.chats)) {
+        ws.freeChats = body.chats;
+        ws.chats = body.chats;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      return;
+    }
+    await route.continue();
+  });
+  await ctx.route('**/api/freechats/*', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      const m = route.request().url().match(/\/api\/freechats\/([^/?#]+)/);
+      const id = m ? decodeURIComponent(m[1]) : '';
+      ws.freeChats = ws.freeChats.filter((c) => c.id !== id);
+      ws.chats = ws.freeChats;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      return;
+    }
+    await route.continue();
+  });
+  await ctx.route('**/api/chats/*/move', async (route) => {
     const url = route.request().url();
     const m = url.match(/\/chats\/([^/]+)\/move/);
     const id = m ? decodeURIComponent(m[1]) : '';
     let body = {};
     try { body = route.request().postDataJSON() || {}; } catch { /* ignore */ }
     const targetProjectId = body.projectId || null;
-    const found = ws.freeChats.find((c) => c.id === id);
-    if (found) found.projectId = targetProjectId;
+    const idx = ws.freeChats.findIndex((c) => c.id === id);
+    if (idx >= 0 && targetProjectId) {
+      const [moved] = ws.freeChats.splice(idx, 1);
+      const proj = ws.projects.find((pr) => pr.id === targetProjectId);
+      if (proj) proj.chats.unshift(moved);
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ok: true, id, projectId: targetProjectId }),
+      body: JSON.stringify({ ok: true, from: null }),
     });
   });
 }
@@ -197,6 +226,15 @@ async function measureSidebar(p) {
       firstPos,
       firstSetSize,
       midPos,
+      layoutRecalcMs: (() => {
+        const t0 = performance.now();
+        for (let i = 0; i < 10; i++) {
+          section.style.paddingBottom = i % 2 ? '1px' : '0px';
+          void scroller.scrollHeight;
+        }
+        section.style.paddingBottom = '';
+        return Number((performance.now() - t0).toFixed(2));
+      })(),
       avgFps: Number((1000 / Math.max(1, avgMs)).toFixed(1)),
       p10Fps: Number((1000 / Math.max(1, p90FrameMs)).toFixed(1)),
       minFps: Number((1000 / Math.max(1, maxFrameMs)).toFixed(1)),
@@ -218,16 +256,25 @@ const VIEWPORTS = [
 
 (async () => {
   const { child, base } = await startStub();
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     for (const vp of VIEWPORTS) {
       const ctx = await browser.newContext(vp.opts);
-      await installSyntheticRoutes(ctx);
+      const routeState = { wsFulfilledAt: 0 };
+      await installSyntheticRoutes(ctx, routeState);
       const p = await ctx.newPage();
       await p.goto(`${base}/#/chat`, { waitUntil: 'domcontentloaded' });
       await signIn(p);
+      routeState.wsFulfilledAt = 0;
+      const tNavStart = Date.now();
       await p.goto(`${base}/#/chat`, { waitUntil: 'domcontentloaded' });
-      await p.waitForTimeout(800);
+      if (vp.mobile) {
+        await p.waitForTimeout(600);
+      } else {
+        await p.locator('section[aria-label="All chats"] a[href^="#/chat/"]').first().waitFor({ state: 'attached', timeout: 15000 }).catch(() => {});
+      }
+      const initialRenderMs = routeState.wsFulfilledAt ? Math.max(1, Date.now() - routeState.wsFulfilledAt) : Math.max(1, Date.now() - tNavStart);
+      if (!vp.mobile) await p.waitForTimeout(300);
 
       if (vp.mobile) {
         const moreBtn = p.locator('button[aria-label="More"], button:has-text("More")').first();
@@ -236,8 +283,35 @@ const VIEWPORTS = [
           await p.waitForTimeout(500);
         }
         const mobileMounted = await p.locator('section[aria-label="All chats"] a[href^="#/chat/"]').count();
+        let mobileMidMounted = mobileMounted;
         if (!ALLOW_BEFORE) {
-          check(mobileMounted > 0 && mobileMounted <= 90, `${vp.name}: mobile drawer virtualized (${mobileMounted} links mounted)`);
+          mobileMidMounted = await p.evaluate(async () => {
+            const sc = document.querySelector('.more-scroll');
+            if (!sc) return -1;
+            sc.scrollTop = Math.round(sc.scrollHeight * 0.5);
+            await new Promise((r) => requestAnimationFrame(r));
+            await new Promise((r) => requestAnimationFrame(r));
+            const n = document.querySelectorAll('section[aria-label="All chats"] a[href^="#/chat/"]').length;
+            sc.scrollTop = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            return n;
+          });
+          check(mobileMounted > 0 && mobileMounted <= 80, `${vp.name}: mobile drawer virtualized at top (${mobileMounted} links mounted)`);
+          check(mobileMidMounted > 0 && mobileMidMounted <= 80, `${vp.name}: mobile drawer virtualized mid-scroll (${mobileMidMounted} links mounted)`);
+          if (vp.name === '390x844-dark') {
+            await p.evaluate(async () => {
+              const sc = document.querySelector('.more-scroll');
+              if (sc) sc.scrollTop = Math.round(sc.scrollHeight * 0.5);
+              await new Promise((r) => requestAnimationFrame(r));
+              await new Promise((r) => requestAnimationFrame(r));
+            });
+            await shot(p, '390x844-dark-scrolled');
+            await p.evaluate(async () => {
+              const sc = document.querySelector('.more-scroll');
+              if (sc) sc.scrollTop = 0;
+              await new Promise((r) => requestAnimationFrame(r));
+            });
+          }
         } else {
           console.log(`INFO: ${vp.name}: mobileMounted=${mobileMounted}`);
         }
@@ -246,6 +320,9 @@ const VIEWPORTS = [
         continue;
       }
 
+      if (vp.opts.colorScheme === 'light') {
+        await p.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+      }
       const expandBtn = p.locator('nav.side .side-head button[aria-expanded="false"]').first();
       if (await expandBtn.count()) {
         await expandBtn.click();
@@ -256,6 +333,7 @@ const VIEWPORTS = [
 
       if (vp.name === '1280x720-dark') {
         const m = await measureSidebar(p);
+        m.initialRenderMs = initialRenderMs;
         console.log(`METRICS_JSON:${JSON.stringify(m)}`);
         await shot(p, vp.name);
 
@@ -322,6 +400,43 @@ const VIEWPORTS = [
             await p.keyboard.press('Escape');
           }
           check(canFile, 'ChatRowMenu Move to project works on virtualized row');
+
+          // 4. Scroll position preserved when clicking a visible row (no jump back to top).
+          const scrollBeforeClick = await p.evaluate(() => document.querySelector('.side-scroll')?.scrollTop ?? 0);
+          const neighborRow = p.locator('[data-chat-row="syn-0799"] a').first();
+          if (await neighborRow.count()) {
+            await neighborRow.click();
+            await p.waitForTimeout(250);
+          }
+          const scrollAfterClick = await p.evaluate(() => document.querySelector('.side-scroll')?.scrollTop ?? 0);
+          check(Math.abs(scrollAfterClick - scrollBeforeClick) <= 40 && scrollAfterClick > 500, `scroll position preserved on chat navigation (before=${scrollBeforeClick}, after=${scrollAfterClick})`);
+
+          // 5. Rename via ChatRowMenu on virtualized row.
+          const renameBox = p.locator('[data-chat-row="syn-0799"]');
+          await renameBox.hover();
+          await renameBox.locator('button').last().click();
+          await p.waitForTimeout(150);
+          const renameItem = p.getByRole('menuitem', { name: /Rename/i }).first();
+          await renameItem.click();
+          const renameInput = renameBox.locator('input').first();
+          await renameInput.waitFor({ state: 'visible', timeout: 3000 });
+          await renameInput.fill('Renamed virtual chat 0799');
+          await renameInput.press('Enter');
+          await p.waitForTimeout(200);
+          const renamedText = await renameBox.innerText();
+          check(renamedText.includes('Renamed virtual chat 0799'), `rename works on virtualized row (got: ${renamedText.slice(0, 60)})`);
+
+          // 6. Delete via ChatRowMenu + confirm dialog on virtualized row.
+          await renameBox.hover();
+          await renameBox.locator('button').last().click();
+          await p.waitForTimeout(150);
+          await p.getByRole('menuitem', { name: /Delete/i }).first().click();
+          await p.waitForTimeout(150);
+          const confirmBtn = p.locator('[role="alertdialog"] button, [data-slot="dialog-content"] button').filter({ hasText: /Delete/i }).last();
+          await confirmBtn.click();
+          await p.waitForTimeout(250);
+          const deletedStillThere = await p.locator('[data-chat-row="syn-0799"]').count();
+          check(deletedStillThere === 0, `delete removes virtualized row (count=${deletedStillThere})`);
         }
       } else {
         const mounted = await p.locator('section[aria-label="All chats"] a[href^="#/chat/"]').count();
