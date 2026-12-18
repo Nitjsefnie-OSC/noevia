@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use server_auth::{Credential, Role};
 use zeroize::Zeroizing;
 
+use crate::loop_window::{Zone, ZoneError, BACKUP_ZONE_ENV};
 use crate::{identity, reply, App};
 
 pub const SWITCH_ENV: &str = "NOEVIA_OWNER_LOOP";
@@ -86,6 +87,9 @@ const VALID_REASONS: &[&str] = &[
     REASON_CONFIG,
     "internal",
     "not-implemented",
+    "ledger",
+    "max-per-day",
+    "min-spacing",
 ];
 
 /// Maps any raw string onto the closed reason-code enum; unknown values become `"off"` (F6).
@@ -392,6 +396,9 @@ pub struct Settings {
     pub owner_user: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub code_spawn_mode: bool,
+    /// The zone of the backup window (`NOEVIA_BACKUP_WINDOW_TZ`, no default): the loop refuses to enable
+    /// (`config`) while it is unset or not an IANA zone name.
+    pub backup_zone: Result<Zone, ZoneError>,
     // Shared via Arc so cloning Settings never allocates fresh copies of the secret bytes.
     secret: Option<Arc<Zeroizing<String>>>,
 }
@@ -403,6 +410,7 @@ impl fmt::Debug for Settings {
             .field("owner_user", &self.owner_user)
             .field("state_dir", &self.state_dir)
             .field("code_spawn_mode", &self.code_spawn_mode)
+            .field("backup_zone", &self.backup_zone.as_ref().map(Zone::name))
             .field("has_secret", &self.secret.is_some())
             .finish()
     }
@@ -424,6 +432,7 @@ impl Settings {
             owner_user,
             state_dir,
             code_spawn_mode,
+            backup_zone: Zone::parse(get(BACKUP_ZONE_ENV).as_deref()),
             secret: preloaded_secret.map(Arc::new),
         })
     }
@@ -676,7 +685,7 @@ fn effective_block_reason(
     if !settings.enabled_switch {
         return Some(REASON_DISABLED);
     }
-    if settings.state_dir.is_none() {
+    if settings.state_dir.is_none() || settings.backup_zone.is_err() {
         return Some(REASON_CONFIG);
     }
     if settings.code_spawn_mode {
@@ -772,6 +781,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                     "ownerConfigured": settings.owner_user.is_some(),
                     "ownerActiveAdmin": owner_ok,
                     "hasSecret": settings.has_secret(),
+                    "backupZoneConfigured": settings.backup_zone.is_ok(),
                     "ready": reason.is_none(),
                     "reason": reason,
                 }),
@@ -786,7 +796,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                     true,
                 );
             }
-            if settings.state_dir.is_none() {
+            if settings.state_dir.is_none() || settings.backup_zone.is_err() {
                 return reply::json(
                     StatusCode::CONFLICT,
                     &json!({ "ok": false, "reason": REASON_CONFIG }),
@@ -858,6 +868,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         }
         (Method::POST, "/disable") => {
+            // Default-off writes nothing (same guard as admin_stop, F3).
+            if !settings.enabled_switch {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_DISABLED }),
+                    true,
+                );
+            }
             if settings.state_dir.is_none() {
                 return reply::json(
                     StatusCode::CONFLICT,
@@ -890,6 +908,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         }
         (Method::POST, "/clear-off") => {
+            if !settings.enabled_switch {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_DISABLED }),
+                    true,
+                );
+            }
             if settings.state_dir.is_none() {
                 return reply::json(
                     StatusCode::CONFLICT,

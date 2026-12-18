@@ -254,6 +254,7 @@ services:
       # NOEVIA_OWNER_LOOP: "1"
       # NOEVIA_OWNER_LOOP_USER: "<admin-user-uuid>"
       # NOEVIA_OWNER_LOOP_STATE_DIR: /var/lib/noevia-owner-loop
+      # NOEVIA_BACKUP_WINDOW_TZ: "<IANA zone of the 04:10 backup, e.g. America/New_York>"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

@@ -139,6 +139,7 @@ const PI_GATE = `// Written by noevia for this task: every tool that is not a pl
 // \`~\`, or a symlink out) asks like any other tool, since pi has no read confinement of its own.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const READ = new Set(${JSON.stringify(PI_READ_TOOLS)});
 const ROOT = (() => { try { return fs.realpathSync(process.cwd()); } catch { return null; } })();
 function realish(target) {
@@ -149,14 +150,53 @@ function realish(target) {
   }
   return null;
 }
-function inside(value) {
-  if (value === undefined || value === null || value === '') return true;
-  if (typeof value !== 'string' || !ROOT) return false;
-  if (/^~/.test(value)) return false;
-  const resolved = realish(path.resolve(ROOT, value));
+// The path pi will open, spelled as pi spells it (pi's utils/paths.js: normalizePath, resolvePath): its
+// unusual spaces become spaces, ONE leading '@' is dropped, a '~' is the home directory, and a file://
+// URL is the file it names (percent-decoded). A value that cannot be told is outside.
+function isSpace(ch) {
+  const n = ch.charCodeAt(0);
+  return n === 0xA0 || (n >= 0x2000 && n <= 0x200A) || n === 0x202F || n === 0x205F || n === 0x3000;
+}
+function asPi(value) {
+  let v = Array.from(value, (ch) => (isSpace(ch) ? ' ' : ch)).join('');
+  if (v.startsWith('@')) v = v.slice(1);
+  if (v.startsWith('~')) return null;
+  if (v.startsWith('file://')) { try { v = fileURLToPath(v); } catch { return null; } }
+  return v;
+}
+function isInside(target) {
+  const resolved = realish(target);
   if (!resolved) return false;
   const rel = path.relative(ROOT, resolved);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+// pi's read tool opens the first of these that exists (path-utils.js resolveReadPath): the path itself, then
+// ' AM.' / ' PM.' with a narrow no-break space before it, the NFD form, every ' as the curly apostrophe
+// U+2019, and NFD with the curly apostrophe. A link planted under any of those names leads out of the
+// workspace, so a read is plain only when EVERY spelling stays inside.
+function ampm(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const word = text.slice(i + 1, i + 3).toUpperCase();
+    out += text[i] === ' ' && (word === 'AM' || word === 'PM') && text[i + 3] === '.' ? String.fromCharCode(0x202F) : text[i];
+  }
+  return out;
+}
+function curly(text) { return text.split("'").join(String.fromCharCode(0x2019)); }
+function spellings(base) {
+  // pi varies the whole path; the part that is the workspace's own is left alone, since the variants of a
+  // directory that is not ours are not ours to open either.
+  const under = base === ROOT || base.startsWith(ROOT + path.sep);
+  const tail = under ? path.relative(ROOT, base) : base;
+  const nfd = tail.normalize('NFD');
+  return [tail, ampm(tail), nfd, curly(tail), curly(nfd)].map((form) => (under ? path.join(ROOT, form) : form));
+}
+function inside(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value !== 'string' || !ROOT) return false;
+  const spelled = asPi(value);
+  if (spelled === null) return false;
+  return spellings(path.resolve(ROOT, spelled)).every(isInside);
 }
 function patternInside(value) {
   if (value === undefined || value === null || value === '') return true;

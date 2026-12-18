@@ -1432,6 +1432,20 @@ async fn a_gemini_subscription_shows_its_row_and_runs_a_turn() {
     assert!(done.contains("\"state\":\"signed_in\""), "{done}");
     let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
     assert!(listed.contains(r#""id":"gemini-cli""#), "{listed}");
+    // Like the Claude and ChatGPT rows: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(!listed.contains("chatSource"), "{listed}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    let listed = call(per_chat, "GET", "/api/providers", MEMBER, "").await.body;
+    assert!(
+        listed.contains(r#""chatSource":"cli:gemini-cli""#),
+        "{listed}"
+    );
     let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
     assert!(!listed.contains("gemini-cli"), "another account: {listed}");
     let r = call(on, "POST", PATH, MEMBER, PICK).await;

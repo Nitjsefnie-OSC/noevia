@@ -1324,11 +1324,16 @@ enum Own {
 /// as every category (#4220).
 const DEEPSEEK_EDIT: [&str; 3] = ["write", "edit", "str_replace_editor"];
 
+/// Tools that change files on every harness that has them (none is a shell or a connected tool), so
+/// a kind-`other` call with one of these names is `edit_workspace`: a Never on editing stops it, and the
+/// backstop finds it too.
+const EDIT_ANYWHERE: [&str; 3] = ["apply_patch", "multiedit", "patch"];
+
 /// The agent's own tools that report as kind `other`, by the names the pinned harnesses give them
 /// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
 /// `TodoWrite`, `Task`, `ExitPlanMode`, ...; Qwen Code's `agent`, `todo_write`, `save_memory`,
 /// `cron_*`, `task_*`, ... (`_meta.toolName`); DeepSeek's `todo_write`, `get_goal`.
-const OWN_PLAIN: [&str; 51] = [
+const OWN_PLAIN: [&str; 48] = [
     "todowrite",
     "todoread",
     "todo_write",
@@ -1350,9 +1355,6 @@ const OWN_PLAIN: [&str; 51] = [
     "set_goal",
     "save_memory",
     "memory",
-    "apply_patch",
-    "multiedit",
-    "patch",
     "killshell",
     "bashoutput",
     "slashcommand",
@@ -1479,7 +1481,9 @@ fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
         && !OPENCODE_UNDERSCORED.contains(&name.as_str());
     if shadowed {
         Some(Own::Unknown)
-    } else if harness == "deepseek" && DEEPSEEK_EDIT.contains(&name.as_str()) {
+    } else if (harness == "deepseek" && DEEPSEEK_EDIT.contains(&name.as_str()))
+        || EDIT_ANYWHERE.contains(&name.as_str())
+    {
         Some(Own::Edit)
     } else if OWN_PLAIN.contains(&name.as_str()) {
         Some(Own::Plain)

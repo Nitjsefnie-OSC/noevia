@@ -203,6 +203,8 @@ async fn start_front(
         ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".into(), "1".into()),
         ("LEGACY_AUTH_COMPAT".into(), "true".into()),
         ("UI_AUTH_TOKEN".into(), LEGACY_TOKEN.into()),
+        // Slice 3a: the loop refuses to enable without the backup window's zone (an `extra` can override).
+        ("NOEVIA_BACKUP_WINDOW_TZ".into(), "America/New_York".into()),
     ]);
     for (k, v) in extra {
         env.insert((*k).to_owned(), v.clone());
@@ -1439,4 +1441,192 @@ print(json.dumps(res))
             "AT-46: SIGSEGV must write zero core files under RLIMIT_CORE=0, found: {cwd_entries:?}"
         );
     }
+}
+
+// ---- Slice 3a: the backup zone gate, and the slice-1 follow-ups --------------------------------------------
+
+async fn status_of(addr: SocketAddr) -> Value {
+    let r = send(
+        addr,
+        "GET",
+        "/api/admin/agents/owner-loop/status",
+        None,
+        &[format!("Cookie: {COOKIE_ADMIN}")],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "body={}", r.body);
+    r.json()
+}
+
+async fn post_admin(addr: SocketAddr, action: &str) -> Reply {
+    send(
+        addr,
+        "POST",
+        &format!("/api/admin/agents/owner-loop/{action}"),
+        None,
+        &admin_csrf_headers(addr),
+        "{}",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn s3a_backup_zone_unset_or_invalid_refuses_enable_with_config_and_a_zone_enables() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("ui-data");
+    let state_dir = dir.path().join("owner-loop-state");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let _db = seed_db(&data_dir);
+    // "" is how this harness spells unset (the helper pre-fills a valid zone); an unset key is the same
+    // read: no default, never UTC.
+    for bad in ["", "   ", "Mars/Olympus", "+05:00", "EST5EDT5"] {
+        let (addr, shutdown) = start_front(
+            &data_dir,
+            "http://127.0.0.1:9",
+            &[
+                (owner_loop::SWITCH_ENV, "1".into()),
+                (owner_loop::USER_ENV, ADMIN_ID.into()),
+                (owner_loop::STATE_DIR_ENV, state_dir.display().to_string()),
+                ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+                ("NOEVIA_BACKUP_WINDOW_TZ", bad.into()),
+            ],
+            Some(LOOP_SECRET),
+        )
+        .await;
+        let st = status_of(addr).await;
+        assert_eq!(st["backupZoneConfigured"], false, "zone {bad:?}");
+        assert_eq!(st["ready"], false);
+        assert_eq!(st["reason"], "config", "zone {bad:?}");
+        let r = post_admin(addr, "enable").await;
+        assert_eq!(r.status, 409, "zone {bad:?} body={}", r.body);
+        assert_eq!(r.json()["reason"], "config");
+        assert!(
+            !state_dir.join("enabled").exists(),
+            "zone {bad:?} wrote a marker"
+        );
+        let _ = shutdown.send(());
+    }
+    for good in ["America/New_York", "Europe/London", "UTC"] {
+        let (addr, shutdown) = start_front(
+            &data_dir,
+            "http://127.0.0.1:9",
+            &[
+                (owner_loop::SWITCH_ENV, "1".into()),
+                (owner_loop::USER_ENV, ADMIN_ID.into()),
+                (owner_loop::STATE_DIR_ENV, state_dir.display().to_string()),
+                ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+                ("NOEVIA_BACKUP_WINDOW_TZ", good.into()),
+            ],
+            Some(LOOP_SECRET),
+        )
+        .await;
+        assert_eq!(status_of(addr).await["backupZoneConfigured"], true);
+        let r = post_admin(addr, "enable").await;
+        assert_eq!(r.status, 200, "zone {good} body={}", r.body);
+        assert!(state_dir.join("enabled").exists());
+        let _ = post_admin(addr, "disable").await;
+        let _ = post_admin(addr, "clear-off").await;
+        let _ = std::fs::remove_file(state_dir.join("enabled"));
+        let _ = shutdown.send(());
+    }
+}
+
+#[tokio::test]
+async fn s3a_status_sticky_off_is_null_without_a_state_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("ui-data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let _db = seed_db(&data_dir);
+    let (addr, shutdown) = start_front(
+        &data_dir,
+        "http://127.0.0.1:9",
+        &[
+            (owner_loop::SWITCH_ENV, "1".into()),
+            (owner_loop::USER_ENV, ADMIN_ID.into()),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+        ],
+        Some(LOOP_SECRET),
+    )
+    .await;
+    let st = status_of(addr).await;
+    assert_eq!(st["stateDirConfigured"], false);
+    assert!(
+        st["stickyOff"].is_null(),
+        "no state dir: stickyOff is null, got {}",
+        st["stickyOff"]
+    );
+    assert!(st["stickyOffReason"].is_null());
+    assert_eq!(st["reason"], "config");
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn s3a_a_fifo_at_the_off_marker_is_off_and_never_read_or_blocked_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("ui-data");
+    let state_dir = dir.path().join("owner-loop-state");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _db = seed_db(&data_dir);
+    let made = Command::new("mkfifo")
+        .arg(state_dir.join("off"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (addr, shutdown) = start_front(
+        &data_dir,
+        "http://127.0.0.1:9",
+        &[
+            (owner_loop::SWITCH_ENV, "1".into()),
+            (owner_loop::USER_ENV, ADMIN_ID.into()),
+            (owner_loop::STATE_DIR_ENV, state_dir.display().to_string()),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+        ],
+        Some(LOOP_SECRET),
+    )
+    .await;
+    let st = tokio::time::timeout(Duration::from_secs(10), status_of(addr))
+        .await
+        .expect("a FIFO at the off marker must not block the status route");
+    assert_eq!(st["stickyOff"], true);
+    assert_eq!(st["reason"], "off");
+    let r = tokio::time::timeout(Duration::from_secs(10), post_admin(addr, "enable"))
+        .await
+        .expect("a FIFO at the off marker must not block enable");
+    assert_eq!(r.status, 409, "body={}", r.body);
+    assert_eq!(r.json()["reason"], "off");
+    assert!(!state_dir.join("enabled").exists());
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn s3a_disable_and_clear_off_write_nothing_when_the_loop_switch_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("ui-data");
+    let state_dir = dir.path().join("owner-loop-state");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let _db = seed_db(&data_dir);
+    let (addr, shutdown) = start_front(
+        &data_dir,
+        "http://127.0.0.1:9",
+        &[
+            (owner_loop::SWITCH_ENV, "0".into()),
+            (owner_loop::USER_ENV, ADMIN_ID.into()),
+            (owner_loop::STATE_DIR_ENV, state_dir.display().to_string()),
+        ],
+        None,
+    )
+    .await;
+    for action in ["disable", "clear-off", "enable"] {
+        let r = post_admin(addr, action).await;
+        assert_eq!(r.status, 409, "{action} body={}", r.body);
+        assert_eq!(r.json()["reason"], "disabled", "{action}");
+        assert!(
+            !state_dir.exists(),
+            "{action} with NOEVIA_OWNER_LOOP=0 created the state dir"
+        );
+    }
+    let _ = shutdown.send(());
 }
