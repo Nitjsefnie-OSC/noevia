@@ -10,7 +10,17 @@ fail() {
 
 case "${CODE_SANDBOX_SUPERVISOR_IMPL-node}" in
     node)
-        exec /usr/local/bin/node /srv/supervisor.cjs
+        reaper=/srv/session-reaper.py
+        nondumpable=/srv/nondumpable.node
+        python=/usr/bin/python3
+        [ -f "$reaper" ] && [ ! -L "$reaper" ] && [ -r "$reaper" ] ||
+            fail "session reaper is unavailable"
+        [ -f "$nondumpable" ] && [ ! -L "$nondumpable" ] && [ -r "$nondumpable" ] ||
+            fail "nondumpable addon is unavailable"
+        [ -f "$python" ] && [ -x "$python" ] ||
+            fail "python3 is unavailable"
+        unset NODE_OPTIONS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
+        exec "$python" -I -S "$reaper" --supervise-node /usr/local/bin/node /srv/supervisor.cjs
         ;;
     rust)
         supervisor=/usr/local/libexec/noevia/code-sandbox-supervisor
