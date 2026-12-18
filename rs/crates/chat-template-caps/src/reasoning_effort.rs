@@ -227,7 +227,8 @@ pub fn map_effort(requested: &str, caps: &EffortCaps, allow_above_high: bool) ->
     let is_rejected = |lvl: &str| caps.rejected.iter().any(|r| r == lvl);
 
     if matches!(req.as_str(), "none" | "off") {
-        return if req == "none" && !is_rejected("none") {
+        let supports_none = caps.levels.iter().any(|l| l == "none") && !is_rejected("none");
+        return if req == "none" && supports_none {
             MappedEffort::Keep("none".to_owned())
         } else if let Some(lowest) =
             nearest_level("none", &caps.levels, &caps.rejected, Some(HIGH_IDX))
@@ -626,11 +627,22 @@ mod tests {
     }
 
     #[test]
-    fn none_preserved_when_not_rejected_and_disables_with_budget_zero_when_rejected() {
-        let c_ok = caps(&["low", "medium", "high"], &["minimal"]);
+    fn none_preserved_when_in_levels_and_disables_with_budget_zero_when_absent_or_rejected() {
+        let c_ok = caps(&["none", "low", "medium", "high"], &["minimal"]);
         assert_eq!(
             map_effort("none", &c_ok, false),
             MappedEffort::Keep("none".into())
+        );
+
+        // Live Mistral 5 / NemoChonk shape: none is omitted from BOTH levels and rejected.
+        let c_omitted = caps(&["low", "high", "max"], &["minimal", "medium", "xhigh"]);
+        assert_eq!(
+            map_effort("none", &c_omitted, false),
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(
+            map_effort("off", &c_omitted, false),
+            MappedEffort::DisableWithBudgetZero("low".into())
         );
 
         let c_rej = caps(&["low", "high", "xhigh"], &["none", "minimal", "medium"]);
@@ -641,6 +653,33 @@ mod tests {
 
         let c_empty = caps(&[], &["none"]);
         assert_eq!(map_effort("none", &c_empty, false), MappedEffort::Drop);
+    }
+
+    #[test]
+    fn rewrite_top_level_and_kwargs_apply_disable_with_budget_zero() {
+        let c = caps(&["low", "high", "max"], &["minimal", "medium", "xhigh"]);
+
+        let mut top = json!({"model": "m", "reasoning_effort": "none"});
+        let rw_top = rewrite_top_level_effort(&mut top, &c, false).unwrap();
+        assert_eq!(
+            rw_top.mapped,
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(top["reasoning_effort"], "low");
+        assert_eq!(top["reasoning_budget_tokens"], 0);
+
+        let mut kw = json!({
+            "model": "m",
+            "chat_template_kwargs": { "reasoning_effort": "none", "other": 1 }
+        });
+        let rw_kw = rewrite_chat_template_kwargs_effort(&mut kw, &c, false).unwrap();
+        assert_eq!(
+            rw_kw.mapped,
+            MappedEffort::DisableWithBudgetZero("low".into())
+        );
+        assert_eq!(kw["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert_eq!(kw["chat_template_kwargs"]["other"], 1);
+        assert_eq!(kw["reasoning_budget_tokens"], 0);
     }
 
     #[test]
@@ -818,7 +857,7 @@ mod tests {
             "chat_template": "{{ messages[0].content }}",
             "chat_template_caps": {
                 "supports_reasoning_effort": true,
-                "reasoning_effort_levels": ["low", "medium", "high"],
+                "reasoning_effort_levels": ["none", "low", "medium", "high"],
                 "reasoning_effort_rejected": ["minimal"]
             }
         });

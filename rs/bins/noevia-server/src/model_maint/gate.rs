@@ -59,7 +59,9 @@ impl GateFault {
     /// 409 `engine_busy` and 503 `maintenance_held`: work is running or another client holds it.
     pub fn busy(&self) -> bool {
         matches!(self, GateFault::Refused { status, code, .. }
-            if *status == 409 || code == "engine_busy" || code == "maintenance_held")
+            if (*status == 409 && code != "automated_load_denied")
+                || code == "engine_busy"
+                || code == "maintenance_held")
     }
     pub fn status(&self) -> u16 {
         match self {
@@ -2832,5 +2834,22 @@ newline",
         // Nobody there: nothing, not an error.
         let gate = Gate::new("http://127.0.0.1:1", None).unwrap();
         assert!(gate.queue_global().await.is_none());
+    }
+
+    #[test]
+    fn automated_load_denied_409_is_not_treated_as_busy() {
+        let denied = GateFault::Refused {
+            status: 409,
+            code: "automated_load_denied".into(),
+            message: "idle".into(),
+        };
+        assert!(!denied.busy());
+
+        let busy_409 = GateFault::Refused {
+            status: 409,
+            code: "engine_busy".into(),
+            message: "busy".into(),
+        };
+        assert!(busy_409.busy());
     }
 }

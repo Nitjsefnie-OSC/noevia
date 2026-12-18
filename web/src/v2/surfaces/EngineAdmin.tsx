@@ -36,7 +36,7 @@ export function modelErrorText(e: unknown, fallback: string, name: string): stri
   if (err?.forced && err.code === 'admin_required') return t('engine.err.forceNotAllowed', { name });
   if (err?.forced && err.code === 'model_in_use') return t('engine.err.forceRefused', { name });
   if (err?.code === 'model_in_use') return t('engine.err.inUse', { name });
-  if (err?.code && ['inference_queue_timeout', 'inference_queue_full', 'gate_busy', 'engine_busy'].includes(err.code)) return t('engine.err.busy');
+  if (err?.code && ['inference_queue_timeout', 'inference_queue_full', 'gate_busy', 'engine_busy', 'automated_load_denied'].includes(err.code)) return t('engine.err.busy');
   if (err?.code === 'engine_unavailable') return t('engine.err.unavailable');
   if (err?.code === 'engine_switch_stuck') return t('engine.err.switching');
   if (err?.errorId === 'modelInUse') return t('engine.err.modelInUse');

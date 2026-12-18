@@ -31,6 +31,23 @@ function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
   function providerHeaders(provider, extra) {
     const h = { 'Content-Type': 'application/json', ...(extra || {}) };
     if (provider.apiKey && provider.apiKey !== 'local') h.Authorization = `Bearer ${provider.apiKey}`;
+    // H2: authenticate local default-engine user-facing calls (Node chat, vision, auto-router,
+    // framing-reasoner) on the user lane; never leak the token to external providers or remote machines.
+    const userToken = typeof process.env.INFERENCE_GATE_USER_TOKEN === 'string'
+      ? process.env.INFERENCE_GATE_USER_TOKEN.trim()
+      : '';
+    if (
+      userToken &&
+      provider &&
+      provider.id === DEFAULT_PROVIDER_ID &&
+      !provider.machine &&
+      !Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class-token')
+    ) {
+      if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class')) {
+        h['X-Noevia-Class'] = 'user';
+      }
+      h['X-Noevia-Class-Token'] = userToken;
+    }
     return h;
   }
 

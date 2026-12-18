@@ -137,6 +137,7 @@ impl Refusal {
                 | Self::EngineBusy
                 | Self::GateBusy
                 | Self::MaintenanceHeld
+                | Self::AutomatedLoadDenied
         )
     }
 
@@ -607,6 +608,48 @@ impl Scheduler {
     /// The chat model holding the slot, if any.
     pub fn holder(&self) -> Option<&str> {
         self.holder.as_deref()
+    }
+
+    /// The chat model strictly in `RowStatus::Loaded` and not currently unloading/switching.
+    /// Returns `None` during `Switch::Unloading`/`Switch::Stuck`/`Switch::Maintenance`, or when
+    /// the observed router listing reports the holder as `Loading`, `Sleeping`, or `Unloaded`.
+    pub fn strictly_loaded_holder(&self) -> Option<&str> {
+        if !matches!(self.switch, Switch::Idle) {
+            return None;
+        }
+        let holder = self.holder.as_deref()?;
+        if let Some(ref listing) = self.listing {
+            if listing.status_of(holder) != Some(crate::RowStatus::Loaded) {
+                return None;
+            }
+        }
+        Some(holder)
+    }
+
+    /// Whether `model` (id or alias) is strictly `RowStatus::Loaded` and ready without a load/wake.
+    pub fn is_strictly_loaded(&self, model: &str) -> bool {
+        let id = self.canon(model);
+        if self.strictly_loaded_holder() == Some(id.as_str()) {
+            return true;
+        }
+        self.exempt(&id)
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|l| l.status_of(&id) == Some(crate::RowStatus::Loaded))
+    }
+
+    /// Whether the engine is actively transitioning (unloading/stuck/maintenance, or a chat model
+    /// is currently in `RowStatus::Loading`).
+    pub fn is_transitioning(&self) -> bool {
+        if self.switching() {
+            return true;
+        }
+        self.holder.as_deref().is_some_and(|h| {
+            self.listing
+                .as_ref()
+                .is_some_and(|l| l.status_of(h) == Some(crate::RowStatus::Loading))
+        })
     }
 
     /// Requests in flight on `model` (an id or alias).
@@ -2522,7 +2565,7 @@ mod arrive_lease_check_tests {
     #[test]
     fn arrive_ends_lease_when_in_maintenance() {
         let mut s = Scheduler::new(Config::default());
-        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
         let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
         // Simulate a state where maintenance is active alongside an unended lease.
         s.switch = Switch::Maintenance { since: 1 };
@@ -2555,7 +2598,7 @@ mod arrive_lease_check_tests {
             },
         ] {
             let mut s = Scheduler::new(Config::default());
-            s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+            s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
             let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
             s.switch = make_switch();
             assert_eq!(
@@ -2576,7 +2619,7 @@ mod arrive_lease_check_tests {
     #[test]
     fn arrive_ends_lease_when_holder_no_longer_matches() {
         let mut s = Scheduler::new(Config::default());
-        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
         let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
         s.holder = Some("route-smart".to_owned());
         assert_eq!(
@@ -2589,5 +2632,41 @@ mod arrive_lease_check_tests {
             lease: key,
             end: LeaseEnd::Forced,
         }));
+    }
+
+    #[test]
+    fn automated_load_denied_status_code_and_retryable() {
+        assert_eq!(Refusal::AutomatedLoadDenied.http_status(), 409);
+        assert_eq!(Refusal::AutomatedLoadDenied.code(), "automated_load_denied");
+        assert!(Refusal::AutomatedLoadDenied.retryable());
+        assert!(!Refusal::AutomatedLoadDenied.message().is_empty());
+    }
+
+    #[test]
+    fn strictly_loaded_holder_rejects_loading_sleeping_and_unloading() {
+        let mut s_load = Scheduler::new(Config::default());
+        s_load.observe(listing(&[("m-load", crate::RowStatus::Loading)]));
+        assert_eq!(s_load.holder(), Some("m-load"));
+        assert_eq!(s_load.strictly_loaded_holder(), None);
+        assert!(!s_load.is_strictly_loaded("m-load"));
+        assert!(s_load.is_transitioning());
+
+        let mut s_sleep = Scheduler::new(Config::default());
+        s_sleep.observe(listing(&[("m-sleep", crate::RowStatus::Sleeping)]));
+        assert_eq!(s_sleep.holder(), Some("m-sleep"));
+        assert_eq!(s_sleep.strictly_loaded_holder(), None);
+        assert!(!s_sleep.is_strictly_loaded("m-sleep"));
+        assert!(!s_sleep.is_transitioning());
+
+        let mut s_ok = Scheduler::new(Config::default());
+        s_ok.observe(listing(&[("m-ok", crate::RowStatus::Loaded)]));
+        assert_eq!(s_ok.strictly_loaded_holder(), Some("m-ok"));
+        assert!(s_ok.is_strictly_loaded("m-ok"));
+        assert!(!s_ok.is_transitioning());
+
+        // Starting an unload makes strictly_loaded_holder None and is_transitioning true
+        let _ = s_ok.admin_unload(30, "m-ok", false);
+        assert_eq!(s_ok.strictly_loaded_holder(), None);
+        assert!(s_ok.is_transitioning());
     }
 }

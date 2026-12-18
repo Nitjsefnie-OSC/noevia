@@ -82,7 +82,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
   // noevia#2115: the inference gate in front of the router decides which chat model runs and is the
   // only process that unloads one in use (inference-gate-client.cjs). `gate` is for tests.
-  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken });
+  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: process.env.INFERENCE_GATE_USER_TOKEN || null });
   // An unload that may end a request in progress: the admin header, and `force` for the gate.
   const forcedUnload = (model, timeout) => request('/models/unload', { method: 'POST', body: JSON.stringify({ model, force: true }), headers: gateClient.adminHeaders() || {} }, timeout);
   const unsupported = operation => Promise.resolve({ ok: false, status: 501, body: { error: `${operation} is not exposed by this llama.cpp adapter` } });

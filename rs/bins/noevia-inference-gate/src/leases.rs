@@ -171,7 +171,38 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
         Ok(by_hold) => by_hold,
         Err(refusal) => return respond::refusal(refusal),
     };
+    let lane = crate::queue::lane_of_request(&gate, &headers);
+    let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
+    if gate.cfg.automated_no_load
+        && by_hold.is_none()
+        && crate::queue::is_automated_no_load_caller(lane, explicit_class, None)
+    {
+        let decision = gate.with(|inner, _| {
+            let canon = inner.sched.canon(&model);
+            if inner.sched.exempt(&canon) || inner.sched.is_strictly_loaded(&canon) {
+                Ok(())
+            } else if inner.sched.is_transitioning() {
+                Err(Refusal::EngineBusy)
+            } else {
+                Err(Refusal::AutomatedLoadDenied)
+            }
+        });
+        if let Err(refusal) = decision {
+            gate.emit_log(
+                "gate.automated_load_denied",
+                &[
+                    ("requested", model.as_str().into()),
+                    ("lane", lane.label().into()),
+                    ("class", meta.class.as_str().into()),
+                    ("kind", "lease".into()),
+                    ("code", refusal.code().into()),
+                ],
+            );
+            gate.count_refusal(refusal);
+            return respond::refusal(refusal);
+        }
+    }
     let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone());
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a

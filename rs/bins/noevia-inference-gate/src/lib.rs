@@ -170,9 +170,17 @@ pub struct GateConfig {
     /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
     /// never trigger a GPU model load or evict the active GPU model.
     pub automated_no_load: bool,
-    /// Optional sampler reasoning token budget applied when effective effort is `"low"` and the
-    /// caller did not explicitly specify `reasoning_budget_tokens` (`GATE_LOW_REASONING_BUDGET_TOKENS`).
+    /// Optional sampler reasoning token budget applied when original requested effort is `"low"`
+    /// on scoped models/lanes and caller did not specify a budget (`GATE_LOW_REASONING_BUDGET_TOKENS`).
     pub low_reasoning_budget_tokens: Option<u32>,
+    /// Optional explicit set of canonical model IDs to scope `low_reasoning_budget_tokens` to
+    /// (`GATE_LOW_REASONING_BUDGET_MODELS`). When empty, defaults to `Lane::HermesAgent` on
+    /// templates without `enable_thinking`.
+    pub low_reasoning_budget_models: HashSet<String>,
+    /// Whether `Lane::HermesAgent` requests keep `preserve_reasoning` enabled (`GATE_HERMES_PRESERVE_REASONING`,
+    /// default `true`). When `false`, injects `chat_template_kwargs.preserve_reasoning = false`
+    /// per-request only for `Lane::HermesAgent` on templates supporting `supports_preserve_reasoning`.
+    pub hermes_preserve_reasoning: bool,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -226,6 +234,8 @@ impl GateConfig {
             require_token: false,
             automated_no_load: false,
             low_reasoning_budget_tokens: None,
+            low_reasoning_budget_models: HashSet::new(),
+            hermes_preserve_reasoning: true,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -278,6 +288,19 @@ struct Inner {
     prefill: HashSet<String>,
     /// The people-waiting endpoint's rate window: (start in ms, requests in it).
     uw_windows: [(u64, u32); 3],
+    /// Per-model runtime capabilities learned from `/models` `status.args` and `/props` JSON
+    /// (vision/mmproj, tool support, preserve_reasoning, effective context size).
+    model_caps: HashMap<String, ModelRuntimeCaps>,
+}
+
+/// Cached per-model runtime capabilities used for H3 capability checks and H6 per-request
+/// `preserve_reasoning` handling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModelRuntimeCaps {
+    pub(crate) has_vision: Option<bool>,
+    pub(crate) supports_tools: Option<bool>,
+    pub(crate) supports_preserve_reasoning: bool,
+    pub(crate) ctx_size: Option<u32>,
 }
 
 /// Most conversation ids remembered.
@@ -367,6 +390,7 @@ impl Gate {
                 hold_waiters: 0,
                 prefill: HashSet::new(),
                 uw_windows: [(0, 0); 3],
+                model_caps: HashMap::new(),
             }),
             cfg,
             start: Instant::now(),
@@ -533,6 +557,41 @@ impl Gate {
         self.lock().sched.canon(model)
     }
 
+    pub(crate) fn model_runtime_caps(&self, canon: &str) -> ModelRuntimeCaps {
+        self.lock()
+            .model_caps
+            .get(canon)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn merge_runtime_caps(&self, canon: &str, update: ModelRuntimeCaps) {
+        let mut inner = self.lock();
+        let entry = inner.model_caps.entry(canon.to_owned()).or_default();
+        if update.has_vision.is_some() {
+            entry.has_vision = update.has_vision;
+        }
+        if update.supports_tools.is_some() {
+            entry.supports_tools = update.supports_tools;
+        }
+        if update.supports_preserve_reasoning {
+            entry.supports_preserve_reasoning = true;
+        }
+        if update.ctx_size.is_some() {
+            entry.ctx_size = update.ctx_size;
+        }
+    }
+
+    pub(crate) fn invalidate_model_caps(&self, canon: &str) {
+        self.effort_caps.invalidate(canon);
+        self.lock().model_caps.remove(canon);
+    }
+
+    pub(crate) fn clear_model_caps(&self) {
+        self.effort_caps.clear();
+        self.lock().model_caps.clear();
+    }
+
     /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
     /// is already loaded, under a single 1 s total timeout with 60 s negative caching on failure.
     pub(crate) async fn fetch_effort_caps(
@@ -570,12 +629,20 @@ impl Gate {
                 .await
                 .ok()?;
             let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
-            EffortCaps::from_props_json(&val)
+            let effort = EffortCaps::from_props_json(&val);
+            let runtime = parse_props_runtime_caps(&val);
+            Some((effort, runtime))
         };
         match tokio::time::timeout(Duration::from_secs(1), probe).await {
-            Ok(Some(caps)) => {
-                self.effort_caps.insert(canon, caps.clone());
-                Some(caps)
+            Ok(Some((maybe_caps, runtime))) => {
+                self.merge_runtime_caps(&canon, runtime);
+                if let Some(caps) = maybe_caps {
+                    self.effort_caps.insert(canon, caps.clone());
+                    Some(caps)
+                } else {
+                    self.effort_caps.insert_negative(canon);
+                    None
+                }
             }
             _ => {
                 self.effort_caps.insert_negative(canon);
@@ -750,8 +817,15 @@ impl Gate {
                         match tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
                         {
                             Ok(Ok(collected)) => {
-                                match inference_admission::parse_listing(&collected.to_bytes()) {
-                                    Some(listing) => Read::Listing(listing),
+                                let raw = collected.to_bytes();
+                                match inference_admission::parse_listing(&raw) {
+                                    Some(listing) => {
+                                        let parsed_caps = parse_listing_runtime_caps(&raw);
+                                        for (id, mc) in parsed_caps {
+                                            self.merge_runtime_caps(&id, mc);
+                                        }
+                                        Read::Listing(listing)
+                                    }
                                     None => Read::Failed,
                                 }
                             }
@@ -1511,6 +1585,95 @@ pub(crate) fn client_label(headers: &HeaderMap) -> String {
         })
         .unwrap_or("relay")
         .to_owned()
+}
+
+fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
+    let has_vision = v
+        .get("modalities")
+        .and_then(|m| m.get("vision"))
+        .and_then(serde_json::Value::as_bool);
+    let caps = v
+        .get("chat_template_caps")
+        .and_then(serde_json::Value::as_object);
+    let supports_tools = caps
+        .and_then(|c| c.get("supports_tools"))
+        .and_then(serde_json::Value::as_bool);
+    let supports_preserve_reasoning = caps
+        .and_then(|c| c.get("supports_preserve_reasoning"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let ctx_size = v
+        .get("default_generation_settings")
+        .and_then(|d| d.get("n_ctx"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0);
+    ModelRuntimeCaps {
+        has_vision,
+        supports_tools,
+        supports_preserve_reasoning,
+        ctx_size,
+    }
+}
+
+fn parse_listing_runtime_caps(body: &[u8]) -> Vec<(String, ModelRuntimeCaps)> {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(data) = val.get("data").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in data.iter().take(inference_admission::listing::MAX_ROWS) {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let args: Option<Vec<&str>> = item
+            .get("status")
+            .and_then(|s| s.get("args"))
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect());
+        let mut has_vision = None;
+        let mut ctx_size = None;
+        if let Some(ref args) = args {
+            let mmproj = args
+                .iter()
+                .any(|a| *a == "--mmproj" || *a == "-mm" || a.starts_with("--mmproj="));
+            has_vision = Some(mmproj);
+            let flag_u32 = |names: &[&str]| -> Option<u32> {
+                for (i, arg) in args.iter().enumerate() {
+                    for name in names {
+                        if *arg == *name {
+                            if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) {
+                                return Some(v);
+                            }
+                        } else if let Some(rest) = arg.strip_prefix(&format!("{name}=")) {
+                            if let Ok(v) = rest.parse::<u32>() {
+                                return Some(v);
+                            }
+                        }
+                    }
+                }
+                None
+            };
+            let ctx = flag_u32(&["--ctx-size", "-c"]).filter(|&n| n > 0);
+            let unified = args.iter().any(|a| *a == "--kv-unified" || *a == "-kvu");
+            let parallel = flag_u32(&["--parallel", "-np"]).unwrap_or(1).max(1);
+            ctx_size = ctx.map(|c| if unified { c } else { (c / parallel).max(1) });
+        }
+        if has_vision.is_some() || ctx_size.is_some() {
+            out.push((
+                id.to_owned(),
+                ModelRuntimeCaps {
+                    has_vision,
+                    supports_tools: None,
+                    supports_preserve_reasoning: false,
+                    ctx_size,
+                },
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

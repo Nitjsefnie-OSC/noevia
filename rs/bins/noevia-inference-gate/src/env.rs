@@ -201,29 +201,48 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         slots,
         max_background_wait_ms,
     };
-    let automated_no_load = match read("INFERENCE_GATE_AUTOMATED_NO_LOAD") {
-        None => user_token.is_some() || hermes_agent_token.is_some(),
-        Some(v) => match v.to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => true,
-            "0" | "false" | "no" | "off" => false,
-            _ => {
-                return Err(
-                    "INFERENCE_GATE_AUTOMATED_NO_LOAD must be a boolean (0/1/true/false)".into(),
-                )
-            }
-        },
+    let parse_bool_env = |name: &str, default: bool| -> Result<bool, String> {
+        match read(name) {
+            None => Ok(default),
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Ok(true),
+                "0" | "false" | "no" | "off" => Ok(false),
+                _ => Err(format!("{name} must be a boolean (0/1/true/false)")),
+            },
+        }
     };
+    // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
+    // user-facing caller are not broken on upgrade.
+    let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
     let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
         None => None,
         Some(v) => match v.parse::<u32>() {
+            Ok(0) => None,
             Ok(n) if (1..=8192).contains(&n) => Some(n),
             _ => {
                 return Err(
-                    "GATE_LOW_REASONING_BUDGET_TOKENS must be a whole number from 1 to 8192".into(),
+                    "GATE_LOW_REASONING_BUDGET_TOKENS must be a whole number from 0 to 8192".into(),
                 )
             }
         },
     };
+    let low_reasoning_budget_models: std::collections::HashSet<String> =
+        match read("GATE_LOW_REASONING_BUDGET_MODELS") {
+            None => std::collections::HashSet::new(),
+            Some(v) => {
+                let mut set = std::collections::HashSet::new();
+                for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !inference_admission::config::valid_model_id(item) {
+                        return Err(format!(
+                            "GATE_LOW_REASONING_BUDGET_MODELS contains invalid model id {item:?}"
+                        ));
+                    }
+                    set.insert(item.to_owned());
+                }
+                set
+            }
+        };
+    let hermes_preserve_reasoning = parse_bool_env("GATE_HERMES_PRESERVE_REASONING", true)?;
     Ok(GateConfig {
         listen,
         upstream,
@@ -254,6 +273,8 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         require_token,
         automated_no_load,
         low_reasoning_budget_tokens,
+        low_reasoning_budget_models,
+        hermes_preserve_reasoning,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -620,5 +641,81 @@ mod tests {
         }
         let err = from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", "maybe")])).unwrap_err();
         assert!(err.contains("INFERENCE_GATE_REQUIRE_TOKEN"), "{err}");
+    }
+
+    #[test]
+    fn automated_no_load_defaults_false_even_when_user_token_set() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let cfg = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "synthetic-user-secret-01"),
+            (
+                "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+                "synthetic-hermes-secret-01",
+            ),
+        ]))
+        .unwrap();
+        assert!(!cfg.automated_no_load);
+        assert_eq!(cfg.low_reasoning_budget_tokens, None);
+        assert!(cfg.low_reasoning_budget_models.is_empty());
+        assert!(cfg.hermes_preserve_reasoning);
+    }
+
+    #[test]
+    fn automated_no_load_and_low_budget_parse_strictly() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for (raw, want) in [
+            ("1", true),
+            ("true", true),
+            ("YES", true),
+            ("on", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+            ("OFF", false),
+        ] {
+            let cfg = from_env(env(&[base, ("INFERENCE_GATE_AUTOMATED_NO_LOAD", raw)])).unwrap();
+            assert_eq!(cfg.automated_no_load, want, "{raw}");
+        }
+        assert!(from_env(env(&[base, ("INFERENCE_GATE_AUTOMATED_NO_LOAD", "maybe")])).is_err());
+
+        assert_eq!(
+            from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", "0")]))
+                .unwrap()
+                .low_reasoning_budget_tokens,
+            None
+        );
+        for ok in ["1", "128", "8192"] {
+            assert_eq!(
+                from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", ok)]))
+                    .unwrap()
+                    .low_reasoning_budget_tokens,
+                Some(ok.parse().unwrap())
+            );
+        }
+        for bad in ["-1", "8193", "abc"] {
+            assert!(
+                from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+
+        let cfg = from_env(env(&[
+            base,
+            (
+                "GATE_LOW_REASONING_BUDGET_MODELS",
+                "NemoChonk-Nano-95B, Other-Model",
+            ),
+            ("GATE_HERMES_PRESERVE_REASONING", "0"),
+        ]))
+        .unwrap();
+        assert!(cfg
+            .low_reasoning_budget_models
+            .contains("NemoChonk-Nano-95B"));
+        assert!(cfg.low_reasoning_budget_models.contains("Other-Model"));
+        assert!(!cfg.hermes_preserve_reasoning);
+
+        assert!(from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_MODELS", "badid")])).is_err());
+        assert!(from_env(env(&[base, ("GATE_HERMES_PRESERVE_REASONING", "maybe")])).is_err());
     }
 }
