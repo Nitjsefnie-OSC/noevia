@@ -55,7 +55,8 @@ test('exactly the broker\'s methods and paths are refused, before the body is re
 test('index.cjs refuses the routes before authentication and builds the client on the broker', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const at = index.indexOf("require('./rust-mcp-credentials.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
-  assert.ok(at > 0 && at < index.indexOf('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(at > 0 && preAuthAt > 0 && at < preAuthAt);
   assert.match(index, /createMcpCredentials\(\{ broker: PROJECT_STORE, dataDir: DATA_DIR \}\)/);
   // The secrets rotation itself is the front's (noevia-rs secrets_rotate_routes.rs): index.cjs no longer wires a Node one.
   assert.doesNotMatch(index, /mcp-oauth\.cjs|createMcpOAuth/, 'the OAuth client, discovery and token store are gone from Node');

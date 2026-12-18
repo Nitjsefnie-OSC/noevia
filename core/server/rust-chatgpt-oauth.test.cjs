@@ -42,7 +42,8 @@ test('exactly the broker\'s methods and paths are refused, before the body is re
 test('index.cjs refuses the routes before authentication and builds the client on the broker', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const at = index.indexOf("require('./rust-chatgpt-oauth.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
-  assert.ok(at > 0 && at < index.indexOf('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(at > 0 && preAuthAt > 0 && at < preAuthAt);
   assert.match(index, /createChatGptOAuth\(\{\s*db: authService\.db, broker: PROJECT_STORE,/);
   assert.doesNotMatch(index, /createChatGptOAuth\(\{[^}]*secrets:/, 'the client gets no key: it opens no token');
   // The provider routes mount is retired: the residual methods on the sign-in paths are the front's.

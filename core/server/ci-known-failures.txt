@@ -3,10 +3,3 @@
 # CI enforces a ratchet: shard 1 runs every listed file and FAILS if a listed file now passes,
 # so entries must be removed as they are fixed and this list can only shrink to zero.
 # No Diary, parity, scope, or egress test may be listed here.
-
-# #4253 security-priority batch (fixed in PR #4264)
-response-read-guard-920.test.cjs
-rust-chatgpt-oauth.test.cjs
-rust-mcp-credentials.test.cjs
-storage-login-check-770.test.cjs
-write-safety-658.test.cjs
