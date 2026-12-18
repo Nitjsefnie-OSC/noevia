@@ -6,78 +6,13 @@ fn refuse(status: u16, message: &str) -> Plan {
     Plan::Refused(status, message.to_owned())
 }
 
-enum SectionModelPath {
-    /// Normalized relative path inside `/models/` (no leading `/`, no empty or `.` segments).
-    InModels(String),
-    /// Explicit absolute path outside `/models/` (e.g. `/library/...`), verified free of `..`
-    /// and NUL bytes.
-    External,
-}
-
-fn classify_model_path(raw: &str) -> Result<SectionModelPath, Error> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(Error::Refused);
-    }
-    // Fail closed on any parent traversal segment (`..`) even under an otherwise external prefix
-    // such as `/library/../models/foo.gguf`.
-    if trimmed.split('/').any(|part| part == "..") {
-        return Err(Error::Refused);
-    }
-    let segs: Vec<&str> = trimmed
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
-    if trimmed.starts_with('/') {
-        match segs.first().copied() {
-            None => Err(Error::Refused),
-            Some("models") => {
-                let rel = segs.get(1..).unwrap_or_default().join("/");
-                if rel.is_empty() {
-                    Err(Error::Refused)
-                } else {
-                    Ok(SectionModelPath::InModels(rel))
-                }
-            }
-            Some(_) => Ok(SectionModelPath::External),
-        }
-    } else {
-        let rel = segs.join("/");
-        if rel.is_empty() {
-            Err(Error::Refused)
-        } else {
-            Ok(SectionModelPath::InModels(rel))
-        }
-    }
-}
-
-#[cfg(unix)]
-fn file_identity(file: &std::fs::File) -> Result<(u64, u64), Error> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata().map_err(|_| Error::Refused)?;
-    Ok((meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_identity(_file: &std::fs::File) -> Result<(u64, u64), Error> {
-    Err(Error::Refused)
-}
-
 pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, Error> {
-    let mut pre_budget = Budget::default();
     // Existing settings win before model discovery, as the original helper checks them first.
     if let Some((_, parsed)) =
         crate::model_updates::read_ini(ini_path).map_err(|_| Error::Refused)?
     {
-        if parsed.items(name, &mut pre_budget)?.is_some() {
+        if parsed.items(name, &mut Budget::default())?.is_some() {
             return Ok(refuse(409, "settings already exist for this model"));
-        }
-    }
-    // noevia#4265 Rule 4: honor models.held.ini beside models.ini so operator-held sections are
-    // never re-added automatically.
-    if let Some(held) = read_held_ini(ini_path, &mut pre_budget)? {
-        if held.items(name, &mut pre_budget)?.is_some() {
-            return Ok(refuse(409, "section is held in models.held.ini"));
         }
     }
     // noevia#4265 Rule 2: a split part other than 00001-of-N is never auto-sectioned.
@@ -91,10 +26,30 @@ pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, E
             "split parts other than 00001-of-N are not registered on their own",
         ));
     }
-    let always_draft = is_always_draft_head_name(&format!("{name}.gguf"));
-    let draft = always_draft || model_autoconfig::files::looks_like_draft(&format!("{name}.gguf"));
+    let dflash_tap = is_dflash_tap_name(&format!("{name}.gguf"));
+    let draft_name = dflash_tap || looks_like_draft_or_mtp_name(&format!("{name}.gguf"));
     if !models.exists() {
-        return Ok(if draft {
+        // Still honour models.held.ini / models.removed.json via access::Root when models_dir is absent.
+        if let Some(ini_dir) = ini_path.parent() {
+            if let Ok(ini_root) = access::Root::new(ini_dir) {
+                let mut b = Budget::default();
+                let held_bytes = ini_root.ini(removed::HELD_FILE, &mut b)?;
+                if !held_bytes.is_empty() {
+                    let s = std::str::from_utf8(&held_bytes).map_err(|_| Error::Refused)?;
+                    let norm = s.replace("\r\n", "\n").replace('\r', "\n");
+                    let held = ini::Ini::parse(&norm, &mut b)?;
+                    if held.items(name, &mut b)?.is_some() {
+                        return Ok(refuse(409, &ClaimReason::HeldName.message()));
+                    }
+                }
+                let rem_bytes = ini_root.ini(removed::REMOVED_FILE, &mut b)?;
+                let rem = removed::RemovedStore::parse(&rem_bytes)?;
+                if rem.entries.iter().any(|e| e.name == name) {
+                    return Ok(refuse(409, &ClaimReason::Removed.message()));
+                }
+            }
+        }
+        return Ok(if draft_name {
             refuse(
                 400,
                 "draft heads and projectors are not registered on their own",
@@ -104,36 +59,16 @@ pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, E
         });
     }
     let files = Files::new(models, ini_path)?;
-    files.plan(name, draft, always_draft, models, ini_path)
+    files.plan(name, draft_name, dflash_tap, models)
 }
 
 impl Files {
-    fn matches_target_in_models(
-        &self,
-        sec_rel: &str,
-        canonical_relative: &str,
-        target_id: Option<(u64, u64)>,
-        budget: &mut Budget,
-    ) -> Result<(bool, bool), Error> {
-        let opened = self.models.file(sec_rel, false, budget)?;
-        if sec_rel == canonical_relative {
-            return Ok((true, opened.is_some()));
-        }
-        if let (Some(tid), Some(sec_file)) = (target_id, opened.as_ref()) {
-            if file_identity(sec_file)? == tid {
-                return Ok((true, true));
-            }
-        }
-        Ok((false, opened.is_some()))
-    }
-
     fn plan(
         &self,
         name: &str,
-        draft: bool,
-        always_draft: bool,
+        draft_name: bool,
+        dflash_tap: bool,
         base: &Path,
-        ini_path: &Path,
     ) -> Result<Plan, Error> {
         let mut budget = Budget::default();
         let bytes = self.ini_root.ini(&self.ini_name, &mut budget)?;
@@ -145,12 +80,19 @@ impl Files {
         if parsed.items(name, &mut budget)?.is_some() {
             return Ok(refuse(409, "settings already exist for this model"));
         }
-        let held = read_held_ini(ini_path, &mut budget)?;
+        // noevia#4265: read models.held.ini and models.removed.json ONCE per request through
+        // access::Root (openat2 RESOLVE_BENEATH, regular file, INI_CAP); fail closed on error.
+        let held = self.read_held_ini(&mut budget)?;
+        let removed_store = self.read_removed(&mut budget)?;
         if let Some(held_ini) = &held {
             if held_ini.items(name, &mut budget)?.is_some() {
-                return Ok(refuse(409, "section is held in models.held.ini"));
+                return Ok(refuse(409, &ClaimReason::HeldName.message()));
             }
         }
+        if removed_store.entries.iter().any(|e| e.name == name) {
+            return Ok(refuse(409, &ClaimReason::Removed.message()));
+        }
+
         let mut models = Vec::new();
         self.walk(".", 0, &mut models, &mut budget)?;
         let (stems, orphan_splits) = collect_model_stems(&models, true)?;
@@ -165,7 +107,7 @@ impl Files {
                 .map_err(|_| Error::Refused)?,
             None => None,
         };
-        let large_build = !always_draft
+        let large_build = !dflash_tap
             && chosen
                 .as_deref()
                 .and_then(|p| Path::new(p).file_stem())
@@ -174,7 +116,7 @@ impl Files {
             && meta
                 .as_ref()
                 .is_some_and(|m| m.len() > model_autoconfig::files::HEAD_MAX_BYTES as u64);
-        if draft && !large_build {
+        if dflash_tap || (draft_name && !large_build) {
             return Ok(refuse(
                 400,
                 "draft heads and projectors are not registered on their own",
@@ -189,113 +131,45 @@ impl Files {
         let Some(relative) = relative.filter(|_| chosen.is_some()) else {
             return Ok(refuse(404, "no downloaded GGUF matches this name"));
         };
-        let canonical_relative = match classify_model_path(&relative)? {
-            SectionModelPath::InModels(rel) => rel,
-            SectionModelPath::External => return Err(Error::Refused),
+        let Some((canonical_relative, true)) = removed::normalize_claim_path(&relative) else {
+            return Err(Error::Refused);
         };
-        // noevia#4265 Rule 3: inspect GGUF metadata so draft/MTP heads are never auto-sectioned
-        // even when their filename does not match a draft pattern.
-        if let Some(gguf_file) = self.models.file(&canonical_relative, false, &mut budget)? {
-            if defaults::is_draft_or_mtp_gguf(gguf_file, &budget) {
-                return Ok(refuse(
-                    400,
-                    "draft heads and projectors are not registered on their own",
-                ));
-            }
-        }
         let target_id = self
             .models
             .file(&canonical_relative, false, &mut budget)?
             .as_ref()
             .map(file_identity)
             .transpose()?;
-        // noevia#4265 Rule 1: a GGUF referenced by any section as model, m, model-draft, md,
-        // spec-draft-model, or mmproj is already claimed and never auto-sectioned.
-        for section in parsed.names() {
-            let items = parsed.items(section, &mut budget)?.unwrap_or_default();
-            let mut saw_external = false;
-            let mut resolved_existing = false;
-            for (key, value) in &items {
-                let is_primary = key.eq_ignore_ascii_case("model") || key.eq_ignore_ascii_case("m");
-                let is_claim = CLAIM_KEYS.iter().any(|ck| key.eq_ignore_ascii_case(ck));
-                if !is_claim || value.trim().is_empty() {
-                    continue;
-                }
-                match classify_model_path(value)? {
-                    SectionModelPath::External => {
-                        // noevia#4021: an unrelated section pointing outside /models/ (for
-                        // example /library/...) cannot alias a /models/ file and must not
-                        // abort the duplicate-file scan before later sections are checked.
-                        if is_primary {
-                            saw_external = true;
-                        }
-                    }
-                    SectionModelPath::InModels(sec_rel) => {
-                        let (matched, existed) = self.matches_target_in_models(
-                            &sec_rel,
-                            &canonical_relative,
-                            target_id,
-                            &mut budget,
-                        )?;
-                        if matched {
-                            return Ok(refuse(
-                                409,
-                                "another settings section already uses this file",
-                            ));
-                        }
-                        if is_primary && existed {
-                            resolved_existing = true;
-                        }
-                    }
-                }
-            }
-            if !saw_external && !resolved_existing {
-                if let Some(stem_rel) = stems.get(section) {
-                    let SectionModelPath::InModels(sec_rel) = classify_model_path(stem_rel)? else {
-                        return Err(Error::Refused);
-                    };
-                    let (matched, _) = self.matches_target_in_models(
-                        &sec_rel,
-                        &canonical_relative,
-                        target_id,
-                        &mut budget,
-                    )?;
-                    if matched {
-                        return Ok(refuse(
-                            409,
-                            "another settings section already uses this file",
-                        ));
-                    }
-                }
-            }
+
+        // Unified claim set shared with GET /api/v1/sections (`unregistered`): covers models.ini
+        // CLAIM_KEYS (model, m, model-draft, md, spec-draft-model, mmproj), models.held.ini, and
+        // models.removed.json by both normalized path and (dev, ino) file identity.
+        let claim_set = self.build_claim_set(
+            &parsed,
+            held.as_ref(),
+            &removed_store,
+            &stems,
+            true,
+            &mut budget,
+        )?;
+        if let Some(reason) = claim_set.reason_for_name(name) {
+            return Ok(refuse(409, &reason.message()));
         }
-        // noevia#4265 Rule 4: also refuse files claimed by sections parked in models.held.ini.
-        if let Some(held_ini) = &held {
-            for section in held_ini.names() {
-                let items = held_ini.items(section, &mut budget)?.unwrap_or_default();
-                for (key, value) in &items {
-                    if !CLAIM_KEYS.iter().any(|ck| key.eq_ignore_ascii_case(ck))
-                        || value.trim().is_empty()
-                    {
-                        continue;
-                    }
-                    if let SectionModelPath::InModels(sec_rel) = classify_model_path(value)? {
-                        let (matched, _) = self.matches_target_in_models(
-                            &sec_rel,
-                            &canonical_relative,
-                            target_id,
-                            &mut budget,
-                        )?;
-                        if matched {
-                            return Ok(refuse(409, "this model file is held in models.held.ini"));
-                        }
-                    }
-                }
-            }
+        if let Some(reason) = claim_set.reason_for_file(&canonical_relative, target_id) {
+            return Ok(refuse(409, &reason.message()));
         }
+
+        // Single-pass GGUF read: checks draft/MTP metadata AND builds suggested defaults without
+        // reading the GGUF header twice, propagating budget refusals directly.
         let explicit_model = vec![("model".to_owned(), format!("/models/{relative}"))];
-        let (defaults, _) =
-            self.defaults(name, &explicit_model, Some(relative.clone()), &mut budget)?;
+        let Some((defaults, _)) =
+            self.defaults_for_safe(name, &explicit_model, Some(relative.clone()), &mut budget)?
+        else {
+            return Ok(refuse(
+                400,
+                "draft heads and projectors are not registered on their own",
+            ));
+        };
         let mut values = Dict::default();
         for (key, value) in defaults.as_object().ok_or(Error::Refused)? {
             values.set(key, value.as_str().ok_or(Error::Refused)?);

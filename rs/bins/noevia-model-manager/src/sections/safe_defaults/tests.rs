@@ -1066,3 +1066,326 @@ async fn rule5_auto_created_sections_keep_kv_f16_never_q8_0() {
 {ini_text}"
     );
 }
+
+/// noevia#4265 R67 Item 1: large (> 2 GiB) models named Eagle2-9B / RWKV-Eagle-7B / Medusa-13B
+/// with general.type=model are NEVER over-blocked by name alone, while DFlash2 + tap0 IS refused,
+/// and a small model claimed only as a draft gets a clear 409 message naming the parent section.
+#[tokio::test]
+async fn r67_item1_large_eagle_medusa_offered_dflash_tap_refused_and_draft_claim_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let full_model = synth_gguf(
+        &[("general.architecture", "llama"), ("general.type", "model")],
+        &[("llama.context_length", 8192)],
+    );
+    let over_2gib: u64 = 2 * 1024 * 1024 * 1024 + 4096;
+    for name in ["Eagle2-9B.gguf", "RWKV-Eagle-7B.gguf", "Medusa-13B.gguf"] {
+        let p = models.join(name);
+        std::fs::write(&p, &full_model).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(over_2gib)
+            .unwrap();
+    }
+    // DFlash2 + tap0 head even > 2 GiB must be refused (rule (c)).
+    let dflash_tap = models.join("Qwen4-35B-A3B-DFlash2-RadixArk-tap0-Q8_0.gguf");
+    std::fs::write(&dflash_tap, &full_model).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&dflash_tap)
+        .unwrap()
+        .set_len(over_2gib)
+        .unwrap();
+
+    // Small helper model claimed ONLY via model-draft by [main]
+    std::fs::write(models.join("main.gguf"), &full_model).unwrap();
+    std::fs::write(models.join("small-helper.gguf"), &full_model).unwrap();
+
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[main]\nmodel = /models/main.gguf\nmodel-draft = /models/small-helper.gguf\n",
+    )
+    .unwrap();
+
+    let unreg = unregistered_list(&models, &ini);
+    for stem in ["Eagle2-9B", "RWKV-Eagle-7B", "Medusa-13B"] {
+        assert!(
+            unreg.contains(&stem.to_owned()),
+            "large model {stem} must be offered in unregistered, got {unreg:?}"
+        );
+        assert!(
+            matches!(plan(&models, &ini, stem).unwrap(), Plan::Values(_, _)),
+            "large model {stem} must be accepted by safe-defaults"
+        );
+    }
+    assert!(
+        !unreg.contains(&"Qwen4-35B-A3B-DFlash2-RadixArk-tap0-Q8_0".to_owned()),
+        "DFlash2 tap0 must be omitted from unregistered"
+    );
+    assert!(matches!(
+        plan(&models, &ini, "Qwen4-35B-A3B-DFlash2-RadixArk-tap0-Q8_0").unwrap(),
+        Plan::Refused(400, _)
+    ));
+
+    // Draft-only claim must give clear 409 message naming [main]
+    assert!(!unreg.contains(&"small-helper".to_owned()));
+    let Plan::Refused(status, msg) = plan(&models, &ini, "small-helper").unwrap() else {
+        panic!("expected 409 refusal for draft-claimed small-helper");
+    };
+    assert_eq!(status, 409);
+    assert_eq!(msg, "used as a draft by [main]; add it manually");
+}
+
+/// noevia#4265 R67 Items 2 & 3: durable models.removed.json across restarts, PUT models-ini
+/// (including repairing duplicates), alias tracking by path/(dev,ino), save_section clearing,
+/// delete() recording before forget_role, and safe_defaults() honouring removals.
+#[tokio::test]
+async fn r67_items2_3_durable_removed_restart_put_alias_save_clear_and_forget_role_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    for f in [
+        "real-stem.gguf",
+        "put-removed.gguf",
+        "dup-keep.gguf",
+        "role-fail.gguf",
+        "child-plan.gguf",
+    ] {
+        std::fs::write(models.join(f), &llama).unwrap();
+    }
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[my-alias]\nmodel = /models/real-stem.gguf\n\n[dup-keep]\nmodel = /models/dup-keep.gguf\n\n[dup-keep]\nmodel = /models/dup-keep.gguf\n\n[put-removed]\nmodel = /models/put-removed.gguf\n",
+    )
+    .unwrap();
+
+    // 1. PUT models-ini repairs duplicate [dup-keep] AND removes [put-removed] -> recorded!
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let rev = format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+    let _g = writes.lock().await;
+    let Outcome::Json(st_put, body_put) = writes.replace_models_ini(
+        "[my-alias]\nmodel = /models/real-stem.gguf\n\n[dup-keep]\nmodel = /models/dup-keep.gguf\n",
+        Some(&model_files::json::Value::Str(rev)),
+        false,
+        None,
+    ) else {
+        panic!("expected json from replace_models_ini");
+    };
+    assert_eq!(st_put, 200);
+    let rev2 = serde_json::from_slice::<V>(&body_put).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 2. Delete [my-alias] (which points at real-stem.gguf)
+    let Outcome::Json(st_del, _) = writes.delete("my-alias", &rev2) else {
+        panic!("expected json from delete");
+    };
+    assert_eq!(st_del, 200);
+    drop(_g);
+    drop(writes);
+
+    // 3. Simulate restart with a brand-new SectionWrites instance!
+    let restarted = SectionWrites::new(&ini, (1024, 2048));
+    restarted.set_safe_models(&models);
+    let _g2 = restarted.lock().await;
+
+    // Both `put-removed` and `real-stem` (alias case!) must be omitted from unregistered & 409!
+    let unreg = unregistered_list(&models, &ini);
+    assert!(
+        !unreg.contains(&"put-removed".to_owned()),
+        "unreg={unreg:?}"
+    );
+    assert!(!unreg.contains(&"real-stem".to_owned()), "unreg={unreg:?}");
+    assert!(matches!(
+        restarted.native_defaults("put-removed"),
+        Outcome::Json(409, _)
+    ));
+    assert!(matches!(
+        restarted.native_defaults("real-stem"),
+        Outcome::Json(409, _)
+    ));
+    // Non-native safe_defaults(name, plan) must also honour models.removed.json!
+    let fake_plan = Plan::Values(crate::section_writes::cfg::Dict::default(), false);
+    assert!(matches!(
+        restarted.safe_defaults("put-removed", fake_plan),
+        Outcome::Json(409, _)
+    ));
+
+    // 4. Explicit save_section clears the removal entry (by name or file)
+    let rev3 = format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+    let save_body = model_files::json::parse(&format!(
+        r#"{{"baseRevision":"{rev3}","values":{{"model":"/models/put-removed.gguf"}}}}"#
+    ))
+    .unwrap();
+    let parsed_body = crate::section_writes::section_body("put-removed", &save_body).unwrap();
+    let Outcome::Json(st_save, _) = restarted.save_section("put-removed", &save_body, &parsed_body)
+    else {
+        panic!("expected json from save_section");
+    };
+    assert_eq!(st_save, 200);
+    let rem_store = crate::sections::removed::load_for_write(&ini).unwrap();
+    assert!(
+        !rem_store.entries.iter().any(|e| e.name == "put-removed"),
+        "save_section must clear put-removed from models.removed.json"
+    );
+
+    // 5. delete() records removal BEFORE forget_role even if forget_role fails!
+    let rev4 = format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+    let add_body = model_files::json::parse(&format!(
+        r#"{{"baseRevision":"{rev4}","values":{{"model":"/models/role-fail.gguf"}}}}"#
+    ))
+    .unwrap();
+    let parsed_add = crate::section_writes::section_body("role-fail", &add_body).unwrap();
+    let Outcome::Json(200, body_rf) = restarted.save_section("role-fail", &add_body, &parsed_add)
+    else {
+        panic!("expected 200 adding role-fail");
+    };
+    let rev5 = serde_json::from_slice::<V>(&body_rf).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Make models.roles.json a directory so forget_role fails!
+    std::fs::create_dir(models.join("models.roles.json")).unwrap();
+    let _ = restarted.delete("role-fail", &rev5);
+    let _ = std::fs::remove_dir(models.join("models.roles.json"));
+    let rem_after = crate::sections::removed::load_for_write(&ini).unwrap();
+    assert!(
+        rem_after.entries.iter().any(|e| e.name == "role-fail"),
+        "delete() must record removal even if forget_role fails"
+    );
+}
+
+/// noevia#4265 R67 Items 4, 5, 6: access::Root fail-closed on corrupt/escaping held/removed files,
+/// unified (dev,ino) + `md` key + metadata keys (eagle.*/medusa.*/mtp arch) + garbage GGUF +
+/// exact-matched-file regression (two GGUFs in one dir).
+#[tokio::test]
+async fn r67_items4_5_6_root_fail_closed_md_hardlink_meta_keys_garbage_and_two_ggufs_in_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let sub = models.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+
+    // Exact-matched-file regression: two GGUFs in one dir (`alpha.gguf` and `beta.gguf`)
+    std::fs::write(sub.join("alpha.gguf"), &llama).unwrap();
+    std::fs::write(sub.join("beta.gguf"), &llama).unwrap();
+
+    // `md` short key + hardlink (dev, ino) claim
+    std::fs::write(models.join("main.gguf"), &llama).unwrap();
+    std::fs::write(models.join("aux-orig.gguf"), &llama).unwrap();
+    std::fs::hard_link(models.join("aux-orig.gguf"), models.join("aux-link.gguf")).unwrap();
+
+    // Separate metadata key tests: eagle.*, medusa.*, mtp arch, and garbage/truncated GGUF
+    std::fs::write(
+        models.join("meta-eagle.gguf"),
+        synth_gguf(&[("general.architecture", "llama")], &[("eagle.layers", 2)]),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("meta-medusa.gguf"),
+        synth_gguf(&[("general.architecture", "llama")], &[("medusa.heads", 4)]),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("meta-mtp.gguf"),
+        synth_gguf(&[("general.architecture", "mtp")], &[]),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("garbage-trunc.gguf"),
+        b"GGUF\x03\x00\x00\x00trunc",
+    )
+    .unwrap();
+
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[main]\nmodel = /models/main.gguf\nmd = /models/aux-orig.gguf\n",
+    )
+    .unwrap();
+
+    // GET unregistered uses unified ClaimSet ((dev,ino) + md) and GGUF draft check
+    let unreg = unregistered_list(&models, &ini);
+    assert!(!unreg.contains(&"aux-orig".to_owned()));
+    assert!(
+        !unreg.contains(&"aux-link".to_owned()),
+        "hardlink to md-claimed file must be excluded"
+    );
+    assert!(!unreg.contains(&"meta-eagle".to_owned()));
+    assert!(!unreg.contains(&"meta-medusa".to_owned()));
+    assert!(!unreg.contains(&"meta-mtp".to_owned()));
+    assert!(
+        unreg.contains(&"garbage-trunc".to_owned()),
+        "garbage GGUF is not falsely treated as draft"
+    );
+    assert!(unreg.contains(&"beta".to_owned()));
+
+    // safe-defaults matches GET unregistered identically
+    assert!(matches!(
+        plan(&models, &ini, "aux-link").unwrap(),
+        Plan::Refused(409, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "meta-eagle").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "meta-medusa").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "meta-mtp").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "garbage-trunc").unwrap(),
+        Plan::Values(_, _)
+    ));
+
+    // Two GGUFs in one dir: `beta` must point at `sub/beta.gguf`, NEVER `sub/alpha.gguf`!
+    let Plan::Values(beta_vals, _) = plan(&models, &ini, "beta").unwrap() else {
+        panic!("expected Values for beta");
+    };
+    assert_eq!(beta_vals.get("model"), Some("/models/sub/beta.gguf"));
+
+    // Item 4: corrupt models.removed.json fails closed identically in BOTH GET and safe-defaults!
+    std::fs::write(models.join("models.removed.json"), b"{not valid json").unwrap();
+    let reader = Files::new(&models, &ini).unwrap();
+    assert!(
+        reader.response(None, false).is_err(),
+        "GET must fail closed on corrupt models.removed.json"
+    );
+    assert!(
+        plan(&models, &ini, "beta").is_err(),
+        "safe-defaults must fail closed on corrupt models.removed.json"
+    );
+    std::fs::remove_file(models.join("models.removed.json")).unwrap();
+
+    // Item 4: symlink-escaping models.held.ini fails closed identically in BOTH GET and safe-defaults!
+    let outside = dir.path().join("outside.ini");
+    std::fs::write(&outside, "[beta]\n").unwrap();
+    std::os::unix::fs::symlink(&outside, models.join("models.held.ini")).unwrap();
+    let reader2 = Files::new(&models, &ini).unwrap();
+    assert!(
+        reader2.response(None, false).is_err(),
+        "GET must fail closed on escaping models.held.ini"
+    );
+    assert!(
+        plan(&models, &ini, "beta").is_err(),
+        "safe-defaults must fail closed on escaping models.held.ini"
+    );
+}

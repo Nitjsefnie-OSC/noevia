@@ -59,3 +59,10 @@ It records every answer, the plan the child gives for each safe-defaults step, a
 `tests/section_writes.rs` replays every case natively against a fake child and compares answers and files byte for byte; 422 bodies compare as JSON. Unit tests and proptests cover the configparser emulation and renderers on hostile text.
 
 The startup barrier accepts only exact HTTP 200 `{"startup_ready":1}` after real child startup (services#101). It retries startup/connection failures for at most ten seconds, bounds response bytes, and caches only success per writer instance. Older children fail closed. Merge/deploy the services advertisement before this parent change. No schema or initialization ownership moves in this fix (#2044).
+
+## Operator-removed and held sections (noevia#4265)
+Two loader-owned/operator files beside `models.ini` prevent auto-sectioning (`GET /api/v1/sections` `unregistered` and `POST /api/v1/sections/{name}/safe-defaults`) from re-adding removed or parked sections:
+- **`models.removed.json`** (loader-owned, written atomically via temp file + `sync_all` + rename, capped at 1,000 entries oldest-first): updated on `DELETE /api/v1/sections/{name}` (recorded before `forget_role`) and `PUT /api/v1/models-ini` (parsing the previous file with the duplicate-tolerant parser so removals during duplicate repair are captured). Each entry stores the removed section name plus the normalized path and `(dev, ino)` of every claimed file (`model`, `m`, `model-draft`, `md`, `spec-draft-model`, `mmproj`, or implicit flat `<name>.gguf`). Entries are cleared when an operator explicitly saves or re-adds that section name or file via `save_section` or `PUT /api/v1/models-ini`.
+- **`models.held.ini`** (operator-managed INI beside `models.ini`): read-only to the loader. Any section name or claimed file path/`(dev, ino)` listed in `models.held.ini` is excluded from `unregistered` and refused (`409`) by `safe-defaults`.
+
+Both files are read through `access::Root` (`openat2 RESOLVE_BENEATH`, regular file, `INI_CAP`), once per request, and fail closed (`Error::Refused`) on read, UTF-8, or parse errors.
