@@ -25,6 +25,7 @@ import { shortAge } from '../data/workspace';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
+import { openSettingsPage } from '../shell/settings-nav';
 
 const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
 const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
@@ -166,7 +167,7 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
                 <span className="text-fg">{t('projects.code.assistant')}</span>
                 <p id="code-no-harness-note" role="status" className="flex min-h-control flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md bg-field px-3 py-1.5 text-xs text-fg-muted">
                   <span>{t('projects.code.noHarness')}.</span>
-                  <a href="#/settings/agent" className="rounded-sm underline underline-offset-2 text-fg hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('projects.code.noHarnessSetup')}</a>
+                  <a href="#/settings/agent-providers" onClick={(e) => { e.preventDefault(); openSettingsPage('agent-providers'); }} className="rounded-sm underline underline-offset-2 text-fg hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('projects.code.noHarnessSetup')}</a>
                 </p>
               </div>}
           {offered.length > 0 && (
