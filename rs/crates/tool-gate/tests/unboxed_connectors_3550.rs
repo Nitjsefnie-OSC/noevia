@@ -587,3 +587,56 @@ fn unflagged_or_write_tools_never_take_reserved_slot_and_wire_connector_field_va
     assert_ne!(bad_status, 0);
     assert!(String::from_utf8_lossy(&bad_out).contains("input"));
 }
+
+#[test]
+fn connector_boxed_scan_charges_linear_work_budget_3550() {
+    // Regression for R73 LOW: scanning `ordered` against `boxes` must be precomputed into a
+    // HashSet and charged to `Work` linearly (`O(boxes + known + ordered)`), not an uncharged
+    // `O(ordered * boxes)` loop.
+    let tools: Vec<Tool> = (0..200)
+        .map(|i| {
+            ro_tool(
+                &format!("mcp_conn_tool_{i}"),
+                "User-enabled connector read tool for testing linear work budget.",
+                Some(i),
+            )
+        })
+        .collect();
+    let many_empty_boxes: Boxes = (0..5_000).map(|i| (u(&format!("b{i}")), vec![])).collect();
+    let offered = Offered::new(&tools, &mut Work::new(1 << 24));
+    assert!(offered.is_ok());
+    let Ok(offered) = offered else {
+        return;
+    };
+
+    // With a normal linear budget, 200 connectors x 5,000 boxes completes quickly (O(N+M)).
+    let mut generous = Work::new(1 << 22);
+    let ok = options(
+        &offered,
+        None,
+        Some(&u(ACTION_HINT)),
+        Some(PROD),
+        &many_empty_boxes,
+        &mut generous,
+    );
+    assert!(
+        ok.is_ok(),
+        "linear scan must succeed under normal budget: {ok:?}"
+    );
+
+    // Verify work.charge actually consumes at least boxes.len() + ordered.len() during options():
+    // a tiny budget of 1,000 units MUST return Refusal::TooLarge (proving the scan is charged).
+    let mut tiny = Work::new(1_000);
+    let refused = options(
+        &offered,
+        None,
+        Some(&u(ACTION_HINT)),
+        Some(PROD),
+        &many_empty_boxes,
+        &mut tiny,
+    );
+    assert!(
+        matches!(refused, Err(tool_gate::Refusal::TooLarge)),
+        "tight budget must refuse with TooLarge: {refused:?}"
+    );
+}
