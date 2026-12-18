@@ -2353,6 +2353,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             s.daily_token_cap = c;
         }
         svc.store.put_settings(&user, &s)?;
+        svc.bump_decide_gen();
         let code = format!(
             "paused:{}{}",
             if s.paused { "on" } else { "off" },
@@ -2476,6 +2477,7 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
                 a.allowed_users = u;
             }
         })?;
+        svc.bump_decide_gen();
         svc.store.audit(
             &admin,
             now,

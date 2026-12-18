@@ -1259,8 +1259,36 @@ fn recover_resuming_cancels_rhythm_tick_rows_and_preserves_older_manual_waiting_
 
 #[test]
 fn decide_speak_ledger_and_repetition_ring_enforce_isolation_caps_ttl_and_tiebreak() {
-    let (_d, s) = store();
+    let (d, s) = store();
+    let limits = DecideSpeakRetentionLimits::default();
     let t0: i64 = 1_766_000_000_000;
+
+    // L3: Opening Store executes ZERO Decide-Then-Speak DDL until the first write.
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        let tables: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'                  AND name IN ('agent_decision_events', 'agent_repetition_ring')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "L3: Store::open must not create Decide-Then-Speak tables eagerly");
+    }
+    // Reads before first write return empty with zero DDL.
+    assert!(s.decision_events(A, None, t0, limits, 20).unwrap().is_empty());
+    assert!(s.load_repetition_ring(A, "tasks", t0, limits).unwrap().is_empty());
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        let tables: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'                  AND name IN ('agent_decision_events', 'agent_repetition_ring')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "L3: reads must not execute DDL");
+    }
 
     // R91 LOW #1: tick_dispatch_family breaks equal `at` ties deterministically by id DESC.
     let (run_id, _) = s
@@ -1298,72 +1326,256 @@ fn decide_speak_ledger_and_repetition_ring_enforce_isolation_caps_ttl_and_tiebre
         Some("passion_explore")
     );
 
-    // Decision ledger: user A isolated from user B, 30-day TTL pruned on write.
-    s.record_decision_event(&NewDecisionEvent {
-        user_id: A,
-        channel: "tasks",
-        run_id: Some(&run_id),
-        at: t0 - 3_000_000_000, // older than 30d
-        tier: 0,
-        decision: "silent",
-        reason_code: "unchanged_state",
-        world_state_hash: &"a".repeat(64),
-        latency_ms: 1,
-        tokens_out: 0,
-        suppressed_by: Some("unchanged_state"),
-    })
+    // Decision ledger: user A isolated from user B, 30-day TTL pruned on write AND filtered on read (L4).
+    s.record_decision_event(
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: Some(&run_id),
+            at: t0 - 3_000_000_000, // older than 30d
+            tier: 0,
+            decision: "silent",
+            reason_code: "unchanged_state",
+            world_state_hash: &"a".repeat(64),
+            latency_ms: 1,
+            tokens_out: 0,
+            suppressed_by: Some("unchanged_state"),
+        },
+        limits,
+    )
     .unwrap();
-    s.record_decision_event(&NewDecisionEvent {
-        user_id: A,
-        channel: "tasks",
-        run_id: Some(&run_id),
-        at: t0,
-        tier: 1,
-        decision: "notify_owner",
-        reason_code: "new_failure",
-        world_state_hash: &"b".repeat(64),
-        latency_ms: 42,
-        tokens_out: 64,
-        suppressed_by: None,
-    })
+    s.record_decision_event(
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: Some(&run_id),
+            at: t0,
+            tier: 1,
+            decision: "notify_owner",
+            reason_code: "new_failure",
+            world_state_hash: &"b".repeat(64),
+            latency_ms: 42,
+            tokens_out: 64,
+            suppressed_by: None,
+        },
+        limits,
+    )
     .unwrap();
-    let a_events = s.decision_events(A, Some("tasks"), 20).unwrap();
+    let a_events = s.decision_events(A, Some("tasks"), t0, limits, 20).unwrap();
     assert_eq!(a_events.len(), 1, "expired >30d event must be pruned");
     assert_eq!(a_events[0].decision, "notify_owner");
     assert!(
-        s.decision_events(B, None, 20).unwrap().is_empty(),
+        s.decision_events(B, None, t0, limits, 20).unwrap().is_empty(),
         "user B must never see user A's decision events"
     );
+    // L4: Reading past 30-day TTL returns empty even without a subsequent write.
+    assert!(
+        s.decision_events(A, Some("tasks"), t0 + limits.ledger_ttl_ms + 1, limits, 20)
+            .unwrap()
+            .is_empty(),
+        "L4: decision_events must enforce 30-day TTL on read"
+    );
 
-    // Repetition ring: capped at 64 entries per (user, channel), 14-day TTL, user isolated.
-    for i in 0..70_i64 {
-        s.record_repetition_entry(&NewRepetitionRingEntry {
-            user_id: A,
-            channel: "tasks",
-            family: "wiki_garden",
-            target_id: "ws",
-            signature: "",
-            world_state_hash: &format!("{i:064x}"),
-            rationale_hash: &format!("{i:064x}"),
-            ngram_fp: &[i as u64 + 1, i as u64 + 2],
-            count: 1,
-            last_at: t0 + i * 1_000,
-        })
+    // M3: User B writing beyond ledger_max_rows (or with a newer timestamp) must NEVER prune User A!
+    let small_limits = DecideSpeakRetentionLimits {
+        ledger_max_rows: 3,
+        ..limits
+    };
+    for i in 0..5_i64 {
+        s.record_decision_event(
+            &NewDecisionEvent {
+                user_id: B,
+                channel: "tasks",
+                run_id: None,
+                at: t0 + 10_000_000_000 + i * 1_000, // far in the future relative to A!
+                tier: 0,
+                decision: "silent",
+                reason_code: "unchanged_state",
+                world_state_hash: &"c".repeat(64),
+                latency_ms: 1,
+                tokens_out: 0,
+                suppressed_by: Some("unchanged_state"),
+            },
+            small_limits,
+        )
         .unwrap();
     }
-    let ring_a = s.load_repetition_ring(A, "tasks", t0 + 70_000).unwrap();
+    let a_after_b = s.decision_events(A, Some("tasks"), t0, small_limits, 20).unwrap();
+    assert_eq!(
+        a_after_b.len(),
+        1,
+        "M3: user B writes/pruning must never delete user A's decision events"
+    );
+    let b_after = s
+        .decision_events(B, Some("tasks"), t0 + 10_000_005_000, small_limits, 20)
+        .unwrap();
+    assert_eq!(b_after.len(), 3, "M3: per-user ledger_max_rows cap must hold for user B");
+
+    // Repetition ring: capped at 64 entries per (user, channel), 14-day TTL, user AND channel isolated (M7).
+    for i in 0..70_i64 {
+        s.record_repetition_entry(
+            &NewRepetitionRingEntry {
+                user_id: A,
+                channel: "tasks",
+                family: "wiki_garden",
+                target_id: "ws",
+                signature: "",
+                world_state_hash: &format!("{i:064x}"),
+                rationale_hash: &format!("{i:064x}"),
+                ngram_fp: &[i as u64 + 1, i as u64 + 2],
+                count: 1,
+                last_at: t0 + i * 1_000,
+            },
+            limits,
+        )
+        .unwrap();
+    }
+    s.record_repetition_entry(
+        &NewRepetitionRingEntry {
+            user_id: A,
+            channel: "owner_dm",
+            family: "health_check",
+            target_id: "host",
+            signature: "sig-1",
+            world_state_hash: &"d".repeat(64),
+            rationale_hash: &"e".repeat(64),
+            ngram_fp: &[99],
+            count: 1,
+            last_at: t0 + 70_000,
+        },
+        limits,
+    )
+    .unwrap();
+    let ring_a = s.load_repetition_ring(A, "tasks", t0 + 70_000, limits).unwrap();
     assert_eq!(ring_a.len(), 64, "ring must cap at 64 entries per channel");
     assert_eq!(ring_a[0].last_at, t0 + 69_000);
+    let ring_dm = s.load_repetition_ring(A, "owner_dm", t0 + 70_000, limits).unwrap();
+    assert_eq!(ring_dm.len(), 1, "M7: channel isolation in repetition ring");
+    assert_eq!(ring_dm[0].family, "health_check");
     assert!(
-        s.load_repetition_ring(B, "tasks", t0 + 70_000)
+        s.load_repetition_ring(B, "tasks", t0 + 70_000, limits)
             .unwrap()
             .is_empty(),
         "user B must never see user A's repetition ring"
     );
     // Past 14-day TTL returns empty
     assert!(
-        s.load_repetition_ring(A, "tasks", t0 + 1_300_000_000)
+        s.load_repetition_ring(A, "tasks", t0 + 1_300_000_000, limits)
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn commit_decide_speak_emission_is_atomic_and_rolls_back_all_tables_on_failure() {
+    let (d, s) = store();
+    let limits = DecideSpeakRetentionLimits::default();
+    let t0: i64 = 1_766_100_000_000;
+
+    // Happy path: commits ring + feed + decision_event in ONE transaction.
+    let res = s
+        .commit_decide_speak_emission(
+            &NewRepetitionRingEntry {
+                user_id: A,
+                channel: "tasks",
+                family: "health_check",
+                target_id: "ws",
+                signature: "sig-ok",
+                world_state_hash: &"a".repeat(64),
+                rationale_hash: &"b".repeat(64),
+                ngram_fp: &[1, 2, 3],
+                count: 1,
+                last_at: t0,
+            },
+            Some((
+                A,
+                NewFeed {
+                    run_id: None,
+                    kind: "decide.speak",
+                    channel: "tasks",
+                    title: "health_check",
+                    body: &serde_json::json!({"text": "checked"}),
+                },
+                t0,
+            )),
+            &NewDecisionEvent {
+                user_id: A,
+                channel: "tasks",
+                run_id: None,
+                at: t0,
+                tier: 1,
+                decision: "notify_owner",
+                reason_code: "ok",
+                world_state_hash: &"a".repeat(64),
+                latency_ms: 5,
+                tokens_out: 10,
+                suppressed_by: None,
+            },
+            limits,
+        )
+        .unwrap();
+    assert!(res.feed_id.is_some());
+    assert_eq!(s.load_repetition_ring(A, "tasks", t0, limits).unwrap().len(), 1);
+    assert_eq!(s.feed(A, None, None, 10).unwrap().len(), 1);
+    assert_eq!(s.decision_events(A, Some("tasks"), t0, limits, 10).unwrap().len(), 1);
+
+    // Fault injection: abort any subsequent INSERT into agent_decision_events.
+    // Neither agent_repetition_ring nor feed_items may gain a partial row!
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER fail_decision_event_insert              BEFORE INSERT ON agent_decision_events              BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+    }
+    let err = s.commit_decide_speak_emission(
+        &NewRepetitionRingEntry {
+            user_id: A,
+            channel: "tasks",
+            family: "health_check",
+            target_id: "ws2",
+            signature: "sig-fail",
+            world_state_hash: &"c".repeat(64),
+            rationale_hash: &"d".repeat(64),
+            ngram_fp: &[4, 5],
+            count: 1,
+            last_at: t0 + 1_000,
+        },
+        Some((
+            A,
+            NewFeed {
+                run_id: None,
+                kind: "decide.speak",
+                channel: "tasks",
+                title: "should_rollback",
+                body: &serde_json::json!({"text": "rollback"}),
+            },
+            t0 + 1_000,
+        )),
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: None,
+            at: t0 + 1_000,
+            tier: 1,
+            decision: "notify_owner",
+            reason_code: "fail",
+            world_state_hash: &"c".repeat(64),
+            latency_ms: 5,
+            tokens_out: 10,
+            suppressed_by: None,
+        },
+        limits,
+    );
+    assert!(err.is_err(), "H5: failed ledger insert must fail atomic commit");
+    assert_eq!(
+        s.load_repetition_ring(A, "tasks", t0 + 1_000, limits).unwrap().len(),
+        1,
+        "H5: repetition ring write must roll back with failed ledger insert"
+    );
+    assert_eq!(
+        s.feed(A, None, None, 10).unwrap().len(),
+        1,
+        "H5: feed_items write must roll back with failed ledger insert"
     );
 }

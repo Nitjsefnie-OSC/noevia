@@ -1,38 +1,45 @@
 //! Wave 4 Autonomy — Mechanic 2: Decide-Then-Speak server pipeline.
 //!
 //! Wires `autorouter::decide_speak` into `noevia-server` with every security and reliability
-//! invariant from Wave 4 PR 1 applied up front:
+//! invariant enforced fail-closed:
 //! - Default OFF behind strict admin switch `NOEVIA_DECIDE_SPEAK_V1=1` (verified startup constants
 //!   digest).
 //! - Pause / admin / `allows(user)` / `task_tools_enabled` checks FIRST before any LLM call,
-//!   tool execution, or feed emission.
-//! - Canonical Diary guards in Rust ONLY (`crate::agents_tick::text_touches_diary_canonical`,
-//!   reusing all 5 server Diary guards on candidate inputs, Tier-1 decoded envelopes, Phase-B
-//!   receipts, and Phase-C spoken text).
+//!   tool execution, or feed emission; mid-flight pause/not-allowed propagates immediately (`M1`).
+//! - Canonical Diary + control-char guards in Rust ONLY (`text_touches_diary_canonical`) on EVERY
+//!   prompt-entering and persisted string: `channel`, candidate fields, `forbidden_phrases`,
+//!   `loaded_model`, `feeling_words`, `top_need`, Tier-1 raw + decoded envelope + recursive decoded
+//!   `mv.args`, Phase-B `Ask`/`Deny` summaries + tool output, and Phase-C raw + final output (`H3`).
 //! - Single-model 16 GB budget & interactive preemption: defers immediately when `svc.busy(now_ms)`
-//!   (active Slot-0 interactive owner chat / admission leases) and ONLY reuses the already-loaded
-//!   single local model (`max_tokens <= 128`, `temperature = 0.0`, `enable_thinking = false`),
-//!   NEVER calling `loader.load()` or swapping models.
-//! - Single-flight (`BrainHarnessState::lock_decide_flight`) + CAS (`cas_decide_gen`) so
-//!   concurrent state moves/pauses drop stale emissions cleanly.
-//! - Phase B (Verify & Execute against `#4245`/`#4268` `ToolHost` + `decide_tool_call(..., "ask")`)
-//!   ALWAYS precedes Phase C (Speak), passing an immutable `&ExecutionReceipt`.
-//! - Hashes-only persistence in `agent_decision_events` and `agent_repetition_ring` (zero raw
-//!   prose or Diary text in audit/ring tables).
+//!   and reuses `agents_runner::pick_model(&models, engine.preferred().as_deref())` so embedding and
+//!   rerank rows are filtered out and `preferred()` is honored (`M6`), NEVER calling `loader.load()`.
+//! - Single-flight (`BrainHarnessState::lock_decide_flight`) + CAS (`current_decide_gen` /
+//!   `cas_decide_gen`) checked before Phase B, before Phase C, on Silent/Defer branches, and before
+//!   atomic commit (`H4`).
+//! - Phase B (Verify & Execute against governed `ToolHost` + `decide_tool_call(..., "ask")`)
+//!   ALWAYS precedes Phase C (Speak), passing an immutable `&ExecutionReceipt`; `ToolDecision::Ask`
+//!   opens a real persisted `needs-input` run + `approval_registry` question + approval feed card
+//!   (never fabricating an approval ID, `H5`).
+//! - Single atomic SQLite `IMMEDIATE` transaction (`Store::commit_decide_speak_emission`) for
+//!   `agent_repetition_ring` + optional `feed_items` + `agent_decision_events` using the canonical
+//!   fixture retention constants (`H5`, `M5`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use autorouter::decide_speak::{
     build_speak_request_body, build_tier1_request_body, finalize_speak_output,
-    parse_tier1_envelope_or_silent, render_deterministic_template, tier0_decide, DecideCandidate,
-    DecideSpeakError, DecisionEnvelope, DecisionKind, DecisionReasonCode, DecisionTier,
-    DecisionUrgency, ExecutionReceipt, MoveResult, RepetitionRingEntry, SpeakOutcome, Tier0Outcome,
+    parse_tier1_envelope_or_silent, render_deterministic_template, retention_limits, tier0_decide,
+    DecideCandidate, DecideSpeakError, DecisionEnvelope, DecisionKind, DecisionReasonCode,
+    DecisionTier, DecisionUrgency, ExecutionReceipt, MoveResult, RepetitionRingEntry, SpeakOutcome,
+    Tier0Outcome,
 };
 use autorouter::handover::SessionPrivacy;
 use autorouter::tick::TickActionFamily;
 use serde_json::{json, Value};
-use server_agents::{NewDecisionEvent, NewFeed, NewRepetitionRingEntry};
+use server_agents::{
+    DecideSpeakRetentionLimits, NewDecisionEvent, NewFeed, NewRepetitionRingEntry,
+};
 
 use crate::agents_runner::Service;
 use crate::agents_tick::{text_touches_diary_canonical, RHYTHM_TICK_TRIGGER};
@@ -41,6 +48,18 @@ use crate::brain_harness::BrainHarnessState;
 
 const TIER1_TIMEOUT: Duration = Duration::from_secs(15);
 const SPEAK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Convert canonical fixture retention constants from `autorouter::decide_speak` into
+/// `server_agents::DecideSpeakRetentionLimits` (`M5`: zero hardcoded driftable literals).
+pub(crate) fn decide_retention_limits() -> DecideSpeakRetentionLimits {
+    let r = retention_limits();
+    DecideSpeakRetentionLimits {
+        ring_max_entries_per_channel: r.ring_max_entries_per_channel,
+        ring_ttl_ms: r.ring_ttl_ms,
+        ledger_max_rows: r.ledger_max_rows,
+        ledger_ttl_ms: r.ledger_ttl_ms,
+    }
+}
 
 /// Error returned by the server Decide-Then-Speak orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,13 +111,18 @@ enum IdleModelCheck {
     NoModelLoaded,
 }
 
+enum PhaseBOutcome {
+    Completed(ExecutionReceipt),
+    DroppedStale,
+}
+
 fn audit_decide_denied(svc: &Service, user: &str, now_ms: i64, code: &str) {
     let _ = svc.store.audit(
         user,
         now_ms,
         &server_agents::Audit {
             run_id: None,
-            actor: "decide_speak",
+            actor: RHYTHM_TICK_TRIGGER,
             action: "decide.denied",
             target: None,
             outcome: "denied",
@@ -107,9 +131,47 @@ fn audit_decide_denied(svc: &Service, user: &str, now_ms: i64, code: &str) {
     );
 }
 
-/// Governance check run FIRST before any Tier-1 LLM call, Phase-B execution, or Phase-C Speak.
+fn contains_non_ws_control_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+/// Canonical Rust Diary + control-char guard applied to every prompt-entering or persisted string (`H3`).
+fn verify_str_canonical_diary(s: &str) -> Result<(), DecidePipelineError> {
+    if contains_non_ws_control_chars(s) {
+        return Err(DecidePipelineError::ControlCharsForbidden);
+    }
+    let cleaned = s.replace(['\n', '\r', '\t'], " ");
+    if text_touches_diary_canonical(&cleaned) {
+        return Err(DecidePipelineError::DiaryForbidden);
+    }
+    Ok(())
+}
+
+/// Recursive canonical Diary + control-char scan over decoded JSON strings & object keys (`H3`).
+fn verify_json_canonical_diary(val: &Value) -> Result<(), DecidePipelineError> {
+    match val {
+        Value::String(s) => verify_str_canonical_diary(s),
+        Value::Array(items) => {
+            for item in items {
+                verify_json_canonical_diary(item)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                verify_str_canonical_diary(k)?;
+                verify_json_canonical_diary(v)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Fail-closed governance check BEFORE any LLM call, tool call, or feed write.
 pub(crate) fn check_decide_governance(
-    svc: &Service,
+    svc: &Arc<Service>,
     user: &str,
     require_task_tools: bool,
 ) -> Result<(), DecidePipelineError> {
@@ -120,15 +182,15 @@ pub(crate) fn check_decide_governance(
     if !adm.enabled || !adm.allows(user) {
         return Err(DecidePipelineError::NotAllowed);
     }
-    if require_task_tools && !adm.task_tools_enabled {
-        return Err(DecidePipelineError::TaskToolsDisabled);
-    }
     let settings = svc
         .store
         .settings(user)
         .map_err(|e| DecidePipelineError::StoreError(format!("settings read failed: {e:?}")))?;
     if settings.paused {
         return Err(DecidePipelineError::UserPaused);
+    }
+    if require_task_tools && !adm.task_tools_enabled {
+        return Err(DecidePipelineError::TaskToolsDisabled);
     }
     Ok(())
 }
@@ -144,45 +206,44 @@ async fn check_decide_governance_async(
         check_decide_governance(&svc_bg, &user_bg, require_task_tools)
     })
     .await
-    .map_err(|_| DecidePipelineError::StoreError("governance_join_failed".to_owned()))?
+    .map_err(|_| DecidePipelineError::StoreError("governance join failed".to_owned()))?
 }
 
-/// Canonical server Diary check across all candidate strings (single Rust authority).
-fn verify_candidate_canonical_diary(c: &DecideCandidate) -> Result<(), DecidePipelineError> {
+fn verify_inputs_canonical_diary(
+    channel: &str,
+    cand: &DecideCandidate,
+    forbidden_phrases: &[String],
+) -> Result<(), DecidePipelineError> {
+    verify_str_canonical_diary(channel)?;
     for s in [
-        c.family.as_str(),
-        c.target_id.as_str(),
-        c.signature.as_str(),
-        c.world_state_hash.as_str(),
-        c.proposed_rationale.as_str(),
-        c.summary_facts.as_str(),
+        cand.family.as_str(),
+        cand.target_id.as_str(),
+        cand.signature.as_str(),
+        cand.world_state_hash.as_str(),
+        cand.proposed_rationale.as_str(),
+        cand.summary_facts.as_str(),
     ] {
-        if text_touches_diary_canonical(s) {
-            return Err(DecidePipelineError::DiaryForbidden);
-        }
+        verify_str_canonical_diary(s)?;
+    }
+    for phrase in forbidden_phrases {
+        verify_str_canonical_diary(phrase)?;
     }
     Ok(())
 }
 
-/// Canonical server Diary check across all decoded fields of a Tier-1 `DecisionEnvelope`.
 fn verify_envelope_canonical_diary(env: &DecisionEnvelope) -> Result<(), DecidePipelineError> {
-    if text_touches_diary_canonical(&env.rationale) {
-        return Err(DecidePipelineError::DiaryForbidden);
-    }
+    verify_str_canonical_diary(&env.rationale)?;
     for mv in &env.moves {
-        if text_touches_diary_canonical(&mv.tool) {
-            return Err(DecidePipelineError::DiaryForbidden);
-        }
-        let enc = serde_json::to_string(&mv.args).unwrap_or_default();
-        if text_touches_diary_canonical(&enc) {
-            return Err(DecidePipelineError::DiaryForbidden);
-        }
+        verify_str_canonical_diary(&mv.tool)?;
+        verify_json_canonical_diary(&mv.args)?;
     }
     Ok(())
 }
 
-/// Check interactive owner preemption FIRST (`svc.busy(now_ms)`), then inspect the already-loaded
-/// local model without EVER loading or swapping a model.
+/// Check interactive owner preemption FIRST (`svc.busy(now_ms)`), then select the already-loaded
+/// local chat model via `agents_runner::pick_model(&models, engine.preferred().as_deref())` so
+/// `--embedding` / `--rerank` rows are excluded and `preferred()` is honored (`M6`), without EVER
+/// loading or swapping a model.
 async fn resolve_loaded_local_model_if_idle(svc: &Service, now_ms: i64) -> IdleModelCheck {
     // D3: Protect Slot-0 interactive owner chat — defer immediately before touching the engine!
     if svc.busy(now_ms) {
@@ -198,21 +259,18 @@ async fn resolve_loaded_local_model_if_idle(svc: &Service, now_ms: i64) -> IdleM
     if svc.busy(now_ms) {
         return IdleModelCheck::OwnerActive;
     }
-    for m in models {
-        let loaded = m
-            .pointer("/status/value")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.eq_ignore_ascii_case("loaded"));
-        if loaded {
-            if let Some(id) = m.get("id").and_then(Value::as_str) {
-                let id = id.trim();
-                if !id.is_empty() && !text_touches_diary_canonical(id) {
-                    return IdleModelCheck::Ready(id.to_owned());
-                }
-            }
-        }
+    let preferred = engine.preferred();
+    let Some(picked) = crate::agents_runner::pick_model(&models, preferred.as_deref()) else {
+        return IdleModelCheck::NoModelLoaded;
+    };
+    let picked = picked.trim().to_owned();
+    if picked.is_empty()
+        || contains_non_ws_control_chars(&picked)
+        || text_touches_diary_canonical(&picked)
+    {
+        return IdleModelCheck::NoModelLoaded;
     }
-    IdleModelCheck::NoModelLoaded
+    IdleModelCheck::Ready(picked)
 }
 
 fn extract_completion_text_and_tokens(resp: &Value) -> (String, u64) {
@@ -245,25 +303,45 @@ fn map_ring_rows(rows: Vec<server_agents::RepetitionRingRow>) -> Vec<RepetitionR
 
 /// Phase B: Verify & Execute every move in `envelope.moves` through the governed `#4245`/`#4268`
 /// `ToolHost` + `decide_tool_call(..., "ask")` BEFORE Phase C (Speak) can ever run.
+///
+/// - Checks `harness.current_decide_gen() != snap_gen` before starting and before each move (`H4`).
+/// - Propagates mid-flight `UserPaused` / `NotAllowed` / `StoreError` immediately (`M1`); ONLY
+///   `TaskToolsDisabled` or an absent `ToolHost` maps to `error_code: "task_tools_disabled"`.
+/// - On `ToolDecision::Ask`, opens a real persisted run + `approval_registry` question + approval
+///   feed card via `Service::create_decide_approval_request` (`H5`), NEVER fabricating an ID.
+#[allow(clippy::too_many_arguments)]
 async fn execute_phase_b_moves(
     svc: &Arc<Service>,
     harness: &Arc<BrainHarnessState>,
     user: &str,
+    channel: &str,
     loaded_model: &str,
     envelope: &DecisionEnvelope,
     family_wire: &str,
+    snap_gen: u64,
     now_ms: i64,
-) -> Result<ExecutionReceipt, DecidePipelineError> {
+) -> Result<PhaseBOutcome, DecidePipelineError> {
+    if harness.current_decide_gen() != snap_gen {
+        return Ok(PhaseBOutcome::DroppedStale);
+    }
     if envelope.moves.is_empty() {
-        return Ok(ExecutionReceipt {
+        return Ok(PhaseBOutcome::Completed(ExecutionReceipt {
             run_id: None,
             move_results: Vec::new(),
             pending_approval_id: None,
-        });
+        }));
     }
 
-    // Re-check governance with `require_task_tools = true` before running any move.
-    let tools_allowed = check_decide_governance_async(svc, user, true).await.is_ok();
+    // M1: Propagate UserPaused / NotAllowed / StoreError immediately — NEVER swallow into
+    // `task_tools_disabled`, NEVER record a setback, and NEVER proceed to Phase-C Speak!
+    let tools_allowed = match check_decide_governance_async(svc, user, true).await {
+        Ok(()) => true,
+        Err(DecidePipelineError::TaskToolsDisabled) => false,
+        Err(e) => return Err(e),
+    };
+    if harness.current_decide_gen() != snap_gen {
+        return Ok(PhaseBOutcome::DroppedStale);
+    }
     let Some(host) = (if tools_allowed {
         svc.tool_host_arc()
     } else {
@@ -279,30 +357,51 @@ async fn execute_phase_b_moves(
             });
         }
         record_phase_b_setback(harness, family_wire, now_ms);
-        return Ok(ExecutionReceipt {
+        return Ok(PhaseBOutcome::Completed(ExecutionReceipt {
             run_id: None,
             move_results: results,
             pending_approval_id: None,
-        });
+        }));
     };
     let resolved = host.resolve(user, loaded_model, None).await;
     let live_policy = host.policy_snapshot(user, None).await;
     let user_dir = host.user_dir(user);
 
     let mut move_results = Vec::with_capacity(envelope.moves.len());
+    let mut receipt_run_id: Option<String> = None;
     let mut pending_approval_id: Option<String> = None;
     let mut any_failed = false;
 
     for mv in &envelope.moves {
-        // Canonical Diary guard on tool name + args right before execution.
-        if text_touches_diary_canonical(&mv.tool)
-            || text_touches_diary_canonical(&mv.args.to_string())
+        // Re-check governance & CAS before every individual tool invocation (`H4`, `M1`).
+        match check_decide_governance_async(svc, user, true).await {
+            Ok(()) => {}
+            Err(DecidePipelineError::TaskToolsDisabled) => {
+                any_failed = true;
+                move_results.push(MoveResult {
+                    tool: mv.tool.clone(),
+                    ok: false,
+                    error_code: Some("task_tools_disabled".to_owned()),
+                    summary: "Task tools are disabled.".to_owned(),
+                });
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        if harness.current_decide_gen() != snap_gen {
+            return Ok(PhaseBOutcome::DroppedStale);
+        }
+
+        // H3: Canonical Diary + control-char guard on tool name + decoded JSON args right before execution.
+        if verify_str_canonical_diary(&mv.tool).is_err()
+            || verify_json_canonical_diary(&mv.args).is_err()
         {
             audit_decide_denied(svc, user, now_ms, "diary_move");
             return Err(DecidePipelineError::DiaryForbidden);
         }
 
-        let Ok(jargs) = js_json::wtf16::parse(&mv.args.to_string()) else {
+        let args_str = mv.args.to_string();
+        let Ok(jargs) = js_json::wtf16::parse(&args_str) else {
             any_failed = true;
             move_results.push(MoveResult {
                 tool: mv.tool.clone(),
@@ -328,9 +427,9 @@ async fn execute_phase_b_moves(
                     let out = host
                         .execute(user, route, None, jargs, Arc::new(|| false))
                         .await;
-                    if text_touches_diary_canonical(&out.text) {
+                    if let Err(err) = verify_str_canonical_diary(&out.text) {
                         audit_decide_denied(svc, user, now_ms, "diary_tool_output");
-                        return Err(DecidePipelineError::DiaryForbidden);
+                        return Err(err);
                     }
                     let ok = !out.failed;
                     if !ok {
@@ -358,22 +457,69 @@ async fn execute_phase_b_moves(
                 }
             }
             ToolDecision::Ask { reason } => {
-                any_failed = true;
-                let aid = format!("pending-{}-{}", mv.tool, now_ms);
-                if pending_approval_id.is_none() {
-                    pending_approval_id = Some(aid);
+                // H3: Check Ask reason before persisting or forwarding into Speak prompt.
+                if let Err(err) = verify_str_canonical_diary(&reason) {
+                    audit_decide_denied(svc, user, now_ms, "diary_ask_reason");
+                    return Err(err);
                 }
-                move_results.push(MoveResult {
-                    tool: mv.tool.clone(),
-                    ok: false,
-                    error_code: Some("approval_required".to_owned()),
-                    summary: autorouter::decide_speak::clamp_chars(&reason, 160),
-                });
+                any_failed = true;
+                let safe_reason = autorouter::decide_speak::clamp_chars(&reason, 160);
+                // H5: Open a REAL persisted run + approval_registry question + approval feed card;
+                // never fabricate an unbacked approval ID!
+                if pending_approval_id.is_none() {
+                    let svc_bg = Arc::clone(svc);
+                    let user_bg = user.to_owned();
+                    let chan_bg = channel.to_owned();
+                    let fam_bg = family_wire.to_owned();
+                    let tool_bg = mv.tool.clone();
+                    let args_bg = autorouter::decide_speak::clamp_chars(&args_str, 512);
+                    let reason_bg = safe_reason.clone();
+                    let created = tokio::task::spawn_blocking(move || {
+                        svc_bg.create_decide_approval_request(
+                            &user_bg, &chan_bg, &fam_bg, &tool_bg, &args_bg, &reason_bg, now_ms,
+                        )
+                    })
+                    .await
+                    .map_err(|_| {
+                        DecidePipelineError::StoreError("approval_create_join_failed".to_owned())
+                    })?
+                    .map_err(|e| {
+                        DecidePipelineError::StoreError(format!("approval_create_failed: {e:?}"))
+                    })?;
+                    if let Some((rid, aid)) = created {
+                        receipt_run_id = Some(rid);
+                        pending_approval_id = Some(aid);
+                        move_results.push(MoveResult {
+                            tool: mv.tool.clone(),
+                            ok: false,
+                            error_code: Some("approval_required".to_owned()),
+                            summary: safe_reason,
+                        });
+                    } else {
+                        move_results.push(MoveResult {
+                            tool: mv.tool.clone(),
+                            ok: false,
+                            error_code: Some("approval_unavailable".to_owned()),
+                            summary: "Approval queue unavailable; tool was not run.".to_owned(),
+                        });
+                    }
+                } else {
+                    move_results.push(MoveResult {
+                        tool: mv.tool.clone(),
+                        ok: false,
+                        error_code: Some("approval_deferred".to_owned()),
+                        summary: safe_reason,
+                    });
+                }
             }
             ToolDecision::Deny { message, is_diary } => {
                 if is_diary {
                     audit_decide_denied(svc, user, now_ms, "diary_denied");
                     return Err(DecidePipelineError::DiaryForbidden);
+                }
+                if let Err(err) = verify_str_canonical_diary(&message) {
+                    audit_decide_denied(svc, user, now_ms, "diary_deny_message");
+                    return Err(err);
                 }
                 any_failed = true;
                 move_results.push(MoveResult {
@@ -390,66 +536,70 @@ async fn execute_phase_b_moves(
         record_phase_b_setback(harness, family_wire, now_ms);
     }
 
-    Ok(ExecutionReceipt {
-        run_id: None,
+    Ok(PhaseBOutcome::Completed(ExecutionReceipt {
+        run_id: receipt_run_id,
         move_results,
         pending_approval_id,
-    })
+    }))
 }
 
 fn record_phase_b_setback(harness: &BrainHarnessState, family_wire: &str, now_ms: i64) {
     let fam = TickActionFamily::parse_wire(family_wire).unwrap_or(TickActionFamily::HealthCheck);
     let ts = u64::try_from(now_ms.max(0)).unwrap_or(0);
-    let _ = harness.record_tick_outcome(SessionPrivacy::StandardLocal, fam, false, false, ts);
+    let _ = harness.record_tick_outcome_for_decide_flight(
+        SessionPrivacy::StandardLocal,
+        fam,
+        false,
+        false,
+        ts,
+    );
 }
 
-/// Optional Phase-A Tier-0 pre-filter for `TickProposal` ingestion when `NOEVIA_DECIDE_SPEAK_V1=1`:
-/// returns `Ok(true)` if the proposal passes Tier 0, `Ok(false)` if suppressed/deferred at Tier 0
-/// (and logged to `agent_decision_events`).
-pub(crate) fn gate_tick_proposal_tier0(
-    svc: &Service,
+#[allow(clippy::too_many_arguments)]
+async fn drop_stale_flight(
+    svc: &Arc<Service>,
     user: &str,
     channel: &str,
-    privacy: SessionPrivacy,
-    cand: &DecideCandidate,
+    run_id: Option<&str>,
     now_ms: i64,
-) -> Result<bool, DecidePipelineError> {
-    verify_candidate_canonical_diary(cand)?;
-    let rows = svc
-        .store
-        .load_repetition_ring(user, channel, now_ms)
-        .map_err(|e| DecidePipelineError::StoreError(format!("ring load failed: {e:?}")))?;
-    let ring = map_ring_rows(rows);
-    match tier0_decide(privacy, cand, &ring, now_ms)? {
-        Tier0Outcome::Decided {
-            envelope,
-            suppressed_by,
-        } if matches!(
-            envelope.decision,
-            DecisionKind::Silent | DecisionKind::DeferToWaitingRoom
-        ) =>
-        {
-            let _ = svc.store.record_decision_event(&NewDecisionEvent {
-                user_id: user,
-                channel,
-                run_id: None,
-                at: now_ms,
-                tier: 0,
-                decision: envelope.decision.as_str(),
-                reason_code: envelope.reason_code.as_str(),
-                world_state_hash: &cand.world_state_hash,
-                latency_ms: 0,
-                tokens_out: 0,
-                suppressed_by,
-            });
-            Ok(false)
-        }
-        _ => Ok(true),
+    tier: DecisionTier,
+    envelope: DecisionEnvelope,
+    receipt: Option<ExecutionReceipt>,
+    spoken: Option<SpeakOutcome>,
+    world_state_hash: &str,
+    latency_ms: u64,
+    tokens_total: u64,
+) -> DecideSpeakFlightOutcome {
+    record_ledger_async(
+        svc,
+        user,
+        channel,
+        run_id,
+        now_ms,
+        tier,
+        envelope.decision,
+        envelope.reason_code,
+        world_state_hash,
+        latency_ms,
+        tokens_total,
+        Some("stale_decide_gen"),
+    )
+    .await;
+    DecideSpeakFlightOutcome {
+        tier,
+        envelope,
+        receipt,
+        spoken,
+        feed_item_id: None,
+        suppressed_by: Some("stale_decide_gen".to_owned()),
+        dropped_stale: true,
+        latency_ms,
+        tokens_out: tokens_total,
     }
 }
 
 /// Full end-to-end **Decide -> Execute -> Speak** flight serialized by `BrainHarnessState::lock_decide_flight`
-/// with CAS (`cas_decide_gen`) and optional feed emission (`emit_to_feed`).
+/// with CAS (`current_decide_gen` / `cas_decide_gen`) and single-transaction atomic commit (`H5`).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_decide_execute_speak(
     svc: &Arc<Service>,
@@ -470,7 +620,7 @@ pub async fn run_decide_execute_speak(
         .decide_constants_digest()
         .map_err(|_| DecidePipelineError::ConstantsMismatch)?;
 
-    // 1. Privacy + canonical server Diary guard BEFORE governance/disk/LLM.
+    // 1. Privacy + canonical server Diary/control-char guards on ALL inputs BEFORE governance/disk/LLM (`H3`).
     match privacy {
         SessionPrivacy::StandardLocal => {}
         SessionPrivacy::DiaryPrivate => {
@@ -483,7 +633,7 @@ pub async fn run_decide_execute_speak(
         }
     }
     candidate.validate()?;
-    verify_candidate_canonical_diary(candidate)?;
+    verify_inputs_canonical_diary(channel, candidate, forbidden_phrases)?;
 
     // 2. Pause / admin / allows check FIRST before touching ring/LLM/tools!
     check_decide_governance_async(svc, user, false).await?;
@@ -493,6 +643,7 @@ pub async fn run_decide_execute_speak(
     let _flight = harness.lock_decide_flight().await;
     check_decide_governance_async(svc, user, false).await?;
     let snap_gen = harness.current_decide_gen();
+    let limits = decide_retention_limits();
 
     let svc_bg = Arc::clone(svc);
     let user_bg = user.to_owned();
@@ -500,107 +651,146 @@ pub async fn run_decide_execute_speak(
     let ring_rows = tokio::task::spawn_blocking(move || {
         svc_bg
             .store
-            .load_repetition_ring(&user_bg, &chan_bg, now_ms)
+            .load_repetition_ring(&user_bg, &chan_bg, now_ms, limits)
     })
     .await
-    .map_err(|_| DecidePipelineError::StoreError("ring_join_failed".to_owned()))?
+    .map_err(|_| DecidePipelineError::StoreError("ring load join failed".to_owned()))?
     .map_err(|e| DecidePipelineError::StoreError(format!("ring load failed: {e:?}")))?;
     let ring = map_ring_rows(ring_rows);
 
-    // 4. Phase A — Tier 0 deterministic rule gate (0 ms, 0 GPU).
-    let (tier, envelope, suppressed_tier, tokens_tier1, loaded_model_opt) =
-        match tier0_decide(privacy, candidate, &ring, now_ms)? {
-            Tier0Outcome::Decided {
-                envelope,
-                suppressed_by,
-            } => (
+    let mut tokens_total: u64 = 0;
+
+    // 4. Phase A — Tier 0 deterministic rules, escalating to Tier 1 ONLY if Ambiguous & idle.
+    let (tier, envelope, suppressed_tier, resolved_model): (
+        DecisionTier,
+        DecisionEnvelope,
+        Option<&'static str>,
+        Option<String>,
+    ) = match tier0_decide(privacy, candidate, &ring, now_ms)? {
+        Tier0Outcome::Decided {
+            envelope,
+            suppressed_by,
+        } => (DecisionTier::Tier0, envelope, suppressed_by, None),
+        Tier0Outcome::Ambiguous {
+            forbidden_rationale_hashes,
+        } => match resolve_loaded_local_model_if_idle(svc, now_ms).await {
+            IdleModelCheck::OwnerActive => (
                 DecisionTier::Tier0,
-                envelope,
-                suppressed_by,
-                0_u64,
-                None::<String>,
+                DecisionEnvelope {
+                    decision: DecisionKind::DeferToWaitingRoom,
+                    reason_code: DecisionReasonCode::OwnerActiveDeferred,
+                    urgency: candidate.urgency,
+                    rationale: "Owner interactive chat is active; deferring Tier-1 Decide."
+                        .to_owned(),
+                    moves: Vec::new(),
+                },
+                Some("owner_active_preempt"),
+                None,
             ),
-            Tier0Outcome::Ambiguous { .. } => {
-                // Phase A — Tier 1: check interactive owner preemption FIRST!
-                match resolve_loaded_local_model_if_idle(svc, now_ms).await {
-                    IdleModelCheck::OwnerActive => (
+            IdleModelCheck::NoModelLoaded => (
+                DecisionTier::Tier0,
+                DecisionEnvelope {
+                    decision: DecisionKind::DeferToWaitingRoom,
+                    reason_code: DecisionReasonCode::NoModelLoadedDeferred,
+                    urgency: candidate.urgency,
+                    rationale: "No local chat model is loaded; deferring Tier-1 Decide.".to_owned(),
+                    moves: Vec::new(),
+                },
+                Some("no_model_loaded"),
+                None,
+            ),
+            IdleModelCheck::Ready(model_id) => {
+                // Re-check CAS before issuing Tier-1 LLM call.
+                if harness.current_decide_gen() != snap_gen {
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    return Ok(drop_stale_flight(
+                        svc,
+                        user,
+                        channel,
+                        None,
+                        now_ms,
                         DecisionTier::Tier0,
                         DecisionEnvelope {
-                            decision: DecisionKind::DeferToWaitingRoom,
+                            decision: DecisionKind::Silent,
+                            reason_code: DecisionReasonCode::UnchangedState,
+                            urgency: DecisionUrgency::Low,
+                            rationale: "State moved before Tier-1 Decide.".to_owned(),
                             moves: Vec::new(),
-                            reason_code: DecisionReasonCode::OwnerActiveDeferred,
-                            rationale: "Deferred while owner chat is active.".to_owned(),
-                            urgency: candidate.urgency,
                         },
-                        Some("owner_active"),
-                        0_u64,
                         None,
-                    ),
-                    IdleModelCheck::NoModelLoaded => (
-                        DecisionTier::Tier0,
-                        DecisionEnvelope {
-                            decision: DecisionKind::DeferToWaitingRoom,
-                            moves: Vec::new(),
-                            reason_code: DecisionReasonCode::NoModelLoadedDeferred,
-                            rationale: "Deferred because no local model is loaded.".to_owned(),
-                            urgency: candidate.urgency,
-                        },
-                        Some("no_model_loaded"),
-                        0_u64,
                         None,
-                    ),
-                    IdleModelCheck::Ready(loaded_model) => {
-                        let req_body =
-                            build_tier1_request_body(&loaded_model, candidate, forbidden_phrases)?;
-                        let Some(engine) = svc.engine_arc() else {
-                            return Err(DecidePipelineError::StoreError(
-                                "engine_unavailable".to_owned(),
-                            ));
-                        };
-                        match engine.complete(req_body, TIER1_TIMEOUT).await {
-                            Ok(resp) => {
-                                let (raw_text, tokens_out) =
-                                    extract_completion_text_and_tokens(&resp);
-                                if text_touches_diary_canonical(&raw_text) {
-                                    audit_decide_denied(svc, user, now_ms, "diary_tier1_output");
-                                    return Err(DecidePipelineError::DiaryForbidden);
-                                }
-                                let (env, suppressed) =
-                                    parse_tier1_envelope_or_silent(raw_text.as_bytes())?;
-                                verify_envelope_canonical_diary(&env)?;
-                                (
-                                    DecisionTier::Tier1,
-                                    env,
-                                    suppressed,
-                                    tokens_out,
-                                    Some(loaded_model),
-                                )
-                            }
-                            Err(()) => (
-                                DecisionTier::Tier1,
-                                DecisionEnvelope {
-                                    decision: DecisionKind::Silent,
-                                    moves: Vec::new(),
-                                    reason_code: DecisionReasonCode::Tier1ParseFallback,
-                                    rationale: "Suppressed after Tier-1 backend error.".to_owned(),
-                                    urgency: DecisionUrgency::Low,
-                                },
-                                Some("tier1_engine_error"),
-                                0_u64,
-                                Some(loaded_model),
-                            ),
+                        &candidate.world_state_hash,
+                        latency_ms,
+                        tokens_total,
+                    )
+                    .await);
+                }
+                // L2: pass forbidden_rationale_hashes into Tier-1 prompt body.
+                let req = build_tier1_request_body(
+                    &model_id,
+                    candidate,
+                    forbidden_phrases,
+                    &forbidden_rationale_hashes,
+                )?;
+                let resp = if let Some(engine) = svc.engine_arc() {
+                    engine.complete(req, TIER1_TIMEOUT).await
+                } else {
+                    Err(())
+                };
+                match resp {
+                    Ok(v) => {
+                        let (raw_text, tok) = extract_completion_text_and_tokens(&v);
+                        tokens_total = tokens_total.saturating_add(tok);
+                        if let Err(err) = verify_str_canonical_diary(&raw_text) {
+                            audit_decide_denied(svc, user, now_ms, "diary_tier1_output");
+                            return Err(err);
                         }
+                        let (env, sup) = parse_tier1_envelope_or_silent(raw_text.as_bytes())?;
+                        verify_envelope_canonical_diary(&env)?;
+                        (DecisionTier::Tier1, env, sup, Some(model_id))
                     }
+                    Err(()) => (
+                        DecisionTier::Tier1,
+                        DecisionEnvelope {
+                            decision: DecisionKind::Silent,
+                            reason_code: DecisionReasonCode::Tier1ParseFallback,
+                            urgency: DecisionUrgency::Low,
+                            rationale: "Tier-1 model call failed; defaulting silent.".to_owned(),
+                            moves: Vec::new(),
+                        },
+                        Some("tier1_call_failed"),
+                        Some(model_id),
+                    ),
                 }
             }
-        };
+        },
+    };
 
-    // If Phase A decided Silent or DeferToWaitingRoom -> record ledger event and stop (0 messages!).
+    // If Phase A decided Silent or DeferToWaitingRoom, zero Phase B / Phase C / feed emission!
     if matches!(
         envelope.decision,
         DecisionKind::Silent | DecisionKind::DeferToWaitingRoom
     ) {
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // H4: Check staleness even on Silent/DeferToWaitingRoom branches.
+        if harness.current_decide_gen() != snap_gen {
+            return Ok(drop_stale_flight(
+                svc,
+                user,
+                channel,
+                None,
+                now_ms,
+                tier,
+                envelope,
+                None,
+                None,
+                &candidate.world_state_hash,
+                latency_ms,
+                tokens_total,
+            )
+            .await);
+        }
         record_ledger_async(
             svc,
             user,
@@ -612,7 +802,7 @@ pub async fn run_decide_execute_speak(
             envelope.reason_code,
             &candidate.world_state_hash,
             latency_ms,
-            tokens_tier1,
+            tokens_total,
             suppressed_tier,
         )
         .await;
@@ -625,31 +815,107 @@ pub async fn run_decide_execute_speak(
             suppressed_by: suppressed_tier.map(str::to_owned),
             dropped_stale: false,
             latency_ms,
-            tokens_out: tokens_tier1,
+            tokens_out: tokens_total,
         });
     }
 
-    // 5. Phase B — Verify & Execute moves BEFORE any Speak step runs!
-    let model_for_tools = loaded_model_opt.as_deref().unwrap_or("");
-    let receipt = execute_phase_b_moves(
+    // 5. H4 + M1: Pre-Phase-B governance + CAS staleness check BEFORE any tool side effects!
+    check_decide_governance_async(svc, user, false).await?;
+    if harness.current_decide_gen() != snap_gen {
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return Ok(drop_stale_flight(
+            svc,
+            user,
+            channel,
+            None,
+            now_ms,
+            tier,
+            envelope,
+            None,
+            None,
+            &candidate.world_state_hash,
+            latency_ms,
+            tokens_total,
+        )
+        .await);
+    }
+
+    // 6. Phase B — Verify & Execute moves BEFORE Phase C (Speak) can ever run!
+    let model_for_b = resolved_model.as_deref().unwrap_or("");
+    let receipt = match execute_phase_b_moves(
         svc,
         harness,
         user,
-        model_for_tools,
+        channel,
+        model_for_b,
         &envelope,
         &candidate.family,
+        snap_gen,
         now_ms,
     )
-    .await?;
+    .await?
+    {
+        PhaseBOutcome::Completed(r) => r,
+        PhaseBOutcome::DroppedStale => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return Ok(drop_stale_flight(
+                svc,
+                user,
+                channel,
+                None,
+                now_ms,
+                tier,
+                envelope,
+                None,
+                None,
+                &candidate.world_state_hash,
+                latency_ms,
+                tokens_total,
+            )
+            .await);
+        }
+    };
 
-    // 6. Phase C — Speak (strictly grounded in `&receipt`).
-    let mut tokens_total = tokens_tier1;
-    let use_template_only = candidate.is_routine_alert
-        || loaded_model_opt.is_none()
-        || svc.busy(now_ms)
-        || svc.engine_arc().is_none();
+    // 7. H4: Pre-Phase-C governance + CAS staleness check BEFORE Speak LLM call!
+    check_decide_governance_async(svc, user, false).await?;
+    if harness.current_decide_gen() != snap_gen {
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let rid = receipt.run_id.clone();
+        return Ok(drop_stale_flight(
+            svc,
+            user,
+            channel,
+            rid.as_deref(),
+            now_ms,
+            tier,
+            envelope,
+            Some(receipt),
+            None,
+            &candidate.world_state_hash,
+            latency_ms,
+            tokens_total,
+        )
+        .await);
+    }
 
-    let (candidate_text, used_llm) = if use_template_only {
+    // 8. Phase C — Speak (deterministic template for routine alerts or when busy/no model;
+    //    structured SpeakEnvelope JSON LLM call verified 1-to-1 against `&receipt` otherwise).
+    let speak_model = if candidate.is_routine_alert {
+        None
+    } else if let Some(ref m) = resolved_model {
+        if svc.busy(now_ms) {
+            None
+        } else {
+            Some(m.clone())
+        }
+    } else {
+        match resolve_loaded_local_model_if_idle(svc, now_ms).await {
+            IdleModelCheck::Ready(m) => Some(m),
+            IdleModelCheck::OwnerActive | IdleModelCheck::NoModelLoaded => None,
+        }
+    };
+
+    let (candidate_text, used_llm) = if candidate.is_routine_alert || speak_model.is_none() {
         (
             render_deterministic_template(
                 &receipt,
@@ -661,7 +927,7 @@ pub async fn run_decide_execute_speak(
             false,
         )
     } else {
-        let loaded_model = loaded_model_opt.as_deref().unwrap_or("");
+        let loaded_model = speak_model.as_deref().unwrap_or("");
         let tick_now = harness.readout_tick_now(u64::try_from(now_ms.max(0)).unwrap_or(0));
         let feeling_words = tick_now
             .as_ref()
@@ -685,6 +951,15 @@ pub async fn run_decide_execute_speak(
                     .to_owned()
             })
             .unwrap_or_else(|| "maintenance".to_owned());
+
+        // H3: Run canonical Diary + control-char guard on EVERY Speak prompt input!
+        if let Err(err) = verify_str_canonical_diary(feeling_words)
+            .and_then(|()| verify_str_canonical_diary(&top_need))
+        {
+            audit_decide_denied(svc, user, now_ms, "diary_speak_prompt");
+            return Err(err);
+        }
+
         let speak_req = build_speak_request_body(
             loaded_model,
             &receipt,
@@ -703,9 +978,9 @@ pub async fn run_decide_execute_speak(
             Ok(resp) => {
                 let (txt, tok) = extract_completion_text_and_tokens(&resp);
                 tokens_total = tokens_total.saturating_add(tok);
-                if text_touches_diary_canonical(&txt) {
+                if let Err(err) = verify_str_canonical_diary(&txt) {
                     audit_decide_denied(svc, user, now_ms, "diary_speak_output");
-                    return Err(DecidePipelineError::DiaryForbidden);
+                    return Err(err);
                 }
                 (txt, true)
             }
@@ -736,44 +1011,34 @@ pub async fn run_decide_execute_speak(
         &ring,
     )?;
 
-    if text_touches_diary_canonical(&spoken.text) {
+    if let Err(err) = verify_str_canonical_diary(&spoken.text) {
         audit_decide_denied(svc, user, now_ms, "diary_final_speak");
-        return Err(DecidePipelineError::DiaryForbidden);
+        return Err(err);
     }
 
-    // 7. Re-check governance + CAS commit BEFORE emitting any user-facing feed item or mutating ring!
+    // 9. Re-check governance + CAS commit BEFORE atomically persisting ring + feed + ledger (`H4`, `H5`).
     check_decide_governance_async(svc, user, false).await?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if !harness.cas_decide_gen(snap_gen) {
-        record_ledger_async(
+        let rid = receipt.run_id.clone();
+        return Ok(drop_stale_flight(
             svc,
             user,
             channel,
-            receipt.run_id.as_deref(),
+            rid.as_deref(),
             now_ms,
             tier,
-            envelope.decision,
-            envelope.reason_code,
+            envelope,
+            Some(receipt),
+            Some(spoken),
             &candidate.world_state_hash,
             latency_ms,
             tokens_total,
-            Some("stale_decide_gen"),
         )
-        .await;
-        return Ok(DecideSpeakFlightOutcome {
-            tier,
-            envelope,
-            receipt: Some(receipt),
-            spoken: Some(spoken),
-            feed_item_id: None,
-            suppressed_by: Some("stale_decide_gen".to_owned()),
-            dropped_stale: true,
-            latency_ms,
-            tokens_out: tokens_total,
-        });
+        .await);
     }
 
-    // Persist hashes-only repetition ring + optional feed emission + decision ledger.
+    // H5 + M5 + L2: Single atomic SQLite IMMEDIATE transaction for ring + optional feed + ledger.
     let svc_commit = Arc::clone(svc);
     let user_c = user.to_owned();
     let chan_c = channel.to_owned();
@@ -784,83 +1049,77 @@ pub async fn run_decide_execute_speak(
     let rhash_c = spoken.rationale_hash.clone();
     let fps_c = spoken.ngram_fp.clone();
     let text_c = spoken.text.clone();
+    let should_emit = emit_to_feed && spoken.should_emit;
     let reason_str = envelope.reason_code.as_str();
     let decision_str = envelope.decision.as_str();
     let suppressed_final = spoken.suppressed_by.or(suppressed_tier);
     let run_id_c = receipt.run_id.clone();
-    let title_c = if candidate.is_brief {
-        "Daily brief".to_owned()
-    } else {
-        format!("Update ({})", envelope.reason_code.as_str())
-    };
+    let title_c = autorouter::decide_speak::clamp_chars(&candidate.family, 80);
     let kind_c = if candidate.is_brief {
-        "brief"
+        "brief.nudge"
     } else {
-        "decide_speak"
+        "decide.speak"
     };
 
-    let feed_item_id =
+    let commit_res =
         tokio::task::spawn_blocking(move || -> Result<Option<String>, DecidePipelineError> {
-            // Final synchronous pause/allows guard right before writing ring + feed.
+            // Final synchronous governance re-check right before writing ring/feed/ledger.
             check_decide_governance(&svc_commit, &user_c, false)?;
-            svc_commit
-                .store
-                .record_repetition_entry(&NewRepetitionRingEntry {
-                    user_id: &user_c,
-                    channel: &chan_c,
-                    family: &fam_c,
-                    target_id: &target_c,
-                    signature: &sig_c,
-                    world_state_hash: &hash_c,
-                    rationale_hash: &rhash_c,
-                    ngram_fp: &fps_c,
-                    count: 1,
-                    last_at: now_ms,
-                })
-                .map_err(|e| {
-                    DecidePipelineError::StoreError(format!("ring record failed: {e:?}"))
-                })?;
-            let feed_id = if emit_to_feed {
-                let body = json!({
-                    "markdown": text_c,
-                    "reason_code": reason_str,
-                    "actor": RHYTHM_TICK_TRIGGER,
-                });
-                Some(
-                    svc_commit
-                        .store
-                        .add_feed(
-                            &user_c,
-                            NewFeed {
-                                run_id: run_id_c.as_deref(),
-                                kind: kind_c,
-                                channel: &chan_c,
-                                title: &title_c,
-                                body: &body,
-                            },
-                            now_ms,
-                        )
-                        .map_err(|e| {
-                            DecidePipelineError::StoreError(format!("add_feed failed: {e:?}"))
-                        })?,
-                )
+            let body = json!({
+                "markdown": text_c,
+                "reason_code": reason_str,
+                "actor": RHYTHM_TICK_TRIGGER,
+            });
+            let feed_opt = if should_emit {
+                Some((
+                    user_c.as_str(),
+                    NewFeed {
+                        run_id: run_id_c.as_deref(),
+                        kind: kind_c,
+                        channel: &chan_c,
+                        title: &title_c,
+                        body: &body,
+                    },
+                    now_ms,
+                ))
             } else {
                 None
             };
-            let _ = svc_commit.store.record_decision_event(&NewDecisionEvent {
-                user_id: &user_c,
-                channel: &chan_c,
-                run_id: run_id_c.as_deref(),
-                at: now_ms,
-                tier: i64::from(tier as u8),
-                decision: decision_str,
-                reason_code: reason_str,
-                world_state_hash: &hash_c,
-                latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
-                tokens_out: i64::try_from(tokens_total).unwrap_or(i64::MAX),
-                suppressed_by: suppressed_final,
-            });
-            Ok(feed_id)
+            let committed = svc_commit
+                .store
+                .commit_decide_speak_emission(
+                    &NewRepetitionRingEntry {
+                        user_id: &user_c,
+                        channel: &chan_c,
+                        family: &fam_c,
+                        target_id: &target_c,
+                        signature: &sig_c,
+                        world_state_hash: &hash_c,
+                        rationale_hash: &rhash_c,
+                        ngram_fp: &fps_c,
+                        count: 1,
+                        last_at: now_ms,
+                    },
+                    feed_opt,
+                    &NewDecisionEvent {
+                        user_id: &user_c,
+                        channel: &chan_c,
+                        run_id: run_id_c.as_deref(),
+                        at: now_ms,
+                        tier: i64::from(tier as u8),
+                        decision: decision_str,
+                        reason_code: reason_str,
+                        world_state_hash: &hash_c,
+                        latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
+                        tokens_out: i64::try_from(tokens_total).unwrap_or(i64::MAX),
+                        suppressed_by: suppressed_final,
+                    },
+                    limits,
+                )
+                .map_err(|e| {
+                    DecidePipelineError::StoreError(format!("atomic decide commit failed: {e:?}"))
+                })?;
+            Ok(committed.feed_id)
         })
         .await
         .map_err(|_| DecidePipelineError::StoreError("commit_join_failed".to_owned()))??;
@@ -870,7 +1129,7 @@ pub async fn run_decide_execute_speak(
         envelope,
         receipt: Some(receipt),
         spoken: Some(spoken),
-        feed_item_id,
+        feed_item_id: commit_res,
         suppressed_by: suppressed_final.map(str::to_owned),
         dropped_stale: false,
         latency_ms,
@@ -898,20 +1157,24 @@ async fn record_ledger_async(
     let chan_bg = channel.to_owned();
     let rid_bg = run_id.map(str::to_owned);
     let hash_bg = world_state_hash.to_owned();
+    let limits = decide_retention_limits();
     let _ = tokio::task::spawn_blocking(move || {
-        let _ = svc_bg.store.record_decision_event(&NewDecisionEvent {
-            user_id: &user_bg,
-            channel: &chan_bg,
-            run_id: rid_bg.as_deref(),
-            at: now_ms,
-            tier: i64::from(tier as u8),
-            decision: decision.as_str(),
-            reason_code: reason_code.as_str(),
-            world_state_hash: &hash_bg,
-            latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
-            tokens_out: i64::try_from(tokens_out).unwrap_or(i64::MAX),
-            suppressed_by,
-        });
+        let _ = svc_bg.store.record_decision_event(
+            &NewDecisionEvent {
+                user_id: &user_bg,
+                channel: &chan_bg,
+                run_id: rid_bg.as_deref(),
+                at: now_ms,
+                tier: i64::from(tier as u8),
+                decision: decision.as_str(),
+                reason_code: reason_code.as_str(),
+                world_state_hash: &hash_bg,
+                latency_ms: i64::try_from(latency_ms).unwrap_or(i64::MAX),
+                tokens_out: i64::try_from(tokens_out).unwrap_or(i64::MAX),
+                suppressed_by,
+            },
+            limits,
+        );
     })
     .await;
 }

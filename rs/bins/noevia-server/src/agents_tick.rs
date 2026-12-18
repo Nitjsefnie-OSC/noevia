@@ -1242,6 +1242,37 @@ fn map_refusal_to_tick_error(r: server_agents::Refusal) -> TickDispatchError {
     }
 }
 
+fn map_decide_error_to_tick_error(
+    e: crate::agents_decide::DecidePipelineError,
+) -> TickDispatchError {
+    use crate::agents_decide::DecidePipelineError as E;
+    match e {
+        E::DiaryForbidden => TickDispatchError::DiaryForbidden,
+        E::TemporaryNotPersisted => TickDispatchError::TemporaryNotPersisted,
+        E::ControlCharsForbidden => TickDispatchError::ControlCharsForbidden,
+        E::ConstantsMismatch => TickDispatchError::ConstantsMismatch,
+        E::NotAllowed => TickDispatchError::NotAllowed,
+        E::UserPaused => TickDispatchError::UserPaused,
+        E::TaskToolsDisabled => TickDispatchError::TaskToolsDisabled,
+        E::Disabled => TickDispatchError::InvalidProposal("decide_speak_disabled"),
+        E::InvalidInput(code) => TickDispatchError::InvalidProposal(code),
+        E::StoreError(msg) => TickDispatchError::StoreError(msg),
+    }
+}
+
+fn resolve_tick_world_state_hash(bundle: &TickRunnerOutput, proposal: &TickProposal) -> String {
+    if let Some(h) = bundle.state.last_world_state_hash.as_deref() {
+        if autorouter::decide_speak::is_valid_sha256_hex(h) {
+            return h.to_owned();
+        }
+    }
+    if autorouter::decide_speak::is_valid_sha256_hex(&proposal.world_state_hash) {
+        return proposal.world_state_hash.clone();
+    }
+    let canonical = serde_json::to_string(&bundle.state).unwrap_or_default();
+    autorouter::decide_speak::rationale_sha256(&canonical)
+}
+
 /// Apply a validated runner bundle against `(svc, harness, snap_gen)` with **two-phase
 /// stage-without-spawn -> CAS commit -> spawn/abort** semantics (R6-1 + R7-1):
 /// - If `harness.current_tick_gen() != snap_gen`, drops the stale bundle with zero dispatch and
@@ -1378,6 +1409,11 @@ pub async fn run_sealed_tick_and_ingest(
     let constants_digest = harness
         .tick_constants_digest()
         .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    if cfg.decide_speak_v1 {
+        let _ = harness
+            .decide_constants_digest()
+            .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    }
     // R6-1: Check admin + task_tools_enabled + !paused BEFORE reading files or starting Docker!
     check_tick_governance_async(svc, user).await?;
 
@@ -1388,6 +1424,9 @@ pub async fn run_sealed_tick_and_ingest(
     let (state, snap_gen) = harness
         .snapshot_tick_state_with_gen()
         .ok_or_else(|| TickDispatchError::StoreError("tick_state_unavailable".to_owned()))?;
+    // H1: Capture the previously persisted failure signature BEFORE running the container so a
+    // stale carried-over failure signature never defeats Tier-0 `unchanged_state` suppression.
+    let prev_failure_sig = state.last_failure_signature.clone();
     let workspace_files = read_workspace_files_sealed_async(cfg.workspace_root.clone()).await?;
 
     let req_body = serde_json::json!({
@@ -1404,55 +1443,114 @@ pub async fn run_sealed_tick_and_ingest(
     let stdout_bytes = execute_sealed_tick_container(cfg, &stdin_bytes).await?;
     let bundle = validate_runner_bundle_bytes(svc, user, privacy, &stdout_bytes, now_ms)?;
 
+    // H1 + M2: When `NOEVIA_DECIDE_SPEAK_V1` is enabled and the tick proposes an action, run the
+    // real end-to-end Decide -> Execute -> Speak pipeline (populating `agent_repetition_ring`,
+    // `feed_items`, and `agent_decision_events` atomically) and commit `bundle.state` via CAS.
+    if cfg.decide_speak_v1 {
+        if let TickDecision::Propose { proposal, .. } = &bundle.decision {
+            if harness.current_tick_gen() != snap_gen {
+                return Ok((bundle, None));
+            }
+            let world_state_hash = resolve_tick_world_state_hash(&bundle, proposal);
+            let raw_sig = bundle.state.last_failure_signature.as_deref().unwrap_or("");
+            let sig = if autorouter::decide_speak::is_valid_bounded_id(raw_sig, false) {
+                raw_sig.to_owned()
+            } else {
+                String::new()
+            };
+            let has_new_external_event =
+                !sig.is_empty() && prev_failure_sig.as_deref() != Some(raw_sig);
+            let quiet_hours = signals.local_hour >= 22 || signals.local_hour <= 6;
+            let svc_cap = Arc::clone(svc);
+            let user_cap = user.to_owned();
+            let budget_cap_hit = tokio::task::spawn_blocking(move || {
+                matches!(
+                    svc_cap
+                        .store
+                        .check_run_admission(&user_cap, now_ms, false, false),
+                    Ok(Err(server_agents::Refusal::Cap))
+                )
+            })
+            .await
+            .map_err(|_| TickDispatchError::StoreError("cap_check_join_failed".to_owned()))?;
+            let urgency = match proposal.urgency {
+                autorouter::tick::TickUrgency::Low => {
+                    autorouter::decide_speak::DecisionUrgency::Low
+                }
+                autorouter::tick::TickUrgency::Normal => {
+                    autorouter::decide_speak::DecisionUrgency::Normal
+                }
+                autorouter::tick::TickUrgency::High => {
+                    autorouter::decide_speak::DecisionUrgency::High
+                }
+            };
+            let cand = autorouter::decide_speak::DecideCandidate {
+                family: proposal.family.canonical_key(),
+                target_id: "tasks".to_owned(),
+                signature: sig,
+                world_state_hash,
+                urgency,
+                is_brief: matches!(
+                    proposal.family,
+                    autorouter::tick::TickActionFamily::BriefNudge
+                ),
+                is_routine_alert: matches!(
+                    proposal.family,
+                    autorouter::tick::TickActionFamily::HealthCheck
+                ),
+                quiet_hours,
+                budget_cap_hit,
+                has_new_external_event,
+                proposed_rationale: proposal.title.clone(),
+                summary_facts: proposal.prompt.clone(),
+            };
+            let outcome = crate::agents_decide::run_decide_execute_speak(
+                svc,
+                harness,
+                true,
+                user,
+                "tasks",
+                privacy,
+                &cand,
+                &[],
+                true,
+                now_ms,
+            )
+            .await
+            .map_err(map_decide_error_to_tick_error)?;
+
+            // M2: Always commit `bundle.state` via CAS (even on Tier-0/Tier-1 suppression) unless
+            // the Decide flight dropped as stale due to a concurrent state move.
+            if !outcome.dropped_stale {
+                let harness_cas = Arc::clone(harness);
+                let next_state = bundle.state.clone();
+                let cas_res = tokio::task::spawn_blocking(move || {
+                    harness_cas.apply_verified_tick_state_cas(snap_gen, next_state)
+                })
+                .await
+                .map_err(|_| TickDispatchError::StoreError("cas_join_failed".to_owned()))?;
+                match cas_res {
+                    Ok(true) | Ok(false) => {}
+                    Err(TickError::ConstantsMismatch) => {
+                        return Err(TickDispatchError::ConstantsMismatch);
+                    }
+                    Err(_) => {
+                        return Err(TickDispatchError::InvalidProposal("state_apply_failed"));
+                    }
+                }
+            }
+            let emitted_id = outcome
+                .receipt
+                .and_then(|r| r.run_id)
+                .or(outcome.feed_item_id);
+            return Ok((bundle, emitted_id));
+        }
+    }
+
     let svc_bg = Arc::clone(svc);
     let harness_bg = Arc::clone(harness);
     let user_bg = user.to_owned();
-    let decide_speak_on = cfg.decide_speak_v1;
     tokio::task::spawn_blocking(move || {
-        if decide_speak_on {
-            if let TickDecision::Propose { proposal, .. } = &bundle.decision {
-                let hash =
-                    bundle.state.last_world_state_hash.as_deref().unwrap_or(
-                        "0000000000000000000000000000000000000000000000000000000000000000",
-                    );
-                let sig = bundle.state.last_failure_signature.as_deref().unwrap_or("");
-                let urgency = match proposal.urgency {
-                    autorouter::tick::TickUrgency::Low => {
-                        autorouter::decide_speak::DecisionUrgency::Low
-                    }
-                    autorouter::tick::TickUrgency::Normal => {
-                        autorouter::decide_speak::DecisionUrgency::Normal
-                    }
-                    autorouter::tick::TickUrgency::High => {
-                        autorouter::decide_speak::DecisionUrgency::High
-                    }
-                };
-                let cand = autorouter::decide_speak::DecideCandidate {
-                    family: proposal.family.canonical_key(),
-                    target_id: "tasks".to_owned(),
-                    signature: sig.to_owned(),
-                    world_state_hash: hash.to_owned(),
-                    urgency,
-                    is_brief: matches!(
-                        proposal.family,
-                        autorouter::tick::TickActionFamily::BriefNudge
-                    ),
-                    is_routine_alert: false,
-                    quiet_hours: false,
-                    budget_cap_hit: false,
-                    has_new_external_event: !sig.is_empty(),
-                    proposed_rationale: proposal.title.clone(),
-                    summary_facts: proposal.prompt.clone(),
-                };
-                let allow = crate::agents_decide::gate_tick_proposal_tier0(
-                    &svc_bg, &user_bg, "tasks", privacy, &cand, now_ms,
-                )
-                .map_err(|_| TickDispatchError::DiaryForbidden)?;
-                if !allow {
-                    return Ok((bundle, None));
-                }
-            }
-        }
         commit_validated_bundle_with_admission(
             &svc_bg,
             &harness_bg,
@@ -1537,6 +1635,11 @@ pub fn start_rhythm_tick_scheduler(
     let _ = harness_live
         .tick_constants_digest()
         .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    if cfg.decide_speak_v1 {
+        let _ = harness_live
+            .decide_constants_digest()
+            .map_err(|_| TickDispatchError::ConstantsMismatch)?;
+    }
     drop(harness_live);
     validate_pinned_container_image(&cfg.container_image)?;
     validate_instance_scope(&cfg.instance_scope)?;
@@ -2073,5 +2176,219 @@ pub(crate) mod tests {
             gone,
             "cancelled container {cancel_name} must be force-removed by Drop guard"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_sealed_tick_and_ingest_with_decide_speak_v1_writes_ring_commits_cas_and_suppresses_persisted_failure_sig(
+    ) {
+        let Some(img) = require_local_python_digest() else {
+            return;
+        };
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join("Wiki")).unwrap();
+        std::fs::write(
+            ws.path().join("Wiki/open-threads.md"),
+            "- [ ] Review synthetic thread 1 (updated 2026-12-01)\n",
+        )
+        .unwrap();
+        std::fs::write(ws.path().join("Wiki/log.md"), "# log\n").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+
+        struct TickDecideEngine {
+            replies: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl crate::agents_runner::Engine for TickDecideEngine {
+            fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<serde_json::Value>>> {
+                Box::pin(async {
+                    Some(vec![serde_json::json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(
+                &self,
+                _body: serde_json::Value,
+                _timeout: Duration,
+            ) -> crate::agents_runner::BoxFut<'_, Result<serde_json::Value, ()>> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let next = self.replies.lock().unwrap().pop_front();
+                Box::pin(async move { next.ok_or(()) })
+            }
+        }
+
+        let speak_json = serde_json::to_string(&serde_json::json!({
+            "summary": "Synthetic thread 1 is ready for review.",
+            "claims": []
+        }))
+        .unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eng: Arc<dyn crate::agents_runner::Engine> = Arc::new(TickDecideEngine {
+            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
+                serde_json::json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                    "choices": [{
+                        "message": {
+                            "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"Synthetic thread waiting.\",\"urgency\":\"normal\"}"
+                        }
+                    }]
+                }),
+                serde_json::json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
+                    "choices": [{ "message": { "content": speak_json } }]
+                }),
+            ])),
+            calls: Arc::clone(&calls),
+        });
+
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let harness = Arc::new(BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        // Seed a pre-existing persisted `last_failure_signature` in TickState BEFORE Tick #1
+        // to prove H1: a carried-over failure signature NEVER defeats Tier-0 `unchanged_state`!
+        let (mut init_state, init_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        init_state.needs.follow_through = 0.95;
+        init_state.last_failure_signature =
+            Some("abababababababababababababababababababababababababababababababab".to_owned());
+        assert!(harness
+            .apply_verified_tick_state_cas(init_gen, init_state)
+            .unwrap());
+
+        let cfg = TickRunnerConfig {
+            workspace_root: ws.path().to_path_buf(),
+            container_image: img,
+            instance_scope: "test-decide-tick".to_owned(),
+            timeout: Duration::from_secs(30),
+            max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: true,
+        };
+        let t0: i64 = 1_766_500_000_000;
+        let mut signals1 = TickContainerSignals::for_workspace_sensing(
+            u64::try_from(t0).unwrap(),
+            14,
+            false,
+            true,
+        );
+        signals1.run_all_exit_code = 1;
+        signals1.failure_signature =
+            "abababababababababababababababababababababababababababababababab".to_owned();
+
+        // Tick #1: proposes -> runs full Decide-Execute-Speak -> writes repetition ring + feed + ledger + CAS state!
+        let gen_before_1 = harness.current_tick_gen();
+        let (bundle1, emitted1) = run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            SessionPrivacy::StandardLocal,
+            &signals1,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(bundle1.decision, TickDecision::Propose { .. }),
+            "Tick #1 must propose from aging thread: {:?}",
+            bundle1.decision
+        );
+        assert!(
+            emitted1.is_some(),
+            "H1: Tick #1 must emit via run_decide_execute_speak"
+        );
+        assert!(
+            harness.current_tick_gen() > gen_before_1,
+            "M2: Tick #1 must commit TickState via CAS"
+        );
+        let limits = crate::agents_decide::decide_retention_limits();
+        let ring = store
+            .load_repetition_ring("qa-member", "tasks", t0, limits)
+            .unwrap();
+        assert_eq!(
+            ring.len(),
+            1,
+            "H1: production tick path MUST populate agent_repetition_ring"
+        );
+        assert_eq!(store.feed("qa-member", None, None, 10).unwrap().len(), 1);
+        let calls_after_1 = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(calls_after_1, 2, "Tick #1 runs Tier 1 + Speak");
+
+        // Tick #2: unchanged workspace, persisted `last_failure_signature` STILL present in state.
+        // Force TickState so the tick runner proposes again on the exact same unchanged workspace hash,
+        // proving H1 (`has_new_external_event == false`) suppresses via Tier-0 `unchanged_state` AND
+        // M2 still commits TickState via CAS!
+        let (mut st2, gen2) = harness.snapshot_tick_state_with_gen().unwrap();
+        st2.needs.follow_through = 0.95;
+        st2.last_world_state_hash = None;
+        st2.last_failure_signature =
+            Some("abababababababababababababababababababababababababababababababab".to_owned());
+        st2.pending_proposal = None;
+        st2.updated_at_utc_ms = 0;
+        st2.action_history.clear();
+        assert!(harness.apply_verified_tick_state_cas(gen2, st2).unwrap());
+
+        let t1 = t0 + 360_000;
+        let mut signals2 = TickContainerSignals::for_workspace_sensing(
+            u64::try_from(t1).unwrap(),
+            14,
+            false,
+            true,
+        );
+        signals2.run_all_exit_code = 1;
+        signals2.failure_signature =
+            "abababababababababababababababababababababababababababababababab".to_owned();
+        let gen_before_2 = harness.current_tick_gen();
+        let (bundle2, emitted2) = run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            SessionPrivacy::StandardLocal,
+            &signals2,
+            t1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(bundle2.decision, TickDecision::Propose { .. }),
+            "Tick #2 should propose on cleared tick cooldown"
+        );
+        assert!(
+            emitted2.is_none(),
+            "H1: persisted last_failure_signature MUST NOT defeat Tier-0 unchanged_state suppression"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            calls_after_1,
+            "H1: Tick #2 suppressed at Tier 0 must make ZERO LLM calls"
+        );
+        assert!(
+            harness.current_tick_gen() > gen_before_2,
+            "M2: Tier-0 suppression MUST still commit TickState via CAS"
+        );
+        let events = store
+            .decision_events("qa-member", Some("tasks"), t1, limits, 10)
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].suppressed_by.as_deref(), Some("unchanged_state"));
     }
 }

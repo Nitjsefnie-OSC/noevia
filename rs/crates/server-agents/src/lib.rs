@@ -456,7 +456,6 @@ impl Store {
                 tx.pragma_update(None, "user_version", SCHEMA)?;
             }
             ensure_agent_admin_task_tools(&tx)?;
-            ensure_decide_speak_tables(&tx)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -617,52 +616,41 @@ impl Store {
     // ---- Wave 4 Mechanic 2: Decide-Then-Speak ledger & hashes-only repetition ring ----
 
     /// Records a structured Decide-Then-Speak audit event (codes & SHA-256 hashes ONLY; zero raw
-    /// prompts or Diary text) and enforces the 30-day / 10,000-row rolling retention bound.
-    pub fn record_decision_event(&self, ev: &NewDecisionEvent<'_>) -> Result<i64> {
-        const LEDGER_TTL_MS: i64 = 2_592_000_000;
-        const LEDGER_MAX_ROWS: i64 = 10_000;
+    /// prompts or Diary text) and enforces the per-user rolling retention bound (`limits`).
+    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
+    pub fn record_decision_event(
+        &self,
+        ev: &NewDecisionEvent<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<i64> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "INSERT INTO agent_decision_events                  (user_id, channel, run_id, at, tier, decision, reason_code, world_state_hash,                   latency_ms, tokens_out, suppressed_by)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    ev.user_id,
-                    ev.channel,
-                    ev.run_id,
-                    ev.at,
-                    ev.tier,
-                    ev.decision,
-                    ev.reason_code,
-                    ev.world_state_hash,
-                    ev.latency_ms,
-                    ev.tokens_out,
-                    ev.suppressed_by,
-                ],
-            )?;
-            let row_id = tx.last_insert_rowid();
-            let cutoff = ev.at.saturating_sub(LEDGER_TTL_MS);
-            tx.execute("DELETE FROM agent_decision_events WHERE at < ?1", [cutoff])?;
-            tx.execute(
-                "DELETE FROM agent_decision_events WHERE id NOT IN                  (SELECT id FROM agent_decision_events ORDER BY at DESC, id DESC LIMIT ?1)",
-                [LEDGER_MAX_ROWS],
-            )?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let row_id = insert_decision_event_in(&tx, ev, limits)?;
             tx.commit()?;
             Ok(row_id)
         })
     }
 
-    /// Reads per-user decision ledger rows newest first (strictly isolated by `user_id`).
+    /// Reads non-expired per-user decision ledger rows newest first (strictly isolated by `user_id`
+    /// and filtered by `at >= now_ms - limits.ledger_ttl_ms` per `L4`). Executes zero DDL on read.
     pub fn decision_events(
         &self,
         user: &str,
         channel: Option<&str>,
+        now_ms: i64,
+        limits: DecideSpeakRetentionLimits,
         limit: i64,
     ) -> Result<Vec<DecisionEventRecord>> {
+        let cutoff = now_ms.saturating_sub(limits.ledger_ttl_ms.max(0));
         self.with(|c| {
+            if !decide_table_exists(c, "agent_decision_events")? {
+                return Ok(Vec::new());
+            }
             let mut stmt = c.prepare(
-                "SELECT id, user_id, channel, run_id, at, tier, decision, reason_code,                  world_state_hash, latency_ms, tokens_out, suppressed_by                  FROM agent_decision_events                  WHERE user_id = ?1 AND (?2 IS NULL OR channel = ?2)                  ORDER BY at DESC, id DESC LIMIT ?3",
+                "SELECT id, user_id, channel, run_id, at, tier, decision, reason_code,                  world_state_hash, latency_ms, tokens_out, suppressed_by                  FROM agent_decision_events                  WHERE user_id = ?1 AND (?2 IS NULL OR channel = ?2) AND at >= ?3                  ORDER BY at DESC, id DESC LIMIT ?4",
             )?;
-            let rows = stmt.query_map(params![user, channel, limit.clamp(1, 500)], |r| {
+            let rows = stmt.query_map(params![user, channel, cutoff, limit.clamp(1, 500)], |r| {
                 Ok(DecisionEventRecord {
                     id: r.get(0)?,
                     user_id: r.get(1)?,
@@ -683,59 +671,41 @@ impl Store {
     }
 
     /// Records a hashes-only anti-repetition ring entry (zero raw prose) and enforces the
-    /// 14-day TTL and max 64 entries per `(user_id, channel)` retention bound.
-    pub fn record_repetition_entry(&self, entry: &NewRepetitionRingEntry<'_>) -> Result<i64> {
-        const RING_TTL_MS: i64 = 1_209_600_000;
-        const RING_MAX_ENTRIES: i64 = 64;
-        let ngram_json =
-            serde_json::to_string(entry.ngram_fp).unwrap_or_else(|_| "[]".to_owned());
+    /// per-`(user_id, channel)` TTL and max-entries retention bound (`limits`).
+    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
+    pub fn record_repetition_entry(
+        &self,
+        entry: &NewRepetitionRingEntry<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<i64> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "INSERT INTO agent_repetition_ring                  (user_id, channel, family, target_id, signature, world_state_hash,                   rationale_hash, ngram_fp_json, count, last_at)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    entry.user_id,
-                    entry.channel,
-                    entry.family,
-                    entry.target_id,
-                    entry.signature,
-                    entry.world_state_hash,
-                    entry.rationale_hash,
-                    ngram_json,
-                    entry.count,
-                    entry.last_at,
-                ],
-            )?;
-            let row_id = tx.last_insert_rowid();
-            let cutoff = entry.last_at.saturating_sub(RING_TTL_MS);
-            tx.execute(
-                "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND last_at < ?3",
-                params![entry.user_id, entry.channel, cutoff],
-            )?;
-            tx.execute(
-                "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND id NOT IN                  (SELECT id FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2                   ORDER BY last_at DESC, id DESC LIMIT ?3)",
-                params![entry.user_id, entry.channel, RING_MAX_ENTRIES],
-            )?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let row_id = insert_repetition_entry_in(&tx, entry, limits)?;
             tx.commit()?;
             Ok(row_id)
         })
     }
 
-    /// Loads non-expired anti-repetition ring entries for `(user, channel)` (newest first, <= 64).
+    /// Loads non-expired anti-repetition ring entries for `(user, channel)` newest first.
+    /// Executes zero DDL on read (`L3`).
     pub fn load_repetition_ring(
         &self,
         user: &str,
         channel: &str,
         now_ms: i64,
+        limits: DecideSpeakRetentionLimits,
     ) -> Result<Vec<RepetitionRingRow>> {
-        const RING_TTL_MS: i64 = 1_209_600_000;
-        const RING_MAX_ENTRIES: i64 = 64;
-        let cutoff = now_ms.saturating_sub(RING_TTL_MS);
+        let cutoff = now_ms.saturating_sub(limits.ring_ttl_ms.max(0));
+        let max_entries = limits.ring_max_entries_per_channel.max(1);
         self.with(|c| {
+            if !decide_table_exists(c, "agent_repetition_ring")? {
+                return Ok(Vec::new());
+            }
             let mut stmt = c.prepare(
                 "SELECT id, family, target_id, signature, world_state_hash, rationale_hash,                  ngram_fp_json, count, last_at                  FROM agent_repetition_ring                  WHERE user_id = ?1 AND channel = ?2 AND last_at >= ?3                  ORDER BY last_at DESC, id DESC LIMIT ?4",
             )?;
-            let rows = stmt.query_map(params![user, channel, cutoff, RING_MAX_ENTRIES], |r| {
+            let rows = stmt.query_map(params![user, channel, cutoff, max_entries], |r| {
                 let fp_raw: String = r.get(6)?;
                 let ngram_fp: Vec<u64> = serde_json::from_str(&fp_raw).unwrap_or_default();
                 Ok(RepetitionRingRow {
@@ -751,6 +721,65 @@ impl Store {
                 })
             })?;
             rows.collect()
+        })
+    }
+
+    /// Atomically commits a Decide-Then-Speak emission in ONE SQLite `IMMEDIATE` transaction (`H5`):
+    /// - inserts and prunes `agent_repetition_ring`
+    /// - optionally inserts the user-visible `feed_items` row
+    /// - inserts and per-user prunes `agent_decision_events`
+    ///
+    /// If any step fails, the entire transaction rolls back so no partial ring/feed/ledger row is
+    /// persisted.
+    pub fn commit_decide_speak_emission(
+        &self,
+        ring_entry: &NewRepetitionRingEntry<'_>,
+        feed_item: Option<(&str, NewFeed<'_>, i64)>,
+        decision_event: &NewDecisionEvent<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<DecideSpeakCommitResult> {
+        if ring_entry.user_id != decision_event.user_id {
+            return Err(Error::Conflict);
+        }
+        if let Some((feed_user, _, _)) = &feed_item {
+            if *feed_user != ring_entry.user_id {
+                return Err(Error::Conflict);
+            }
+        }
+        let prepared_feed = feed_item.map(|(user, item, now)| {
+            (
+                new_id(),
+                user,
+                item.run_id,
+                item.kind,
+                item.channel,
+                now,
+                item.title,
+                item.body.to_string(),
+            )
+        });
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let ring_row_id = insert_repetition_entry_in(&tx, ring_entry, limits)?;
+            let feed_id = if let Some((id, user, run_id, kind, channel, now, title, body)) =
+                prepared_feed
+            {
+                tx.execute(
+                    "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json)                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![id, user, run_id, kind, channel, now, title, body],
+                )?;
+                Some(id)
+            } else {
+                None
+            };
+            let decision_event_id = insert_decision_event_in(&tx, decision_event, limits)?;
+            tx.commit()?;
+            Ok(DecideSpeakCommitResult {
+                ring_row_id,
+                feed_id,
+                decision_event_id,
+            })
         })
     }
 
@@ -1799,9 +1828,49 @@ pub struct NewRepetitionRingEntry<'a> {
     pub last_at: i64,
 }
 
-/// Additive, rollback-safe migration creating `agent_decision_events` and `agent_repetition_ring`
-/// without bumping `SCHEMA`, so older v4 binaries remain compatible on rollback.
-fn ensure_decide_speak_tables(conn: &Connection) -> Result<()> {
+/// Retention limits for Decide-Then-Speak storage, passed from the canonical contract (`M5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecideSpeakRetentionLimits {
+    pub ring_max_entries_per_channel: i64,
+    pub ring_ttl_ms: i64,
+    pub ledger_max_rows: i64,
+    pub ledger_ttl_ms: i64,
+}
+
+impl Default for DecideSpeakRetentionLimits {
+    fn default() -> Self {
+        Self {
+            ring_max_entries_per_channel: 64,
+            ring_ttl_ms: 1_209_600_000,
+            ledger_max_rows: 10_000,
+            ledger_ttl_ms: 2_592_000_000,
+        }
+    }
+}
+
+/// Output of [`Store::commit_decide_speak_emission`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecideSpeakCommitResult {
+    pub ring_row_id: i64,
+    pub feed_id: Option<String>,
+    pub decision_event_id: i64,
+}
+
+fn decide_table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+            [table],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Lazy, additive, rollback-safe migration creating `agent_decision_events` and
+/// `agent_repetition_ring` inside the first Decide-Then-Speak write transaction (zero DDL when
+/// `NOEVIA_DECIDE_SPEAK_V1` is OFF, and no `SCHEMA` bump so older v4 binaries stay compatible).
+fn ensure_decide_speak_tables_tx(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_decision_events(
              id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1834,8 +1903,79 @@ fn ensure_decide_speak_tables(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_rep_ring_user_chan
              ON agent_repetition_ring(user_id, channel, last_at DESC, id DESC);",
+    )
+}
+
+fn insert_decision_event_in(
+    tx: &Connection,
+    ev: &NewDecisionEvent<'_>,
+    limits: DecideSpeakRetentionLimits,
+) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO agent_decision_events          (user_id, channel, run_id, at, tier, decision, reason_code, world_state_hash,           latency_ms, tokens_out, suppressed_by)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            ev.user_id,
+            ev.channel,
+            ev.run_id,
+            ev.at,
+            ev.tier,
+            ev.decision,
+            ev.reason_code,
+            ev.world_state_hash,
+            ev.latency_ms,
+            ev.tokens_out,
+            ev.suppressed_by,
+        ],
     )?;
-    Ok(())
+    let row_id = tx.last_insert_rowid();
+    let cutoff = ev.at.saturating_sub(limits.ledger_ttl_ms.max(0));
+    let max_rows = limits.ledger_max_rows.max(1);
+    // M3: BOTH retention DELETEs are strictly scoped by `user_id` so one user can never prune
+    // another user's decision ledger.
+    tx.execute(
+        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND at < ?2",
+        params![ev.user_id, cutoff],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND id NOT IN          (SELECT id FROM agent_decision_events WHERE user_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2)",
+        params![ev.user_id, max_rows],
+    )?;
+    Ok(row_id)
+}
+
+fn insert_repetition_entry_in(
+    tx: &Connection,
+    entry: &NewRepetitionRingEntry<'_>,
+    limits: DecideSpeakRetentionLimits,
+) -> rusqlite::Result<i64> {
+    let ngram_json = serde_json::to_string(entry.ngram_fp).unwrap_or_else(|_| "[]".to_owned());
+    tx.execute(
+        "INSERT INTO agent_repetition_ring          (user_id, channel, family, target_id, signature, world_state_hash,           rationale_hash, ngram_fp_json, count, last_at)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            entry.user_id,
+            entry.channel,
+            entry.family,
+            entry.target_id,
+            entry.signature,
+            entry.world_state_hash,
+            entry.rationale_hash,
+            ngram_json,
+            entry.count,
+            entry.last_at,
+        ],
+    )?;
+    let row_id = tx.last_insert_rowid();
+    let cutoff = entry.last_at.saturating_sub(limits.ring_ttl_ms.max(0));
+    let max_entries = limits.ring_max_entries_per_channel.max(1);
+    tx.execute(
+        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND last_at < ?3",
+        params![entry.user_id, entry.channel, cutoff],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND id NOT IN          (SELECT id FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2           ORDER BY last_at DESC, id DESC LIMIT ?3)",
+        params![entry.user_id, entry.channel, max_entries],
+    )?;
+    Ok(row_id)
 }
 
 fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {

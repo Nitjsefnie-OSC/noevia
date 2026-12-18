@@ -2,7 +2,7 @@
 
 Pure functions sharing the exact constants and SHA-256 startup digest from
 `decide_speak_parity.json` with `rs/crates/autorouter/src/decide_speak.rs`.
-Provides the `decider_contract`-compatible interface (`predict`, `verify_constants`)
+Provides the `decider_contract`-compatible interface (`predict_tier1`, `verify_constants`)
 so a future 0-VRAM CPU/NPU micro-decider can plug into Tier 1 without changing
 Phase B (Verify/Execute) or Phase C (Speak).
 
@@ -22,6 +22,10 @@ FIXTURE_PATH = Path(__file__).with_name("decide_speak_parity.json")
 _FIXTURE_DATA = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 CONSTANTS: dict[str, int] = dict(_FIXTURE_DATA["constants"])
 EXPECTED_DIGEST: str = str(_FIXTURE_DATA["constants_digest"])
+
+MAX_ENVELOPE_BYTES = 16 * 1024
+ENVELOPE_KEYS = frozenset({"decision", "moves", "reason_code", "rationale", "urgency"})
+MOVE_KEYS = frozenset({"tool", "args"})
 
 VALID_DECISIONS = frozenset(
     {"silent", "defer_to_waiting_room", "run_tool_proposal", "notify_owner"}
@@ -47,8 +51,10 @@ VALID_REASON_CODES = frozenset(
 )
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?z?)?\b")
-NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+ISO_DATE_RE = re.compile(
+    r"(?<![a-z0-9])\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?z?)?(?![a-z0-9])"
+)
+NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
 
 def constants_digest() -> str:
@@ -63,7 +69,15 @@ def verify_constants() -> str:
     return got
 
 
-def contains_control_chars(s: str) -> bool:
+def contains_any_control_chars(s: str) -> bool:
+    for ch in s:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            return True
+    return False
+
+
+def contains_non_ws_control_chars(s: str) -> bool:
     for ch in s:
         code = ord(ch)
         if code < 0x20 and ch not in ("\n", "\r", "\t"):
@@ -73,12 +87,38 @@ def contains_control_chars(s: str) -> bool:
     return False
 
 
+def _validate_json_strings_no_ctrl(val: Any) -> None:
+    if isinstance(val, str):
+        if contains_non_ws_control_chars(val):
+            raise ValueError("move_args_control_chars")
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            if not isinstance(k, str) or contains_non_ws_control_chars(k):
+                raise ValueError("move_args_control_chars")
+            _validate_json_strings_no_ctrl(v)
+    elif isinstance(val, list):
+        for item in val:
+            _validate_json_strings_no_ctrl(item)
+
+
 def normalize_rationale(raw: str) -> str:
-    s = raw.lower()
-    s = ISO_DATE_RE.sub(" ", s)
-    s = NUMBER_RE.sub(" ", s)
-    out = [ch if (ch.isalnum() or ch.isspace()) else " " for ch in s]
-    return " ".join("".join(out).split())
+    s = ISO_DATE_RE.sub(" ", raw.lower())
+    out: list[str] = []
+    cur: list[str] = []
+    for ch in s:
+        if ch.isalnum() and ch != "_":
+            cur.append(ch)
+        else:
+            if cur:
+                tok = "".join(cur)
+                if not NUMBER_RE.match(tok):
+                    out.append(tok)
+                cur = []
+    if cur:
+        tok = "".join(cur)
+        if not NUMBER_RE.match(tok):
+            out.append(tok)
+    return " ".join(out)
 
 
 def rationale_sha256(norm: str) -> str:
@@ -123,10 +163,25 @@ def jaccard_similarity_milli(a: list[int], b: list[int]) -> int:
     return (inter * 1000 + union // 2) // union
 
 
+def strip_optional_code_fence(s: str) -> str:
+    t = s.strip()
+    if t.startswith("```json"):
+        rest = t[7:].strip()
+        if rest.endswith("```"):
+            return rest[:-3].strip()
+    elif t.startswith("```"):
+        rest = t[3:].strip()
+        if rest.endswith("```"):
+            return rest[:-3].strip()
+    return t
+
+
 def validate_decision_envelope(raw_obj: Any) -> dict[str, Any]:
-    """Validate a Tier-1 DecisionEnvelope strictly (fail-closed)."""
+    """Validate a Tier-1 DecisionEnvelope strictly (deny unknown keys, semantic decision/moves)."""
     if not isinstance(raw_obj, dict):
         raise ValueError("envelope_not_object")
+    if not set(raw_obj.keys()).issubset(ENVELOPE_KEYS):
+        raise ValueError("unknown_envelope_field")
     decision = raw_obj.get("decision")
     if not isinstance(decision, str) or decision not in VALID_DECISIONS:
         raise ValueError("invalid_decision")
@@ -139,16 +194,21 @@ def validate_decision_envelope(raw_obj: Any) -> dict[str, Any]:
     rationale = raw_obj.get("rationale")
     if (
         not isinstance(rationale, str)
-        or contains_control_chars(rationale)
+        or contains_any_control_chars(rationale)
+        or not rationale.strip()
         or len(rationale) > CONSTANTS["tier1_rationale_max_chars"]
     ):
         raise ValueError("invalid_rationale")
     moves_raw = raw_obj.get("moves", [])
     if not isinstance(moves_raw, list) or len(moves_raw) > CONSTANTS["tier1_max_moves"]:
         raise ValueError("invalid_moves")
+    if decision == "run_tool_proposal" and len(moves_raw) == 0:
+        raise ValueError("run_tool_proposal_requires_moves")
+    if decision != "run_tool_proposal" and len(moves_raw) > 0:
+        raise ValueError("non_tool_decision_forbids_moves")
     moves: list[dict[str, Any]] = []
     for mv in moves_raw:
-        if not isinstance(mv, dict):
+        if not isinstance(mv, dict) or not set(mv.keys()).issubset(MOVE_KEYS):
             raise ValueError("move_not_object")
         tool = mv.get("tool")
         if not isinstance(tool, str) or not TOOL_NAME_RE.match(tool):
@@ -156,11 +216,10 @@ def validate_decision_envelope(raw_obj: Any) -> dict[str, Any]:
         args = mv.get("args", {})
         if not isinstance(args, dict):
             raise ValueError("invalid_move_args")
+        _validate_json_strings_no_ctrl(args)
         encoded = json.dumps(args, separators=(",", ":")).encode("utf-8")
         if len(encoded) > CONSTANTS["tier1_move_args_max_bytes"]:
             raise ValueError("move_args_too_large")
-        if contains_control_chars(encoded.decode("utf-8")):
-            raise ValueError("move_args_control_chars")
         moves.append({"tool": tool, "args": args})
     return {
         "decision": decision,
@@ -179,10 +238,12 @@ def predict_tier1(
     verify_constants()
     try:
         raw_bytes = backend_fn(envelope_input)
+        if len(raw_bytes) > MAX_ENVELOPE_BYTES:
+            raise ValueError("envelope_too_large")
         text = raw_bytes.decode("utf-8")
-        if contains_control_chars(text):
+        if contains_non_ws_control_chars(text):
             raise ValueError("control_chars")
-        parsed = json.loads(text)
+        parsed = json.loads(strip_optional_code_fence(text))
         return validate_decision_envelope(parsed), None
     except Exception:
         return (

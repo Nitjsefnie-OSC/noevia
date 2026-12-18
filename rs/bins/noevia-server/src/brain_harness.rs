@@ -274,6 +274,7 @@ impl BrainHarnessState {
             *tick = engine;
             self.tick_gen.fetch_add(1, Ordering::SeqCst);
         }
+        self.bump_decide_gen();
         if let Ok(mut mind) = self.mind.lock() {
             mind.set_fatigue_factor(fatigue);
         }
@@ -327,7 +328,8 @@ impl BrainHarnessState {
         Some(tick.telemetry_now(now_ms))
     }
 
-    /// Record a background tick run outcome (or approval rejection) and sync fatigue to MindHarness.
+    /// Record a background tick run outcome (or approval rejection), bump `decide_gen` so any
+    /// in-flight Decide-Then-Speak flight sees the state change (`H4`), and sync fatigue to MindHarness.
     pub fn record_tick_outcome(
         &self,
         privacy: SessionPrivacy,
@@ -335,6 +337,32 @@ impl BrainHarnessState {
         ok: bool,
         rejected_approval: bool,
         now_ms: u64,
+    ) -> Result<(), TickError> {
+        self.record_tick_outcome_inner(privacy, family, ok, rejected_approval, now_ms, true)
+    }
+
+    /// Record a Phase-B setback originating from the currently executing Decide-Then-Speak flight
+    /// without bumping `decide_gen` (avoids self-invalidating the active flight's own `snap_gen`
+    /// while still updating `TickEngine` backoff, `tick_gen`, and `MindHarness` fatigue).
+    pub(crate) fn record_tick_outcome_for_decide_flight(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+    ) -> Result<(), TickError> {
+        self.record_tick_outcome_inner(privacy, family, ok, rejected_approval, now_ms, false)
+    }
+
+    fn record_tick_outcome_inner(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+        bump_decide: bool,
     ) -> Result<(), TickError> {
         let fatigue = {
             let mut tick = self
@@ -345,6 +373,9 @@ impl BrainHarnessState {
             self.tick_gen.fetch_add(1, Ordering::SeqCst);
             tick.fatigue_factor()
         };
+        if bump_decide {
+            self.bump_decide_gen();
+        }
         if let Ok(mut mind) = self.mind.lock() {
             mind.set_fatigue_factor(fatigue);
         }

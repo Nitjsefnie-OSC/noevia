@@ -21,26 +21,38 @@ class DecideSpeakContractTests(unittest.TestCase):
             b = dsc.trigram_fingerprints(dsc.normalize_rationale(jv["b"]))
             self.assertEqual(dsc.jaccard_similarity_milli(a, b), jv["expected_milli"])
 
-    def test_envelope_validation_and_fail_closed_fallback(self):
-        good = {
-            "decision": "notify_owner",
-            "moves": [{"tool": "project_search", "args": {"q": "status"}}],
-            "reason_code": "new_failure",
-            "rationale": "New build failure signature detected.",
-            "urgency": "high",
+    def test_envelope_validation_strict_keys_semantics_ctrl_chars_and_fence(self):
+        good_tool = {
+            "decision": "run_tool_proposal",
+            "moves": [{"tool": "read_project_file", "args": {"name": "notes.md"}}],
+            "reason_code": "aging_thread",
+            "rationale": "Check release notes.",
+            "urgency": "normal",
         }
-        validated = dsc.validate_decision_envelope(good)
-        self.assertEqual(validated["decision"], "notify_owner")
+        self.assertEqual(dsc.validate_decision_envelope(good_tool)["decision"], "run_tool_proposal")
 
-        # Malformed JSON and unknown enum fail closed to silent
-        for bad_bytes in [
+        # Fenced JSON accepted cleanly
+        fenced = ("```json\n" + json.dumps(good_tool) + "\n```").encode("utf-8")
+        env_ok, sup_ok = dsc.predict_tier1({}, lambda _: fenced)
+        self.assertEqual(env_ok["decision"], "run_tool_proposal")
+        self.assertIsNone(sup_ok)
+
+        # Reject unknown keys, empty rationale, newline in rationale, contradictory decision/moves,
+        # decoded control chars in args, >16 KiB, malformed JSON, invalid UTF-8
+        bad_cases = [
             b"not json at all",
-            b'{"decision":"launch_missiles","moves":[],"reason_code":"new_failure","rationale":"x","urgency":"high"}',
-            b'{"decision":"notify_owner","moves":[{},{},{},{}],"reason_code":"new_failure","rationale":"x","urgency":"high"}',
+            b'{"decision":"notify_owner","moves":[],"reason_code":"brief","rationale":"ok","urgency":"low","extra":1}',
+            b'{"decision":"notify_owner","moves":[{"tool":"a","args":{}}],"reason_code":"brief","rationale":"ok","urgency":"low"}',
+            b'{"decision":"run_tool_proposal","moves":[],"reason_code":"brief","rationale":"ok","urgency":"low"}',
+            b'{"decision":"notify_owner","moves":[],"reason_code":"brief","rationale":"   ","urgency":"low"}',
+            b'{"decision":"notify_owner","moves":[],"reason_code":"brief","rationale":"line1\nline2","urgency":"low"}',
+            rb'{"decision":"run_tool_proposal","moves":[{"tool":"a","args":{"q":"bad\u0007ctrl"}}],"reason_code":"brief","rationale":"ok","urgency":"low"}',
+            b" " * (17 * 1024),
             b"\xff\xfe",
-        ]:
-            env, suppressed = dsc.predict_tier1({"candidate": {}}, lambda _: bad_bytes)
-            self.assertEqual(env["decision"], "silent")
+        ]
+        for bad_bytes in bad_cases:
+            env, suppressed = dsc.predict_tier1({"candidate": {}}, lambda b=bad_bytes: b)
+            self.assertEqual(env["decision"], "silent", f"failed to reject {bad_bytes[:80]!r}")
             self.assertEqual(env["reason_code"], "tier1_parse_fallback")
             self.assertEqual(suppressed, "decide_parse_error")
 

@@ -76,6 +76,24 @@
       ]
     },
     {
+      "raw": "(2026-12-18T14:00:00Z)",
+      "normalized": "",
+      "rationale_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "trigram_fps": []
+    },
+    {
+      "raw": "foo_123 bar_456 3.14",
+      "normalized": "foo bar",
+      "rationale_sha256": "fbc1a9f858ea9e177916964bd88c3d37b91a1e84412765e29950777f265c4b75",
+      "trigram_fps": [
+        16101355973854746,
+        1828099817318511304,
+        1876957716020044825,
+        14037866375799909522,
+        15902901984413996407
+      ]
+    },
+    {
       "raw": "Short ok",
       "normalized": "short ok",
       "rationale_sha256": "d8f609f3093f963ccf2d220e1129244b4b7ed1365b9106bd90b4b6016e3f1340",
