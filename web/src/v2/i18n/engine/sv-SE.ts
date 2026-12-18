@@ -324,6 +324,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} är nedladdad. Den visas i listan när de laddade modellerna har laddats ur.",
   "engine.get.setUpNoReload": "{name} är nedladdad och dess inställningar sparades. Den visas i listan nästa gång motorn laddas om.",
   "engine.get.setUpFailed": "{name} är nedladdad, men inställningarna kunde inte skrivas, så den finns inte i listan än.",
+  "engine.get.setUpRemoved": "{name} togs tidigare bort av en administratör. Lägg till inställningarna manuellt i Konfigurera för att aktivera den igen.",
   "engine.conn.accounts": "API-nycklar",
   "engine.conn.accountsHint": "Anslut en leverantör med en API-nyckel som du skapar på leverantörens webbplats. Nyckeln stannar på den här servern och visas aldrig igen.",
   "engine.acct.withKey": "Inloggad med nyckel {key}",

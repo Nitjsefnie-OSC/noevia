@@ -348,7 +348,7 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
       void setUpDownloaded(j.filename).then((r) => {
         // One nobody watched that turns out to be set up already (409) needs no message: nothing changed.
         if (!watched && r === 'exists') return;
-        setSetUp({ ok: r !== 'failed', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : t('engine.get.setUpFailed', { name }) });
+        setSetUp({ ok: r !== 'failed' && r !== 'removed', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : r === 'removed' ? t('engine.get.setUpRemoved', { name }) : t('engine.get.setUpFailed', { name }) });
         notifyModelsChanged(); onFinished?.();
       });
     };

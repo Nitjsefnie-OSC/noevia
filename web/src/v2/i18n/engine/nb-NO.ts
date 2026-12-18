@@ -324,6 +324,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} er ferdig lastet ned. Den vises i listen når de lastede modellene er lastet ut.",
   "engine.get.setUpNoReload": "{name} er ferdig lastet ned og innstillingene er lagret. Den vises i listen neste gang motoren lastes på nytt.",
   "engine.get.setUpFailed": "{name} er ferdig lastet ned, men innstillingene kunne ikke skrives, så den er ikke i listen ennå.",
+  "engine.get.setUpRemoved": "{name} ble tidligere fjernet av en operatør. Legg til innstillingene manuelt i Konfigurer for å aktivere den igjen.",
   "engine.conn.accounts": "API-nøkler",
   "engine.conn.accountsHint": "Koble til en leverandør med en API-nøkkel du lager på leverandørens nettsted. Nøkkelen blir på denne serveren og vises aldri igjen.",
   "engine.acct.withKey": "Logget inn med nøkkel {key}",
