@@ -425,6 +425,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.anim.paused": "Gepauzeerd",
   "engine.now.idle": "Inactief",
   "engine.now.busy": "Bezig",
+  "engine.now.loading": "Laden",
   "engine.now.finished": "net klaar: {speed}",
   "engine.now.activityUnknown": "Activiteit niet gemeten",
   "engine.now.unavailable": "De server meldt nog geen live metingen van de videokaart of processor.",

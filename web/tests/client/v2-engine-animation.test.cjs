@@ -25,6 +25,7 @@ const reading = (activity, devices) => ({
 });
 const busy = [{ model: 'synth-chat-big', machineId: 'local', state: 'busy', tokensPerSecond: 41.2 }];
 const idle = [{ model: 'synth-chat-big', machineId: 'local', state: 'idle', tokensPerSecond: null }];
+const loading = [{ model: 'synth-chat-big', machineId: 'local', state: 'loading', tokensPerSecond: null }];
 const unknown = [{ model: 'synth-chat-big', machineId: 'local', state: 'unknown', tokensPerSecond: null }];
 
 test('the frame follows the server: busy / idle / unknown, speeds, cards, null stays null', async () => {
@@ -39,6 +40,8 @@ test('the frame follows the server: busy / idle / unknown, speeds, cards, null s
   assert.equal(S.isMoving(S.siliconFrame(reading(busy), false)), false, 'an old reading never moves');
   assert.equal(S.siliconFrame(reading(idle), true).state, 'idle');
   assert.equal(S.isMoving(S.siliconFrame(reading(idle), true)), false);
+  assert.equal(S.siliconFrame(reading(loading), true).state, 'loading');
+  assert.equal(S.isMoving(S.siliconFrame(reading(loading), true)), false);
   assert.equal(S.siliconFrame(reading(unknown), true).state, 'unknown');
   assert.equal(S.siliconFrame(reading(null), true).state, 'unknown', 'no activity list says nothing: unknown, not idle');
   assert.equal(S.siliconFrame(null, true).state, 'none');

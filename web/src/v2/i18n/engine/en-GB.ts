@@ -424,6 +424,7 @@ export const EN_GB_ENGINE = {
   "engine.anim.paused": "Paused",
   "engine.now.idle": "Idle",
   "engine.now.busy": "Busy",
+  "engine.now.loading": "Loading",
   "engine.now.finished": "just finished at {speed}",
   "engine.now.activityUnknown": "Activity not measured",
   "engine.now.unavailable": "The server does not report live graphics card or processor readings yet.",

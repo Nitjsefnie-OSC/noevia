@@ -425,6 +425,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.anim.paused": "Satt på pause",
   "engine.now.idle": "Ledig",
   "engine.now.busy": "Opptatt",
+  "engine.now.loading": "Laster",
   "engine.now.finished": "nettopp ferdig: {speed}",
   "engine.now.activityUnknown": "Aktivitet ikke målt",
   "engine.now.unavailable": "Serveren rapporterer ikke sanntidsmålinger for grafikkort eller prosessor ennå.",

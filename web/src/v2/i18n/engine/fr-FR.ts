@@ -425,6 +425,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.anim.paused": "En pause",
   "engine.now.idle": "Au repos",
   "engine.now.busy": "Occupé",
+  "engine.now.loading": "Chargement",
   "engine.now.finished": "vient de terminer : {speed}",
   "engine.now.activityUnknown": "Activité non mesurée",
   "engine.now.unavailable": "Le serveur ne fournit pas encore de mesures en direct de la carte graphique ni du processeur.",
