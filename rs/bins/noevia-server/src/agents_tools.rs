@@ -430,7 +430,7 @@ fn is_diary_query(query: &str) -> bool {
 fn route_is_live_discoverable(route: &ToolRoute, live: &LivePolicy) -> bool {
     if is_diary_tool(&route.name)
         || route.name == FIND_TOOLS_NAME
-        || !is_box_allowlisted(&route.box_id)
+        || !is_box_allowed_for_tasks(&route.box_id)
         || !is_tool_allowlisted_in_box(&route.box_id, &route.name)
     {
         return false;
