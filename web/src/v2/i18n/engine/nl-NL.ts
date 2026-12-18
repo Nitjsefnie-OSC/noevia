@@ -324,6 +324,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} is gedownload. Het verschijnt in de lijst zodra de geladen modellen zijn ontladen.",
   "engine.get.setUpNoReload": "{name} is gedownload en de instellingen zijn opgeslagen. Het verschijnt in de lijst na de volgende herlaadbeurt van de engine.",
   "engine.get.setUpFailed": "{name} is gedownload, maar de instellingen konden niet worden geschreven, dus het staat nog niet in de lijst.",
+  "engine.get.setUpRemoved": "{name} is eerder door een beheerder verwijderd. Voeg de instellingen handmatig toe in Configureren om het weer in te schakelen.",
   "engine.conn.accounts": "API-sleutels",
   "engine.conn.accountsHint": "Verbind een aanbieder met een API-sleutel die u op de eigen site maakt. De sleutel blijft op deze server en wordt nooit meer getoond.",
   "engine.acct.withKey": "Aangemeld met sleutel {key}",
