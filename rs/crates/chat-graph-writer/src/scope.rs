@@ -236,13 +236,31 @@ impl Decision {
 /// The project id of the Diary's extras (chats of it are Diary, not brain).
 pub const DIARY_EXTRAS: &str = "cowork-diary-extras";
 
+/// Same normalisation as `diary-scope.cjs` `isDiarySpace` / `chat_prepare::retrieval::is_diary_space`:
+/// trim Unicode whitespace + BOM, Unicode case-fold (incl. U+0130 `İ` -> `i`), prefix `"diary"`.
+fn is_diary_space(s: &str) -> bool {
+    let trimmed = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    let mut chars = trimmed.chars();
+    let mut folded = String::with_capacity(5);
+    for _ in 0..5 {
+        let Some(c) = chars.next() else {
+            return false;
+        };
+        if c == '\u{0130}' {
+            folded.push('i');
+        } else {
+            for lc in c.to_lowercase() {
+                folded.push(lc);
+            }
+        }
+    }
+    folded == "diary"
+}
+
 /// Whether the caller belongs to the Diary: a Diary space (`diary`, `diary-extras`, any case), the extras
 /// project, or a Diary journal turn.
 fn diary_bound(caller: &Caller) -> bool {
-    let space = caller
-        .space_id
-        .as_deref()
-        .is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("diary"));
+    let space = caller.space_id.as_deref().is_some_and(is_diary_space);
     let extras = caller
         .project
         .as_deref()

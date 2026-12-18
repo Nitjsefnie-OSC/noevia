@@ -8,11 +8,24 @@ const { createToolboxes } = require('./toolboxes.cjs');
 
 const tmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-scope-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
+test('isDiarySpace: case-insensitive, trimmed, Unicode case-folded, fail-closed (#4222)', () => {
+  for (const yes of [
+    'diary', 'Diary', 'DIARY', 'Diary-notes', 'diary-extras', 'diaryX', 'dIaRy-1',
+    ' diary', 'diary ', '  Diary  ', '\tDiary-notes\n', '\u00A0DIARY\u2003', '\uFEFFDiary',
+    'D\u0130ARY', 'D\u0130ary-notes', '  D\u0130ARY  ',
+  ]) assert.equal(scope.isDiarySpace(yes), true, JSON.stringify(yes));
+  for (const no of [
+    '', '   ', 'free', 'work-notes', 'my-diary', 'not-diary', 'dia', 'diar', 'diar\u00FD',
+    null, undefined, 7, {}, [],
+  ]) assert.equal(scope.isDiarySpace(no), false, JSON.stringify(no));
+});
+
 test('isDiaryScope: the space, the Diary project by either name, or a diary chat id', () => {
   const { PROJECT_ID } = require('./diary-extras.cjs');
-  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
+  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { spaceId: 'DIARY' }, { spaceId: 'Diary-notes' },
+    { spaceId: '  Diary-notes  ' }, { spaceId: '\uFEFFDiary' }, { spaceId: 'D\u0130ARY' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
     { projectId: 'cowork-chat-context-DIARY_x' }, { spaceId: 'free', chatId: 'diary-abc' }, { chatId: 'Diary_abc' }]) assert.equal(scope.isDiaryScope(yes), true, JSON.stringify(yes));
-  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
+  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'work-notes', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
     { projectId: 'cowork-chat-context-chat-1' }, { projectId: 'p-diary' }, { spaceId: 7, chatId: null, projectId: 3 }]) assert.equal(scope.isDiaryScope(no), false, JSON.stringify(no));
 });
 

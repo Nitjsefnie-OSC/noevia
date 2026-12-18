@@ -247,12 +247,12 @@ fn place_for<'a>(
     }
 }
 
-/// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras", "diaryX"): the rule
-/// of `diary-scope.cjs` `isDiaryScope` for a space, `/^diary/i`. The one copy of it in this binary (noevia#4166).
+/// Whether `s` starts with "diary" after trimming Unicode whitespace / BOM and Unicode case-folding
+/// (the Diary's spaces: "diary", "Diary", "DIARY-notes", "  Diary  ", "D\u{0130}ARY", "diaryX"):
+/// delegates to `chat_prepare::retrieval::is_diary_space`, matching `diary-scope.cjs` `isDiarySpace`
+/// (noevia#4166, noevia#4222).
 pub(crate) fn is_diary_space(s: &str) -> bool {
-    s.as_bytes()
-        .get(..5)
-        .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
+    chat_prepare::retrieval::is_diary_space(s)
 }
 
 /// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`), also when a
@@ -264,8 +264,9 @@ pub(crate) fn is_diary_tool(name: &str) -> bool {
     name.split("__")
         .flat_map(|part| part.split(['.', '/', ':']))
         .any(|seg| {
+            let seg = seg.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
             let b = seg.as_bytes();
-            let word = is_diary_space(seg) && matches!(b.get(5), None | Some(b'_' | b'-'));
+            let word = is_diary_space(seg) && matches!(seg.chars().nth(5), None | Some('_' | '-'));
             let server = b.get(..12).is_some_and(|h| {
                 h.eq_ignore_ascii_case(b"noevia_diary") || h.eq_ignore_ascii_case(b"noevia-diary")
             });
@@ -1266,7 +1267,8 @@ mod tests {
     use chat_graph_writer::ContextPage;
     use js_json::wtf16;
 
-    /// noevia#4166: the Diary-space rule is `diary-scope.cjs` `isDiaryScope`'s, `/^diary/i`, in one place.
+    /// noevia#4166, #4222: the Diary-space rule matches `diary-scope.cjs` `isDiarySpace` (trimmed,
+    /// Unicode case-folded, fail-closed) in one place.
     #[test]
     fn a_space_that_starts_with_diary_in_any_case_is_the_diary() {
         for space in [
@@ -1277,11 +1279,27 @@ mod tests {
             "Diary-notes",
             "DIARY_extras",
             "dIaRy-1",
+            " diary",
+            "diary ",
+            "  Diary-notes  ",
+            "\tDIARY\n",
+            "\u{00A0}Diary\u{2003}",
+            "\u{FEFF}Diary",
+            "D\u{0130}ARY",
+            "D\u{0130}ary-notes",
         ] {
-            assert!(is_diary_space(space), "{space}");
+            assert!(is_diary_space(space), "{space:?}");
         }
         for space in [
-            "", "dia", "diar", "my-diary", "free", " diary", "diarý", "dаry",
+            "",
+            "   ",
+            "dia",
+            "diar",
+            "my-diary",
+            "free",
+            "work-notes",
+            "diarý",
+            "dаry",
         ] {
             assert!(!is_diary_space(space), "{space:?}");
         }

@@ -4,11 +4,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+/** Whether `spaceId` names a Diary space (`diary`, `Diary`, `DIARY`, `Diary-notes`, leading/trailing
+ *  whitespace / BOM, Unicode case-fold incl. U+0130 `İ` -> `i`): fails closed so anything that could be
+ *  a Diary space is treated as Diary everywhere (noevia#4222). Non-string values (e.g. omitted `spaceId`)
+ *  return false. */
+function isDiarySpace(spaceId) {
+  if (typeof spaceId !== 'string') return false;
+  return spaceId.trim().replace(/\u0130/g, 'i').toLowerCase().startsWith('diary');
+}
+
 /** The turn belongs to the Diary: its space or a `diary…` one, its extras chats, or the Diary project by either
  *  name (the fixed project, or a chat's context project of a `diary…` chat). */
 function isDiaryScope({ spaceId, projectId, chatId } = {}) {
   const starts = (value, re) => typeof value === 'string' && re.test(value);
-  return starts(spaceId, /^diary/i) || require('./multimodal-rag.cjs').diaryProject(projectId) || starts(chatId, /^diary[-_]/i);
+  return isDiarySpace(spaceId) || require('./multimodal-rag.cjs').diaryProject(projectId) || starts(chatId, /^diary[-_]/i);
 }
 
 /** `diary`, `diary_*`, `diary-*` or the Diary's MCP server, in any segment of a namespaced tool name. The rule
@@ -75,4 +84,4 @@ function remoteServer(server) {
 /** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
 const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
 
-module.exports = { remoteServer, REMOTE_TOOL_TEXT, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, isDiarySpace, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
