@@ -170,6 +170,9 @@ pub struct Config {
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
+    /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
+    /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
+    pub default_provider_row: (String, js_json::JValue),
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
@@ -1033,6 +1036,8 @@ impl Config {
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
+        let default_dep = crate::provider_deployment::deployment_from(&get);
+        let default_provider_row = (default_dep.id.clone(), default_dep.row_for_classification());
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
@@ -1164,6 +1169,7 @@ impl Config {
             native_workflows,
             cli_turns,
             hermes_diary_bridge,
+            default_provider_row,
             cli_runner,
             workspace_n8n,
             n8n_api_key,

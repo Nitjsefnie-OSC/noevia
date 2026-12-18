@@ -269,6 +269,7 @@ pub async fn embed(
     app: &Arc<App>,
     account: &str,
     lane: crate::inference_queue::Lane,
+    diary_tainted: bool,
     raw: &[u8],
 ) -> Response<Body> {
     let started = Instant::now();
@@ -276,10 +277,30 @@ pub async fn embed(
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
+    if diary_tainted && crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_err()
+    {
+        return crate::gateway::diary_tainted_refused();
+    }
     let Some(target) = crate::chat_framing_suggest_native::embedding_target(app).await else {
         log_counts(503, plan.texts.len(), started);
         return busy();
     };
+    // Dispatch-time credential taint enforcement against the resolved embedding target upstream
+    // URL (BOTH `provider_egress` op 1 AND op 7).
+    if diary_tainted {
+        let def_id = app.config.default_provider_row.0.as_str();
+        let resolved_url = target
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| app.config.maint.gate.as_ref().map(|g| g.base()))
+            .or_else(|| app.config.default_provider_row.1.get("baseUrl").as_str())
+            .unwrap_or("");
+        if crate::hermes_diary_bridge::verify_upstream_url_local(resolved_url, def_id).is_err() {
+            return crate::gateway::diary_tainted_refused();
+        }
+    }
     // When the active embedding target runs on the shared inference engine (no dedicated `baseUrl`,
     // same normalized origin / loopback alias as the gate, or any URL not matching the operator-
     // configured dedicated `EMBEDDING_SERVICE_URL`), ask the inference gate for a place on `lane`

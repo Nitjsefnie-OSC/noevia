@@ -466,7 +466,7 @@ pub fn wants_body(method: &Method, path: &str) -> bool {
     *method == Method::POST
         && matches!(
             path.trim_end_matches('/'),
-            "/v1/chat/completions" | "/v1/embeddings" | "/v1/diary-bridge/lease"
+            "/v1/chat/completions" | "/v1/embeddings"
         )
 }
 
@@ -588,136 +588,13 @@ pub(crate) fn lane_of(info: &ServiceTokenInfo) -> crate::inference_queue::Lane {
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DiaryBridgeLeaseReq {
-    hermes_session_id: String,
-    model: String,
-    provider_id: Option<String>,
-}
-
-async fn mint_diary_bridge_lease(
-    app: &Arc<App>,
-    info: &ServiceTokenInfo,
-    body: &bytes::Bytes,
-) -> Response<Body> {
-    if app.config.hermes_diary_bridge.is_none() {
-        return not_found("This path");
-    }
-    let req: DiaryBridgeLeaseReq = match serde_json::from_slice(body) {
-        Ok(r) => r,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                "invalid_lease_request",
-                "Lease request must specify hermesSessionId and model.",
-            );
-        }
-    };
-    let sid = req.hermes_session_id.trim();
-    let requested = req.model.trim();
-    if !crate::hermes_diary_bridge::is_safe_ascii_id(sid) || requested.is_empty() {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            "invalid_lease_request",
-            "Invalid hermesSessionId or model.",
-        );
-    }
-    // Never issue a Diary bridge lease for any external `provider:*` model or role pointing to one.
-    if is_provider_ref(requested) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "permission_error",
-            "local_model_required",
-            "Hermes Diary bridge leases are restricted to local models.",
-        );
-    }
-    let Some(roles) = roles_of(app, info).await else {
-        return unavailable();
-    };
-    let resolved_model = if let Some(local_name) = requested.strip_prefix("local:") {
-        if !public_name_ok(local_name) {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                "invalid_model",
-                "Invalid local model name.",
-            );
-        }
-        local_name.to_owned()
-    } else if let Some(m) = crate::gateway_chat::resolve(&roles, requested) {
-        if is_provider_ref(&m) {
-            return error(
-                StatusCode::FORBIDDEN,
-                "permission_error",
-                "local_model_required",
-                "That role routes to an external provider and cannot be used with the Diary bridge.",
-            );
-        }
-        m
-    } else {
-        return error(
-            StatusCode::NOT_FOUND,
-            "invalid_request_error",
-            "model_not_found",
-            "No such local model or role.",
-        );
-    };
-    let Some(data_dir) = app.config.data_dir.clone() else {
-        return unavailable();
-    };
-    let uid = info.user_id.clone();
-    let pid_opt = req.provider_id.clone();
-    let verified_pid = tokio::task::spawn_blocking(move || {
-        crate::hermes_diary_bridge::resolve_and_verify_local_provider_row(
-            &data_dir,
-            &uid,
-            pid_opt.as_deref(),
-        )
-    })
-    .await
-    .unwrap_or(Err("local_model_required"));
-    let provider_id = match verified_pid {
-        Ok(pid) => pid,
-        Err(code) => {
-            return error(
-                StatusCode::FORBIDDEN,
-                "permission_error",
-                code,
-                "Provider row is external or unrecognized under provider_egress op 7.",
-            );
-        }
-    };
-    match crate::hermes_diary_bridge::mint_gateway_turn_lease(
-        app,
-        &info.user_id,
-        sid,
-        &resolved_model,
-        &provider_id,
-    ) {
-        Ok(val) => {
-            let mut res = reply::json(StatusCode::OK, &val, true);
-            res.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-store"),
-            );
-            res
-        }
-        Err("cross_tenant_forbidden") => error(
-            StatusCode::FORBIDDEN,
-            "permission_error",
-            "cross_tenant_forbidden",
-            "Session belongs to another tenant.",
-        ),
-        Err(code) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "server_error",
-            code,
-            "Could not mint local-turn lease.",
-        ),
-    }
+pub(crate) fn diary_tainted_refused() -> Response<Body> {
+    error(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        "diary_tainted_external_refused",
+        "This credential is Diary-tainted and may only reach verified local upstreams.",
+    )
 }
 
 /// Answers a checked request under `/v1/`. `info` is the token `admit` let in; `body` is empty except for chat.
@@ -727,16 +604,21 @@ pub async fn serve(
     method: Method,
     path: String,
     body: bytes::Bytes,
-    hermes_sid: Option<String>,
 ) -> Response<Body> {
     let path = path.trim_end_matches('/').to_owned();
-    let diary_tainted = hermes_sid.as_deref().is_some_and(|sid| {
-        app.hermes_diary_bridge.is_session_tainted(
-            app.config.data_dir.as_deref(),
-            &info.user_id,
-            sid,
+    // Credential-based Diary taint check: keyed strictly on the verified `(user_id, token_id)`
+    // from the Bearer service token — zero reliance on voluntary client headers.
+    let diary_tainted = app
+        .hermes_diary_bridge
+        .is_credential_tainted(
+            app.config.data_dir.clone(),
+            info.user_id.clone(),
+            info.token_id.clone(),
+            identity::now_ms(),
         )
-    });
+        .await;
+    let default_upstream_local =
+        crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_ok();
     match (method, path.as_str()) {
         (Method::GET, "/v1/models") => match roles_of(app, info).await {
             Some(roles) => {
@@ -744,6 +626,15 @@ pub async fn serve(
                 if diary_tainted {
                     catalog.providers_allowed = false;
                     catalog.providers.clear();
+                    if !default_upstream_local {
+                        catalog.served.clear();
+                        catalog.embed = false;
+                        return reply::json(
+                            StatusCode::OK,
+                            &serde_json::json!({ "object": "list", "data": [] }),
+                            true,
+                        );
+                    }
                 }
                 reply::json(StatusCode::OK, &models_body(&roles, &catalog), true)
             }
@@ -768,6 +659,14 @@ pub async fn serve(
             if diary_tainted {
                 catalog.providers_allowed = false;
                 catalog.providers.clear();
+                if !default_upstream_local {
+                    return error(
+                        StatusCode::NOT_FOUND,
+                        "invalid_request_error",
+                        "model_not_found",
+                        "No such model.",
+                    );
+                }
             }
             let body = models_body(&roles, &catalog);
             let found = body
@@ -814,12 +713,7 @@ pub async fn serve(
                         || crate::gateway_chat::resolve(&roles, req_m)
                             .is_some_and(|m| is_provider_ref(&m));
                     if resolves_external {
-                        return error(
-                            StatusCode::FORBIDDEN,
-                            "permission_error",
-                            "diary_tainted_external_refused",
-                            "This session is Diary-tainted and may only use local models.",
-                        );
+                        return diary_tainted_refused();
                     }
                 }
             }
@@ -842,6 +736,7 @@ pub async fn serve(
                 swap,
                 allow_above_high,
                 lane,
+                diary_tainted,
                 &body,
             )
             .await
@@ -860,12 +755,12 @@ pub async fn serve(
                 return too_many(wait);
             }
             let lane = lane_of(info);
-            crate::gateway_embed::embed(app, &info.user_id, lane, &body).await
+            crate::gateway_embed::embed(app, &info.user_id, lane, diary_tainted, &body).await
         }
-        (Method::POST, "/v1/diary-bridge/lease") => mint_diary_bridge_lease(app, info, &body).await,
-        (_, "/v1/chat/completions" | "/v1/embeddings" | "/v1/diary-bridge/lease") => {
-            method_not_allowed("POST")
-        }
+        (_, "/v1/chat/completions" | "/v1/embeddings") => method_not_allowed("POST"),
+        // Any other model-reaching gateway route (e.g. /v1/completions, /v1/responses) fails closed
+        // with 403 for a tainted credential rather than ever risking unguarded forwarding.
+        (_, "/v1/completions" | "/v1/responses") if diary_tainted => diary_tainted_refused(),
         _ => not_found("This path"),
     }
 }

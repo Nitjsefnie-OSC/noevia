@@ -612,6 +612,27 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         Err(why) => return denied_response(why),
     };
 
+    // Refuse external web search/fetch while any Hermes Diary bridge credential for this tenant
+    // is actively tainted (or if the tenant's taint store is corrupt/unreadable — fail closed).
+    if app
+        .hermes_diary_bridge
+        .is_web_egress_tainted(
+            app.config.data_dir.clone(),
+            info.user_id.clone(),
+            info.token_id.clone(),
+            identity::now_ms(),
+        )
+        .await
+    {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "diary_tainted_external_refused",
+                "code": "diary_tainted_external_refused",
+            }),
+        );
+    }
+
     if let Err(retry_after) = take_rate_slot(&info.token_id) {
         let mut res = json_response(
             StatusCode::TOO_MANY_REQUESTS,

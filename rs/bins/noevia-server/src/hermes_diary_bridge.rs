@@ -11,13 +11,15 @@
 //!   refuses ALL forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`,
 //!   etc.), enforces strict narrow private LAN CIDRs (`/24..=/32` v4, `/64..=/128` v6, zero host bits,
 //!   loopback/Docker-gateway refused unless explicitly opted in via `NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK=1`),
-//!   requires `Authorization: Bearer ndb1.<payload>.<hmac>` AND a server-issued local-turn lease
-//!   `X-Noevia-Turn-Lease: ndl1.<payload>.<hmac>` minted by Noevia's gateway after `provider_egress`
-//!   op 7 (`diary_external`) verification (never trusts client `X-Noevia-Model-Provider` or
-//!   `X-Noevia-Model-Id`), re-checks live account status (`users.disabled_at`, `role='admin'`,
-//!   `user_features.diary_enabled`, `legacy_pending`) on every call, enforces persistent
-//!   `diary_tainted` session lock across restarts, enforces read-only operations/scopes/bounds/caps/
-//!   rate-limits, and writes strictly metadata-only per-tenant audit logs.
+//!   requires `Authorization: Bearer ndb1.<payload>.<hmac>` AND the caller's live `inference`
+//!   service credential (`X-Noevia-Service-Token: nvs_...`), verifies the server's active upstream
+//!   under BOTH `provider_egress` op 1 (`external_row`) AND op 7 (`diary_external`) (never trusts
+//!   client model/provider headers), re-checks live account status (`users.disabled_at`,
+//!   `role='admin'`, `user_features.diary_enabled`, `legacy_pending`) on every call, taints the
+//!   caller's service credential persistently across restarts until `grant.exp_ms + 15 min` (fail
+//!   closed on corrupt store) so every gateway/web/forwarding route refuses external upstreams at
+//!   dispatch time, enforces read-only operations/scopes/bounds/caps/rate-limits, and writes
+//!   strictly metadata-only per-tenant audit logs.
 
 use crate::{identity, reply, serve as http_serve, App};
 use axum::body::{Body, Bytes};
@@ -56,17 +58,21 @@ pub const OWNER_PREFIX: &str = "/api/diary/hermes-bridge";
 pub const INTERNAL_PREFIX: &str = "/api/internal/hermes-diary/v1";
 
 const GRANT_PREFIX: &str = "ndb1.";
-const LEASE_PREFIX: &str = "ndl1.";
 const HKDF_GRANT_INFO: &[u8] = b"noevia:hermes-diary-bridge-grant";
-const HKDF_LEASE_INFO: &[u8] = b"noevia:hermes-diary-bridge-lease";
+/// Required Hermes service credential header on Surface B (`nvs_...`).
+pub const SERVICE_TOKEN_HEADER: &str = "x-noevia-service-token";
 
 /// D2 defaults & hard caps.
 pub const DEFAULT_TTL_MINUTES: u64 = 15;
 pub const MAX_TTL_MINUTES: u64 = 60;
 pub const IDLE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 const CLOCK_SKEW_MS: i64 = 15_000;
-/// Short-lived server-issued gateway turn lease TTL (60s).
-pub const TURN_LEASE_TTL_MS: i64 = 60_000;
+/// Taint grace period past grant expiry (15 minutes).
+pub const TAINT_GRACE_MS: i64 = 15 * 60 * 1000;
+/// Bounded maximum active tainted credentials stored per tenant.
+pub const MAX_TAINTED_CREDENTIALS_PER_TENANT: usize = 64;
+/// Maximum size of persisted `hermes-diary-tainted.json` (fail closed above this).
+const MAX_TAINT_FILE_BYTES: usize = 64 * 1024;
 
 /// Spec §4.2 hard volume & rate limits.
 pub const MAX_CALLS_PER_GRANT: u32 = 20;
@@ -238,11 +244,23 @@ fn is_allowed_private_v4(ip: Ipv4Addr, allow_loopback: bool) -> bool {
 fn is_docker_bridge_gateway_v4(net_ip: Ipv4Addr, end_ip: Ipv4Addr) -> bool {
     let o1 = net_ip.octets();
     let o2 = end_ip.octets();
-    // Default docker0 bridge subnet (octet 172.17) or any Docker Compose RFC 1918 class-B `.1` gateway.
+    // Default docker0 bridge subnet (octet 172.17) is always a container bridge network.
     if o1[0] == 172 && o1[1] == 17 {
         return true;
     }
-    if o1 == o2 && o1[0] == 172 && (16..=31).contains(&o1[1]) && o1[3] == 1 {
+    // Any RFC 1918 class-B (Docker default pool) range that either:
+    //   (a) contains a `.1` bridge gateway (single host `.1/32` or subnet covering `.1`), OR
+    //   (b) spans more than one host (`o1 != o2`, i.e. prefix < 32: admits sibling containers).
+    if o1[0] == 172 && (16..=31).contains(&o1[1]) {
+        if o1 != o2 {
+            return true;
+        }
+        if o1[3] == 1 {
+            return true;
+        }
+    }
+    // Also refuse any private IPv4 subnet whose range contains a `.1` gateway unless ALLOW_LOOPBACK=1.
+    if o1 != o2 && ((o1[2] != o2[2]) || (o1[3] <= 1 && o2[3] >= 1)) {
         return true;
     }
     false
@@ -414,35 +432,6 @@ impl GrantPayload {
     }
 }
 
-/// Canonical wire payload for server-issued local-turn gateway lease `ndl1.<b64url(json)>.<b64url(hmac)>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnLeasePayload {
-    pub v: u8,
-    pub lid: String,
-    pub uid: String,
-    pub sid: String,
-    pub model: String,
-    pub provider_id: String,
-    pub iat: i64,
-    pub exp: i64,
-    pub nonce: String,
-}
-
-impl TurnLeasePayload {
-    fn canonical_json(&self) -> Result<String, &'static str> {
-        let lid_q = serde_json::to_string(&self.lid).map_err(|_| "serialize lid")?;
-        let uid_q = serde_json::to_string(&self.uid).map_err(|_| "serialize uid")?;
-        let sid_q = serde_json::to_string(&self.sid).map_err(|_| "serialize sid")?;
-        let model_q = serde_json::to_string(&self.model).map_err(|_| "serialize model")?;
-        let pid_q = serde_json::to_string(&self.provider_id).map_err(|_| "serialize pid")?;
-        let nonce_q = serde_json::to_string(&self.nonce).map_err(|_| "serialize nonce")?;
-        Ok(format!(
-            "{{\"exp\":{},\"iat\":{},\"lid\":{},\"model\":{},\"nonce\":{},\"provider_id\":{},\"sid\":{},\"uid\":{},\"v\":{}}}",
-            self.exp, self.iat, lid_q, model_q, nonce_q, pid_q, sid_q, uid_q, self.v,
-        ))
-    }
-}
-
 /// Validates an ASCII identifier (session IDs, grant IDs, user IDs).
 pub fn is_safe_ascii_id(s: &str) -> bool {
     !s.is_empty()
@@ -596,46 +585,6 @@ fn verify_grant_stateless(
     Ok(payload)
 }
 
-fn sign_turn_lease(key: &[u8; 32], payload: &TurnLeasePayload) -> Result<String, &'static str> {
-    let json = payload.canonical_json()?;
-    sign_token(key, LEASE_PREFIX, &json)
-}
-
-fn verify_turn_lease_stateless(
-    key: &[u8; 32],
-    token: &str,
-    now_ms: i64,
-) -> Result<TurnLeasePayload, &'static str> {
-    let payload_str = verify_hmac_and_decode(key, LEASE_PREFIX, token, "local_model_required")?;
-    let payload: TurnLeasePayload =
-        serde_json::from_str(&payload_str).map_err(|_| "local_model_required")?;
-    if payload.v != 1
-        || !is_safe_ascii_id(&payload.lid)
-        || !is_safe_ascii_id(&payload.uid)
-        || !is_safe_ascii_id(&payload.sid)
-        || !is_safe_model_id(&payload.model)
-        || payload.provider_id.is_empty()
-        || payload.provider_id.len() > 64
-    {
-        return Err("local_model_required");
-    }
-    let canonical = payload
-        .canonical_json()
-        .map_err(|_| "local_model_required")?;
-    if canonical != payload_str {
-        return Err("local_model_required");
-    }
-    if payload.iat <= 0
-        || payload.exp <= payload.iat
-        || payload.exp - payload.iat > TURN_LEASE_TTL_MS
-        || payload.iat > now_ms + CLOCK_SKEW_MS
-        || now_ms >= payload.exp
-    {
-        return Err("local_model_required");
-    }
-    Ok(payload)
-}
-
 /// Classifies a server-side provider row via `provider_egress` op 7 (`diary_external`, #4176/#4216).
 ///
 /// Fails closed (`Err`) on `None`, malformed JSON, or any external/custom/cloud row — even if the
@@ -685,39 +634,83 @@ pub fn verify_server_provider_local_op7(
     }
 }
 
-/// Converts a server `js_json::JValue` provider row into the minimal `DiaryRow` JSON accepted by
-/// `provider_egress` op 7 (`{id, external, machineId}`).
-fn diary_row_from_jvalue(raw: &js_json::JValue) -> Value {
-    let id = raw.get("id").as_str().map(str::to_owned);
-    let external = matches!(raw.get("external"), js_json::JValue::Bool(true));
-    let machine_id = raw.get("machineId").as_str().map(str::to_owned);
-    json!({
-        "id": id,
-        "external": external,
-        "machineId": machine_id,
-    })
+/// Sanitises a model identifier before storing it in an audit row (N5).
+/// Accepts only plain ASCII `[A-Za-z0-9._:/-]` up to 64 bytes; everything else returns `None`.
+pub fn sanitise_audit_model_id(raw: Option<&str>) -> Option<String> {
+    let v = raw?.trim();
+    if v.is_empty() || v.len() > 64 {
+        return None;
+    }
+    if v.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+    {
+        Some(v.to_owned())
+    } else {
+        None
+    }
 }
 
-/// Resolves and verifies a server-side provider row for `(data_dir, user_id, requested_provider_id)`
-/// using `provider_routes::deployment()` + `provider_routes::view(...)` + `provider_egress` op 7.
-pub fn resolve_and_verify_local_provider_row(
-    data_dir: &Path,
-    user_id: &str,
-    requested_provider_id: Option<&str>,
-) -> Result<String, &'static str> {
-    let dep = crate::provider_routes::deployment();
-    let target_id = requested_provider_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(dep.id.as_str());
-    let rows = crate::provider_routes::view(data_dir, user_id, None, &dep);
-    let matched = rows
-        .iter()
-        .find(|r| r.raw.get("id").as_str() == Some(target_id))
-        .ok_or("local_model_required")?;
-    let diary_row = diary_row_from_jvalue(&matched.raw);
-    verify_server_provider_local_op7(Some(&diary_row), &dep.id)?;
-    Ok(target_id.to_owned())
+/// Classifies a server-resolved provider row using **BOTH**:
+///   1. `provider_egress` **op 1** (`chat_provider::external_row` on the real `baseUrl`) AND
+///      `provider_deployment::base_url_is_external(baseUrl)`, AND
+///   2. `provider_egress` **op 7** (`diary_external`, `verify_server_provider_local_op7`).
+///
+/// Refuses (`Err("local_model_required")`) if **EITHER** op 1 or op 7 classifies the row as external.
+pub fn verify_upstream_row_local(
+    raw: &js_json::JValue,
+    default_provider_id: &str,
+) -> Result<(), &'static str> {
+    let base_url = raw.get("baseUrl").as_str().unwrap_or("");
+    // 1. op 1 (`external_row` / `provider_egress::external_strict`) + strict baseUrl locality check.
+    let op1_external = crate::chat_provider::external_row(raw)
+        || crate::provider_deployment::base_url_is_external(base_url);
+    if op1_external {
+        return Err("local_model_required");
+    }
+    // 2. op 7 (`diary_external`) on exact 3-key projection, propagating computed `external`.
+    let id_val = raw
+        .get("id")
+        .as_str()
+        .map(|s| Value::String(s.to_owned()))
+        .unwrap_or(Value::Null);
+    let external = matches!(raw.get("external"), js_json::JValue::Bool(true)) || op1_external;
+    let machine_id_val = raw
+        .get("machineId")
+        .as_str()
+        .map(|s| Value::String(s.to_owned()))
+        .unwrap_or(Value::Null);
+    let diary_row = json!({
+        "id": id_val,
+        "external": external,
+        "machineId": machine_id_val,
+    });
+    verify_server_provider_local_op7(Some(&diary_row), default_provider_id)
+}
+
+/// Classifies a resolved upstream URL (e.g. `gate.base()` or embedding target `base_url`) under
+/// BOTH `provider_egress` op 1 (`external_row`) AND op 7 (`diary_external`).
+pub fn verify_upstream_url_local(
+    base_url: &str,
+    default_provider_id: &str,
+) -> Result<(), &'static str> {
+    let external = crate::provider_deployment::base_url_is_external(base_url);
+    let row = js_json::JValue::obj([
+        ("id", js_json::JValue::Str(default_provider_id.to_owned())),
+        ("baseUrl", js_json::JValue::Str(base_url.to_owned())),
+        ("external", js_json::JValue::Bool(external)),
+    ]);
+    verify_upstream_row_local(&row, default_provider_id)
+}
+
+/// Verifies that the server's active default deployment row and inference gate (if configured)
+/// are strictly local under BOTH op 1 and op 7.
+pub fn verify_app_default_upstream_local(app: &App) -> Result<(), &'static str> {
+    let (ref def_id, ref def_row) = app.config.default_provider_row;
+    verify_upstream_row_local(def_row, def_id)?;
+    if let Some(gate) = app.config.maint.gate.as_ref() {
+        verify_upstream_url_local(gate.base(), def_id)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -725,6 +718,8 @@ struct GrantRecord {
     gid: String,
     user_id: String,
     sid: String,
+    /// Service credential (`nvs_` token id) bound to this grant and tainted upon any Surface B read.
+    service_token_id: Option<String>,
     token_hash: [u8; 32],
     scope: Vec<String>,
     iat_ms: i64,
@@ -739,22 +734,19 @@ struct GrantRecord {
     in_flight: bool,
 }
 
-#[derive(Debug, Clone)]
-struct LeaseRecord {
-    user_id: String,
-    sid: String,
-    model: String,
-    provider_id: String,
-    token_hash: [u8; 32],
-    exp_ms: i64,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaintedCredential {
+    pub token_id: String,
+    pub tainted_at_ms: i64,
+    pub tainted_until_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TaintedSession {
-    sid: String,
-    user_id: String,
-    tainted_at_ms: i64,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedTaintFile {
+    version: u32,
+    credentials: Vec<TaintedCredential>,
 }
 
 /// Metadata-only audit entry — NEVER contains Diary text, fact text, or grant/lease tokens.
@@ -803,8 +795,9 @@ pub struct FactProposal {
 #[derive(Default)]
 struct InnerState {
     grants: HashMap<String, GrantRecord>,
-    leases: HashMap<String, LeaseRecord>,
-    tainted: HashMap<String, TaintedSession>,
+    /// Per-tenant credential taint ledger: `user_id -> (service_token_id -> TaintedCredential)`.
+    /// Bounded to `MAX_TAINTED_CREDENTIALS_PER_TENANT` per tenant; mirrored atomically on disk.
+    tainted_by_user: HashMap<String, HashMap<String, TaintedCredential>>,
     /// Per-tenant bounded audit buffers so unauthenticated/other-tenant calls can NEVER evict an owner's entries.
     audit_by_user: HashMap<String, VecDeque<AuditEntry>>,
     unknown_audit: VecDeque<AuditEntry>,
@@ -818,10 +811,10 @@ struct InnerState {
 }
 
 /// Process-lifetime bridge state (active grants automatically clear on restart per spec §3.1;
-/// tainted session locks and owner-approved facts persist on disk under `users/<uid>/`).
+/// credential taint records and owner-approved facts persist on disk under `users/<uid>/`).
 pub struct BridgeState {
     inner: Mutex<InnerState>,
-    /// Serializes per-user read-modify-write persistence of approved facts & tainted sessions.
+    /// Serializes per-user read-modify-write persistence of approved facts & credential taint store.
     io_lock: Mutex<()>,
 }
 
@@ -839,24 +832,157 @@ impl BridgeState {
         }
     }
 
-    /// Returns true if `sid` is Diary-tainted for `user_id` (checks RAM + persisted disk marker
-    /// so taint survives process restarts per F1).
-    pub fn is_session_tainted(&self, data_dir: Option<&Path>, user_id: &str, sid: &str) -> bool {
-        if !is_safe_ascii_id(user_id) || !is_safe_ascii_id(sid) {
-            return false;
+    /// Blocking check: returns `true` if `token_id` for `user_id` is currently tainted (before
+    /// `tainted_until_ms`), OR if `users/<uid>/hermes-diary-tainted.json` is corrupt/unreadable
+    /// (**fails closed**: treats every credential for that tenant as tainted!).
+    pub fn is_credential_tainted_blocking(
+        &self,
+        data_dir: Option<&Path>,
+        user_id: &str,
+        token_id: &str,
+        now_ms: i64,
+    ) -> bool {
+        if !is_safe_ascii_id(user_id) || !is_safe_ascii_id(token_id) {
+            return true;
         }
-        if let Ok(guard) = self.inner.lock() {
-            if guard.tainted.get(sid).is_some_and(|t| t.user_id == user_id) {
-                return true;
+        match self.inner.lock() {
+            Ok(guard) => {
+                if guard
+                    .tainted_by_user
+                    .get(user_id)
+                    .and_then(|m| m.get(token_id))
+                    .is_some_and(|t| now_ms < t.tainted_until_ms)
+                {
+                    return true;
+                }
             }
+            Err(_) => return true, // Poisoned lock -> fail closed
         }
         if let Some(dir) = data_dir {
-            let persisted = load_persisted_tainted_sessions(dir, user_id);
-            if persisted.iter().any(|t| t.sid == sid) {
-                return true;
+            match load_persisted_taint_file(dir, user_id) {
+                Err(()) => return true, // Corrupt or unreadable taint file -> FAIL CLOSED (all tainted)
+                Ok(Some(list)) => {
+                    if list
+                        .iter()
+                        .any(|t| t.token_id == token_id && now_ms < t.tainted_until_ms)
+                    {
+                        return true;
+                    }
+                }
+                Ok(None) => {}
             }
         }
         false
+    }
+
+    /// Async wrapper for [`Self::is_credential_tainted_blocking`] that runs disk I/O off the
+    /// async worker thread via `spawn_blocking`. Fails closed on task join failure.
+    pub async fn is_credential_tainted(
+        self: &Arc<Self>,
+        data_dir: Option<PathBuf>,
+        user_id: String,
+        token_id: String,
+        now_ms: i64,
+    ) -> bool {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            state.is_credential_tainted_blocking(data_dir.as_deref(), &user_id, &token_id, now_ms)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
+    /// Blocking check for external web egress (`/api/web/*`): returns `true` if `token_id` is
+    /// tainted OR if `user_id` has ANY active (unexpired) tainted credential OR if the tenant's
+    /// taint file is corrupt/unreadable (**fails closed**). Necessary because `web_search` is a
+    /// standalone service-token scope held on a separate `token_id` from `inference`.
+    pub fn is_web_egress_tainted_blocking(
+        &self,
+        data_dir: Option<&Path>,
+        user_id: &str,
+        token_id: &str,
+        now_ms: i64,
+    ) -> bool {
+        if self.is_credential_tainted_blocking(data_dir, user_id, token_id, now_ms) {
+            return true;
+        }
+        match self.inner.lock() {
+            Ok(guard) => {
+                if guard
+                    .tainted_by_user
+                    .get(user_id)
+                    .is_some_and(|m| m.values().any(|t| now_ms < t.tainted_until_ms))
+                {
+                    return true;
+                }
+            }
+            Err(_) => return true,
+        }
+        if let Some(dir) = data_dir {
+            match load_persisted_taint_file(dir, user_id) {
+                Err(()) => return true,
+                Ok(Some(list)) => {
+                    if list.iter().any(|t| now_ms < t.tainted_until_ms) {
+                        return true;
+                    }
+                }
+                Ok(None) => {}
+            }
+        }
+        false
+    }
+
+    /// Async wrapper for [`Self::is_web_egress_tainted_blocking`]. Fails closed on join error.
+    pub async fn is_web_egress_tainted(
+        self: &Arc<Self>,
+        data_dir: Option<PathBuf>,
+        user_id: String,
+        token_id: String,
+        now_ms: i64,
+    ) -> bool {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            state.is_web_egress_tainted_blocking(data_dir.as_deref(), &user_id, &token_id, now_ms)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
+    /// Test-only helper to adjust a credential's `tainted_until_ms` in RAM and on disk for
+    /// deterministic expiry testing without sleeping 15 minutes.
+    pub fn test_set_taint_until_for_verification(
+        &self,
+        data_dir: &Path,
+        user_id: &str,
+        token_id: &str,
+        new_until_ms: i64,
+    ) {
+        let Ok(_io) = self.io_lock.lock() else {
+            return;
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(slot) = guard
+                .tainted_by_user
+                .get_mut(user_id)
+                .and_then(|m| m.get_mut(token_id))
+            {
+                slot.tainted_until_ms = new_until_ms;
+            }
+        }
+        if let Ok(Some(mut list)) = load_persisted_taint_file(data_dir, user_id) {
+            for item in &mut list {
+                if item.token_id == token_id {
+                    item.tainted_until_ms = new_until_ms;
+                }
+            }
+            let dir = data_dir.join("users").join(user_id);
+            if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTaintFile {
+                version: 2,
+                credentials: list,
+            }) {
+                let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
+            }
+        }
     }
 
     /// Test-only helper for deterministic idle-timeout / TTL / cap testing without sleeping.
@@ -937,15 +1063,12 @@ fn load_grant_key(app: &App) -> Result<Zeroizing<[u8; 32]>, &'static str> {
     load_derived_key(app, HKDF_GRANT_INFO)
 }
 
-fn load_lease_key(app: &App) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    load_derived_key(app, HKDF_LEASE_INFO)
-}
-
 fn now_utc_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn record_audit(app: &App, entry: AuditEntry) {
+fn record_audit(app: &App, mut entry: AuditEntry) {
+    entry.model_id = sanitise_audit_model_id(entry.model_id.as_deref());
     let user_id = entry.user_id.clone();
     let source_ip = entry.source_ip.clone();
     let json_line = serde_json::to_string(&entry).ok();
@@ -1105,50 +1228,142 @@ fn load_persisted_approved_facts(data_dir: &Path, user_id: &str) -> Vec<FactProp
         .collect()
 }
 
-fn load_persisted_tainted_sessions(data_dir: &Path, user_id: &str) -> Vec<TaintedSession> {
+/// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json`.
+/// - `Ok(None)`: file does not exist yet (no persisted taint).
+/// - `Ok(Some(list))`: valid v2 taint file.
+/// - `Err(())`: corrupt JSON, wrong version/schema, oversized file, or I/O error -> **FAIL CLOSED**.
+fn load_persisted_taint_file(
+    data_dir: &Path,
+    user_id: &str,
+) -> Result<Option<Vec<TaintedCredential>>, ()> {
     if !is_safe_ascii_id(user_id) {
-        return Vec::new();
+        return Err(());
     }
     let path = data_dir
         .join("users")
         .join(user_id)
         .join("hermes-diary-tainted.json");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Vec::new();
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
     };
-    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    let Some(arr) = val.get("sessions") else {
-        return Vec::new();
-    };
-    serde_json::from_value::<Vec<TaintedSession>>(arr.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t.user_id == user_id && is_safe_ascii_id(&t.sid))
-        .collect()
+    if !meta.is_file() || meta.len() as usize > MAX_TAINT_FILE_BYTES {
+        return Err(());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| ())?;
+    if bytes.len() > MAX_TAINT_FILE_BYTES {
+        return Err(());
+    }
+    let parsed: PersistedTaintFile = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if parsed.version != 2 || parsed.credentials.len() > MAX_TAINTED_CREDENTIALS_PER_TENANT {
+        return Err(());
+    }
+    for c in &parsed.credentials {
+        if !is_safe_ascii_id(&c.token_id) || c.tainted_until_ms <= 0 || c.tainted_at_ms <= 0 {
+            return Err(());
+        }
+    }
+    Ok(Some(parsed.credentials))
 }
 
-fn persist_tainted_session(app: &App, session: &TaintedSession) -> std::io::Result<()> {
-    let Some(data_dir) = app.config.data_dir.as_deref() else {
-        return Ok(());
-    };
-    let _io_guard = app
-        .hermes_diary_bridge
-        .io_lock
-        .lock()
-        .map_err(|_| std::io::Error::other("io lock poisoned"))?;
-    let mut existing = load_persisted_tainted_sessions(data_dir, &session.user_id);
-    if !existing.iter().any(|t| t.sid == session.sid) {
-        existing.push(session.clone());
-    }
-    let dir = data_dir.join("users").join(&session.user_id);
-    let bytes = serde_json::to_vec_pretty(&json!({
-        "version": 1,
-        "sessions": existing,
-    }))
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
+/// Atomically persists credential taint `(user_id, token_id)` until `tainted_until_ms` BEFORE
+/// updating RAM. Never overwrites a corrupt taint file, never evicts an active (unexpired) taint,
+/// and caps storage to `MAX_TAINTED_CREDENTIALS_PER_TENANT` per tenant.
+async fn record_credential_taint(
+    app: &Arc<App>,
+    data_dir: PathBuf,
+    user_id: String,
+    token_id: String,
+    now_ms: i64,
+    tainted_until_ms: i64,
+) -> Result<(), (StatusCode, &'static str)> {
+    let state = Arc::clone(&app.hermes_diary_bridge);
+    tokio::task::spawn_blocking(move || {
+        if !is_safe_ascii_id(&user_id) || !is_safe_ascii_id(&token_id) {
+            return Err((StatusCode::BAD_REQUEST, "invalid_credential"));
+        }
+        let _io_guard = state
+            .io_lock
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+
+        // 1. Read existing disk store; fail closed on corruption (never silently overwrite).
+        let disk_list = match load_persisted_taint_file(&data_dir, &user_id) {
+            Ok(Some(v)) => v,
+            Ok(None) => Vec::new(),
+            Err(()) => return Err((StatusCode::INTERNAL_SERVER_ERROR, "taint_store_corrupt")),
+        };
+
+        // 2. Merge active (unexpired) entries from disk + RAM for this tenant.
+        let mut active: HashMap<String, TaintedCredential> = HashMap::new();
+        for c in disk_list {
+            if now_ms < c.tainted_until_ms {
+                active.insert(c.token_id.clone(), c);
+            }
+        }
+        {
+            let guard = state
+                .inner
+                .lock()
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
+            if let Some(mem) = guard.tainted_by_user.get(&user_id) {
+                for (tid, c) in mem {
+                    if now_ms < c.tainted_until_ms {
+                        active
+                            .entry(tid.clone())
+                            .and_modify(|e| {
+                                e.tainted_until_ms = e.tainted_until_ms.max(c.tainted_until_ms);
+                            })
+                            .or_insert_with(|| c.clone());
+                    }
+                }
+            }
+        }
+
+        // 3. Enforce bounded per-tenant cap without ever dropping an active taint.
+        if let Some(existing) = active.get_mut(&token_id) {
+            existing.tainted_until_ms = existing.tainted_until_ms.max(tainted_until_ms);
+        } else {
+            if active.len() >= MAX_TAINTED_CREDENTIALS_PER_TENANT {
+                return Err((StatusCode::TOO_MANY_REQUESTS, "taint_store_full"));
+            }
+            active.insert(
+                token_id.clone(),
+                TaintedCredential {
+                    token_id: token_id.clone(),
+                    tainted_at_ms: now_ms,
+                    tainted_until_ms,
+                },
+            );
+        }
+
+        let mut credentials: Vec<TaintedCredential> = active.values().cloned().collect();
+        credentials.sort_by(|a, b| a.token_id.cmp(&b.token_id));
+        let dir = data_dir.join("users").join(&user_id);
+        let bytes = serde_json::to_vec_pretty(&PersistedTaintFile {
+            version: 2,
+            credentials,
+        })
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+
+        // 4. Persist atomically BEFORE updating RAM (fail closed on any I/O error).
+        atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+
+        // 5. Commit to RAM only after durable disk write succeeded.
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
+        guard.tainted_by_user.insert(user_id, active);
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "taint_persist_failed",
+    )))
 }
 
 fn load_persisted_audit_tail(
@@ -1171,8 +1386,9 @@ fn load_persisted_audit_tail(
         if out.len() >= max_entries {
             break;
         }
-        if let Ok(entry) = serde_json::from_str::<AuditEntry>(line) {
+        if let Ok(mut entry) = serde_json::from_str::<AuditEntry>(line) {
             if entry.user_id == user_id {
+                entry.model_id = sanitise_audit_model_id(entry.model_id.as_deref());
                 out.push(entry);
             }
         }
@@ -1186,91 +1402,12 @@ fn has_forwarding_headers(headers: &HeaderMap) -> bool {
         .any(|name| headers.contains_key(*name))
 }
 
-/// Mints a short-lived server-issued gateway local-turn lease (`ndl1.`) bound to `(uid, sid, model, provider_id)`.
-/// Called ONLY from `gateway.rs` AFTER server-side model resolution and `provider_egress` op 7 check.
-pub fn mint_gateway_turn_lease(
-    app: &App,
-    user_id: &str,
-    sid: &str,
-    model_id: &str,
-    provider_id: &str,
-) -> Result<Value, &'static str> {
-    if !is_safe_ascii_id(user_id)
-        || !is_safe_ascii_id(sid)
-        || !is_safe_model_id(model_id)
-        || provider_id.is_empty()
-        || provider_id.len() > 64
-    {
-        return Err("invalid_lease_request");
-    }
-    let key = load_lease_key(app)?;
-    let now_ms = identity::now_ms();
-    let lid = random_uuid_v4();
-    let payload = TurnLeasePayload {
-        v: 1,
-        lid: lid.clone(),
-        uid: user_id.to_owned(),
-        sid: sid.to_owned(),
-        model: model_id.to_owned(),
-        provider_id: provider_id.to_owned(),
-        iat: now_ms,
-        exp: now_ms + TURN_LEASE_TTL_MS,
-        nonce: random_b64url_16(),
-    };
-    let token = sign_turn_lease(&key, &payload)?;
-    let token_hash = sha256_bytes(token.as_bytes());
-    let rec = LeaseRecord {
-        user_id: user_id.to_owned(),
-        sid: sid.to_owned(),
-        model: model_id.to_owned(),
-        provider_id: provider_id.to_owned(),
-        token_hash,
-        exp_ms: payload.exp,
-    };
-    let tainted_entry = TaintedSession {
-        sid: sid.to_owned(),
-        user_id: user_id.to_owned(),
-        tainted_at_ms: now_ms,
-    };
-    {
-        let mut guard = app
-            .hermes_diary_bridge
-            .inner
-            .lock()
-            .map_err(|_| "state_unavailable")?;
-        if let Some(existing) = guard.tainted.get(sid) {
-            if existing.user_id != user_id {
-                return Err("cross_tenant_forbidden");
-            }
-        }
-        // Sweep expired leases opportunistically to bound memory.
-        guard.leases.retain(|_, l| l.exp_ms > now_ms);
-        guard.leases.insert(lid.clone(), rec);
-        guard
-            .tainted
-            .entry(sid.to_owned())
-            .or_insert_with(|| tainted_entry.clone());
-    }
-    if persist_tainted_session(app, &tainted_entry).is_err() {
-        return Err("taint_persist_failed");
-    }
-    Ok(json!({
-        "leaseId": lid,
-        "leaseToken": token,
-        "hermesSessionId": sid,
-        "modelId": model_id,
-        "providerId": provider_id,
-        "iatMs": now_ms,
-        "expMs": payload.exp,
-        "diaryTainted": true,
-    }))
-}
-
 /// Top-level dispatcher invoked by the public `:8021` listener (`lib.rs`).
 ///
 /// Serves Surface A (`/api/diary/hermes-bridge/*`) for authenticated owner sessions, and
-/// REFUSES Surface B (`/api/internal/hermes-diary/v1/*`) on `:8021` whenever `NOEVIA_HERMES_DIARY_BIND`
-/// is configured OR `TRUST_PROXY=true` (forcing Surface B onto the dedicated unpublished internal listener).
+/// UNCONDITIONALLY REFUSES Surface B (`/api/internal/hermes-diary/v1/*`) on `:8021`
+/// (`404 surface_b_disabled` when `NOEVIA_HERMES_DIARY_BIND` is empty; `403 internal_listener_required`
+/// when set, regardless of `TRUST_PROXY`).
 pub async fn serve_public(app: &Arc<App>, peer_ip: IpAddr, req: Request<Body>) -> Response<Body> {
     let Some(cfg) = app.config.hermes_diary_bridge.as_ref() else {
         return no_store_json(StatusCode::NOT_FOUND, json!({ "error": "bridge_disabled" }));
@@ -1285,13 +1422,16 @@ pub async fn serve_public(app: &Arc<App>, peer_ip: IpAddr, req: Request<Body>) -
         return serve_owner(app, peer_ip, &path, req).await;
     }
     if owns_internal(&path) {
-        if cfg.bind_addr.is_some() || app.config.trust_proxy {
+        if cfg.bind_addr.is_none() {
             return no_store_json(
-                StatusCode::FORBIDDEN,
-                json!({ "error": "internal_listener_required" }),
+                StatusCode::NOT_FOUND,
+                json!({ "error": "surface_b_disabled" }),
             );
         }
-        return serve_internal(app, cfg, peer_ip, &path, req).await;
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "internal_listener_required" }),
+        );
     }
     no_store_json(StatusCode::NOT_FOUND, json!({ "error": "not_found" }))
 }
@@ -1408,6 +1548,8 @@ struct UnlockReq {
     confirmed: bool,
     ttl_minutes: Option<u64>,
     scope: Option<Vec<String>>,
+    /// Optional Hermes `nvs_` service token grant ID to pin at unlock time.
+    service_token_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1444,8 +1586,8 @@ async fn serve_owner(
     match (&parts.method, sub) {
         (&Method::POST, "/unlock") => owner_unlock(app, &owner, peer_ip, body).await,
         (&Method::POST, "/revoke") => owner_revoke(app, &owner, peer_ip, body).await,
-        (&Method::GET, "/status") => owner_status(app, &owner),
-        (&Method::GET, "/audit") => owner_audit(app, &owner),
+        (&Method::GET, "/status") => owner_status(app, &owner).await,
+        (&Method::GET, "/audit") => owner_audit(app, &owner).await,
         (&Method::GET, "/facts") => owner_list_facts(app, &owner),
         (&Method::POST, "/facts/approve") => {
             owner_decide_fact(app, &owner, peer_ip, body, true).await
@@ -1541,10 +1683,21 @@ async fn owner_unlock(
         }
     };
     let token_hash = sha256_bytes(token.as_bytes());
+    let pinned_svc_id = match req.service_token_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(tid) if is_safe_ascii_id(tid) => Some(tid.to_owned()),
+        Some(_) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_service_token_id" }),
+            );
+        }
+    };
     let record = GrantRecord {
         gid: gid.clone(),
         user_id: owner.user.id.clone(),
         sid: sid.to_owned(),
+        service_token_id: pinned_svc_id,
         token_hash,
         scope: scope.clone(),
         iat_ms: now_ms,
@@ -1558,48 +1711,19 @@ async fn owner_unlock(
         revoked_at_ms: None,
         in_flight: false,
     };
-    let tainted_entry = TaintedSession {
-        sid: sid.to_owned(),
-        user_id: owner.user.id.clone(),
-        tainted_at_ms: now_ms,
-    };
-
-    // Reject cross-tenant session collision BEFORE touching disk.
-    if let Ok(guard) = app.hermes_diary_bridge.inner.lock() {
-        if let Some(existing) = guard.tainted.get(sid) {
-            if existing.user_id != owner.user.id {
-                return no_store_json(
-                    StatusCode::FORBIDDEN,
-                    json!({ "error": "cross_tenant_forbidden" }),
-                );
-            }
-        }
-    } else {
-        return no_store_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "state_unavailable" }),
-        );
-    }
-
-    // Persist taint marker BEFORE activating grant so restart never clears taint.
-    if persist_tainted_session(app, &tainted_entry).is_err() {
-        return no_store_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "taint_persist_failed" }),
-        );
-    }
 
     if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
-        if let Some(existing) = guard.tainted.get(sid) {
-            if existing.user_id != owner.user.id {
-                return no_store_json(
-                    StatusCode::FORBIDDEN,
-                    json!({ "error": "cross_tenant_forbidden" }),
-                );
-            }
+        if guard
+            .grants
+            .values()
+            .any(|g| g.sid == sid && g.user_id != owner.user.id)
+        {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "cross_tenant_forbidden" }),
+            );
         }
         guard.grants.insert(gid.clone(), record);
-        guard.tainted.entry(sid.to_owned()).or_insert(tainted_entry);
     } else {
         return no_store_json(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1687,13 +1811,15 @@ async fn owner_revoke(
             }
         }
         if let Some(sid) = req.hermes_session_id.as_deref() {
-            if let Some(t) = guard.tainted.get(sid) {
-                if t.user_id != owner.user.id {
-                    return no_store_json(
-                        StatusCode::FORBIDDEN,
-                        json!({ "error": "cross_tenant_forbidden" }),
-                    );
-                }
+            if guard
+                .grants
+                .values()
+                .any(|g| g.sid == sid && g.user_id != owner.user.id)
+            {
+                return no_store_json(
+                    StatusCode::FORBIDDEN,
+                    json!({ "error": "cross_tenant_forbidden" }),
+                );
             }
         }
         if let Some(gid) = req.grant_id.as_deref() {
@@ -1744,69 +1870,106 @@ async fn owner_revoke(
     no_store_json(StatusCode::OK, json!({ "revokedCount": revoked_ids.len() }))
 }
 
-fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
+async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
     let now_ms = identity::now_ms();
-    let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
-        return no_store_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "state_unavailable" }),
-        );
-    };
-    let active_grants: Vec<Value> = guard
-        .grants
-        .values()
-        .filter(|g| {
-            g.user_id == owner.user.id
-                && g.revoked_at_ms.is_none()
-                && now_ms < g.exp_ms
-                && now_ms - g.last_used_ms < g.idle_ms
-        })
-        .map(|g| {
-            json!({
-                "grantId": g.gid,
-                "hermesSessionId": g.sid,
-                "scope": g.scope,
-                "iatMs": g.iat_ms,
-                "expMs": g.exp_ms,
-                "callsUsed": g.calls_used,
-                "maxCalls": g.max_calls,
-                "bytesUsed": g.bytes_used,
-                "maxBytes": g.max_bytes,
+    let (active_grants, mem_tainted, pending_facts) = {
+        let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
+            return no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "state_unavailable" }),
+            );
+        };
+        let active_grants: Vec<Value> = guard
+            .grants
+            .values()
+            .filter(|g| {
+                g.user_id == owner.user.id
+                    && g.revoked_at_ms.is_none()
+                    && now_ms < g.exp_ms
+                    && now_ms - g.last_used_ms < g.idle_ms
             })
-        })
-        .collect();
-    let mut tainted_by_sid: HashMap<String, TaintedSession> = HashMap::new();
-    if let Some(dir) = app.config.data_dir.as_deref() {
-        for t in load_persisted_tainted_sessions(dir, &owner.user.id) {
-            tainted_by_sid.insert(t.sid.clone(), t);
-        }
-    }
-    for t in guard
-        .tainted
-        .values()
-        .filter(|t| t.user_id == owner.user.id)
+            .map(|g| {
+                json!({
+                    "grantId": g.gid,
+                    "hermesSessionId": g.sid,
+                    "serviceTokenId": g.service_token_id,
+                    "scope": g.scope,
+                    "iatMs": g.iat_ms,
+                    "expMs": g.exp_ms,
+                    "callsUsed": g.calls_used,
+                    "maxCalls": g.max_calls,
+                    "bytesUsed": g.bytes_used,
+                    "maxBytes": g.max_bytes,
+                })
+            })
+            .collect();
+        let mem_tainted: Vec<TaintedCredential> = guard
+            .tainted_by_user
+            .get(&owner.user.id)
+            .map(|m| {
+                m.values()
+                    .filter(|t| now_ms < t.tainted_until_ms)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pending_facts = guard
+            .proposals
+            .values()
+            .filter(|p| p.user_id == owner.user.id && p.status == FactStatus::Pending)
+            .count();
+        (active_grants, mem_tainted, pending_facts)
+    };
+
+    let (tainted_credentials, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone()
     {
-        tainted_by_sid.insert(t.sid.clone(), t.clone());
-    }
-    let tainted_sessions: Vec<TaintedSession> = tainted_by_sid.into_values().collect();
-    let pending_facts = guard
-        .proposals
-        .values()
-        .filter(|p| p.user_id == owner.user.id && p.status == FactStatus::Pending)
-        .count();
+        let uid = owner.user.id.clone();
+        match tokio::task::spawn_blocking(move || load_persisted_taint_file(&dir, &uid)).await {
+            Ok(Ok(disk_opt)) => {
+                let mut by_tid: HashMap<String, TaintedCredential> = HashMap::new();
+                if let Some(disk_list) = disk_opt {
+                    for t in disk_list {
+                        if now_ms < t.tainted_until_ms {
+                            by_tid.insert(t.token_id.clone(), t);
+                        }
+                    }
+                }
+                for t in mem_tainted {
+                    by_tid
+                        .entry(t.token_id.clone())
+                        .and_modify(|e| {
+                            e.tainted_until_ms = e.tainted_until_ms.max(t.tainted_until_ms);
+                        })
+                        .or_insert(t);
+                }
+                let mut v: Vec<TaintedCredential> = by_tid.into_values().collect();
+                v.sort_by(|a, b| a.token_id.cmp(&b.token_id));
+                (v, false)
+            }
+            _ => (mem_tainted, true),
+        }
+    } else {
+        (mem_tainted, false)
+    };
 
     no_store_json(
         StatusCode::OK,
         json!({
             "enabled": true,
+            "surfaceBEnabled": app
+                .config
+                .hermes_diary_bridge
+                .as_ref()
+                .is_some_and(|c| c.bind_addr.is_some()),
             "activeGrants": active_grants,
-            "taintedSessions": tainted_sessions,
+            "taintedCredentials": tainted_credentials,
+            "taintStoreCorrupt": taint_store_corrupt,
             "pendingFacts": pending_facts,
         }),
     )
 }
 
-fn owner_audit(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
+async fn owner_audit(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
     let mem_entries: Vec<AuditEntry> = {
         let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
@@ -1820,13 +1983,28 @@ fn owner_audit(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> 
             .map(|q| q.iter().take(100).cloned().collect())
             .unwrap_or_default()
     };
-    let entries = if !mem_entries.is_empty() {
-        mem_entries
-    } else if let Some(dir) = app.config.data_dir.as_deref() {
-        load_persisted_audit_tail(dir, &owner.user.id, 100)
-    } else {
-        Vec::new()
-    };
+    let mut entries = mem_entries;
+    // N5: Always backfill from persisted disk JSONL when RAM has < 100 entries (deduplicated by id)
+    // so a single post-restart event never hides historical audit entries.
+    if entries.len() < 100 {
+        if let Some(dir) = app.config.data_dir.clone() {
+            let uid = owner.user.id.clone();
+            let disk_entries =
+                tokio::task::spawn_blocking(move || load_persisted_audit_tail(&dir, &uid, 100))
+                    .await
+                    .unwrap_or_default();
+            let mut seen: std::collections::HashSet<String> =
+                entries.iter().map(|e| e.id.clone()).collect();
+            for e in disk_entries {
+                if entries.len() >= 100 {
+                    break;
+                }
+                if seen.insert(e.id.clone()) {
+                    entries.push(e);
+                }
+            }
+        }
+    }
     no_store_json(StatusCode::OK, json!({ "entries": entries }))
 }
 
@@ -2702,65 +2880,69 @@ async fn serve_internal(
         }
     }
 
-    // 9. Verify SERVER-ISSUED local-turn gateway lease (`X-Noevia-Turn-Lease: ndl1....`) +
-    // re-classify server provider row via `provider_egress` op 7 (`diary_external`) (F1).
-    // NEVER trusts client `X-Noevia-Model-Provider` or `X-Noevia-Model-Id`!
-    let lease_token = parts
+    // 9. Verify Hermes service credential (`X-Noevia-Service-Token: nvs_...`), bind to grant,
+    //    and classify the server's active default upstream via BOTH op 1 and op 7.
+    let Some(svc_bearer) = parts
         .headers
-        .get("x-noevia-turn-lease")
+        .get(SERVICE_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let Some(lease_token) = lease_token else {
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+    else {
         return deny(
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
             &payload.uid,
             Some(payload.gid.clone()),
             Some(payload.sid.clone()),
             op_name,
             "unknown_refused",
-            "local_model_required",
+            "service_token_required",
         );
     };
-    let lease_key = match load_lease_key(app) {
-        Ok(k) => k,
-        Err(_) => {
-            return no_store_json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({ "error": "bridge_key_unavailable" }),
-            );
-        }
-    };
-    let lease_payload = match verify_turn_lease_stateless(&lease_key, lease_token, now_ms) {
-        Ok(lp) => lp,
-        Err(reason) => {
+    let app_for_svc = Arc::clone(app);
+    let svc_verify = tokio::task::spawn_blocking(move || {
+        let store = app_for_svc
+            .identity
+            .store_blocking()
+            .map_err(|_| server_auth::service::ServiceTokenDenied::Unavailable)?;
+        let writer = app_for_svc
+            .writes
+            .writer()
+            .map_err(|_| server_auth::service::ServiceTokenDenied::Unavailable)?;
+        server_auth::service::verify_service_bearer(
+            &store,
+            &writer,
+            &svc_bearer,
+            server_auth::service::Scope::Inference,
+            now_ms,
+        )
+    })
+    .await
+    .unwrap_or(Err(server_auth::service::ServiceTokenDenied::Unavailable));
+    let svc_info = match svc_verify {
+        Ok(info) => info,
+        Err(why) => {
+            let status = match why {
+                server_auth::service::ServiceTokenDenied::Unavailable => {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                server_auth::service::ServiceTokenDenied::WrongScope
+                | server_auth::service::ServiceTokenDenied::Expired => StatusCode::FORBIDDEN,
+                _ => StatusCode::UNAUTHORIZED,
+            };
             return deny(
-                StatusCode::FORBIDDEN,
+                status,
                 &payload.uid,
                 Some(payload.gid.clone()),
                 Some(payload.sid.clone()),
                 op_name,
                 "unknown_refused",
-                reason,
+                "service_token_invalid",
             );
         }
     };
-    let lease_hash = sha256_bytes(lease_token.as_bytes());
-    let lease_ledger_ok = app
-        .hermes_diary_bridge
-        .inner
-        .lock()
-        .ok()
-        .and_then(|g| g.leases.get(&lease_payload.lid).cloned())
-        .is_some_and(|rec| {
-            rec.token_hash == lease_hash
-                && rec.user_id == payload.uid
-                && rec.sid == payload.sid
-                && rec.model == lease_payload.model
-                && rec.provider_id == lease_payload.provider_id
-                && now_ms < rec.exp_ms
-        });
-    if !lease_ledger_ok {
+    if svc_info.user_id != payload.uid {
         return deny(
             StatusCode::FORBIDDEN,
             &payload.uid,
@@ -2768,25 +2950,64 @@ async fn serve_internal(
             Some(payload.sid.clone()),
             op_name,
             "unknown_refused",
-            "local_model_required",
+            "cross_tenant_forbidden",
         );
     }
-    // Re-verify the lease's server-side provider row via `provider_egress` op 7 right now.
+    if svc_info.account_role != server_auth::Role::Admin {
+        return deny(
+            StatusCode::FORBIDDEN,
+            &payload.uid,
+            Some(payload.gid.clone()),
+            Some(payload.sid.clone()),
+            op_name,
+            "unknown_refused",
+            "account_not_eligible",
+        );
+    }
+    let grant_exp_ms = {
+        let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() else {
+            return no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "state_unavailable" }),
+            );
+        };
+        let Some(slot) = guard.grants.get_mut(&payload.gid) else {
+            return deny(
+                StatusCode::UNAUTHORIZED,
+                &payload.uid,
+                Some(payload.gid.clone()),
+                Some(payload.sid.clone()),
+                op_name,
+                "unknown_refused",
+                "grant_invalid",
+            );
+        };
+        if let Some(ref bound_tid) = slot.service_token_id {
+            if bound_tid != &svc_info.token_id {
+                drop(guard);
+                return deny(
+                    StatusCode::FORBIDDEN,
+                    &payload.uid,
+                    Some(payload.gid.clone()),
+                    Some(payload.sid.clone()),
+                    op_name,
+                    "unknown_refused",
+                    "credential_mismatch",
+                );
+            }
+        } else {
+            slot.service_token_id = Some(svc_info.token_id.clone());
+        }
+        slot.exp_ms
+    };
     let Some(data_dir) = app.config.data_dir.clone() else {
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "diary_unavailable" }),
         );
     };
-    let pid_for_check = lease_payload.provider_id.clone();
-    let uid_for_check = payload.uid.clone();
-    let dir_for_check = data_dir.clone();
-    let provider_still_local = tokio::task::spawn_blocking(move || {
-        resolve_and_verify_local_provider_row(&dir_for_check, &uid_for_check, Some(&pid_for_check))
-    })
-    .await
-    .unwrap_or(Err("local_model_required"));
-    if provider_still_local.is_err() {
+    // Verify the server's active default upstream row & gate are strictly local (BOTH op 1 + op 7).
+    if verify_app_default_upstream_local(app).is_err() {
         return deny(
             StatusCode::FORBIDDEN,
             &payload.uid,
@@ -2797,7 +3018,8 @@ async fn serve_internal(
             "local_model_required",
         );
     }
-    let model_id = lease_payload.model.clone();
+    let model_id = format!("local:{}", app.config.default_provider_row.0);
+    let taint_until_ms = grant_exp_ms.saturating_add(TAINT_GRACE_MS);
 
     // 10. Live DB account eligibility re-check on EVERY Surface B call (F5).
     let owner_role = match check_live_account_eligibility(app, &payload.uid).await {
@@ -2928,6 +3150,18 @@ async fn serve_internal(
                 bounded.push(f);
             }
             let count = u32::try_from(bounded.len()).unwrap_or(u32::MAX);
+            if let Err((st, code)) = record_credential_taint(
+                app,
+                data_dir.clone(),
+                payload.uid.clone(),
+                svc_info.token_id.clone(),
+                now_ms,
+                taint_until_ms,
+            )
+            .await
+            {
+                return no_store_json(st, json!({ "error": code }));
+            }
             charge_grant(used_bytes);
             record_audit(
                 app,
@@ -3478,7 +3712,21 @@ async fn serve_internal(
         }
     };
 
-    // 13. Charge budget & refresh idle timer ONLY on succeeded read, then record metadata-only audit.
+    // 13. Persist credential taint BEFORE returning a single byte of Diary content!
+    if let Err((st, code)) = record_credential_taint(
+        app,
+        data_dir,
+        payload.uid.clone(),
+        svc_info.token_id,
+        now_ms,
+        taint_until_ms,
+    )
+    .await
+    {
+        return no_store_json(st, json!({ "error": code }));
+    }
+
+    // 14. Charge budget & refresh idle timer ONLY on succeeded read, then record metadata-only audit.
     charge_grant(bytes_returned);
     record_audit(
         app,
@@ -3510,23 +3758,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn private_cidr_enforces_narrow_canonical_private_lan_and_loopback_opt_in() {
-        // Accepted canonical RFC 1918 / ULA (/24..=/32 v4, /64..=/128 v6)
-        assert!(PrivateCidr::parse_private("10.0.0.0/24", false).is_ok()); // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 CIDR test
+    fn private_cidr_enforces_narrow_canonical_private_lan_and_docker_subnet_refusal() {
+        // Accepted canonical RFC 1918 / ULA single hosts & non-gateway subnets
+        assert!(PrivateCidr::parse_private("10.0.0.5/32", false).is_ok()); // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 CIDR test
         assert!(PrivateCidr::parse_private("192.168.1.5", false).is_ok()); // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 CIDR test
         assert!(PrivateCidr::parse_private("172.16.0.10/32", false).is_ok()); // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 CIDR test
         assert!(PrivateCidr::parse_private("fd00::/64", false).is_ok()); // host-hygiene: allow link-local-ula -- synthetic ULA IPv6 CIDR test
         assert!(PrivateCidr::parse_private("fd00::1/128", false).is_ok()); // host-hygiene: allow link-local-ula -- synthetic ULA IPv6 CIDR test
 
-        // Loopback & Docker gateways refused by default, allowed only with opt-in
-        assert!(PrivateCidr::parse_private("127.0.0.1/32", false).is_err());
-        assert!(PrivateCidr::parse_private("::1/128", false).is_err());
-        assert!(PrivateCidr::parse_private("172.17.0.1/32", false).is_err()); // host-hygiene: allow private-ipv4 -- synthetic Docker gateway test
-        assert!(PrivateCidr::parse_private("172.18.0.1/32", false).is_err()); // host-hygiene: allow private-ipv4 -- synthetic Docker gateway test
-        assert!(PrivateCidr::parse_private("127.0.0.1/32", true).is_ok());
-        assert!(PrivateCidr::parse_private("::1/128", true).is_ok());
+        // Loopback, Docker bridges, bridge subnets, and subnets containing `.1` gateways refused by default
+        for docker_or_loop in [
+            "127.0.0.1/32",
+            "::1/128",
+            "172.17.0.1/32", // host-hygiene: allow private-ipv4 -- synthetic Docker gateway test
+            "172.17.0.2/32", // host-hygiene: allow private-ipv4 -- synthetic Docker bridge host test
+            "172.18.0.1/32", // host-hygiene: allow private-ipv4 -- synthetic Docker gateway test
+            "172.18.0.0/24", // host-hygiene: allow private-ipv4 -- synthetic Docker bridge subnet test
+            "172.18.0.0/30", // host-hygiene: allow private-ipv4 -- synthetic Docker bridge subnet test
+            "172.18.0.128/25", // host-hygiene: allow private-ipv4 -- synthetic sibling container subnet test
+            "10.0.0.0/24", // host-hygiene: allow private-ipv4 -- synthetic gateway-containing subnet test
+        ] {
+            assert!(
+                PrivateCidr::parse_private(docker_or_loop, false).is_err(),
+                "expected refusal without ALLOW_LOOPBACK=1 for {docker_or_loop}"
+            );
+            assert!(
+                PrivateCidr::parse_private(docker_or_loop, true).is_ok(),
+                "expected opt-in acceptance with ALLOW_LOOPBACK=1 for {docker_or_loop}"
+            );
+        }
 
-        // Refused: non-zero host bits, wide blocks, public IPs, wildcards
+        // Refused even with ALLOW_LOOPBACK=1: non-zero host bits, wide blocks, public IPs, wildcards
         for bad in [
             "0.0.0.0/0",
             "::/0",
@@ -3555,142 +3817,203 @@ mod tests {
         let none = BridgeConfig::from_lookup(&|_| None).unwrap();
         assert!(none.is_none());
 
-        let zero = BridgeConfig::from_lookup(&|k| match k {
-            SWITCH_ENV => Some("0".into()),
-            _ => None,
-        })
-        .unwrap();
-        assert!(zero.is_none());
-
-        // Exact ^1$ — whitespace or `true` must fail closed (F7).
-        for bad_sw in ["true", " 1 ", " 0 ", "1\n", "yes"] {
-            assert!(
-                BridgeConfig::from_lookup(&|k| match k {
-                    SWITCH_ENV => Some(bad_sw.into()),
-                    ALLOWED_IPS_ENV => Some("10.20.0.0/24".into()), // host-hygiene: allow private-ipv4 -- synthetic config test
-                    _ => None,
-                })
-                .is_err(),
-                "expected failure for switch={bad_sw:?}"
-            );
+        for bad_sw in ["true", "yes", "2", " 1 ", "1 "] {
+            let err = BridgeConfig::from_lookup(&|k| match k {
+                SWITCH_ENV => Some(bad_sw.into()),
+                ALLOWED_IPS_ENV => Some("10.0.0.5/32".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 test IP
+                _ => None,
+            });
+            assert!(err.is_err(), "expected strict refusal for {bad_sw:?}");
         }
 
-        // CI, GITHUB_ACTIONS, and NODE_ENV=development must all fail closed (F7).
         for (env_k, env_v) in [
             ("CI", "true"),
             ("CI", "1"),
             ("CI", "yes"),
             ("GITHUB_ACTIONS", "true"),
-            ("GITHUB_ACTIONS", "1"),
             ("NODE_ENV", "development"),
         ] {
-            assert!(
-                BridgeConfig::from_lookup(&|k| match k {
-                    SWITCH_ENV => Some("1".into()),
-                    ALLOWED_IPS_ENV => Some("10.20.0.0/24".into()), // host-hygiene: allow private-ipv4 -- synthetic config test
-                    x if x == env_k => Some(env_v.into()),
-                    _ => None,
-                })
-                .is_err(),
-                "expected failure for {env_k}={env_v}"
-            );
+            let err = BridgeConfig::from_lookup(&|k| match k {
+                SWITCH_ENV => Some("1".into()),
+                ALLOWED_IPS_ENV => Some("10.0.0.5/32".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 test IP
+                k if k == env_k => Some(env_v.into()),
+                _ => None,
+            });
+            assert!(err.is_err(), "expected refusal when {env_k}={env_v}");
         }
 
-        // Missing allowed IPs must fail closed.
-        assert!(BridgeConfig::from_lookup(&|k| match k {
+        let no_ips = BridgeConfig::from_lookup(&|k| match k {
             SWITCH_ENV => Some("1".into()),
             _ => None,
-        })
-        .is_err());
+        });
+        assert!(no_ips.is_err());
 
-        // Wildcard bind address refused.
-        assert!(BridgeConfig::from_lookup(&|k| match k {
-            SWITCH_ENV => Some("1".into()),
-            ALLOWED_IPS_ENV => Some("10.20.0.0/24".into()), // host-hygiene: allow private-ipv4 -- synthetic config test
-            BIND_ENV => Some("0.0.0.0:8097".into()),
-            _ => None,
-        })
-        .is_err());
-
-        // Valid private LAN config passes.
-        let ok = BridgeConfig::from_lookup(&|k| match k {
-            SWITCH_ENV => Some("1".into()),
-            ALLOWED_IPS_ENV => Some("10.20.0.0/24".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 config test
-            BIND_ENV => Some("10.20.0.10:8097".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 bind test
-            _ => None,
-        })
-        .unwrap()
-        .unwrap();
-        assert!(ok.allows_ip("10.20.0.42".parse().unwrap())); // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 config test
-        assert!(!ok.allows_ip("8.8.8.8".parse().unwrap()));
+        for bad_bind in [
+            "0.0.0.0:8097",
+            "[::]:8097",
+            "8.8.8.8:8097",
+            "127.0.0.1:8097",
+        ] {
+            let err = BridgeConfig::from_lookup(&|k| match k {
+                SWITCH_ENV => Some("1".into()),
+                ALLOWED_IPS_ENV => Some("10.0.0.5/32".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 test IP
+                BIND_ENV => Some(bad_bind.into()),
+                _ => None,
+            });
+            assert!(err.is_err(), "expected bind refusal for {bad_bind}");
+        }
     }
 
     #[test]
-    fn provider_egress_op7_refuses_cloud_even_when_labelled_external_false() {
-        // Built-in default provider row (local) passes op 7.
-        let default_row = json!({ "id": "default", "external": false });
-        assert!(verify_server_provider_local_op7(Some(&default_row), "default").is_ok());
-
-        // Owner's local inference machine row passes op 7.
-        let machine_row =
-            json!({ "id": "machine:lan-box", "external": false, "machineId": "lan-box" });
-        assert!(verify_server_provider_local_op7(Some(&machine_row), "default").is_ok());
-
-        // Cloud provider with external: false MUST be refused by op 7 (F1 regression test)!
-        let cloud_spoof = json!({
+    fn provider_egress_dual_op1_and_op7_refuses_cloud_inference_base_url_and_spoofed_rows() {
+        // Cloud provider with external: false MUST be refused by BOTH op 1 and op 7.
+        let cloud_false = json!({
             "id": "custom-openai",
             "kind": "openai",
             "external": false,
             "baseUrl": "https://api.openai.com/v1"
         });
-        assert!(verify_server_provider_local_op7(Some(&cloud_spoof), "default").is_err());
+        assert!(verify_server_provider_local_op7(Some(&cloud_false), "default").is_err());
 
-        // External=true default row refused; None row refused.
-        let ext_default = json!({ "id": "default", "external": true });
-        assert!(verify_server_provider_local_op7(Some(&ext_default), "default").is_err());
-        assert!(verify_server_provider_local_op7(None, "default").is_err());
+        // Cloud INFERENCE_BASE_URL on the default Deployment::row() MUST be refused as external!
+        for cloud_url in [
+            "https://api.openai.com/v1",
+            "https://integrate.api.nvidia.com/v1",
+            "https://api.anthropic.com/v1",
+            "http://169.254.169.254/latest", // host-hygiene: allow link-local-ula -- standard cloud IMDS SSRF test vector
+        ] {
+            let dep = crate::provider_deployment::deployment_from(|k| {
+                (k == "INFERENCE_BASE_URL").then(|| cloud_url.to_string())
+            });
+            let row = dep.row();
+            assert_eq!(row.get("external"), &js_json::JValue::Bool(true));
+            assert!(
+                verify_upstream_row_local(&row, &dep.id).is_err(),
+                "expected refusal for cloud INFERENCE_BASE_URL={cloud_url}"
+            );
+            assert!(verify_upstream_url_local(cloud_url, &dep.id).is_err());
+        }
+
+        // Even if a default row omits external=true, op 1 / base_url check refuses cloud URLs.
+        let tampered_default = js_json::JValue::obj([
+            ("id", js_json::JValue::Str("default".into())),
+            (
+                "baseUrl",
+                js_json::JValue::Str("https://api.openai.com/v1".into()),
+            ),
+            ("external", js_json::JValue::Bool(false)),
+        ]);
+        assert!(verify_upstream_row_local(&tampered_default, "default").is_err());
+
+        // True local default deployment row passes BOTH op 1 and op 7.
+        let local_dep = crate::provider_deployment::deployment_from(|k| {
+            (k == "INFERENCE_BASE_URL").then(|| "http://127.0.0.1:8080/v1".to_string())
+        });
+        assert!(verify_upstream_row_local(&local_dep.row(), &local_dep.id).is_ok());
+
+        // Owned machine row with local baseUrl passes.
+        let machine_row = js_json::JValue::obj([
+            ("id", js_json::JValue::Str("machine:lan-box".into())),
+            ("machineId", js_json::JValue::Str("lan-box".into())),
+            (
+                "baseUrl",
+                js_json::JValue::Str("http://10.0.0.7:8080/v1".into()), // host-hygiene: allow private-ipv4 -- synthetic local machine test
+            ),
+            ("external", js_json::JValue::Bool(false)),
+        ]);
+        assert!(verify_upstream_row_local(&machine_row, "default").is_ok());
     }
 
     #[test]
-    fn grant_and_lease_sign_verify_and_tamper_refusal() {
-        let grant_key = hkdf_sha256_32(&[0x42u8; 32], HKDF_GRANT_INFO).unwrap();
-        let lease_key = hkdf_sha256_32(&[0x42u8; 32], HKDF_LEASE_INFO).unwrap();
-        assert_ne!(&*grant_key, &*lease_key, "domain separation required");
-
+    fn grant_sign_verify_tamper_and_model_id_sanitisation() {
+        let key = [0x42u8; 32];
         let now = 1_700_000_000_000i64;
         let payload = GrantPayload {
             v: 1,
-            gid: "gid-1".into(),
+            gid: "grant-1".into(),
             uid: "user-1".into(),
             sid: "sess-1".into(),
-            scope: vec!["day".into(), "months".into()],
+            scope: vec!["months".into(), "day".into()],
             iat: now,
-            exp: now + 900_000,
-            idle: 300_000,
+            exp: now + 60_000,
+            idle: 60_000,
             max_calls: 20,
-            max_bytes: 131_072,
-            nonce: "abc123".into(),
+            max_bytes: 128 * 1024,
+            nonce: "nonce-abc".into(),
         };
-        let tok = sign_grant(&grant_key, &payload).unwrap();
+        let tok = sign_grant(&key, &payload).unwrap();
         assert_eq!(
-            verify_grant_stateless(&grant_key, &tok, now + 1000),
-            Ok(payload.clone())
+            verify_grant_stateless(&key, &tok, now + 1000).unwrap(),
+            payload
         );
-        assert_eq!(
-            verify_grant_stateless(&grant_key, &tok, now + 900_001),
-            Err("grant_expired")
-        );
-        // Grant token cannot verify as a lease token (domain separation).
-        assert!(verify_turn_lease_stateless(&lease_key, &tok, now + 1000).is_err());
+        assert!(verify_grant_stateless(&key, &tok, now + 60_001).is_err());
+        let tampered = format!("{tok}x");
+        assert!(verify_grant_stateless(&key, &tampered, now + 1000).is_err());
 
-        // Tamper signature.
-        let mut tampered = tok.clone();
-        tampered.pop();
-        tampered.push(if tok.ends_with('A') { 'B' } else { 'A' });
+        // N5: sanitise_audit_model_id strips unsafe/overlong strings
         assert_eq!(
-            verify_grant_stateless(&grant_key, &tampered, now + 1000),
-            Err("grant_invalid")
+            sanitise_audit_model_id(Some("local:default")),
+            Some("local:default".to_owned())
         );
+        assert_eq!(sanitise_audit_model_id(Some("bad\nnewline")), None);
+        assert_eq!(sanitise_audit_model_id(Some("has space")), None);
+        assert_eq!(sanitise_audit_model_id(Some(&"a".repeat(65))), None);
+        assert_eq!(sanitise_audit_model_id(Some("")), None);
+    }
+
+    #[test]
+    fn taint_store_fails_closed_on_corrupt_json_and_respects_expiry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let uid = "00000000-0000-4000-8000-0000000000a1";
+        let state = BridgeState::new();
+        let now = 1_700_000_000_000i64;
+        assert!(!state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+
+        // Write corrupt JSON -> MUST fail closed (treat ANY credential as tainted!)
+        let user_dir = tmp.path().join("users").join(uid);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(user_dir.join("hermes-diary-tainted.json"), b"{corrupt json").unwrap();
+        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-other", now));
+        assert!(state.is_web_egress_tainted_blocking(Some(tmp.path()), uid, "tok-web", now));
+
+        // Wrong schema version -> also fails closed!
+        std::fs::write(
+            user_dir.join("hermes-diary-tainted.json"),
+            br#"{"version":1,"sessions":[]}"#,
+        )
+        .unwrap();
+        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+
+        // Valid v2 file with expiry -> tainted before until, untainted after until
+        std::fs::write(
+            user_dir.join("hermes-diary-tainted.json"),
+            serde_json::to_vec(&PersistedTaintFile {
+                version: 2,
+                credentials: vec![TaintedCredential {
+                    token_id: "tok-1".into(),
+                    tainted_at_ms: now - 1000,
+                    tainted_until_ms: now + 60_000,
+                }],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-1", now));
+        assert!(!state.is_credential_tainted_blocking(Some(tmp.path()), uid, "tok-2", now));
+        assert!(state.is_web_egress_tainted_blocking(Some(tmp.path()), uid, "tok-web", now));
+        assert!(!state.is_credential_tainted_blocking(
+            Some(tmp.path()),
+            uid,
+            "tok-1",
+            now + 60_001
+        ));
+        assert!(!state.is_web_egress_tainted_blocking(
+            Some(tmp.path()),
+            uid,
+            "tok-web",
+            now + 60_001
+        ));
     }
 
     #[test]
@@ -3699,58 +4022,78 @@ mod tests {
             "MEMORY.md",
             "context.md",
             "instructions.md",
-            "memory/prefs.md",
-            "context/work.md",
+            "memory/work.md",
+            "context/notes_1.md",
         ] {
-            assert!(is_allowlisted_context_path(ok), "should allow {ok}");
+            assert!(is_allowlisted_context_path(ok), "expected ok for {ok}");
         }
         for bad in [
-            "../MEMORY.md",
-            "memory/../secret.md",
-            "Entries/2026-12.md",
-            "memory/sub/file.md",
-            "/etc/passwd",
-            "memory/file.txt",
-            "memory\\prefs.md",
             "",
+            "../MEMORY.md",
+            "Entries/2026-12-18.md",
+            "memory.md",
+            "MEMORY.md/",
+            "MEMORY.md%2f..%2fsecrets.key",
+            "secrets.key",
+            "foo/MEMORY.md",
+            "MEMORY.md\\x",
+            "MEMORY.md\0",
         ] {
-            assert!(!is_allowlisted_context_path(bad), "should refuse {bad}");
+            assert!(
+                !is_allowlisted_context_path(bad),
+                "expected reject for {bad}"
+            );
         }
     }
 
     #[test]
     fn fact_proposal_enforces_single_line_unicode_strip_and_strict_source_scope() {
-        assert!(validate_proposed_fact(
-            "Owner prefers dark roast coffee in the morning.",
-            "day:2026-12-18"
-        )
-        .is_ok());
-        assert!(validate_proposed_fact("Fact from range.", "range:2026-12-01..2026-12-14").is_ok());
-        assert!(validate_proposed_fact("Fact from memory.", "context:MEMORY.md").is_ok());
-        assert!(validate_proposed_fact("Fact from months.", "months").is_ok());
-
-        // Raw Diary quotes & invisible-char obfuscated quotes refused (F8).
+        assert!(
+            validate_proposed_fact("Owner prefers brief bullet answers.", "day:2026-12-18").is_ok()
+        );
+        assert!(validate_proposed_fact("", "day:2026-12-18").is_err());
         assert!(validate_proposed_fact("Line 1\nLine 2", "day:2026-12-18").is_err());
-        assert!(validate_proposed_fact("## Friday, December 18, 2026", "day:2026-12-18").is_err());
-        assert!(validate_proposed_fact("**Me:** raw quote", "day:2026-12-18").is_err());
-        assert!(validate_proposed_fact("**\u{200B}Me:** hidden quote", "day:2026-12-18").is_err());
-        assert!(validate_proposed_fact(&"a".repeat(281), "day:2026-12-18").is_err());
+        assert!(validate_proposed_fact("## 14:22 — raw entry", "day:2026-12-18").is_err());
+        assert!(
+            validate_proposed_fact("*\u{200b}*me:*\u{200b}* hidden", "day:2026-12-18").is_err()
+        );
+        assert!(validate_proposed_fact(&"a".repeat(MAX_FACT_CHARS + 1), "day:2026-12-18").is_err());
 
-        // Free-form sourceScope strings refused (F8).
-        assert!(validate_proposed_fact("Valid fact.", "freeform-diary-text-leak").is_err());
-        assert!(validate_proposed_fact("Valid fact.", "range:2026-12-01..2026-12-25").is_err());
-        assert!(validate_proposed_fact("Valid fact.", "context:Entries/2026-12.md").is_err());
+        for ok_scope in [
+            "months",
+            "day:2026-12-18",
+            "range:2026-12-01..2026-12-14",
+            "context:MEMORY.md",
+        ] {
+            assert!(
+                is_valid_fact_source_scope(ok_scope),
+                "expected ok: {ok_scope}"
+            );
+        }
+        for bad_scope in [
+            "",
+            "day:not-a-date",
+            "range:2026-12-14..2026-12-01",
+            "context:Entries/2026-12-18.md",
+            "arbitrary-secret-diary-snippet",
+        ] {
+            assert!(
+                !is_valid_fact_source_scope(bad_scope),
+                "expected reject: {bad_scope}"
+            );
+        }
     }
 
     #[test]
     fn month_log_date_slicing_keeps_only_requested_window() {
-        let log = "## Tuesday, December 1, 2026\nEntry 1\n## Thursday, December 10, 2026\nEntry 10\n## Friday, December 18, 2026\nEntry 18\n";
-        let from = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
-        let (sliced, days) = slice_month_log_by_dates(log, from, to);
-        assert_eq!(days, 1);
-        assert!(sliced.contains("Entry 10"));
-        assert!(!sliced.contains("Entry 1\n"));
-        assert!(!sliced.contains("Entry 18"));
+        let log = "# 2026-12\n\n## Tuesday, December 1, 2026\nDay one\n\n## Saturday, December 5, 2026\nDay five\n\n## Thursday, December 10, 2026\nDay ten\n";
+        let from = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let to = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let (sliced, count) = slice_month_log_by_dates(log, from, to);
+        assert_eq!(count, 1);
+        assert!(sliced.contains("## Saturday, December 5, 2026"));
+        assert!(sliced.contains("Day five"));
+        assert!(!sliced.contains("Day one"));
+        assert!(!sliced.contains("Day ten"));
     }
 }

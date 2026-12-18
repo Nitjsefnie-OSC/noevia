@@ -1370,15 +1370,10 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
     // owned parts only: the body is not `Sync` and must not cross an await.
     if gateway::owns(&app, req.uri().path()) {
-        let (method, path, bearer, hermes_sid) = (
+        let (method, path, bearer) = (
             req.method().clone(),
             req.uri().path().to_owned(),
             gateway::bearer_of(&req),
-            req.headers()
-                .get("x-hermes-session-id")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
         );
         // The key and the rate come first, so a body is read only for a caller let in.
         let info = match gateway::admit(&app, bearer).await {
@@ -1394,7 +1389,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             drop(req);
             bytes::Bytes::new()
         };
-        return gateway::serve(&app, &info, method, path, body, hermes_sid).await;
+        return gateway::serve(&app, &info, method, path, body).await;
     }
     // Scoped read-only web search & fetch for isolated assistants (`/api/web/search`, `/api/web/fetch`):
     // requires a live `web_search` service token, honours account web policy and Diary egress gate.

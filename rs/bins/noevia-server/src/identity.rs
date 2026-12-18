@@ -199,24 +199,40 @@ pub async fn service_scope_check(
     let layer = Arc::clone(&app.identity);
     let (agent_run, request_path, request_method) =
         (is_agent_run(&method, &path), path.clone(), method.clone());
+    let bridge = Arc::clone(&app.hermes_diary_bridge);
+    let data_dir = app.config.data_dir.clone();
     let verdict = tokio::task::spawn_blocking(move || {
         let auth = layer.authenticator()?;
         let store = layer.store_blocking().ok()?;
-        let who = auth.authenticate(&store, &creds, now_ms()).ok().flatten()?;
-        Some(server_auth::identity::service_denied(
-            &who,
-            &request_path,
-            &request_method,
-        ))
+        let now = now_ms();
+        let who = auth.authenticate(&store, &creds, now).ok().flatten()?;
+        let denied = server_auth::identity::service_denied(&who, &request_path, &request_method);
+        if denied {
+            return Some((true, false));
+        }
+        let tainted = match &who.credential {
+            server_auth::Credential::Device { grant_id, .. } => bridge
+                .is_credential_tainted_blocking(data_dir.as_deref(), &who.user.id, grant_id, now),
+            _ => false,
+        };
+        Some((false, tainted))
     })
     .await
     .ok()
     .flatten();
     match verdict {
-        Some(true) => Some(forbidden()),
+        Some((true, _)) => Some(forbidden()),
+        Some((false, true)) => Some(reply::json(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({
+                "error": "diary_tainted_external_refused",
+                "code": "diary_tainted_external_refused",
+            }),
+            true,
+        )),
         // A live token that holds the agent scope, with no agents feed to serve the run: Node has no such
         // route, so say so plainly instead of the 404 or 401 a relay would bring back.
-        Some(false) if agent_run && !app.config.agents_feed => Some(reply::json(
+        Some((false, false)) if agent_run && !app.config.agents_feed => Some(reply::json(
             StatusCode::NOT_IMPLEMENTED,
             &serde_json::json!({"error": "agent runs are not enabled on this server"}),
             true,
