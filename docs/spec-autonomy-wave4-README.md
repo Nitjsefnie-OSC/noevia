@@ -1,6 +1,6 @@
 # Wave 4 Autonomy Specs — Pino Mechanics for Noevia (README)
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
+- **Status:** APPROVED (docs PR — **Decisions: approved as recommended, 2026-12-18**; implementation follows in 1 PR per mechanic)
 - **Wave / Lane:** Wave 4 Autonomy · L60
 - **Owner ask:** *"Whatever gets hir to be automated"* — make Noevia genuinely autonomous without spamming you, burning the single-model 16 GB GPU budget, drifting off core values, or touching your private Diary.
 - **Primary research & code sources cited across these specs:**
@@ -75,9 +75,9 @@ When the owner approves these specs (and security-sensitive pieces pass independ
 
 ---
 
-## Consolidated Owner Yes / No Decisions (Required Before Any Build)
+## Consolidated Owner Yes / No Decisions (Approved)
 
-Reply with any changes you want; unmarked items default to the **Recommended** column.
+**Decisions: approved as recommended, 2026-12-18** (all 21 recommended defaults `T1–T5`, `D1–D5`, `A1–A5`, `M1–M6` approved by owner).
 
 ### Mechanic 1 — Zero-LLM Tick (`T1–T5`)
 | ID | Question | Recommended Default |

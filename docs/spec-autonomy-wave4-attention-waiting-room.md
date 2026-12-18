@@ -1,6 +1,6 @@
 # Spec: Wave 4 Autonomy — Mechanic 3: Attention Budget & Waiting Room
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
+- **Status:** APPROVED (docs PR — **Decisions: approved as recommended, 2026-12-18**; implementation follows in 1 PR per mechanic)
 - **Wave / Lane:** Wave 4 Autonomy · L60
 - **Security / Diary:** **No Diary access** (structurally sealed; Diary items never enter the shared mind or Waiting Room)
 - **Scope:** Coupled cognitive attention cap + owner interruption budget with a transparent, zero-load **Waiting Room** where overflow and deferred items are visibly queued, inspectable, promotable, and fade naturally over time.
@@ -12,7 +12,9 @@
 
 Giving an agent background autonomy without an attention limit quickly turns into notification spam — or worse, a bloated prompt full of half-finished threads that slows down the local 35B model. This spec pairs **two simple hard caps** with a **visible Waiting Room**: (1) an internal attention cap (which shrinks when Noevia is busy or low on energy, plus a separate cap on open promises so she does not over-commit) and (2) an owner interruption budget (a strict cap on proactive pings per day, per window, and during quiet hours). Whenever a new thought, follow-up, or background proposal would exceed either cap, it is **not** pushed to you and **not** stuffed into the prompt — it goes into the **Waiting Room** at zero cognitive cost. You can always see every queued item in a clean Waiting Room panel in the Agents tab (and as a one-line summary in your 8:05 AM brief), pull one forward, dismiss it, or simply let untouched items fade away after a few days.
 
-### Yes / No Decisions Needed From the Owner
+### Yes / No Decisions (Approved as Recommended, 2026-12-18)
+
+> **Decisions: approved as recommended, 2026-12-18.** All recommended defaults below are locked in for implementation.
 
 | ID | Decision | Options | Recommended default |
 | --- | --- | --- | --- |

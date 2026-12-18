@@ -1,6 +1,6 @@
 # Spec: Wave 4 Autonomy — Mechanic 2: Decide-Then-Speak
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
+- **Status:** APPROVED (docs PR — **Decisions: approved as recommended, 2026-12-18**; implementation follows in 1 PR per mechanic)
 - **Wave / Lane:** Wave 4 Autonomy · L60
 - **Security / Diary:** **No Diary access** (structurally sealed; zero Diary content in decision inputs, logs, or speech)
 - **Scope:** A two-stage **Decide -> Execute -> Speak** pipeline with firm anti-repetition guards before any autonomous or background user-facing message is emitted.
@@ -12,7 +12,9 @@
 
 When an autonomous agent writes a message straight from a big prompt, two bad things happen: it wastes GPU time generating wordy updates when nothing really changed, and it sometimes *says* it checked or did something that never actually happened. This spec puts a **tiny, cheap Decide step** in front of every autonomous user-facing message: first a zero-cost rule check filters out unchanged states and repeats; if a real choice is needed, a short structured decision (using at most 128 tokens, thinking off, on the single already-loaded local model or a zero-VRAM CPU/NPU micro-decider) picks one concrete action (`stay silent`, `park in waiting room`, `run an allowlisted check`, or `notify the owner`). Only **after** any chosen check actually runs and returns a real receipt does a separate Speak step write the short message — guaranteeing that what Noevia says always matches what actually happened, and that she never repeats the same phrasing three times.
 
-### Yes / No Decisions Needed From the Owner
+### Yes / No Decisions (Approved as Recommended, 2026-12-18)
+
+> **Decisions: approved as recommended, 2026-12-18.** All recommended defaults below are locked in for implementation.
 
 | ID | Decision | Options | Recommended default |
 | --- | --- | --- | --- |

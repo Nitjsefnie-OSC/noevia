@@ -1,6 +1,6 @@
 # Spec: Wave 4 Autonomy — Mechanic 1: Zero-LLM Tick with Needs & Habituation
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
+- **Status:** APPROVED (docs PR — **Decisions: approved as recommended, 2026-12-18**; implementation follows in 1 PR per mechanic)
 - **Wave / Lane:** Wave 4 Autonomy · L60
 - **Security / Diary:** **No Diary access** (structurally sealed; refuses any Diary reference or mount)
 - **Scope:** Deterministic, zero-LLM cognitive heartbeat layered onto the existing `noevia-rhythm` `systemd --user` timers and sandboxed runner, dispatching approved actions strictly through the existing `#4245`/`#4268` Agents tool & approval layer.
@@ -12,7 +12,9 @@
 
 Right now, Noevia's background rhythm timers (`noevia-rhythm-day` every 30 minutes and `noevia-rhythm-brief` at 8:05 AM) only run fixed check scripts and only speak when a script fails or the morning brief fires. This spec adds a lightweight, **zero-LLM internal heartbeat** inside that exact same sandboxed timer: on every tick, plain code updates five simple internal drives (maintenance, curiosity, creation, follow-through, and quiet), tracks mood/energy with natural caution after failures, applies diminishing returns ("habituation") so Noevia does not nag or repeat the same habit, and checks whether anything actually changed before ever waking a model. Most ticks cost **zero GPU tokens and zero model calls**; when a tick *does* find something worth acting on, it hands off a typed proposal through the exact same Agents allowlist, `find_tools` loader, and full-argument approval cards already built in `#4245` and `#4268`, while keeping the owner's Diary completely off-limits.
 
-### Yes / No Decisions Needed From the Owner
+### Yes / No Decisions (Approved as Recommended, 2026-12-18)
+
+> **Decisions: approved as recommended, 2026-12-18.** All recommended defaults below are locked in for implementation.
 
 | ID | Decision | Options | Recommended default |
 | --- | --- | --- | --- |

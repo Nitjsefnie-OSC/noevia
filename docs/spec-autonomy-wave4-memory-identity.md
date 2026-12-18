@@ -1,6 +1,6 @@
 # Spec: Wave 4 Autonomy — Mechanic 4: Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
+- **Status:** APPROVED (docs PR — **Decisions: approved as recommended, 2026-12-18**; implementation follows in 1 PR per mechanic)
 - **Wave / Lane:** Wave 4 Autonomy · L60
 - **Security / Diary:** **No Diary access** (consolidation reads **Noevia's OWN journal only**; the owner's Diary is structurally air-gapped and forbidden)
 - **Scope:** Bounded competitive 3-tier memory (`Short -> Long -> Liminal`), empirical self-beliefs, and a locked-core identity architecture with explicit file ownership, running silently inside the 1:45 AM ET `noevia-rhythm-night` pass.
@@ -12,7 +12,9 @@
 
 Right now, Noevia's own journal (`workspace/llm-wiki-v0/Journal/*.md`) and run logs grow forever without selective pressure, while her identity files (`SOUL.md`, `MEMORY.md`) have no formal split between immutable core values and earned habits. This spec adds Pino's **competitive 3-tier memory** and **locked-core identity** inside the silent **1:45 AM ET night pass** (`noevia-rhythm-night`), reading strictly from **Noevia's own journal and non-Diary run logs** (never your private Diary): Short-term (48 slots) and Long-term (48 slots) stay deliberately small so new memories must beat the weakest existing entry to earn a slot; when an important long-term memory eventually gets pushed out, it distills into a single **write-once Liminal one-liner** (up to 200 slots, never edited again) that resurfaces only when a current topic triggers it. At the same time, we draw a hard, auditable line between **locked core files** (only you or ops may edit them, enforced by read-only mounts, SHA-256 verification, and Rust fail-closed checks) and **earned traits** (which Noevia may add or retire at most one per night from multi-night evidence, strictly ToS-clean).
 
-### Yes / No Decisions Needed From the Owner
+### Yes / No Decisions (Approved as Recommended, 2026-12-18)
+
+> **Decisions: approved as recommended, 2026-12-18.** All recommended defaults below are locked in for implementation.
 
 | ID | Decision | Options | Recommended default |
 | --- | --- | --- | --- |
