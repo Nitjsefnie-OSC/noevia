@@ -28,6 +28,7 @@ async function run(t, { second = 'text', toolThrows = false, stepSupervision = n
     if (requests.length === 1) return stream(toolCallFrame(toolName));
     if (second === 'stream-error') return stream({ error: { message: 'synthetic provider overload' } });
     if (second === 'throw') throw Error('mock model died');
+    if (second === 'ctx-overflow-once' && requests.length === 2) return new Response(JSON.stringify({ error: { message: 'request exceeds the available context size' } }), { status: 400, headers: { 'content-type': 'application/json' } });
     return stream({ choices: [{ delta: { content: 'synthetic final answer' } }] });
   };
   const { handleChat } = createChatHandler({
@@ -146,4 +147,19 @@ test('the context meter is sent again after a tool round and counts its output (
   const meters = r.events.filter((e) => e.type === 'context');
   assert.equal(meters.length, 2, 'one when the request is prepared, one after the tool round');
   assert.ok(meters[1].used > meters[0].used + 1000, `${meters[0].used} -> ${meters[1].used}`);
+});
+
+test('a shortened tool result warns at most once per round when both reserve_exhausted and reserve_exhausted_upstream fire (#1587)', async (t) => {
+  const r = await run(t, { readOnly: true, passThrough: true, ctxSize: 4096, second: 'ctx-overflow-once', toolResult: 'synthetic line of text. '.repeat(600) });
+  assert.deepEqual(errors(r), [], JSON.stringify(errors(r)));
+  const streamed = r.requests.filter((req) => req.body.stream === true);
+  assert.equal(streamed.length, 3, 'initial tool call, reserve_exhausted continuation, then reserve_exhausted_upstream retry');
+  const firstTool = streamed[1].body.messages.at(-1).content;
+  const secondTool = streamed[2].body.messages.at(-1).content;
+  assert.match(firstTool, /\[truncated \d+ chars\]/);
+  assert.match(secondTool, /\[truncated \d+ chars\]/);
+  assert.ok(secondTool.length < firstTool.length, `expected upstream recovery to shorten further (${secondTool.length} < ${firstTool.length})`);
+  assert.ok(r.events.some((e) => e.type === 'done'));
+  const warnings = r.events.filter((e) => e.type === 'warning' && /shortened to fit this model's context/.test(e.text));
+  assert.equal(warnings.length, 1, JSON.stringify(warnings));
 });

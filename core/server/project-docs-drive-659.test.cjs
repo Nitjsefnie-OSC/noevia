@@ -16,7 +16,7 @@ const { driveFiles } = require('./gdrive-files.cjs');
 const { createChatHandler } = require('./chat.cjs');
 const { createToolExchange } = require('./tool-exchange.cjs');
 const { createVisionProbe } = require('./vision.cjs');
-const { startFakeGoogle } = require('../qa/fake-google.cjs');
+const { startFakeGoogle } = require('../tests/server/fake-google.cjs');
 const { selectedToolboxIds } = require('./toolboxes-permitted.cjs');
 
 const temps = [];

@@ -9,7 +9,7 @@ const { startBrokerFixture } = require('./gdrive-broker-fixture.cjs');
 const { createDriveTools } = require('./gdrive-tools.cjs');
 const { createToolPolicy } = require('./tool-policy.cjs');
 const { quote } = require('./gdrive-files.cjs');
-const { startFakeGoogle } = require('../qa/fake-google.cjs');
+const { startFakeGoogle } = require('../tests/server/fake-google.cjs');
 
 const temps = [];
 const temp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-gtools-')); temps.push(d); return d; };

@@ -43,7 +43,8 @@ test('index.cjs refuses the PUT before authentication and holds no save of its o
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const refusal = index.indexOf("require('./rust-storage-connection.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
   assert.ok(refusal > 0);
-  assert.ok(refusal < index.indexOf('const preAuth = requestAuth.authenticate(req);'), 'refused before authentication');
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(refusal > 0 && preAuthAt > 0 && refusal < preAuthAt, 'refused before authentication');
   assert.doesNotMatch(index, /saveStorage\s*\(/);
   assert.match(index, /PROJECT_STORE\.storageLegacyWebdav\(preAuth\.user\.id,/);
   const auth = fs.readFileSync(path.join(__dirname, 'auth.cjs'), 'utf8');

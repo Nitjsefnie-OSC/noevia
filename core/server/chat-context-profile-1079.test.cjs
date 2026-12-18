@@ -24,7 +24,7 @@ const reference = createLongProfiles({ log: () => {}, decide: { pairs: longRef.r
 async function send(t, { project, catalogue = [{ name: BASE, labels: [], longVariant: LONG, longLoaded: false }], roles = null, longProfiles = reference, provider = undefined }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-ctx-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
-  const fetch = async (url, init) => { upstream.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null }); return { ok: false, status: 500, json: async () => ({}), text: async () => '', body: null }; };
+  const fetch = async (url, init) => { upstream.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null }); return new Response('', { status: 500 }); };
   const res = new EventEmitter(); res.writeHead = () => {}; res.write = (c) => { replies.push({ sse: String(c) }); }; res.end = () => { res.emit('finish'); };
   const rows = { default: { id: 'default', label: 'Local', baseUrl: 'http://fixture.invalid' }, 'cloud-a': { id: 'cloud-a', label: 'Synthetic Cloud', baseUrl: 'https://cloud.invalid', external: true } };
   const { handleChat } = createChatHandler({

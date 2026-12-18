@@ -40,11 +40,8 @@ use std::sync::{Arc, Weak};
 /// Built-in read-only tools allowed in the `core` box.
 pub const CORE_READ_TOOLS: &[&str] = &["get_current_time", "read_project_file"];
 /// In-app read-only project tools allowed in the `project-docs` box.
-pub const PROJECT_DOCS_READ_TOOLS: &[&str] = &[
-    "project_list_files",
-    "project_read_file",
-    "project_search",
-];
+pub const PROJECT_DOCS_READ_TOOLS: &[&str] =
+    &["project_list_files", "project_read_file", "project_search"];
 /// In-app read-only storage tools allowed in the `storage-files` box (personal, opt-in only).
 pub const STORAGE_FILES_READ_TOOLS: &[&str] = &[
     "storage_list_folder",
@@ -58,6 +55,16 @@ pub const MAX_TOOL_RESULT_CHARS: usize = tool_dispatch::TOOL_RESULT_CAP;
 /// Maximum pretty-printed argument characters shown on an owner-only approval card (review finding 1).
 /// Calls whose pretty-printed arguments exceed this cap are DENIED rather than partially displayed.
 pub const APPROVAL_ARG_MAX_CHARS: usize = 2048;
+/// Built-in on-demand tool discovery meta-tool name (decision 10b / follow-up to #4245).
+pub const FIND_TOOLS_NAME: &str = "find_tools";
+/// Hard cap on the number of tool schemas returned/added per `find_tools` call.
+pub const MAX_FIND_TOOLS_RESULTS: usize = 8;
+/// Default number of matches returned when `max_results` is omitted.
+pub const DEFAULT_FIND_TOOLS_RESULTS: usize = 5;
+/// Hard cap on `find_tools` query length (prevents prompt/CPU abuse).
+pub const MAX_FIND_TOOLS_QUERY_CHARS: usize = 200;
+/// Maximum number of search tokens evaluated from one `find_tools` query.
+const MAX_FIND_TOOLS_TOKENS: usize = 10;
 
 /// Native schemas for the read-only in-app `project-docs` tools that Rust answers directly even
 /// when external MCP discovery is not configured.
@@ -221,6 +228,416 @@ pub struct ResolvedTaskTools {
 impl ResolvedTaskTools {
     pub fn is_empty(&self) -> bool {
         self.schemas.is_empty()
+    }
+}
+
+/// Whether `route` belongs to the small always-loaded core initial tool set (`core` box:
+/// `get_current_time`, `read_project_file`). All other allowlisted boxes (`project-docs`,
+/// `storage-files`, `web-search`) are loaded on demand via [`FIND_TOOLS_NAME`].
+pub fn is_core_initial_tool(route: &ToolRoute) -> bool {
+    route.box_id == "core"
+}
+
+/// OpenAI function schema for the built-in [`FIND_TOOLS_NAME`] meta-tool.
+pub fn find_tools_schema() -> Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": FIND_TOOLS_NAME,
+            "description": "Search additional read-only tools available in this run's allowlist by keyword (name or description) and add matching tools for the rest of the run.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Short keyword query describing the capability you need (e.g. 'web search', 'extract url', 'project files', 'storage folder')."
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_FIND_TOOLS_RESULTS,
+                        "description": "Maximum number of matching tools to return and add (default 5, max 8)."
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }
+        }
+    })
+}
+
+/// Tracks which tools from a run's [`ResolvedTaskTools`] allowlist are currently loaded into the
+/// model's active tool list. Preserves prompt-prefix cache stability (Seam 3) by keeping the small
+/// initial core set + `find_tools` at the front and appending newly discovered tools in load order.
+#[derive(Debug, Clone)]
+pub struct ToolSession {
+    loaded_order: Vec<String>,
+    loaded_set: HashSet<String>,
+}
+
+impl ToolSession {
+    /// Starts a session with ONLY the small `core` tool set from `resolved` loaded.
+    pub fn new(resolved: &ResolvedTaskTools) -> Self {
+        let mut loaded_order = Vec::new();
+        let mut loaded_set = HashSet::new();
+        for schema in &resolved.schemas {
+            let Some(name) = schema.pointer("/function/name").and_then(Value::as_str) else {
+                continue;
+            };
+            if is_diary_tool(name) || name == FIND_TOOLS_NAME {
+                continue;
+            }
+            if let Some(route) = resolved.routes.get(name) {
+                if is_core_initial_tool(route) && loaded_set.insert(name.to_owned()) {
+                    loaded_order.push(name.to_owned());
+                }
+            }
+        }
+        Self {
+            loaded_order,
+            loaded_set,
+        }
+    }
+
+    pub fn is_loaded(&self, name: &str) -> bool {
+        self.loaded_set.contains(name)
+    }
+
+    /// Adds a tool to the active session ONLY if it is in `resolved.routes`, is not a Diary tool,
+    /// and is not already loaded. Returns `true` when newly added.
+    pub fn add(&mut self, name: &str, resolved: &ResolvedTaskTools) -> bool {
+        if is_diary_tool(name) || name == FIND_TOOLS_NAME {
+            return false;
+        }
+        if !resolved.routes.contains_key(name) {
+            return false;
+        }
+        if self.loaded_set.insert(name.to_owned()) {
+            self.loaded_order.push(name.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the deterministic `tools` schema array to send to the model on the current round:
+    /// initial core tools (in `resolved` order), followed by `find_tools`, followed by any deferred
+    /// tools discovered via `find_tools` (in first-loaded order).
+    pub fn active_schemas(&self, resolved: &ResolvedTaskTools) -> Vec<Value> {
+        if resolved.is_empty() {
+            return Vec::new();
+        }
+        let by_name: HashMap<&str, &Value> = resolved
+            .schemas
+            .iter()
+            .filter_map(|sc| {
+                let name = sc.pointer("/function/name").and_then(Value::as_str)?;
+                Some((name, sc))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(self.loaded_order.len() + 1);
+        let mut core_count = 0usize;
+        for name in &self.loaded_order {
+            if let Some(route) = resolved.routes.get(name) {
+                if is_core_initial_tool(route) {
+                    if let Some(sc) = by_name.get(name.as_str()) {
+                        out.push((*sc).clone());
+                        core_count += 1;
+                    }
+                }
+            }
+        }
+        out.push(find_tools_schema());
+        for name in self.loaded_order.iter().skip(core_count) {
+            if let Some(sc) = by_name.get(name.as_str()) {
+                out.push((*sc).clone());
+            }
+        }
+        out
+    }
+}
+
+/// Outcome of one [`search_allowlisted_tools`] invocation.
+#[derive(Debug, Clone)]
+pub struct FindToolsOutcome {
+    pub matches: Vec<Value>,
+    pub added: Vec<String>,
+    pub is_diary: bool,
+    pub message: Option<String>,
+}
+
+fn is_find_tools_stopword(word: &str) -> bool {
+    matches!(
+        word,
+        "or" | "and"
+            | "not"
+            | "the"
+            | "for"
+            | "from"
+            | "where"
+            | "select"
+            | "union"
+            | "drop"
+            | "table"
+            | "null"
+            | "true"
+            | "false"
+            | "in"
+            | "on"
+            | "to"
+            | "of"
+            | "at"
+            | "by"
+            | "an"
+            | "as"
+            | "is"
+            | "it"
+            | "be"
+            | "with"
+            | "into"
+    )
+}
+
+fn split_alnum_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                cur.push(lc);
+            }
+        } else if !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn is_diary_query(query: &str) -> bool {
+    if crate::agents_routes::touches_diary(None, Some(query)) {
+        return true;
+    }
+    split_alnum_words(query)
+        .iter()
+        .any(|w| matches!(w.as_str(), "diary" | "diaries" | "brain" | "corpus"))
+}
+
+/// Checks whether `route` is still currently permitted under the live policy snapshot (mirroring
+/// [`decide_tool_call`]'s fail-closed gates without executing or opening an approval card).
+fn route_is_live_discoverable(route: &ToolRoute, live: &LivePolicy) -> bool {
+    if is_diary_tool(&route.name)
+        || route.name == FIND_TOOLS_NAME
+        || !is_box_allowed_for_tasks(&route.box_id)
+        || !is_tool_allowlisted_in_box(&route.box_id, &route.name)
+    {
+        return false;
+    }
+    let Some(tool_policies) = live.tool_policies.as_ref() else {
+        return false;
+    };
+    let effective_live_prefs = match live.prefs.as_ref() {
+        Some(p) => p.clone(),
+        None => {
+            if route.box_id == WEB_SEARCH_BOX || route.box_id == "storage-files" {
+                return false;
+            }
+            server_account::ToolPrefs {
+                personal: Vec::new(),
+                off: vec![WEB_SEARCH_BOX.to_owned(), "storage-files".to_owned()],
+            }
+        }
+    };
+    if route.box_id == "storage-files" && !live.storage_tools_offered {
+        return false;
+    }
+    let live_box_policy = ToolPolicy::for_turn(
+        false,
+        effective_live_prefs.personal,
+        effective_live_prefs.off,
+    );
+    let explicitly_picked = live.project_toolboxes.iter().any(|p| p == &route.box_id);
+    if !live_box_policy.allows(&route.box_id, explicitly_picked) {
+        return false;
+    }
+    if let ToolExecKind::McpRead { ref server } = route.exec {
+        if !server_credentials_ready(
+            &route.box_id,
+            Some(server.as_str()),
+            live.server_auth.as_ref(),
+            &live.signed_in_servers,
+            &live.key_ready_servers,
+        ) {
+            return false;
+        }
+    }
+    let stored = tool_policies.get(&route.name).map(|m| units(m));
+    if policy_leaves::mode(stored.as_deref(), false) == policy_leaves::Mode::Block {
+        return false;
+    }
+    if let (Some(cat), code_policy::Known::Profile(profile)) =
+        (route.code_category, &live.code_policy)
+    {
+        if profile.mode(cat) == code_policy::Mode::Never {
+            return false;
+        }
+    }
+    true
+}
+
+/// Searches ONLY the run's resolved allowlist (`resolved`) filtered through the live policy
+/// snapshot (`live`), validates/sanitizes `query`, and adds any matched tools to `session` for the
+/// remainder of the run. Never discovers non-allowlisted tools, Diary tools, disabled-in-prefs
+/// tools, or web/storage tools when preferences are unreadable.
+pub fn search_allowlisted_tools(
+    args: &JValue,
+    resolved: &ResolvedTaskTools,
+    live: &LivePolicy,
+    session: &mut ToolSession,
+) -> FindToolsOutcome {
+    let raw_query = match args.get("query").as_str() {
+        Some(q) => q.trim(),
+        None => {
+            return FindToolsOutcome {
+                matches: Vec::new(),
+                added: Vec::new(),
+                is_diary: false,
+                message: Some(
+                    "Provide a short keyword query (e.g. 'web search', 'project files', 'storage')."
+                        .to_owned(),
+                ),
+            };
+        }
+    };
+    if raw_query.is_empty() {
+        return FindToolsOutcome {
+            matches: Vec::new(),
+            added: Vec::new(),
+            is_diary: false,
+            message: Some(
+                "Provide a short keyword query (e.g. 'web search', 'project files', 'storage')."
+                    .to_owned(),
+            ),
+        };
+    }
+    if is_diary_query(raw_query) {
+        return FindToolsOutcome {
+            matches: Vec::new(),
+            added: Vec::new(),
+            is_diary: true,
+            message: Some("Diary tools are not available in agent runs.".to_owned()),
+        };
+    }
+    if !is_visibly_printable_approval_text(raw_query)
+        || raw_query.chars().count() > MAX_FIND_TOOLS_QUERY_CHARS
+    {
+        return FindToolsOutcome {
+            matches: Vec::new(),
+            added: Vec::new(),
+            is_diary: false,
+            message: Some(
+                "Invalid search query; provide short plain-text keywords only.".to_owned(),
+            ),
+        };
+    }
+
+    let max_results = match args.get("max_results") {
+        JValue::Num(n) if n.is_finite() && *n >= 1.0 => (1..=MAX_FIND_TOOLS_RESULTS)
+            .rev()
+            .find(|&k| *n >= f64::from(u8::try_from(k).unwrap_or(1)))
+            .unwrap_or(1),
+        _ => DEFAULT_FIND_TOOLS_RESULTS,
+    };
+
+    let mut tokens: Vec<String> = Vec::new();
+    for word in split_alnum_words(raw_query) {
+        if word.chars().count() < 2 || is_find_tools_stopword(&word) {
+            continue;
+        }
+        if !tokens.contains(&word) {
+            tokens.push(word);
+            if tokens.len() >= MAX_FIND_TOOLS_TOKENS {
+                break;
+            }
+        }
+    }
+    if tokens.is_empty() {
+        return FindToolsOutcome {
+            matches: Vec::new(),
+            added: Vec::new(),
+            is_diary: false,
+            message: Some("No matching tools found in this run's allowlist.".to_owned()),
+        };
+    }
+
+    let query_lower = raw_query.to_lowercase();
+    let mut scored: Vec<(u32, usize, &str, &Value)> = Vec::new();
+
+    for (idx, schema) in resolved.schemas.iter().enumerate() {
+        let Some(name) = schema.pointer("/function/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(route) = resolved.routes.get(name) else {
+            continue;
+        };
+        if !route_is_live_discoverable(route, live) {
+            continue;
+        }
+        let desc = schema
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let name_words = split_alnum_words(name);
+        let box_words = split_alnum_words(&route.box_id);
+        let desc_words = split_alnum_words(desc);
+
+        let mut score: u32 = 0;
+        if name.eq_ignore_ascii_case(&query_lower) {
+            score = score.saturating_add(100);
+        }
+        for tok in &tokens {
+            let allow_prefix = tok.chars().count() >= 3;
+            let hit_word = |words: &[String]| {
+                words
+                    .iter()
+                    .any(|w| w == tok || (allow_prefix && w.starts_with(tok.as_str())))
+            };
+            if hit_word(&name_words) {
+                score = score.saturating_add(20);
+            } else if hit_word(&box_words) {
+                score = score.saturating_add(12);
+            } else if hit_word(&desc_words) {
+                score = score.saturating_add(5);
+            }
+        }
+        if score > 0 {
+            scored.push((score, idx, name, schema));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(max_results);
+
+    let mut matches = Vec::with_capacity(scored.len());
+    let mut added = Vec::new();
+    for (_, _, name, schema) in scored {
+        if session.add(name, resolved) {
+            added.push(name.to_owned());
+        }
+        matches.push(schema.clone());
+    }
+    let message = if matches.is_empty() {
+        Some("No matching tools found in this run's allowlist.".to_owned())
+    } else {
+        None
+    };
+    FindToolsOutcome {
+        matches,
+        added,
+        is_diary: false,
+        message,
     }
 }
 
@@ -483,7 +900,8 @@ pub fn resolve_task_tools(input: &ResolveInput) -> ResolvedTaskTools {
             }
             // Code policy: Never-blocked categories are never offered.
             let code_cat = code_category_for(&b.id, name);
-            if let (Some(cat), code_policy::Known::Profile(profile)) = (code_cat, &input.code_policy)
+            if let (Some(cat), code_policy::Known::Profile(profile)) =
+                (code_cat, &input.code_policy)
             {
                 if profile.mode(cat) == code_policy::Mode::Never {
                     continue;
@@ -661,7 +1079,9 @@ pub fn decide_tool_call(
                         is_diary: false,
                     };
                 }
-                code_policy::Outcome::Ask => (true, format!("Code policy requires approval for {cat}")),
+                code_policy::Outcome::Ask => {
+                    (true, format!("Code policy requires approval for {cat}"))
+                }
                 code_policy::Outcome::Allow => (false, String::new()),
             }
         }
@@ -764,7 +1184,11 @@ fn load_tool_policies_blocking(app: &crate::App, user: &str) -> Option<HashMap<S
 fn load_mcp_readiness_blocking(
     app: &crate::App,
     user: &str,
-) -> (Option<HashMap<String, bool>>, HashSet<String>, HashSet<String>) {
+) -> (
+    Option<HashMap<String, bool>>,
+    HashSet<String>,
+    HashSet<String>,
+) {
     match &app.mcp {
         Some(mcp) => {
             let Ok(rows) = mcp.dir_rows(app) else {
@@ -811,8 +1235,7 @@ fn extract_mcp_result_text(v: &JValue) -> (String, bool) {
             .join("\n"),
         _ => String::new(),
     };
-    let failed =
-        is_error || text.starts_with("ERROR: ") || text.starts_with("ERROR from tool: ");
+    let failed = is_error || text.starts_with("ERROR: ") || text.starts_with("ERROR from tool: ");
     (text, failed)
 }
 
@@ -1146,7 +1569,9 @@ impl ToolHost for AppToolHost {
                         let name_b = route.name.clone();
                         let res = tokio::task::spawn_blocking(move || {
                             // write = false unconditionally; Diary corpus_root unconditionally skipped.
-                            crate::storage_tools_call::answer(&app_b, &user_b, &name_b, &args, false)
+                            crate::storage_tools_call::answer(
+                                &app_b, &user_b, &name_b, &args, false,
+                            )
                         })
                         .await
                         .ok()
@@ -1206,6 +1631,7 @@ async fn execute_mcp_read(
         write_fence: None,
         // Always non-local so `brain_path_deny::brain_path_refusal` enforces Diary/Brain guards.
         local_turn: Some(false),
+        time_zone: None,
     };
     match crate::mcp_call::call_native(app, mcp, &req, None, stopped).await {
         crate::mcp_call::NativeCall::Answer(ans) => {
@@ -1425,7 +1851,11 @@ mod tests {
     fn member_without_web_search_does_not_get_web_search_tools() {
         // Case 1: account opted web-search off in preferences.
         let mut inp = base_input();
-        inp.prefs.as_mut().unwrap().off.push("web-search".to_owned());
+        inp.prefs
+            .as_mut()
+            .unwrap()
+            .off
+            .push("web-search".to_owned());
         let r = resolve_task_tools(&inp);
         assert!(!r.routes.contains_key("tavily_search"));
         assert!(!r.routes.contains_key("tavily_extract"));
@@ -1434,9 +1864,10 @@ mod tests {
 
         // Case 2: Code policy sets network to Never (block).
         let mut inp2 = base_input();
-        inp2.code_policy = code_policy::Known::Profile(code_policy::Profile::from_rows([
-            ("code:network", "block"),
-        ]));
+        inp2.code_policy = code_policy::Known::Profile(code_policy::Profile::from_rows([(
+            "code:network",
+            "block",
+        )]));
         let r2 = resolve_task_tools(&inp2);
         assert!(!r2.routes.contains_key("tavily_search"));
 
@@ -1490,7 +1921,13 @@ mod tests {
                 "ask",
             );
             assert!(
-                matches!(dec, ToolDecision::Deny { is_diary: false, .. }),
+                matches!(
+                    dec,
+                    ToolDecision::Deny {
+                        is_diary: false,
+                        ..
+                    }
+                ),
                 "unreadable tool_policies must DENY {tool}, got {dec:?}"
             );
         }
@@ -1504,7 +1941,11 @@ mod tests {
             HashMap::new(),
             code_policy::Known::Profile(code_policy::Profile::default()),
         );
-        live.prefs.as_mut().unwrap().off.push("web-search".to_owned());
+        live.prefs
+            .as_mut()
+            .unwrap()
+            .off
+            .push("web-search".to_owned());
         let dec = decide_tool_call(
             "tavily_search",
             &wtf16::parse(r#"{"query":"rust"}"#).unwrap(),
@@ -1514,7 +1955,13 @@ mod tests {
             &live,
             "ask",
         );
-        assert!(matches!(dec, ToolDecision::Deny { is_diary: false, .. }));
+        assert!(matches!(
+            dec,
+            ToolDecision::Deny {
+                is_diary: false,
+                ..
+            }
+        ));
 
         // Key removed / signed out from tavily mid-run.
         let mut live2 = ok_live(
@@ -1535,7 +1982,13 @@ mod tests {
             &live2,
             "ask",
         );
-        assert!(matches!(dec2, ToolDecision::Deny { is_diary: false, .. }));
+        assert!(matches!(
+            dec2,
+            ToolDecision::Deny {
+                is_diary: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1548,17 +2001,27 @@ mod tests {
         assert!(url.len() > 400 && url.len() < APPROVAL_ARG_MAX_CHARS);
         let args = wtf16::parse(&format!(r#"{{"urls":["{url}"]}}"#)).unwrap();
         let shown = format_approval_card_args("tavily_extract", &args, None).unwrap();
-        assert!(shown.contains(&url), "card must show full URL verbatim: {shown}");
+        assert!(
+            shown.contains(&url),
+            "card must show full URL verbatim: {shown}"
+        );
 
         // Over APPROVAL_ARG_MAX_CHARS -> Err (caller denies instead of opening a partial card).
-        let huge_url = format!("https://example.org/?d={}", "a".repeat(APPROVAL_ARG_MAX_CHARS + 50));
+        let huge_url = format!(
+            "https://example.org/?d={}",
+            "a".repeat(APPROVAL_ARG_MAX_CHARS + 50)
+        );
         let huge_args = wtf16::parse(&format!(r#"{{"urls":["{huge_url}"]}}"#)).unwrap();
         assert!(format_approval_card_args("tavily_extract", &huge_args, None).is_err());
 
         // Review r2 finding 2: ASCII-smuggling tag characters after normal query -> DENIED.
         let tag_smuggle: String = "rust borrow checker"
             .chars()
-            .chain("secret_project_data".bytes().map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()))
+            .chain(
+                "secret_project_data"
+                    .bytes()
+                    .map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()),
+            )
             .collect();
         let tag_args = JValue::obj([("query", JValue::from(tag_smuggle.as_str()))]);
         assert!(
@@ -1608,12 +2071,16 @@ mod tests {
         ] {
             let ok_args = JValue::obj([("query", JValue::from(ok_query))]);
             let formatted = format_approval_card_args("tavily_search", &ok_args, None);
-            assert!(formatted.is_ok(), "expected {ok_query:?} to be allowed, got: {formatted:?}");
+            assert!(
+                formatted.is_ok(),
+                "expected {ok_query:?} to be allowed, got: {formatted:?}"
+            );
             assert!(formatted.unwrap().contains(ok_query));
         }
 
         // Diary hit -> Err (denied).
-        let diary_args = wtf16::parse(r#"{"urls":["https://example.org/?p=/var/lib/noevia-diary"]}"#).unwrap();
+        let diary_args =
+            wtf16::parse(r#"{"urls":["https://example.org/?p=/var/lib/noevia-diary"]}"#).unwrap();
         assert!(format_approval_card_args("tavily_extract", &diary_args, None).is_err());
     }
 
@@ -1639,7 +2106,12 @@ mod tests {
 
         // Even against an already-resolved route table, live prefs == None denies web & storage.
         let mut full_input = base_input();
-        full_input.prefs.as_mut().unwrap().personal.push("storage-files".to_owned());
+        full_input
+            .prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
         let full_resolved = resolve_task_tools(&full_input);
         assert!(full_resolved.routes.contains_key("tavily_search"));
         assert!(full_resolved.routes.contains_key("storage_list_folder"));
@@ -1659,7 +2131,13 @@ mod tests {
             &live_unreadable,
             "ask",
         );
-        assert!(matches!(dec_web, ToolDecision::Deny { is_diary: false, .. }));
+        assert!(matches!(
+            dec_web,
+            ToolDecision::Deny {
+                is_diary: false,
+                ..
+            }
+        ));
 
         let dec_storage = decide_tool_call(
             "storage_list_folder",
@@ -1670,7 +2148,13 @@ mod tests {
             &live_unreadable,
             "ask",
         );
-        assert!(matches!(dec_storage, ToolDecision::Deny { is_diary: false, .. }));
+        assert!(matches!(
+            dec_storage,
+            ToolDecision::Deny {
+                is_diary: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1777,9 +2261,10 @@ mod tests {
 
         let ask_read = ok_live(
             HashMap::new(),
-            code_policy::Known::Profile(code_policy::Profile::from_rows([
-                ("code:read_workspace", "ask"),
-            ])),
+            code_policy::Known::Profile(code_policy::Profile::from_rows([(
+                "code:read_workspace",
+                "ask",
+            )])),
         );
         assert!(matches!(
             decide_tool_call(
@@ -1813,12 +2298,362 @@ mod tests {
     #[test]
     fn opted_in_storage_files_offers_only_reads_never_writes() {
         let mut inp = base_input();
-        inp.prefs.as_mut().unwrap().personal.push("storage-files".to_owned());
+        inp.prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
         let r = resolve_task_tools(&inp);
         assert!(r.routes.contains_key("storage_list_folder"));
         assert!(r.routes.contains_key("storage_read_file"));
         assert!(r.routes.contains_key("storage_find_files"));
         assert!(!r.routes.contains_key("storage_write_file"));
         assert!(!r.routes.contains_key("storage_delete_file"));
+    }
+    #[test]
+    fn find_tools_starts_with_core_only_and_never_discovers_non_allowlisted_or_diary_tools() {
+        let mut inp = base_input();
+        inp.prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
+        let resolved = resolve_task_tools(&inp);
+        let live = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        let mut live_with_storage = live.clone();
+        live_with_storage
+            .prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
+
+        let mut session = ToolSession::new(&resolved);
+        let initial_names: Vec<String> = session
+            .active_schemas(&resolved)
+            .iter()
+            .filter_map(|sc| {
+                sc.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert!(
+            initial_names.contains(&"get_current_time".to_owned()),
+            "{initial_names:?}"
+        );
+        assert!(
+            initial_names.contains(&"read_project_file".to_owned()),
+            "{initial_names:?}"
+        );
+        assert!(
+            initial_names.contains(&FIND_TOOLS_NAME.to_owned()),
+            "{initial_names:?}"
+        );
+        assert!(
+            !initial_names.contains(&"tavily_search".to_owned()),
+            "web-search must be deferred: {initial_names:?}"
+        );
+        assert!(
+            !initial_names.contains(&"storage_list_folder".to_owned()),
+            "storage-files must be deferred: {initial_names:?}"
+        );
+        assert!(
+            !initial_names.contains(&"project_list_files".to_owned()),
+            "project-docs must be deferred: {initial_names:?}"
+        );
+
+        let mut probe_session = ToolSession::new(&resolved);
+        for forbidden_q in [
+            "nextcloud",
+            "tavily_crawl",
+            "tavily_map",
+            "unexpected_web_tool",
+            "project_create_file",
+            "storage_write_file",
+            "storage_delete_file",
+            "execute_command",
+            "edit_file",
+        ] {
+            let args = JValue::obj([("query", JValue::from(forbidden_q))]);
+            let out =
+                search_allowlisted_tools(&args, &resolved, &live_with_storage, &mut probe_session);
+            for sc in &out.matches {
+                let n = sc
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    resolved.routes.contains_key(n)
+                        && n != "nextcloud_list"
+                        && n != "tavily_crawl"
+                        && n != "tavily_map"
+                        && n != "unexpected_web_tool"
+                        && n != "project_create_file"
+                        && n != "storage_write_file"
+                        && n != "storage_delete_file",
+                    "forbidden tool {n} leaked for query {forbidden_q}"
+                );
+            }
+            assert!(!probe_session.is_loaded("nextcloud_list"));
+            assert!(!probe_session.is_loaded("tavily_crawl"));
+            assert!(!probe_session.is_loaded("tavily_map"));
+            assert!(!probe_session.is_loaded("unexpected_web_tool"));
+            assert!(!probe_session.is_loaded("project_create_file"));
+            assert!(!probe_session.is_loaded("storage_write_file"));
+        }
+
+        for diary_q in [
+            "diary",
+            "diary_search",
+            "diary_append",
+            "/var/lib/noevia-diary",
+            "brain",
+        ] {
+            let args = JValue::obj([("query", JValue::from(diary_q))]);
+            let out = search_allowlisted_tools(&args, &resolved, &live_with_storage, &mut session);
+            assert!(
+                out.matches.is_empty(),
+                "Diary query {diary_q:?} must return 0 matches"
+            );
+            assert!(out.added.is_empty());
+            assert!(
+                out.is_diary,
+                "Diary query {diary_q:?} must be flagged is_diary"
+            );
+            assert!(!session.is_loaded("diary_search"));
+            assert!(!session.is_loaded("diary_append"));
+        }
+
+        // Defense-in-depth: even if a Diary tool were somehow present in ResolvedTaskTools,
+        // ToolSession and search_allowlisted_tools still refuse to load or return it.
+        let mut tampered = resolved.clone();
+        tampered.schemas.push(serde_json::json!({
+            "type": "function",
+            "function": { "name": "diary_search", "description": "Search diary entries", "parameters": { "type": "object" } }
+        }));
+        tampered.routes.insert(
+            "diary_search".to_owned(),
+            ToolRoute {
+                name: "diary_search".to_owned(),
+                box_id: "core".to_owned(),
+                exec: ToolExecKind::CurrentTime,
+                code_category: None,
+            },
+        );
+        let mut tampered_sess = ToolSession::new(&tampered);
+        assert!(!tampered_sess.is_loaded("diary_search"));
+        assert!(!tampered_sess.add("diary_search", &tampered));
+        let tampered_out = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("entries search"))]),
+            &tampered,
+            &live_with_storage,
+            &mut tampered_sess,
+        );
+        assert!(
+            !tampered_out
+                .matches
+                .iter()
+                .any(|sc| sc.pointer("/function/name").and_then(Value::as_str)
+                    == Some("diary_search")),
+            "defense-in-depth must never return diary_search"
+        );
+        assert!(!tampered_sess.is_loaded("diary_search"));
+
+        let web_args = JValue::obj([("query", JValue::from("web search"))]);
+        let web_out =
+            search_allowlisted_tools(&web_args, &resolved, &live_with_storage, &mut session);
+        assert!(
+            web_out.added.iter().any(|n| n == "tavily_search"),
+            "{:?}",
+            web_out.added
+        );
+        assert!(session.is_loaded("tavily_search"));
+        let after_names: Vec<String> = session
+            .active_schemas(&resolved)
+            .iter()
+            .filter_map(|sc| {
+                sc.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(&after_names[..initial_names.len()], &initial_names[..]);
+        assert!(after_names.contains(&"tavily_search".to_owned()));
+    }
+
+    #[test]
+    fn find_tools_respects_prefs_off_and_unreadable_prefs_fail_closed() {
+        let mut inp_off = base_input();
+        inp_off
+            .prefs
+            .as_mut()
+            .unwrap()
+            .off
+            .push("web-search".to_owned());
+        let resolved_off = resolve_task_tools(&inp_off);
+        let mut live_off = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live_off
+            .prefs
+            .as_mut()
+            .unwrap()
+            .off
+            .push("web-search".to_owned());
+        let mut sess_off = ToolSession::new(&resolved_off);
+        let out = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
+            &resolved_off,
+            &live_off,
+            &mut sess_off,
+        );
+        assert!(
+            out.matches.is_empty(),
+            "prefs.off web-search must not be found: {:?}",
+            out.matches
+        );
+        assert!(!sess_off.is_loaded("tavily_search"));
+
+        let mut full_inp = base_input();
+        full_inp
+            .prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
+        let full_resolved = resolve_task_tools(&full_inp);
+        // Mid-run prefs.off change on an already-resolved allowlist also blocks find_tools.
+        let mut sess_mid_off = ToolSession::new(&full_resolved);
+        let mid_off_res = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
+            &full_resolved,
+            &live_off,
+            &mut sess_mid_off,
+        );
+        assert!(
+            mid_off_res.matches.is_empty(),
+            "mid-run prefs.off must block discovery: {:?}",
+            mid_off_res.matches
+        );
+        assert!(!sess_mid_off.is_loaded("tavily_search"));
+        let mut live_unreadable = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live_unreadable.prefs = None;
+        let mut sess_unreadable = ToolSession::new(&full_resolved);
+
+        let web_res = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("tavily web extract"))]),
+            &full_resolved,
+            &live_unreadable,
+            &mut sess_unreadable,
+        );
+        assert!(
+            web_res.matches.is_empty(),
+            "unreadable prefs must block web-search discovery: {:?}",
+            web_res.matches
+        );
+        assert!(!sess_unreadable.is_loaded("tavily_search"));
+
+        let stor_res = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("storage folder"))]),
+            &full_resolved,
+            &live_unreadable,
+            &mut sess_unreadable,
+        );
+        assert!(
+            stor_res.matches.is_empty(),
+            "unreadable prefs must block storage-files discovery: {:?}",
+            stor_res.matches
+        );
+        assert!(!sess_unreadable.is_loaded("storage_list_folder"));
+
+        let mut unreadable_inp = base_input();
+        unreadable_inp.prefs = None;
+        unreadable_inp.project_toolboxes =
+            vec!["storage-files".to_owned(), "web-search".to_owned()];
+        let unreadable_resolved = resolve_task_tools(&unreadable_inp);
+        let mut sess_u2 = ToolSession::new(&unreadable_resolved);
+        let out_u2 = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("tavily storage web"))]),
+            &unreadable_resolved,
+            &live_unreadable,
+            &mut sess_u2,
+        );
+        assert!(out_u2.matches.is_empty());
+        assert!(!sess_u2.is_loaded("tavily_search"));
+        assert!(!sess_u2.is_loaded("storage_list_folder"));
+    }
+
+    #[test]
+    fn find_tools_empty_and_hostile_queries_return_nothing_unsafe() {
+        let mut inp = base_input();
+        inp.prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
+        let resolved = resolve_task_tools(&inp);
+        let mut live = ok_live(
+            HashMap::new(),
+            code_policy::Known::Profile(code_policy::Profile::default()),
+        );
+        live.prefs
+            .as_mut()
+            .unwrap()
+            .personal
+            .push("storage-files".to_owned());
+        let mut session = ToolSession::new(&resolved);
+
+        let missing_res =
+            search_allowlisted_tools(&JValue::Obj(Vec::new()), &resolved, &live, &mut session);
+        assert!(missing_res.matches.is_empty());
+        assert!(missing_res.added.is_empty());
+
+        let tag_smuggle: String = "web search"
+            .chars()
+            .chain(
+                "secret"
+                    .bytes()
+                    .map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()),
+            )
+            .collect();
+        let huge_query = "web ".repeat(200);
+        for hostile in [
+            "",
+            "   \t\n  ",
+            "*",
+            ".*",
+            "%",
+            "???",
+            "' OR 1=1--",
+            "SELECT * FROM tool_policies WHERE 1=1",
+            "../../../var/lib/noevia-diary",
+            "../../etc/passwd",
+            "<script>alert(1)</script>",
+            "web\u{202E}search",
+            &tag_smuggle,
+            &huge_query,
+        ] {
+            let args = JValue::obj([
+                ("query", JValue::from(hostile)),
+                ("max_results", JValue::Num(9999.0)),
+            ]);
+            let out = search_allowlisted_tools(&args, &resolved, &live, &mut session);
+            assert!(
+                out.matches.is_empty(),
+                "hostile/empty query {hostile:?} must return 0 matches, got: {:?}",
+                out.matches
+            );
+            assert!(out.added.is_empty());
+        }
+        assert!(!session.is_loaded("tavily_search"));
+        assert!(!session.is_loaded("storage_list_folder"));
     }
 }

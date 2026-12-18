@@ -154,7 +154,7 @@ export function SiliconCanvas({ frame, reduced }: { frame: SiliconFrame; reduced
 /** The facts under the picture, in words. */
 function Facts({ frame, live }: { frame: SiliconFrame; live: boolean }) {
   const t = useT();
-  const state = frame.state === 'busy' ? t('engine.now.busy') : frame.state === 'idle' ? t('engine.now.idle') : t('engine.live.notMeasured');
+  const state = frame.state === 'busy' ? t('engine.now.busy') : frame.state === 'loading' ? t('engine.now.loading') : frame.state === 'idle' ? t('engine.now.idle') : t('engine.live.notMeasured');
   const speed = frame.tokensPerSecond != null ? t('engine.tune.tokS', { n: formatFixed(frame.tokensPerSecond, 1) }) : null;
   const unmeasured = <span className="text-fg-muted">{t('engine.live.notMeasured')}</span>;
   return (

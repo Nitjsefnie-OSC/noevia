@@ -2766,27 +2766,117 @@ async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> A
 /// What the scheduler remembers across a restart: the slot each user was last fired for (so a restart inside the
 /// fire minute does not fire it again) and when it last looked (so a slot that came due while the server was down is
 /// fired late, once, when it comes back).
+/// Bounded cap on due-but-busy scheduled slots waiting to retry (#3970).
+pub const MAX_PENDING_SLOTS: usize = 256;
+
+/// One scheduled slot that came due while the agent runner was busy and awaits retry (#3970).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSlot {
+    pub user: String,
+    pub id: String,
+    pub due_at_ms: i64,
+    pub slot: String,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SchedulerState {
     #[serde(default)]
     pub fired: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub last_tick_ms: Option<i64>,
+    #[serde(default)]
+    pub pending: Vec<PendingSlot>,
 }
 
 /// A slot missed while the server was down is still fired when it comes back within this long (a restart, not a day off).
 pub const CATCH_UP_MS: i64 = 6 * 3600 * 1000;
 
+/// Small backward wall-clock steps (e.g. NTP step within 5 minutes) keep a pending slot deferred instead of dropping it.
+pub const MAX_BACKWARD_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+
 fn scheduler_state_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("agents-briefing-fired.json")
 }
 
+/// Deduplicates `pending` by `(user, id)` (preserving first-seen order) and enforces `MAX_PENDING_SLOTS`.
+/// Returns `(sanitized, duplicate_ids, cap_overflow_ids)`.
+pub(crate) fn sanitize_pending_on_load(
+    pending: Vec<PendingSlot>,
+) -> (Vec<PendingSlot>, Vec<String>, Vec<String>) {
+    let mut seen = std::collections::HashSet::with_capacity(pending.len().min(MAX_PENDING_SLOTS));
+    let mut out = Vec::with_capacity(pending.len().min(MAX_PENDING_SLOTS));
+    let mut dup_ids = Vec::new();
+    let mut overflow_ids = Vec::new();
+    for p in pending {
+        if !seen.insert((p.user.clone(), p.id.clone())) {
+            dup_ids.push(p.id);
+            continue;
+        }
+        if out.len() >= MAX_PENDING_SLOTS {
+            overflow_ids.push(p.id);
+            continue;
+        }
+        out.push(p);
+    }
+    (out, dup_ids, overflow_ids)
+}
+
+/// Loads saved scheduler state, invoking `warn` when an existing file cannot be read/parsed or has duplicate/overflow
+/// pending entries. A missing file (`NotFound`) stays silent.
+pub(crate) fn load_scheduler_state_with_warn(
+    data_dir: &std::path::Path,
+    mut warn: impl FnMut(&str),
+) -> SchedulerState {
+    let bytes = match std::fs::read(scheduler_state_path(data_dir)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SchedulerState::default(),
+        Err(e) => {
+            warn(&format!(
+                "noevia-server: agent schedules: scheduler state could not be read ({}); starting fresh",
+                e.kind()
+            ));
+            return SchedulerState::default();
+        }
+    };
+    let mut state: SchedulerState = match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            warn("noevia-server: agent schedules: scheduler state could not be parsed; starting fresh");
+            return SchedulerState::default();
+        }
+    };
+    let (sanitized, dup_ids, overflow_ids) = sanitize_pending_on_load(state.pending);
+    for id in dup_ids.iter().take(64) {
+        warn(&format!(
+            "noevia-server: agent schedules: dropping duplicate pending schedule id={id} reason=duplicate_on_load"
+        ));
+    }
+    if dup_ids.len() > 64 {
+        warn(&format!(
+            "noevia-server: agent schedules: dropped {} additional duplicate pending entries on load",
+            dup_ids.len() - 64
+        ));
+    }
+    for id in overflow_ids.iter().take(64) {
+        warn(&format!(
+            "noevia-server: agent schedules: dropping pending schedule id={id} reason=pending_cap_on_load"
+        ));
+    }
+    if overflow_ids.len() > 64 {
+        warn(&format!(
+            "noevia-server: agent schedules: dropped {} additional pending entries over MAX_PENDING_SLOTS ({MAX_PENDING_SLOTS}) on load",
+            overflow_ids.len() - 64
+        ));
+    }
+    state.pending = sanitized;
+    state
+}
+
 /// The saved scheduler state; missing or unreadable means a fresh one (the slot dedup then falls back to memory).
+/// Warns on parse/read errors of an existing file (NotFound stays silent) and dedupes/caps loaded pending slots.
 pub fn load_scheduler_state(data_dir: &std::path::Path) -> SchedulerState {
-    std::fs::read(scheduler_state_path(data_dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    load_scheduler_state_with_warn(data_dir, |msg| eprintln!("{msg}"))
 }
 
 /// Saves the scheduler state atomically (write beside, then rename).
@@ -3444,9 +3534,79 @@ mod briefing_schedule_tests {
     #[test]
     fn unreadable_scheduler_state_starts_fresh() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        assert_eq!(load_scheduler_state(tmp.path()), SchedulerState::default());
+        let mut missing_warns: Vec<String> = Vec::new();
+        assert_eq!(
+            load_scheduler_state_with_warn(tmp.path(), |m| missing_warns.push(m.to_owned())),
+            SchedulerState::default()
+        );
+        assert!(
+            missing_warns.is_empty(),
+            "NotFound must stay silent, got: {missing_warns:?}"
+        );
+
         std::fs::write(tmp.path().join("agents-briefing-fired.json"), b"{not json").expect("write");
-        assert_eq!(load_scheduler_state(tmp.path()), SchedulerState::default());
+        let mut corrupt_warns: Vec<String> = Vec::new();
+        assert_eq!(
+            load_scheduler_state_with_warn(tmp.path(), |m| corrupt_warns.push(m.to_owned())),
+            SchedulerState::default()
+        );
+        assert!(
+            corrupt_warns.iter().any(|m| m.contains("could not be parsed")),
+            "corrupt scheduler state must emit a parse warning, got: {corrupt_warns:?}"
+        );
+    }
+
+    #[test]
+    fn load_scheduler_state_dedupes_and_caps_pending_to_max_slots_3970() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut pending = Vec::new();
+        for idx in 0..3 {
+            pending.push(PendingSlot {
+                user: "qa-dup".to_owned(),
+                id: "dup-id".to_owned(),
+                due_at_ms: 1_700_000_000_000 + idx * 1_000,
+                slot: "2026-12-18:08:00".to_owned(),
+            });
+        }
+        for i in 0..260 {
+            pending.push(PendingSlot {
+                user: "qa-cap".to_owned(),
+                id: format!("sched-{i:03}"),
+                due_at_ms: 1_700_000_000_000,
+                slot: "2026-12-18:08:00".to_owned(),
+            });
+        }
+        let raw = SchedulerState {
+            fired: std::collections::HashMap::new(),
+            last_tick_ms: Some(1_700_000_000_000),
+            pending,
+        };
+        save_scheduler_state(tmp.path(), &raw).expect("save");
+
+        let mut warns: Vec<String> = Vec::new();
+        let loaded = load_scheduler_state_with_warn(tmp.path(), |m| warns.push(m.to_owned()));
+        assert_eq!(
+            loaded.pending.len(),
+            MAX_PENDING_SLOTS,
+            "loaded pending list must be capped at MAX_PENDING_SLOTS"
+        );
+        assert_eq!(
+            loaded
+                .pending
+                .iter()
+                .filter(|p| p.user == "qa-dup" && p.id == "dup-id")
+                .count(),
+            1,
+            "duplicate (user, id) entries must be deduped on load"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("id=dup-id") && w.contains("duplicate_on_load")),
+            "duplicate trim on load must warn with schedule id: {warns:?}"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("id=sched-255") && w.contains("pending_cap_on_load")),
+            "cap overflow on load must warn with overflow schedule id: {warns:?}"
+        );
     }
 
     #[test]

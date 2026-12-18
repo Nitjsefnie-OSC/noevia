@@ -499,8 +499,11 @@ jobs:
           for k in NOEVIA_RS_SHA256 DAV_PARSE_WASM_SHA256; do
             [[ "$(sed -n "s/^$k=//p" "$lock")" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::dav-parse.lock $k is not a sha256"; exit 1; }
           done
+          sub=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' "$lock")
+          [[ -z "$sub" || "$sub" == "rs" ]] || { echo "::error::dav-parse.lock NOEVIA_RS_SUBTREE '$sub' is unsupported"; exit 1; }
           git merge-base --is-ancestor "$ref" HEAD || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not in this repo's history"; exit 1; }
-          git cat-file -e "$ref:Cargo.toml" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not a noevia-rs commit"; exit 1; }
+          cargo_blob="${ref}:${sub:+${sub}/}Cargo.toml"
+          git cat-file -e "$cargo_blob" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref has no $cargo_blob"; exit 1; }
           echo "dav-parse NOEVIA_RS_REF $ref: in this repo's history"
       # #999: core pins a second noevia-rs ref, for the code-sandbox image's sandbox-bridge.wasm
       # (core/code-sandbox/sandbox-bridge.lock). Same rule: on noevia-rs main before a release ships it.
@@ -549,64 +552,83 @@ jobs:
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
       # The image's Rust stages (the front, the planner, dav-parse) compile for about 6 minutes from scratch on every run.
-      # BuildKit's layer cache is kept between runs (docker-container builder, local cache directory restored and saved by
-      # actions/cache). A layer is reused only when its inputs are byte-identical, so a change under rs/ rebuilds them and
-      # anything else reuses them; the cache is keyed on the inputs of those stages and saved once per distinct key.
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      # #3936/#3937: pass BUILDX_BUILDER (steps.buildx.outputs.name) to the web image build so `docker build`
+      # in build-web-release.sh uses this docker-container builder — the exact builder buildkit-cache-dance injects
+      # into and extracts from (without it, `docker build` used the default docker driver and cache-dance saved
+      # empty ~492 B entries; scoping BUILDX_BUILDER keeps later `docker build` steps like code-sandbox loading
+      # into the local daemon).
+      - id: buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         if: env.RUN_JOB == 'true'
         with:
           # The builder container does not use the daemon's registry mirror (the step above): same mirror for its pulls.
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
+      # #3937: restore the shared layer cache read-only on PRs and save only on main, rotating through a fresh
+      # dest dir with zstd compression after image verification/boot checks pass so superseded blobs never
+      # accumulate and per-PR uploads never exhaust the 10 GB repo cache cap.
       - name: Restore the image layer cache
         if: env.RUN_JOB == 'true'
         id: layercache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/buildx-cache
-          key: web-image-layers-v3-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
-          restore-keys: web-image-layers-v3-
-      # A change under rs/ misses the layer cache above and recompiles the Rust stages. Their third-party dependencies do not
-      # change with it: the Dockerfile keeps them (and the downloaded crates) in BuildKit cache mounts, restored here from
-      # actions/cache and injected into the builder (buildkit-cache-dance); only this tree's own crates are compiled.
+          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
+          restore-keys: web-image-layers-v4-
+      # #3936: a change under rs/ misses the layer cache above and recompiles the Rust stages. Third-party crates
+      # and compiled dependencies live in BuildKit cache mounts keyed only on Cargo.lock (one shared entry across
+      # all branches), restored here and injected/extracted via buildkit-cache-dance on the active buildx builder.
+      # Gate both steps on layercache.outputs.cache-hit != 'true' so an exact layer-cache hit skips rustdeps
+      # entirely (and never lets actions/cache post-save a stale restore-key fallback under a new exact key).
       - name: Restore the Rust dependency cache
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && steps.layercache.outputs.cache-hit != 'true'
         id: rustdeps
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             cache-cargo-registry
             cache-front-target
+            cache-web-supervisor-target
             cache-planner-target
-          key: web-rust-deps-v2-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
-          restore-keys: web-rust-deps-v2-
+          key: web-rust-deps-v3-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
+          restore-keys: web-rust-deps-v3-
       - name: Inject the Rust dependency cache into BuildKit
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && steps.layercache.outputs.cache-hit != 'true'
         uses: reproducible-containers/buildkit-cache-dance@5b6db76d1da5c8b307d5d2e0706d266521b710de # v3.1.2
         with:
           cache-map: |
             {
               "cache-cargo-registry": {"target": "/usr/local/cargo/registry", "id": "noevia-cargo-registry"},
               "cache-front-target": {"target": "/src/target", "id": "noevia-front-target"},
+              "cache-web-supervisor-target": {"target": "/src/target", "id": "noevia-web-supervisor-target"},
               "cache-planner-target": {"target": "/src/vendor/ae-plan/target", "id": "noevia-planner-target"}
             }
-          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit }}
+          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit == 'true' }}
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
           # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
           WEB_QUALIFY_TESTS: '0'
-          # --load puts the image in the daemon's store for the steps below. On an exact cache hit nothing is written back
-          # (the cache already holds every layer); otherwise the same directory is extended, since a layer imported from
-          # the cache but not rebuilt is not exported again into a fresh one.
+          SAVE_LAYER_CACHE: ${{ github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true' }}
+          # --load puts the image in the daemon's store for the steps below. When saving the layer cache (main
+          # only, on a cache miss), export to a fresh buildx-cache-new directory with zstd compression so dead
+          # blobs from earlier builds are pruned before save; PR runs skip layer export altogether.
           NOEVIA_WEB_BUILD_EXTRA_ARGS: >-
             --load
-            --cache-from type=local,src=${{ runner.temp }}/buildx-cache
-            ${{ steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache,mode=max', runner.temp) || '' }}
-        run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+            ${{ steps.layercache.outputs.cache-matched-key != '' && format('--cache-from type=local,src={0}/buildx-cache', runner.temp) || '' }}
+            ${{ github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache-new,mode=max,compression=zstd', runner.temp) || '' }}
+        run: |
+          set -euo pipefail
+          bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+          if [ "$SAVE_LAYER_CACHE" = 'true' ] && [ -d "$RUNNER_TEMP/buildx-cache-new" ]; then
+            rm -rf "$RUNNER_TEMP/buildx-cache"
+            mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"
+            du -sh "$RUNNER_TEMP/buildx-cache"
+          fi
       - name: Verify OCI revision labels on built web image
         if: env.RUN_JOB == 'true'
         env:
@@ -750,6 +772,12 @@ jobs:
           [ "$(docker inspect -f '{{.State.Running}}' noevia-web-rust)" = true ]
           docker logs noevia-web-rust || true
           docker rm -f noevia-web-rust
+      - name: Save the image layer cache (main only)
+        if: env.RUN_JOB == 'true' && github.ref == 'refs/heads/main' && steps.layercache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: web-image-layers-v4-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
       # #3509: build the code-sandbox image from the assembled tree (its rs-pins are staged, no token) and check
       # the interpreters a code task may run (node, bash, git, python3 without pip) under the production
       # container restrictions. Only when core/code-sandbox (or CI) changed: the build compiles Rust.
@@ -808,9 +836,12 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          NOEVIA_RS_SUBTREE=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
+          [[ -z "$NOEVIA_RS_SUBTREE" || "$NOEVIA_RS_SUBTREE" == "rs" ]] || { echo "::error::unsupported NOEVIA_RS_SUBTREE"; exit 1; }
           git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
           rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
-          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          archive_spec="${NOEVIA_RS_REF}${NOEVIA_RS_SUBTREE:+:${NOEVIA_RS_SUBTREE}}"
+          git archive "$archive_spec" | tar -x -C "$rs"
           docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
             sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
           # The module's bytes must hash to the lock's DAV_PARSE_WASM_SHA256 (the Dockerfile's dav-parse stage checks the same).
@@ -896,9 +927,12 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          NOEVIA_RS_SUBTREE=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
+          [[ -z "$NOEVIA_RS_SUBTREE" || "$NOEVIA_RS_SUBTREE" == "rs" ]] || { echo "::error::unsupported NOEVIA_RS_SUBTREE"; exit 1; }
           git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
           rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
-          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          archive_spec="${NOEVIA_RS_REF}${NOEVIA_RS_SUBTREE:+:${NOEVIA_RS_SUBTREE}}"
+          git archive "$archive_spec" | tar -x -C "$rs"
           docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
             sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
           echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' core/server/dav-parse.lock)  $RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" | sha256sum -c -
@@ -949,7 +983,8 @@ jobs:
           set -euo pipefail
           ws="$RUNNER_TEMP/ws/apps/web"
           cd "$ws"
-          grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
+          test -f server/ci-known-failures.txt
+          (grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt || true) | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
           # Ensure no Diary/scope/egress test is ever listed in ci-known-failures.txt.
           if grep -E '(diary|egress|scope)' "$RUNNER_TEMP/known-failures"; then
             echo "::error::Diary/scope/egress tests must never appear in core/server/ci-known-failures.txt"
@@ -984,7 +1019,9 @@ jobs:
             fi
           done < "$RUNNER_TEMP/known-failures"
           : > "$RUNNER_TEMP/ratchet-passed"
-          xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          if [ -s "$RUNNER_TEMP/known-failures" ]; then
+            xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          fi
           if [ -s "$RUNNER_TEMP/ratchet-passed" ]; then
             echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: $(tr '\n' ' ' < "$RUNNER_TEMP/ratchet-passed")"
             exit 1
