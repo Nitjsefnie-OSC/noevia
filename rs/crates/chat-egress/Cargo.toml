@@ -17,5 +17,7 @@ provider-egress = { path = "../provider-egress" }
 prompt-framing = { path = "../prompt-framing" }
 # The hold's log entry (JValue) and the code units of a JS string (workspace crate).
 js-json = { path = "../js-json" }
+# Shared fail-closed Diary tool-name normaliser (noevia#4249).
+policy-leaves = { path = "../policy-leaves" }
 # routing-modes.cjs preRule (moved from chat-prepare). MIT OR Apache-2.0; already in Cargo.lock.
 regex = "=1.13.1"

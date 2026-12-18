@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
+import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Column } from '../shell/SurfaceLayout';
@@ -31,6 +32,7 @@ import {
   fetchRunDetail,
   fetchRunOutputText,
   steerAgentRun,
+  type ApprovalState,
 } from '../data/agents-api';
 import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import {
@@ -73,7 +75,79 @@ export interface RunDetailFeedItem {
   agent?: string;
   action?: string;
   detail?: string;
+  arguments?: string;
+  approval?: { id: string; state: ApprovalState };
   links?: TaskLink[];
+}
+
+function RunDetailApprovalCard({
+  item,
+  onDecide,
+}: {
+  item: RunDetailFeedItem;
+  onDecide?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
+}) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [decided, setDecided] = useState<ApprovalState | null>(null);
+  const state = decided ?? item.approval?.state ?? 'open';
+  const parsed = splitApprovalDetail(item.detail, item.arguments);
+
+  const submit = async (choice: 'approve' | 'reject') => {
+    if (!onDecide) return;
+    const approvalId = item.approval?.id ?? item.id;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await onDecide(approvalId, choice);
+      setDecided(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('agents.decisionFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-run-approval-card={item.id} className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-4">
+      <p className="whitespace-pre-wrap break-words text-fg">
+        {[item.agent, item.action, parsed.reason].filter(Boolean).join(' · ')}
+      </p>
+      <AgentApprovalArgs args={parsed.args} />
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      {item.approval && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {state === 'open' && onDecide ? (
+            <>
+              <button
+                type="button"
+                data-agent-action="approve"
+                className="btn sm ink"
+                disabled={busy}
+                onClick={() => void submit('approve')}
+              >
+                {t('agents.approve')}
+              </button>
+              <button
+                type="button"
+                data-agent-action="deny"
+                className="btn sm ghost"
+                disabled={busy}
+                onClick={() => void submit('reject')}
+              >
+                {t('agents.deny')}
+              </button>
+            </>
+          ) : (
+            <Badge variant={state === 'approved' ? 'success' : state === 'rejected' ? 'destructive' : 'outline'}>
+              {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
+            </Badge>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function asTaskState(s: string | undefined): TaskState | null {
@@ -107,6 +181,7 @@ export function RunDetail({
   onOpen,
   onCancelRun,
   onArchiveRun,
+  onDecideApproval,
 }: {
   id: string;
   runs: AgentTask[];
@@ -117,6 +192,7 @@ export function RunDetail({
   onOpen: (id: string) => void;
   onCancelRun?: (id: string) => Promise<void>;
   onArchiveRun?: (id: string, archived?: boolean) => Promise<void>;
+  onDecideApproval?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
 }) {
   const t = useT();
   const facts = useNavFacts();
@@ -675,9 +751,7 @@ export function RunDetail({
                     </p>
                   )}
                   {item.kind === 'approval' && (
-                    <p className="whitespace-pre-wrap break-words text-fg">
-                      {[item.agent, item.action, item.detail].filter(Boolean).join(' · ')}
-                    </p>
+                    <RunDetailApprovalCard item={item} onDecide={onDecideApproval} />
                   )}
                   {(item.links?.length ?? 0) > 0 && (
                     <div className="flex flex-col gap-1 pt-1">

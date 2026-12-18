@@ -112,9 +112,10 @@ jobs:
               - 'tools/repo-split/**'
             sandbox:
               - 'core/code-sandbox/**'
-            # The Rust workspace: clippy (rs-clippy) runs on every change under rs/.
+            # The Rust workspace: clippy (rs-clippy) and rs-tests run on every change under rs/ or shared core/contracts/.
             rs:
               - 'rs/**'
+              - 'core/contracts/**'
             # The codex and agy pins and what runs them (deploy/cli-runner/check-{codex,agy}-pin.sh).
             codex:
               - 'deploy/cli-runner/pins.env'
@@ -874,6 +875,145 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
           grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
 
+  # #4249: core/server/*.test.cjs (incl. Diary parity, egress, scope, and server unit suites) was never
+  # picked up by web-qualification's two globs (tests/client/*.test.cjs and tests/server/*.test.cjs).
+  # Runs every core/server/*.test.cjs file with DAV_PARSE_WASM_REQUIRED=1, staging the pinned dav-parse.wasm
+  # the same way web-qualification and the build host do. Sharded across 4 jobs; wired into CI required.
+  core-server-tests:
+    name: Core server tests (shard ${{ matrix.shard }}/4)
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.assembly }}
+      RUST_IMAGE: rust:1.99-slim-bookworm
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        run: echo "No core/server changes; skipping."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.RUN_JOB == 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: env.RUN_JOB == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            core/server/package-lock.json
+      - name: Docker Hub pull-through mirror
+        if: env.RUN_JOB == 'true'
+        run: .github/scripts/docker-hub-mirror.sh
+      - name: Restore dav-parse.wasm
+        if: env.RUN_JOB == 'true'
+        id: wasm
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/dav-parse-wasm
+          key: dav-parse-wasm-${{ hashFiles('core/server/dav-parse.lock') }}
+      - name: Build dav-parse.wasm from the pinned snapshot
+        if: env.RUN_JOB == 'true' && steps.wasm.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
+          rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
+          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
+            sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
+          echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' core/server/dav-parse.lock)  $RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" | sha256sum -c -
+      - name: Install web and core/server dependencies
+        if: env.RUN_JOB == 'true'
+        run: |
+          set -euo pipefail
+          (cd web && npm ci --no-fund --no-audit)
+          (cd core/server && npm ci --no-fund --no-audit)
+      - name: Lay out apps/web workspace, stage dav-parse.wasm, and verify preflight
+        if: env.RUN_JOB == 'true'
+        env:
+          DAV_PARSE_WASM_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          ws="$RUNNER_TEMP/ws"
+          rm -rf "$ws"
+          mkdir -p "$ws/apps/web" "$ws/services"
+          for entry in "$PWD"/*; do
+            base="$(basename "$entry")"
+            case "$base" in services|apps) ;; *) ln -s "$entry" "$ws/$base" ;; esac
+          done
+          for entry in "$PWD"/services/*; do
+            ln -s "$entry" "$ws/services/$(basename "$entry")"
+          done
+          ln -s "$PWD/core/code-sandbox" "$ws/services/code-sandbox"
+          ln -s "$PWD/.env.example" "$ws/.env.example"
+          ln -s "$PWD/rs" "$ws/apps/rs"
+          ln -s "$ws/services" "$ws/apps/services"
+          for entry in "$PWD"/web/*; do
+            base="$(basename "$entry")"
+            case "$base" in server|contracts|tests|tools) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
+          done
+          mkdir -p "$ws/apps/web/server" "$ws/apps/web/contracts" "$ws/apps/web/tests" "$ws/apps/web/tools"
+          cp -a "$PWD/core/server/." "$ws/apps/web/server/"
+          cp -a "$PWD/core/contracts/." "$ws/apps/web/contracts/"
+          cp -a "$PWD/core/tests/." "$ws/apps/web/tests/"
+          cp -a "$PWD/web/tools/." "$ws/apps/web/tools/"
+          cp -a "$PWD/core/tools/." "$ws/apps/web/tools/"
+          mkdir -p "$ws/apps/web/server/wasm"
+          cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" "$ws/apps/web/server/wasm/dav-parse.wasm"
+          (cd "$ws/apps/web" && node tests/server/dav-parse-preflight.cjs)
+      - name: Run core/server test shard ${{ matrix.shard }}/4
+        if: env.RUN_JOB == 'true'
+        env:
+          DAV_PARSE_WASM_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          ws="$RUNNER_TEMP/ws/apps/web"
+          cd "$ws"
+          grep -Ev '^[[:space:]]*(#|$)' server/ci-known-failures.txt | LC_ALL=C sort -u > "$RUNNER_TEMP/known-failures"
+          # Ensure no Diary/scope/egress test is ever listed in ci-known-failures.txt.
+          if grep -E '(diary|egress|scope)' "$RUNNER_TEMP/known-failures"; then
+            echo "::error::Diary/scope/egress tests must never appear in core/server/ci-known-failures.txt"
+            exit 1
+          fi
+          LC_ALL=C ls server/*.test.cjs | sed 's|^server/||' | LC_ALL=C sort > "$RUNNER_TEMP/all-names"
+          comm -23 "$RUNNER_TEMP/all-names" "$RUNNER_TEMP/known-failures" | sed 's|^|server/|' > "$RUNNER_TEMP/active-files"
+          awk -v shard="${{ matrix.shard }}" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/active-files" > "$RUNNER_TEMP/shard-files"
+          # Verify exact 4-way partition of active files (none dropped, none repeated).
+          for s in 1 2 3 4; do
+            awk -v shard="$s" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/active-files"
+          done | LC_ALL=C sort > "$RUNNER_TEMP/union-files"
+          diff -u <(LC_ALL=C sort "$RUNNER_TEMP/active-files") "$RUNNER_TEMP/union-files"
+          echo "core-server-tests shard ${{ matrix.shard }}/4: $(wc -l < "$RUNNER_TEMP/shard-files") of $(wc -l < "$RUNNER_TEMP/active-files") active files ($(wc -l < "$RUNNER_TEMP/known-failures") tracked known failures)"
+          # shellcheck disable=SC2046
+          node --test --test-concurrency=2 --test-timeout=120000 $(cat "$RUNNER_TEMP/shard-files") 2>&1 | tee "$RUNNER_TEMP/shard.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
+      - name: Ratchet check on ci-known-failures.txt (shard 1 only)
+        if: env.RUN_JOB == 'true' && matrix.shard == 1
+        env:
+          DAV_PARSE_WASM_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          ws="$RUNNER_TEMP/ws/apps/web"
+          cd "$ws"
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            if [ ! -f "server/$name" ]; then
+              echo "::error::ci-known-failures.txt lists missing file server/$name; remove it"
+              exit 1
+            fi
+          done < "$RUNNER_TEMP/known-failures"
+          : > "$RUNNER_TEMP/ratchet-passed"
+          xargs -P 4 -I {} bash -c 'if node --test --test-timeout=30000 "server/$1" >/dev/null 2>&1; then echo "$1"; fi' _ {} < "$RUNNER_TEMP/known-failures" | LC_ALL=C sort > "$RUNNER_TEMP/ratchet-passed"
+          if [ -s "$RUNNER_TEMP/ratchet-passed" ]; then
+            echo "::error::Tracked known failures now PASS — remove them from core/server/ci-known-failures.txt: $(tr '\n' ' ' < "$RUNNER_TEMP/ratchet-passed")"
+            exit 1
+          fi
+          echo "Ratchet ok: all $(wc -l < "$RUNNER_TEMP/known-failures") tracked known failures still reproduce (remove entries as they are fixed)."
+
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
   # and the Dockerfile lines it pins. Source-only: no Docker, network or installed harness.
   code-sandbox-tests:
@@ -964,6 +1104,51 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         if: env.RUN_JOB == 'true'
 
+  # #4249: run Rust policy, Diary parity, egress, chat-prepare, and security-leaf test suites in CI so
+  # Node/Rust parity drift on shared fixtures (e.g. diary-scope-parity.v1.vectors.json) fails on the PR.
+  rs-tests:
+    name: Rust tests (rs/)
+    needs: changes
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.rs }}
+    defaults:
+      run:
+        working-directory: rs
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        working-directory: .
+        run: echo "No rs/ or core/contracts/ changes; skipping."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.RUN_JOB == 'true'
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        if: env.RUN_JOB == 'true'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: env.RUN_JOB == 'true'
+        with:
+          workspaces: rs
+      - name: Run Rust parity and security crate test suites
+        if: env.RUN_JOB == 'true'
+        run: >-
+          cargo test --locked
+          -p policy-leaves
+          -p chat-egress
+          -p chat-prepare
+          -p provider-egress
+          -p autorouter
+          -p borrowed-intelligence
+          -p chat-graph-writer
+          -p backend-runtime
+          -p prompt-framing
+          -p ssrf-policy
+          -p stream-guard
+          -p tool-gate
+          -p toolboxes-permitted
+          -p code-net-guard
+          -p storage-path
+          -p secret-envelope
+
   # Single aggregate result. Passes when every job succeeded or was skipped;
   # fails on any failure or cancellation.
   # The pinned codex and agy binaries against the runner's tests for them: required for a pin bump or a runner change.
@@ -995,7 +1180,7 @@ jobs:
   ci-required:
     name: CI required
     if: always()
-    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, rs-clippy, code-sandbox-tests, codex-pin]
+    needs: [changes, deploy-tests, assembled-release, web-qualification, core-server-tests, repo-split, rs-clippy, rs-tests, code-sandbox-tests, codex-pin]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

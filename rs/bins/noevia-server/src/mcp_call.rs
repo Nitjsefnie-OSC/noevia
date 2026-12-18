@@ -266,6 +266,12 @@ pub trait Backend: Send + Sync {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether `name` is blocked by the account's per-tool policy (`tool_policies` mode == "block").
+    /// Enforced fail-closed at the egress choke point so a partial account block (e.g. `tavily_extract`
+    /// blocked while `tavily_search` is allowed) can never be bypassed on a deferred or native call (#3992).
+    fn tool_blocked(&self, _user: &str, _name: &str, _write: bool) -> bool {
+        false
+    }
     /// The configured servers: the operator's, then the directory's.
     fn servers(&self) -> impl Future<Output = Vec<ServerSpec>> + Send;
     fn key_headers(
@@ -434,8 +440,14 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     // noevia-rs#963 (privacy): a web egress tool of an account whose relayed turn has the Web chip OFF is
     // never sent (web_chip_turns.rs); core and the native executor both call through here.
     if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
-        eprintln!("[tools] {name} not run: the Web chip is off for this turn");
+        eprintln!("[tools] {name} not run: web search is off for this turn");
         return Answer::plain(text);
+    }
+    if b.tool_blocked(&req.user, name, req.write) {
+        eprintln!("[tools] {name} not run: blocked by account tool policy");
+        return Answer::plain(format!(
+            "ERROR: {name} was not run: this tool is not allowed for this account."
+        ));
     }
     // Default-deny for a turn that is not provably local: no tool argument may name the account's Brain or
     // Diary folders (brain_path_deny.rs). Nothing about the path is logged.
@@ -811,6 +823,11 @@ impl Backend for AppBackend {
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.app.config.data_dir.clone()
+    }
+
+    fn tool_blocked(&self, user: &str, name: &str, write: bool) -> bool {
+        !user.is_empty()
+            && crate::connector_routes::mode_of(&self.app, user, name, write) == "block"
     }
 
     fn storage_tools_enabled(&self) -> bool {

@@ -14,7 +14,7 @@ export type FeedItem =
   | { id: string; kind: 'update'; channel: string; when: string; title: string; body: string; links: TaskLink[] }
   | {
     id: string; kind: 'approval'; channel: string; when: string; title: string; agent: string;
-    action: string; detail: string; browser?: boolean;
+    action: string; detail: string; arguments?: string; browser?: boolean;
     /** A diff to approve (inline diff card) instead of a bare tool call. */
     diff?: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] };
   };

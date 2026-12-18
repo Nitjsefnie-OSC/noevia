@@ -457,12 +457,14 @@ impl<H: Host> Turn<'_, H> {
             );
         }
         super::apply_loop(p, &mut request);
-        // chat.cjs offers the tools here even on the final-answer round (requestTools() only).
+        // #4031 r3: attach tools only when the round offers them (never on final_pass), and sync
+        // the capability text in `request["messages"]` against `request["tools"]`.
         if let Some(tools) = tools {
             if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
                 js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
             }
         }
+        crate::identity::sync_capability_in_body(&mut request);
         let shown = self.exchange.shown_text;
         let answer = match self
             .request(&request, &p.effort, cap, true, Some(300_000), None)
@@ -523,10 +525,11 @@ impl<H: Host> Turn<'_, H> {
                 .mark_first_output(round, self.host.now_ms(), &mut out);
         }
         if msg.get("reasoning_content").truthy() {
-            js::concat(
-                &mut round.reasoning,
-                &js_json::to_js_string(msg.get("reasoning_content")).unwrap_or_default(),
-            );
+            let text = js_json::to_js_string(msg.get("reasoning_content")).unwrap_or_default();
+            round.budget_reasoning_chars = round
+                .budget_reasoning_chars
+                .saturating_add(js::len(&text) as u64);
+            js::concat(&mut round.reasoning, &text);
             out.push(Effect::Event(event(
                 "reasoning",
                 vec![("text", msg.get("reasoning_content").clone())],

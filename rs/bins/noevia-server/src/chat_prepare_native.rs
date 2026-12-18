@@ -1044,7 +1044,7 @@ fn mcp_configured_in_env() -> bool {
 }
 
 #[cfg(feature = "rust-storage-reads")]
-async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
     let handle = crate::mcp_discovery_backend::handle(app);
     let facts = if crate::chat_facts_native::native() || app.config.chat_prepare_native {
         match crate::chat_facts_native::facts(app).await {
@@ -1158,7 +1158,7 @@ pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
     None
 }
 
@@ -3002,13 +3002,25 @@ async fn serve(
     );
     // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
     let tool_prefs = server_account::tool_prefs(&user_dir);
+    let has_web_box = cat.boxes.iter().any(|b| {
+        b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX
+            && b.tools.iter().any(|tool| {
+                tool.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(|name| {
+                        let write = chat_prepare::toolboxes::never_standing(name)
+                            || cat.writes.contains(name);
+                        crate::connector_routes::mode_of(app, &authn.user.id, name, write)
+                            != "block"
+                    })
+            })
+    });
     let wiring = TurnToolWiring::new(
         &body,
         project_for_prep,
         &tool_prefs,
-        cat.boxes
-            .iter()
-            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        has_web_box,
         compact,
         // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
         wants_auto || template_allows_tools(&model),
@@ -3313,6 +3325,7 @@ async fn serve(
             HashMap::new(),
         );
         let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        let bound_tools = chat_prepare::identity::bound_tools_from_schemas(&offered.resolved.tools);
         trailing.push((
             PartKind::Other("runtimeIdentity"),
             chat_prepare::identity::part(&chat_prepare::identity::Runtime {
@@ -3321,6 +3334,7 @@ async fn serve(
                     machine: machine.as_deref(),
                 },
                 tools_offered: !offered.resolved.tools.is_empty(),
+                bound_tools: &bound_tools,
             }),
         ));
     }

@@ -173,6 +173,7 @@ fn the_identity_block_states_the_served_model_and_machine() {
             machine: label.as_deref(),
         },
         tools_offered: true,
+        bound_tools: &[],
     });
     assert!(
         text.contains("`qa-served-model`, running locally on the owner's own computer (QA Box)"),

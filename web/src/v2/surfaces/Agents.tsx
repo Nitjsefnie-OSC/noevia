@@ -314,6 +314,7 @@ function apiFeedToUiFeed(item: ApiFeedItemBase): LiveFeedItem {
       agent: item.agent ?? t('agents.agentFallback'),
       action: item.action ?? item.title,
       detail: item.detail ?? '',
+      arguments: item.arguments,
       browser: item.browser,
       diff: item.diff,
       approval: item.approval,
@@ -802,7 +803,7 @@ export function AgentsSurface() {
   if (openRunId) {
     return (
       <SurfaceLayout title={t('agents.title')}>
-        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} refresh={backend.refresh} onOpen={onTask} onCancelRun={backend.cancelRun} onArchiveRun={backend.archiveRun} />
+        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} refresh={backend.refresh} onOpen={onTask} onCancelRun={backend.cancelRun} onArchiveRun={backend.archiveRun} onDecideApproval={backend.decideApproval} />
       </SurfaceLayout>
     );
   }

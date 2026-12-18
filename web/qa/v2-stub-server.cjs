@@ -850,7 +850,7 @@ function streamReplyNow(res, text, opts = {}) {
     // (`notRun: true, reason: 'webOff'`), the shape the server is asked to send (the live server sends no flag yet).
     send({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"latest news about the Mars rovers"}' });
     send(opts.web343 === 'off'
-      ? { type: 'tool_result', index: 0, name: 'tavily_search', notRun: true, reason: 'webOff', text: 'ERROR: web search is off for this turn, so this call was not run.' }
+      ? { type: 'tool_result', index: 0, name: 'tavily_search', notRun: true, reason: 'webOff', text: 'ERROR: tavily_search was not run: Web search is off for this message, so nothing was sent to the web. Ask the user to set Web search to On or Auto in the Tools sheet.' }
       : { type: 'tool_result', index: 0, name: 'tavily_search', public: true, text: 'Synthetic search result about the Mars rovers.' });
   }
   if (opts.tool) {

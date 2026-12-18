@@ -123,15 +123,45 @@ async function signIn(p) {
       fail('skipped model choice because bottom sheet did not open');
     }
 
-    // Verify #244/#3565: focusing the textarea still hides the mark and h1 on mobile
-    await p.locator('textarea').tap();
-    await p.waitForTimeout(200);
-    const greetingCollapsedOnTextarea = await p.evaluate(() => {
+    // Verify #244/#3565/#4094: focusing the textarea hides the greeting (NoeviaMark + h1) on mobile and reclaims vertical space
+    const beforeFocus = await p.evaluate(() => {
       const h1 = document.querySelector('h1');
       const mark = h1 && h1.previousElementSibling;
-      return Boolean(h1 && mark && getComputedStyle(h1).display === 'none' && getComputedStyle(mark).display === 'none');
+      const comp = document.querySelector('.composer');
+      return {
+        h1H: h1 ? Math.round(h1.getBoundingClientRect().height) : 0,
+        markH: mark ? Math.round(mark.getBoundingClientRect().height) : 0,
+        compTop: comp ? Math.round(comp.getBoundingClientRect().top) : 0,
+      };
     });
-    check(greetingCollapsedOnTextarea, 'focusing textarea still hides NoeviaMark and h1 on mobile (#244)');
+    await p.locator('textarea').tap();
+    await p.waitForTimeout(200);
+    const afterFocus = await p.evaluate(() => {
+      const h1 = document.querySelector('h1');
+      const mark = h1 && h1.previousElementSibling;
+      const greet = h1 && h1.closest('.greet');
+      const comp = document.querySelector('.composer');
+      const h1R = h1 ? h1.getBoundingClientRect() : null;
+      const markR = mark ? mark.getBoundingClientRect() : null;
+      return {
+        greetHidden: Boolean(greet && getComputedStyle(greet).display === 'none'),
+        h1Hidden: Boolean(h1R && h1R.width === 0 && h1R.height === 0),
+        markHidden: Boolean(markR && markR.width === 0 && markR.height === 0),
+        compTop: comp ? Math.round(comp.getBoundingClientRect().top) : 0,
+      };
+    });
+    const greetingCollapsedOnTextarea = Boolean(
+      beforeFocus.h1H > 0
+      && beforeFocus.markH > 0
+      && afterFocus.greetHidden
+      && afterFocus.h1Hidden
+      && afterFocus.markHidden
+      && afterFocus.compTop < beforeFocus.compTop,
+    );
+    check(
+      greetingCollapsedOnTextarea,
+      `focusing textarea still hides NoeviaMark and h1 on mobile (#244) (before h1=${beforeFocus.h1H}px mark=${beforeFocus.markH}px compTop=${beforeFocus.compTop}; after greetHidden=${afterFocus.greetHidden} h1Hidden=${afterFocus.h1Hidden} markHidden=${afterFocus.markHidden} compTop=${afterFocus.compTop})`,
+    );
 
     // Also verify tapping the chip after focusing the textarea
     await chip.tap();

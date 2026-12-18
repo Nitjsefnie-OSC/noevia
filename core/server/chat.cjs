@@ -383,7 +383,13 @@ function createChatHandler({
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
       // #1071 slice 6: through the store's delete (a chat in no list, already tombstoned), which removes
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
-      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))context.deleteCompactionCheckpoint(ws.dir,id);Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
+      try {
+        const ws = currentWorkspace();
+        if (id && require('./chat-lists.cjs').readTombstones(ws.dir).has(id)) {
+          require('./chat-context.cjs').deleteCompactionCheckpoint(ws.dir, id);
+          Promise.resolve(ws.transcripts.deleteChat(id, { kind: 'unlisted', origin: 'turn' })).catch(() => {});
+        }
+      } catch { /* best effort */ }
     }
   }
 
@@ -1121,7 +1127,7 @@ function createChatHandler({
       const rmod = require('./routing-modes.cjs');
       // #1592: the health rule holds only a private-data tool's result (the user's own files or records); a
       // public result such as a web search about a condition is not the user's data. Unknown tools count as private.
-      const hit = /^diary[_-]/i.test(String(name || '')) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
+      const hit = require('./diary-scope.cjs').isDiaryTool(name) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
       if (!hit) return false;
       cloudHold = hit;
       try { routingModes.log({ mode: 'tool-result', route: 'held', reason: 'sensitive-rule', flag: hit }); } catch { /* codes only */ }
@@ -1483,6 +1489,10 @@ function createChatHandler({
     // Routing ranks and may narrow the rest, but never drops a box this message asked for; the default boxes stay
     // ahead of the additions, as in requestToolboxes.
     const pinned = [...automaticAdded];
+    // #3992: an explicit webMode "on" keeps web-search past tool routing.
+    if (webChoice === 'on' && selectedBoxes.includes('web-search') && !pinned.includes('web-search')) {
+      pinned.push('web-search');
+    }
     if (selectedBoxes.includes('diary') && !pinned.includes('diary') && (toolModes.automaticBoxesFor(message).includes('diary') || (automaticLocal && toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() }).includes('diary')))) {
       pinned.push('diary');
     }
@@ -1501,7 +1511,7 @@ function createChatHandler({
     }
     if (routing.routed) console.log(`[tools] routed ${selectedBoxes.length} toolboxes to ${routing.ids.join(', ')}`);
     // A tool the account blocked is never offered, so the model cannot even ask for it.
-    const blocked = (name) => (serviceTurn && /^diary[_-]/i.test(String(name || ''))) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
+    const blocked = (name) => (serviceTurn && require('./diary-scope.cjs').isDiaryTool(name)) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
     // The ids are already this request's selection (Automatic included), so resolve exactly them: resolveTools reads
     // an Automatic project's list as the default set and would otherwise drop connectors, turn boxes and additions.
     const asSelection = (ids) => ({ ...project, toolsMode: 'manual', toolboxes: ids });
@@ -1674,6 +1684,36 @@ function createChatHandler({
     if (unattachedImageNames.length) {
       const notAttached = `This project has image sources (${quotedNames(unattachedImageNames)}) that are not attached to this message. Say so if asked about them; do not guess at their contents.`;
       wire = wire.some((m) => m.role === 'system') ? wire.map((m) => (m.role === 'system' ? { ...m, content: `${m.content}\n\n${notAttached}` } : m)) : [{ role: 'system', content: notAttached }, ...wire];
+    }
+    // #4031: runtime identity and bound-tool capability manifest derived from this turn's actual
+    // bound tool list (Node twin of rs/crates/chat-turn/src/identity.rs). Placed only where Rust
+    // emits one (!compactOnly && !diarySpace), appended once to the primary system message before
+    // CODE_ROUTE_NOTE, and re-synced per outgoing request against the FINAL per-request tool list.
+    const runtimeIdentity = require('./runtime-identity.cjs');
+    if (!body.compactOnly && !diarySpace) {
+      const boundTools = runtimeIdentity.boundToolsFromSchemas(resolved.tools);
+      const isLocal = (provider.id === DEFAULT_PROVIDER_ID && !externalProvider) || !!provider.machine;
+      const identityNote = runtimeIdentity.part({
+        model,
+        local: isLocal,
+        machine: provider.machine?.name || null,
+        providerLabel: isLocal ? null : (provider.label || null),
+        toolsOffered: Array.isArray(resolved.tools) && resolved.tools.length > 0,
+        boundTools,
+      });
+      let placed = false;
+      if (wire.some((m) => m.role === 'system')) {
+        wire = wire.map((m) => {
+          if (!placed && m.role === 'system') {
+            placed = true;
+            return { ...m, content: `${m.content}\n\n${identityNote}` };
+          }
+          return m;
+        });
+      } else {
+        wire = [{ role: 'system', content: identityNote }, ...wire];
+      }
+      if (!sys) sys = identityNote;
     }
     // #1604: a turn on the Code route gets a short correctness note for commands and code (a one-liner for
     // "the 5 largest files" listed directories too, and the "why" named no mechanism).
@@ -1854,8 +1894,31 @@ function createChatHandler({
     const boxInfo = (id) => { const b = allToolboxes().find((x) => x.id === id); return { id, label: b?.label || id, inApp: isInAppBox(b) }; };
     // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given; so does a turn
     // whose composer chips (body.turnToolboxes) added a box neither the project nor Automatic carried (noevia-web#284).
-    const chipAdded = Array.isArray(body.turnToolboxes) && (() => { const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) }); return selectedBoxes.some((id) => !base.includes(id) && !automaticAdded.includes(id) && body.turnToolboxes.includes(id)); })();
-    const scopeIds = routing.narrowed ? routing.ids : (automaticAdded.length || chipAdded) ? (routing.routed ? routing.ids : selectedBoxes) : null;
+    // #3992: derive the turn footer (`tools_scope`) from the real per-turn enabled tool set (`resolved.tools`),
+    // so a toolbox that is off, blocked by account policy, or dropped by budget is never listed.
+    const resolvedToolNames = new Set(resolved.tools.map((t) => t?.function?.name).filter(Boolean));
+    const availableBoxes = allToolboxes();
+    const availableToolNames = new Set(availableBoxes.flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter(Boolean));
+    const resolvedMatchesCatalogue = resolvedToolNames.size === 0 || [...resolvedToolNames].some((n) => availableToolNames.has(n));
+    const boxEnabled = (id) => {
+      const b = availableBoxes.find((x) => x.id === id);
+      if (!b || !Array.isArray(b.tools) || !b.tools.length) return false;
+      if (resolvedMatchesCatalogue) return b.tools.some((t) => resolvedToolNames.has(t?.function?.name));
+      return b.tools.some((t) => t?.function?.name && !blocked(t.function.name));
+    };
+    const candidateScopeIds = routing.routed ? routing.ids : selectedBoxes;
+    const enabledScopeIds = candidateScopeIds.filter(boxEnabled);
+    const chipAdded = (() => {
+      const hasTurnPick = Array.isArray(body.turnToolboxes) && body.turnToolboxes.length > 0;
+      const webPinnedOn = webChoice === 'on';
+      if (!hasTurnPick && !webPinnedOn) return false;
+      const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) });
+      return enabledScopeIds.some((id) => !base.includes(id) && !automaticAdded.includes(id)
+        && ((webPinnedOn && id === 'web-search') || (hasTurnPick && body.turnToolboxes.includes(id))));
+    })();
+    const addedEnabled = automaticAdded.some((id) => enabledScopeIds.includes(id));
+    const personalEnabled = !inDiary() && enabledScopeIds.some((id) => tm.isPersonalBox(id) && toolPrefs.personal.includes(id));
+    const scopeIds = enabledScopeIds.length && (routing.narrowed || addedEnabled || chipAdded || personalEnabled) ? enabledScopeIds : null;
     send({ type: 'tools_scope', text: scopeIds ? scopeIds.map(boxLabel).join(', ') : '', ...(scopeIds ? { boxes: scopeIds.map(boxInfo) } : {}) });
     if (pinnedSkill) send({ type: 'skills_scope', text: pinnedSkill.record.name });
     else if (autoSkills.length) send({ type: 'skills_scope', text: autoSkills.map((s) => s.name).join(', ') });
@@ -2440,13 +2503,15 @@ function createChatHandler({
       if(roundBudget.used>roundPolicy.threshold && roundBudget.used<=roundPolicy.hardCeiling) {
         overflowPendingCompaction=true;
       } else if(roundBudget.used>roundPolicy.hardCeiling) {
-        const continuation=await context.compactOverflow({
-          messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
-          beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
-          summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
-        });
-        roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
-        if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        try {
+          const continuation=await context.compactOverflow({
+            messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
+            beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
+            summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
+          });
+          roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
+          if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        } catch(error) { send({type:'error',text:error.message}); break; }
       }
       context.logRound({dir:chatWorkspace.dir,chatId:contextId,model,limit,round,compacted:!!continuationCompactedAt||!!prepared.meter.compactedAt&&prepared.meter.compactedAt>=requestStartedAt,messages:roundMessages,tools:activeTools,assertActive:assertWorkspaceActive});
       const snapshot=context.read(chatWorkspace.dir,contextId);snapshot.meter={...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt||prepared.meter.compactedAt,covered:continuationCompactedAt?continuationCovered:prepared.meter.covered};context.save(chatWorkspace.dir,contextId,snapshot,assertWorkspaceActive);
@@ -2463,19 +2528,23 @@ function createChatHandler({
       roundFirstTokenMs = null;
       roundTimings = null;
       try {
+        const outgoingTools = finalPass ? [] : (requestTools().tools || []);
+        const outgoingMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, outgoingTools);
         upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
           method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
-        }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
+        }, {model,max_tokens:prepared.maxTokens,messages:outgoingMessages,stream:true,stream_options:{include_usage:true},
           ...sampling.params, ...thinkingOffFields,
           ...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
         // A server that rejects the named-function form of tool_choice gets the equivalent it does
         // accept: only that tool, and a call required.
         if (!finalPass && forceChoice(round).tool_choice && upstream.status >= 400 && upstream.status < 500 && /tool_choice/i.test((await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text)) {
           discardBody(upstream); // the rejected reply is replaced; close it
+          const forcedTools = activeTools.filter((t) => t.function?.name === forcedTool);
+          const forcedMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, forcedTools);
           upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
-            ...sampling.params,...thinkingOffFields, tools:activeTools.filter((t) => t.function?.name === forcedTool), tool_choice:'required'}, provider, model, effort, send, roundThinkingCap());
+          }, {model,max_tokens:prepared.maxTokens,messages:forcedMessages,stream:true,stream_options:{include_usage:true},
+            ...sampling.params,...thinkingOffFields, tools:forcedTools, tool_choice:'required'}, provider, model, effort, send, roundThinkingCap());
         }
         // #1002: the engine refused the tools because of the model's chat template (llama.cpp could
         // not build a tool-call parser for it). Retry this round once without tools, and say so.
@@ -2485,7 +2554,7 @@ function createChatHandler({
             discardBody(upstream);
             templateToolsOff = true;
             send({ type: 'warning', text: templateCaps.TOOLS_RETRY_NOTICE });
-            roundMessages = withToolsOffNote(withoutSystemNote(roundMessages, routeNoteText));
+            roundMessages = runtimeIdentity.syncCapabilityInMessages(withToolsOffNote(withoutSystemNote(roundMessages, routeNoteText)), []);
             upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
               method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
             }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
@@ -2566,16 +2635,21 @@ function createChatHandler({
               // The include_usage chunk commonly carries no choices. Forward
               // cumulative, request-local facts instead of waiting on /api/stats.
               if (evt.usage) reportRoundUsage(evt.usage, roundTimings);
+              // #4031: count mirrored dual-field frames once, and unmirrored dual-field frames
+              // in full (matching thinking-budget.cjs, Rust cap.rs, and Rust round.rs).
+              const rc = typeof delta.reasoning_content === 'string' && delta.reasoning_content.length ? delta.reasoning_content : '';
+              const r = typeof delta.reasoning === 'string' && delta.reasoning.length ? delta.reasoning : '';
+              if (rc && r) thinkingSpentChars += rc === r ? rc.length : rc.length + r.length;
+              else if (rc) thinkingSpentChars += rc.length;
+              else if (r) thinkingSpentChars += r.length;
               if (delta.reasoning_content) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning_content;
-                thinkingSpentChars += delta.reasoning_content.length;
                 send({ type: 'reasoning', text: delta.reasoning_content });
               }
               if (delta.reasoning) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning;
-                thinkingSpentChars += delta.reasoning.length;
                 send({ type: 'reasoning', text: delta.reasoning });
               }
               if (delta.content) {
@@ -2649,7 +2723,7 @@ function createChatHandler({
           roundTimings = null;
           const response = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method:'POST',headers:upstreamHeaders,signal:AbortSignal.any([chatSignal.signal,AbortSignal.timeout(300000)]),redirect:'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:false,...sampling.params,...thinkingOffFields,...requestTools(),...forceChoice(round)}, provider, model, effort, send, roundThinkingCap());
+          }, {model,max_tokens:prepared.maxTokens,messages:runtimeIdentity.syncCapabilityInMessages(roundMessages, finalPass ? [] : (requestTools().tools || [])),stream:false,...sampling.params,...thinkingOffFields,...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
           // Status first (#918): a 5xx HTML page is a provider failure, not a JSON parse error.
           if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider, shownText) }); throw FALLBACK_REPORTED; }
           const full = {ok:true,status:response.status,body:await readCappedJson(response,FALLBACK_REPLY_CAP)};

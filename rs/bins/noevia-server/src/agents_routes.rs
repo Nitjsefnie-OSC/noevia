@@ -336,6 +336,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::POST, ["runs", id, "steer"]) => {
             run_steer(svc, user, (*id).to_owned(), body).await
         }
+        (Method::POST, ["approvals", id]) => {
+            decide_approval(app, svc, user, (*id).to_owned(), body).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -503,33 +506,116 @@ async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answ
     ))
 }
 
-/// v2 RUN_FLOW: the run kind's fixed steps with their state from the log.
-fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
+/// Formats a single tool call step label using the canonical redacted tool entry.
+fn tool_step_label(tool: &str, arg: Option<&str>, diary_hidden: bool) -> String {
+    if diary_hidden {
+        return format!("Tool: {DIARY_PLACEHOLDER}");
+    }
+    match arg {
+        Some(a) if !a.is_empty() && !a.starts_with("argument hidden") => {
+            let short: String = a.chars().take(80).collect();
+            format!("Tool: {tool} ({short})")
+        }
+        _ => format!("Tool: {tool}"),
+    }
+}
+
+/// v2 RUN_FLOW: the run kind's fixed steps with their state from the log, plus any governed
+/// tool calls executed during a task run (redacted through [`redact_tool_entry`], noevia#4238).
+pub(crate) fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
     let fixed = if run.kind == "task" {
         TASK_STEPS
     } else {
         BRIEF_STEPS
     };
-    fixed
-        .iter()
-        .map(|(id, label)| {
-            let mine: Vec<&server_agents::Event> = events
-                .iter()
-                .filter(|e| e.step.as_deref() == Some(*id))
-                .collect();
-            let started = mine.iter().any(|e| e.event == "step.started");
-            let last_start = mine.iter().rposition(|e| e.event == "step.started");
-            let last_done = mine.iter().rposition(|e| e.event == "step.completed");
-            let state = match (last_start, last_done) {
-                (Some(s), Some(d)) if d > s => "done",
-                _ if !started => "pending",
-                _ if run.active() => "running",
-                _ if run.state == "failed" => "failed",
-                _ => "pending",
-            };
-            json!({"id": id, "label": label, "state": state})
-        })
-        .collect()
+    let tool_steps: Vec<Value> = if run.kind == "task" {
+        struct ToolStepEntry {
+            raw: Option<String>,
+            name: String,
+            arg: Option<String>,
+            ok: Option<bool>,
+            diary_hidden: bool,
+        }
+        let mut list: Vec<ToolStepEntry> = Vec::new();
+        for e in events {
+            if e.tool.as_deref() == Some("model.complete") {
+                continue;
+            }
+            let (display_tool, safe_arg, is_diary) =
+                redact_tool_entry(e.tool.as_deref(), e.arg.as_deref());
+            match e.event.as_str() {
+                "tool.started" => {
+                    let name = display_tool.unwrap_or_else(|| "tool".to_owned());
+                    list.push(ToolStepEntry {
+                        raw: e.tool.clone(),
+                        name,
+                        arg: safe_arg,
+                        ok: None,
+                        diary_hidden: is_diary,
+                    });
+                }
+                "tool.completed" => {
+                    if let Some(entry) = list
+                        .iter_mut()
+                        .rev()
+                        .find(|item| item.ok.is_none() && item.raw.as_deref() == e.tool.as_deref())
+                    {
+                        entry.ok = e.ok;
+                        if is_diary || entry.diary_hidden {
+                            entry.name = DIARY_PLACEHOLDER.to_owned();
+                            entry.arg = Some(DIARY_PLACEHOLDER.to_owned());
+                            entry.diary_hidden = true;
+                        } else if let Some(arg) = safe_arg {
+                            entry.arg = Some(arg);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        list.into_iter()
+            .enumerate()
+            .map(|(i, ToolStepEntry { name, arg, ok, diary_hidden, .. })| {
+                let state = match ok {
+                    Some(true) => "done",
+                    Some(false) => "failed",
+                    None if run.active() => "running",
+                    None if run.state == "failed" => "failed",
+                    None => "pending",
+                };
+                json!({
+                    "id": format!("tool-{}", i + 1),
+                    "label": tool_step_label(&name, arg.as_deref(), diary_hidden),
+                    "state": state,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut out = Vec::with_capacity(fixed.len() + tool_steps.len());
+    for (id, label) in fixed {
+        let mine: Vec<&server_agents::Event> = events
+            .iter()
+            .filter(|e| e.step.as_deref() == Some(*id))
+            .collect();
+        let started = mine.iter().any(|e| e.event == "step.started");
+        let last_start = mine.iter().rposition(|e| e.event == "step.started");
+        let last_done = mine.iter().rposition(|e| e.event == "step.completed");
+        let state = match (last_start, last_done) {
+            (Some(s), Some(d)) if d > s => "done",
+            _ if !started => "pending",
+            _ if run.active() => "running",
+            _ if run.state == "failed" => "failed",
+            _ => "pending",
+        };
+        out.push(json!({"id": id, "label": label, "state": state}));
+        if *id == "write" && !tool_steps.is_empty() {
+            out.extend(tool_steps.iter().cloned());
+        }
+    }
+    out
 }
 
 const DIARY_PLACEHOLDER: &str = "Diary (hidden)";
@@ -682,7 +768,7 @@ fn touches_diary_text(s: &str) -> bool {
         .any(|needle| contains_ascii_ci_bounded(s, needle, REDACT_SCAN_MAX_BYTES))
 }
 
-fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
+pub(crate) fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
     if let Some(t) = tool {
         if contains_ascii_ci_bounded(t, b"diary", REDACT_SCAN_MAX_BYTES) {
             return true;
@@ -1539,7 +1625,7 @@ fn events_allow_steering(events: &[server_agents::Event]) -> bool {
 
 /// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Pairs completed to started by raw
 /// tool name in a parallel vec; if either event touches the Diary, both are hidden and closed.
-fn tools(events: &[server_agents::Event]) -> Vec<Value> {
+pub(crate) fn tools(events: &[server_agents::Event]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut raw_tools: Vec<Option<String>> = Vec::new();
     for e in events {
@@ -2115,6 +2201,62 @@ async fn cancel(svc: Arc<Service>, user: String, id: String, body: Body) -> Answ
     }
 }
 
+/// `POST /api/agents/approvals/{id}` (`{"choice":"approve"|"reject"}`, noevia#4238): answers one
+/// pending single-use tool approval owned by the signed-in account. Disabled/deleted accounts
+/// and non-owners receive 404.
+async fn decide_approval(
+    app: &Arc<App>,
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+    body: Body,
+) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let o = object(body).await?;
+    if o.keys().any(|k| k != "choice") {
+        return Err(Box::new(bad("Only choice is accepted.", "bad_body")));
+    }
+    let approve = match o.get("choice").and_then(Value::as_str) {
+        Some("approve") => true,
+        Some("reject") => false,
+        _ => {
+            return Err(Box::new(bad(
+                "choice must be approve or reject",
+                "bad_body",
+            )));
+        }
+    };
+    let app_c = Arc::clone(app);
+    let u_c = user.clone();
+    let active = tokio::task::spawn_blocking(move || {
+        let Ok(writer) = app_c.writes.writer() else {
+            return false;
+        };
+        writer
+            .read(|r| {
+                r.row(
+                    "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                    [&u_c],
+                    |row| row.get::<_, String>(0),
+                )
+            })
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await
+    .unwrap_or(false);
+    if !active {
+        return Err(Box::new(not_found()));
+    }
+    match blocking(move || Ok(svc.decide_approval(&user, &id, approve))).await? {
+        Some(state) => Ok(ok(json!({"state": state}))),
+        None => Err(Box::new(not_found())),
+    }
+}
+
 async fn archive(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
     let o = object(body).await?;
     let archived = match o.get("archived") {
@@ -2266,7 +2408,11 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "enabled" | "maxConcurrentRuns" | "globalTokenCapPerDay" | "allowedUsers"
+            "enabled"
+                | "taskToolsEnabled"
+                | "maxConcurrentRuns"
+                | "globalTokenCapPerDay"
+                | "allowedUsers"
         )
     }) {
         return bad("unknown setting", "bad_body");
@@ -2280,6 +2426,11 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
         None => None,
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return bad("enabled must be true or false", "bad_body"),
+    };
+    let task_tools_enabled = match o.get("taskToolsEnabled") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return bad("taskToolsEnabled must be true or false", "bad_body"),
     };
     let cap = match o.get("globalTokenCapPerDay") {
         None => None,
@@ -2313,6 +2464,9 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
         let a: Admin = svc.store.update_admin(|a| {
             if let Some(e) = enabled {
                 a.enabled = e;
+            }
+            if let Some(t) = task_tools_enabled {
+                a.task_tools_enabled = t;
             }
             if let Some(c) = cap {
                 a.global_token_cap = c;
@@ -4715,6 +4869,7 @@ mod channels_authz_tests {
                     enabled: true,
                     global_token_cap: 300_000,
                     allowed_users: vec!["user-a".to_owned()],
+                    task_tools_enabled: false,
                 })
                 .expect("admin");
             let svc = crate::agents_runner::Service::new(
@@ -4743,7 +4898,8 @@ mod channels_authz_tests {
                 enabled: true,
                 global_token_cap: 300_000,
                 allowed_users: vec!["user-a".to_owned(), "user-b".to_owned()],
-            })
+                task_tools_enabled: false,
+                })
             .expect("admin");
         let ops = store
             .create_channel_with("user-a", "ops", "Storage and uptime only.", 1_700_000_000_000)
@@ -5109,7 +5265,8 @@ mod channels_authz_tests {
                 enabled: true,
                 global_token_cap: 300_000,
                 allowed_users: vec!["user-a".to_owned(), "user-b".to_owned()],
-            })
+                task_tools_enabled: false,
+                })
             .expect("admin");
         let ops_a = store
             .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
