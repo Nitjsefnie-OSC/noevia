@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "issue": 3635,
-  "description": "Shared Node + Rust test table for Auto->Fast explicit think/reason override.",
+  "description": "Shared Node + Rust test table for Auto->Fast explicit think/reason override (narrowed think/reason intents, negations, curly apostrophes, brainstorming exclusions).",
   "cases": [
     {
       "message": "12+7, think it through",
@@ -81,6 +81,13 @@
       "fastThinkingOff": false
     },
     {
+      "message": "Let’s think about this",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
       "message": "Reason it through: 14 * 6",
       "wantsExplicitThinking": true,
       "wantsSmart": true,
@@ -137,32 +144,144 @@
       "fastThinkingOff": false
     },
     {
-      "message": "12+7 step by step",
+      "message": "12+7, think step by step",
       "wantsExplicitThinking": true,
       "wantsSmart": true,
       "clearlySimple": false,
       "fastThinkingOff": false
+    },
+    {
+      "message": "Prove 1+1=2, think it through",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Explain in detail and show your reasoning",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Derive the formula, reason carefully",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "Don't rush; think it through",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "12+7 step by step",
+      "wantsExplicitThinking": false,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": true
     },
     {
       "message": "12+7 step-by-step",
-      "wantsExplicitThinking": true,
+      "wantsExplicitThinking": false,
       "wantsSmart": true,
       "clearlySimple": false,
-      "fastThinkingOff": false
+      "fastThinkingOff": true
     },
     {
       "message": "Prove 1+1=2",
-      "wantsExplicitThinking": true,
+      "wantsExplicitThinking": false,
       "wantsSmart": true,
       "clearlySimple": false,
-      "fastThinkingOff": false
+      "fastThinkingOff": true
     },
     {
       "message": "Explain in detail",
-      "wantsExplicitThinking": true,
+      "wantsExplicitThinking": false,
       "wantsSmart": true,
       "clearlySimple": false,
-      "fastThinkingOff": false
+      "fastThinkingOff": true
+    },
+    {
+      "message": "Derive the quadratic formula",
+      "wantsExplicitThinking": false,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don't think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don’t think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "no need to think hard",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "without thinking",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "Answer 12+7 without thinking",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "without thinking it through, guess",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "without showing your reasoning",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "do not think carefully",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "let's think of a name",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "let’s think of a name",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
     },
     {
       "message": "hi",

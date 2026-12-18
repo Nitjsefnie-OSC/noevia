@@ -185,3 +185,33 @@ test('#3635: plain short prompt and casual think phrasing keep unchanged Fast th
     assert.equal(thinkingCap, undefined, message);
   }
 });
+
+test('#3635 follow-up: negations (straight and curly apostrophes) and brainstorming let\'s think of stay Fast thinking-off', { skip: !hasDavWasm && 'dav-parse.wasm not built' }, async (t) => {
+  for (const message of [
+    "don't think it through",
+    'don\u2019t think it through',
+    'no need to think hard',
+    '12+7 without thinking',
+    "let's think of a name",
+    'let\u2019s think of a name',
+  ]) {
+    const { request, effort, thinkingCap, route } = await runTurn(t, {
+      message,
+      route: 'fast',
+      globalEffort: 'high',
+    });
+    assert.equal(route, 'fast', message);
+    assert.equal(request.model, 'synthetic-fast', message);
+    assert.equal(effort, 'low', message);
+    assert.deepEqual(request.chat_template_kwargs, { enable_thinking: false }, message);
+    assert.equal(thinkingCap, undefined, message);
+  }
+
+  const curlyPos = await runTurn(t, {
+    message: 'Let\u2019s think about this: 12+7',
+    route: 'fast',
+    globalEffort: 'default',
+  });
+  assert.equal(curlyPos.route, 'smart');
+  assert.notEqual(curlyPos.request.chat_template_kwargs?.enable_thinking, false);
+});
