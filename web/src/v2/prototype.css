@@ -71,6 +71,10 @@
 .needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .needs-row .m code { color: var(--text-muted) }
 .needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
+.needs-row.needs-row-approval { align-items: flex-start }
+.needs-row.needs-row-approval .m { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word }
+.needs-row.needs-row-approval .acts { align-self: flex-start }
+.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
 .needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
 @media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
@@ -117,7 +121,11 @@
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
+@media (max-width: 767px) {
+  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
+  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
+  .chat-home:has(textarea:focus) .greet { display: none }
+}
 
 /* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
 .appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }

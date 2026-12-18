@@ -1008,7 +1008,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modelladministrasjon",
   "engine.caps.yes": "Støttet",
   "engine.caps.no": "Ikke tilgjengelig",
-  "engine.drawer.title": "Motor",
+  "engine.drawer.title": "Modeller",
   "engine.drawer.desc": "Sanntids motortelemetri og raske modellinnstillinger.",
   "engine.drawer.engineCpu": "Motor-CPU",
   "engine.drawer.modelsList": "Installerte modeller",

@@ -1008,7 +1008,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modelbeheer",
   "engine.caps.yes": "Ondersteund",
   "engine.caps.no": "Niet beschikbaar",
-  "engine.drawer.title": "Engine",
+  "engine.drawer.title": "Modellen",
   "engine.drawer.desc": "Live engine-telemetrie en snelle modelinstellingen.",
   "engine.drawer.engineCpu": "Engine-CPU",
   "engine.drawer.modelsList": "Geïnstalleerde modellen",

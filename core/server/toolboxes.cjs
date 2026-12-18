@@ -364,7 +364,7 @@ function createToolboxes({
     return [...new Set(ids)];
   }
 
-  async function runToolCall(project, name, rawArgs, allowed, signal, fail, { editTarget, chatKey, exchangeKey, routes } = {}) {
+  async function runToolCall(project, name, rawArgs, allowed, signal, fail, { editTarget, chatKey, exchangeKey, routes, timeZone } = {}) {
     // A model can name a tool it was never offered — by hallucination, or from
     // a box the project has since deselected mid-conversation. Enforce the
     // resolved list here rather than trusting that whatever was sent upstream is
@@ -390,7 +390,8 @@ function createToolboxes({
     // survive — and two interleaved chats each keep their own project (see the scope test).
     // An approved project file edit also carries the digest of the path its card showed (#648);
     // only noevia's own server receives it, inside its capability token.
-    const runMcp = (serverId) => scope.run({ ...scope.getStore(), internalCallProject: project || null, internalEditTarget: typeof editTarget === 'string' ? editTarget : null }, () => executeMcp(name, args, signal, serverId));
+    const tz = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : (scope.getStore()?.internalCallTimeZone || null);
+    const runMcp = (serverId) => scope.run({ ...scope.getStore(), internalCallProject: project || null, internalEditTarget: typeof editTarget === 'string' ? editTarget : null, ...(tz ? { internalCallTimeZone: tz } : {}) }, () => executeMcp(name, args, signal, serverId));
     // A name the resolved list took from an MCP box goes to THAT box's server (#865), never to
     // whichever server or built-in first claims the name: the model was shown that server's tool.
     // Only where it was offered: an MCP tool of the same name that won the name (routes) keeps its own call.

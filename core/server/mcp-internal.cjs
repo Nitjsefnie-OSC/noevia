@@ -60,7 +60,7 @@ function sign(key, payloadB64) {
 
 /** Mint a token. `uid`/`pid` null means a discovery-only token, which may
  *  answer initialize and tools/list and can never call a tool. */
-function mintToken(key, { uid = null, pid = null, cid = null, w = 0, t = null, discovery = false, ttlMs = TOKEN_TTL_MS, now = Date.now() } = {}) {
+function mintToken(key, { uid = null, pid = null, cid = null, w = 0, t = null, tz = null, discovery = false, ttlMs = TOKEN_TTL_MS, now = Date.now() } = {}) {
   const payload = {
     v: TOKEN_VERSION,
     uid: uid || null,
@@ -71,6 +71,7 @@ function mintToken(key, { uid = null, pid = null, cid = null, w = 0, t = null, d
     w: w ? 1 : 0,
     d: discovery ? 1 : 0,
     ...(typeof t === 'string' && t ? { t } : {}),
+    ...(typeof tz === 'string' && tz ? { tz } : {}),
   };
   const body = b64u(JSON.stringify(payload));
   return `${body}.${b64u(sign(key, body))}`;
@@ -208,7 +209,7 @@ function createHandler({ key, definitions, guard = createReplayGuard(), now = ()
     // arguments carry only what the tool schema declares. Identity is taken
     // from the verified token, never from here.
     const args = (params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)) ? params.arguments : {};
-    const ctx = { userId: claims.uid, projectId: claims.pid, chatId: claims.cid, ...(typeof claims.t === 'string' && claims.t ? { editTarget: claims.t } : {}) };
+    const ctx = { userId: claims.uid, projectId: claims.pid, chatId: claims.cid, ...(typeof claims.t === 'string' && claims.t ? { editTarget: claims.t } : {}), ...(typeof claims.tz === 'string' && claims.tz ? { timeZone: claims.tz } : {}) };
     const invoke = () => definition.handler(args, ctx);
     try {
       const text = runAs ? await runAs(claims.uid, invoke) : await invoke();

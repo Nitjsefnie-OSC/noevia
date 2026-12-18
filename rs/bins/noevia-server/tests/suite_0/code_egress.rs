@@ -585,6 +585,10 @@ async fn a_key_node_left_published_under_a_proxy_node_readied_is_rotated_once_at
     app.code_egress.as_ref().unwrap().start();
     // At most 10 s (the conflict path needed at least 25 s).
     until_available(&router).await;
+    assert_eq!(
+        noevia_server::code_egress::admin_status_body(app.code_egress.as_deref()),
+        json!({ "configured": true, "available": true, "state": "ready" })
+    );
     {
         let st = proxy.state.lock().unwrap();
         assert_eq!(st.ready_modes, ["initial", "initial"]);

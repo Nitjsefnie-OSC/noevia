@@ -26,6 +26,7 @@ const test = require('node:test');
 
 const davParseWasm = require('../../server/dav-parse-wasm.cjs');
 const pe = require('../../server/provider-egress.cjs');
+const { isDiaryTool } = require('../../server/diary-scope.cjs');
 
 const FILE = path.join(__dirname, '../fixtures/provider-egress.v1.json');
 const FROZEN_FILE = path.join(__dirname, '../fixtures/provider-egress-js.v1.json');
@@ -129,13 +130,21 @@ test('fixture rows: the port replies exactly as the file says; the rules chat.cj
       const [provider, toolName, rawArgs, storage] = args;
       const now = quietly(() => pe.toolRefusal({ provider, toolName, rawArgs, storage }));
       const rel = relate(frozenText(frozen), now, String(toolName || ''));
-      if (!row.strict) assert.ok(rel.startsWith('same'), `row ${i} ${rel}`);
+      // #4249: provider-egress.cjs now uses diary-scope.cjs isDiaryTool, so mixed-case Diary tool names
+      // (the 69 historical `Diary_search` rows where the old case-sensitive `/^diary_/` permitted) are now refused.
+      const diaryHardened = isDiaryTool(String(toolName || '')) && !/^diary_/.test(String(toolName || ''));
+      if (diaryHardened && frozen < 0) {
+        assert.equal(rel, 'js-permit port-refuses', `row ${i} hardened Diary tool must be refused`);
+        assert.match(now, /Diary content is never sent/, `row ${i} Diary refusal text`);
+      } else {
+        if (!row.strict) assert.ok(rel.startsWith('same'), `row ${i} ${rel}`);
+      }
       if (rel.startsWith('both')) assert.ok(row.strict, `row ${i} only strict rows change words`);
       tally(seen.tool, rel);
     }
   }
   assert.ok(strict > 100, `${strict} strict rows`);
-  assert.deepEqual(seen, {"external":{"js=0 now=0":16,"js=1 now=1":11,"js=1 now=1 unknown":3,"js=0 now=1 unknown":1},"trial":{"js=0 now=0":18,"js=1 now=1":8,"js=1 now=1 unknown":3,"js=0 now=1 unknown":2},"egress":{"same-permit":226,"same-refusal":152},"strip":{"same":30},"tool":{"same-refusal":1732,"same-permit":1301,"js-permit port-refuses":301,"both-refuse-other-words:folder-unidentified":99,"both-refuse-other-words:path-in-diary-folder":1}});
+  assert.deepEqual(seen, {"external":{"js=0 now=0":16,"js=1 now=1":11,"js=1 now=1 unknown":3,"js=0 now=1 unknown":1},"trial":{"js=0 now=0":18,"js=1 now=1":8,"js=1 now=1 unknown":3,"js=0 now=1 unknown":2},"egress":{"same-permit":226,"same-refusal":152},"strip":{"same":30},"tool":{"same-refusal":1732,"same-permit":1232,"js-permit port-refuses":370,"both-refuse-other-words:folder-unidentified":99,"both-refuse-other-words:path-in-diary-folder":1}});
 });
 
 test('the crate refuses only Diary tools and storage tools: every other tool name is allowed without asking, as chat.cjs relies on', { skip: skipWasm }, () => {

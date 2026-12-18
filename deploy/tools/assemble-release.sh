@@ -395,16 +395,19 @@ rs_pin_check() {
     || die "monorepo layout: $what pins $ref, which is not a noevia-rs commit (no Cargo.toml at its root)"
 }
 rs_pin() {
-  local ref="$1" what="$2"
+  local ref="$1" what="$2" subtree="${3:-}"
   [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die "monorepo layout: $what pins noevia-rs ref '$ref', not a 40-char lowercase sha"
+  [ -z "$subtree" ] || [ "$subtree" = "rs" ] || die "monorepo layout: $what pins unsupported NOEVIA_RS_SUBTREE '$subtree'"
   [ "$(git -C "$repo" cat-file -t "$ref" 2>/dev/null)" = commit ] || die "monorepo layout: $what pins noevia-rs $ref, which is not a commit in this repo"
   git -C "$repo" merge-base --is-ancestor "$ref" "$full_sha" \
     || die "monorepo layout: $what pins noevia-rs $ref, which is not in the history of $sha"
-  [ "$(git -C "$repo" cat-file -t "$ref:Cargo.toml" 2>/dev/null)" = blob ] \
-    || die "monorepo layout: $what pins $ref, which is not a noevia-rs commit (no Cargo.toml at its root)"
+  local cargo_blob="$ref:Cargo.toml" archive_spec="$ref"
+  if [ -n "$subtree" ]; then cargo_blob="$ref:$subtree/Cargo.toml"; archive_spec="$ref:$subtree"; fi
+  [ "$(git -C "$repo" cat-file -t "$cargo_blob" 2>/dev/null)" = blob ] \
+    || die "monorepo layout: $what pins $ref, which has no Cargo.toml at ${subtree:-root}"
   if [ ! -d "$tree/rs-pins/$ref" ]; then
     mkdir -p "$tree/rs-pins/$ref"
-    git -C "$repo" archive --format=tar "$ref" | tar -x -C "$tree/rs-pins/$ref"
+    git -C "$repo" archive --format=tar "$archive_spec" | tar -x -C "$tree/rs-pins/$ref"
     rs_pins="${rs_pins:+$rs_pins,}$ref"
   fi
 }
@@ -425,7 +428,8 @@ if [ "$layout" = monorepo ]; then
   rs_ref="$full_sha"; rs_sum=""
   # The web image's dav-parse.wasm stays byte-pinned to core/server/dav-parse.lock's noevia-rs ref.
   dav_rs_ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$tree/core/server/dav-parse.lock" 2>/dev/null | tail -n 1)"
-  rs_pin "$dav_rs_ref" core/server/dav-parse.lock
+  dav_rs_sub="$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' "$tree/core/server/dav-parse.lock" 2>/dev/null | tail -n 1)"
+  rs_pin "$dav_rs_ref" core/server/dav-parse.lock "$dav_rs_sub"
 else
   web_sha="$(resolve_component NOEVIA_WEB noevia-web "$tree/web" apps/web \
     src public index.html vite.config.ts tsconfig.json package.json package-lock.json scripts contracts tests/client qa \

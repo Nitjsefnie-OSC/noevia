@@ -937,3 +937,43 @@ the project route's administrator check), through a session or a device token. `
   with `signedIn: false` and the runner is not asked. A login the account switched off (its per-CLI switch) is `false` too: the
   sign-in stays, but the Agents chooser does not offer it as ready.
 - Not yet in the registry: goose and gemini-cli (the plan's PR4 adds them with their pins).
+
+
+## Agents tab task tools & approval semantics (#4238)
+
+Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed/reply`, `kind: "task"`,
+`harness: "auto"`) receive a governed read-only tool set via `agents_tools.rs` when the admin switch
+`taskToolsEnabled` (`GET`/`PUT /api/admin/agents`, default **ON**, admin-toggleable) is enabled.
+
+- **Task approval setting (`ask` vs `auto`):** intended behaviour is the same as chat — read-only reads
+  follow their Code policy / `tool_policies` category defaults (`read_workspace` is allowed unless set
+  to `ask`/`never`; `network` always asks unless `never`), and `auto` never skips a required approval.
+- **Approval cards:** every approval card (`needs-input`, answered via `POST /api/agents/approvals/{id}`)
+  sends the full pretty-printed call arguments (`arguments` field and `detail`) checked against Diary
+  guards, a strict visibly-printable Unicode allowlist (`L`/`M`/`N`/`P`/`S` + ASCII printable/newline,
+  rejecting all `Default_Ignorable_Code_Point`, variation selectors, Hangul fillers, and `Cf`/`Co`/`Cn`/
+  `Zl`/`Zp`/non-ASCII `Zs`), and a 2,048-character cap. Every approval UI surface renders `arguments` in
+  an unclamped, wrapping `<pre>` next to Approve/Deny. If arguments cannot be displayed in full, the call
+  is denied without opening a card; run logs and steps stay redacted.
+- **Unreadable preferences:** if an account's `account-preferences.json` exists but cannot be read or parsed,
+  the run fails closed with `web-search` and `storage-files` OFF.
+- **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
+  Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked
+  before every tool call and re-checked after Approve before execution.
+- **On-demand tool loading (`find_tools`, decision 10b):** Each task run starts with only the small
+  `core` tool set (`get_current_time`, `read_project_file`) plus the built-in `find_tools` discovery
+  tool. `find_tools` searches by keyword (name/description) strictly over that run's resolved allowlist
+  re-filtered through the live policy snapshot (never Diary, never write/unlisted tools, never
+  `prefs.off` boxes, never `web-search`/`storage-files` when `account-preferences.json` is unreadable;
+  empty, wildcard, Diary, and non-printable queries return 0 matches). Matched tools are appended to
+  the active tool list for the remainder of the run (preserving Seam 3 prompt-prefix order), and every
+  call to an added tool still goes through the full live policy check, printable-text approval card,
+  and post-approve re-check.
+- **Diary isolation:** Diary tools, Diary spaces/projects, and Diary/Brain paths remain unreachable using
+  the shared tool-bridge guards (`chat_graph::is_diary_tool`, `chat_graph::is_diary_space`,
+  `chat_prepare::retrieval::diary_project`, `brain_path_deny::brain_path_refusal`,
+  `storage_tools_call::answer` `corpus_root` skip).
+- **Rollback note:** `agent_admin.task_tools_enabled` is an additive column (keeping `SCHEMA = 4`).
+  Rolling back to an older binary and then rolling forward again preserves the stored column value; if
+  the intent of a rollback is to keep task tools disabled, set `PUT /api/admin/agents {"taskToolsEnabled": false}`
+  explicitly during rollback/rollforward.

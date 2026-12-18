@@ -383,7 +383,13 @@ function createChatHandler({
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
       // #1071 slice 6: through the store's delete (a chat in no list, already tombstoned), which removes
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
-      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))context.deleteCompactionCheckpoint(ws.dir,id);Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
+      try {
+        const ws = currentWorkspace();
+        if (id && require('./chat-lists.cjs').readTombstones(ws.dir).has(id)) {
+          require('./chat-context.cjs').deleteCompactionCheckpoint(ws.dir, id);
+          Promise.resolve(ws.transcripts.deleteChat(id, { kind: 'unlisted', origin: 'turn' })).catch(() => {});
+        }
+      } catch { /* best effort */ }
     }
   }
 
@@ -405,9 +411,11 @@ function createChatHandler({
     // #778: once the routing question has opened the event stream, a later refusal is sent as an
     // error event on it rather than as a second set of headers. Before that, exactly as it was.
     let earlyStream = false;
+    let eventWire = null;
     const json = (r, status, payload) => {
       if (!earlyStream) return jsonOut(r, status, payload);
       send({ type: 'error', text: String(payload?.error || 'Request failed') });
+      eventWire?.stop();
       if (!r.writableEnded) r.end();
     };
     // User-perceived first-token time includes routing, model/context preparation and
@@ -467,7 +475,7 @@ function createChatHandler({
     res.on('error', () => {});
     // Chat port S7 (rust-chat-wire.cjs): the turn's headers, heartbeat and events. The front's relay reads them as
     // NDJSON and writes the event stream itself; anyone else gets the event stream from here, as before.
-    const eventWire = require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req));
+    eventWire = require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req));
 
     // Captured up front rather than resolved inside the stream loop: usage is
     // recorded after the upstream response has been iterated, and pinning the
@@ -712,7 +720,16 @@ function createChatHandler({
     if (accountPart) sysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
-    const timePart = require('./current-time-part.cjs').systemPart();
+    const currentTimeLib = require('./current-time-part.cjs');
+    // #3601: use the person's turn zone (clientTimeZone) when valid, else server zone, so the date line and Diary tools agree.
+    const turnTimeZone = (() => {
+      const raw = typeof body?.clientTimeZone === 'string' ? body.clientTimeZone.trim() : '';
+      if (raw && raw.length <= 64) {
+        try { new Intl.DateTimeFormat('en-GB', { timeZone: raw }).format(new Date(0)); return raw; } catch {}
+      }
+      return currentTimeLib.serverTimeZone();
+    })();
+    const timePart = currentTimeLib.systemPart(undefined, turnTimeZone);
     sysParts.push(timePart);
     const accountMemory = require('./account-memory.cjs');
     const memoryPart = accountMemory.systemPart(accountMemory.read(currentWorkspace().dir), project?.memories);
@@ -1121,7 +1138,7 @@ function createChatHandler({
       const rmod = require('./routing-modes.cjs');
       // #1592: the health rule holds only a private-data tool's result (the user's own files or records); a
       // public result such as a web search about a condition is not the user's data. Unknown tools count as private.
-      const hit = /^diary[_-]/i.test(String(name || '')) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
+      const hit = require('./diary-scope.cjs').isDiaryTool(name) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
       if (!hit) return false;
       cloudHold = hit;
       try { routingModes.log({ mode: 'tool-result', route: 'held', reason: 'sensitive-rule', flag: hit }); } catch { /* codes only */ }
@@ -1148,7 +1165,7 @@ function createChatHandler({
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
-      const zoneless = require('./current-time-part.cjs').systemPart(undefined, undefined, { zoneName: false });
+      const zoneless = currentTimeLib.systemPart(undefined, turnTimeZone, { zoneName: false });
       if (wire[0]?.role === 'system' && typeof wire[0].content === 'string' && wire[0].content.includes(timePart)) {
         sys = sys.replace(timePart, () => zoneless);
         wire = [{ ...wire[0], content: wire[0].content.replace(timePart, () => zoneless) }, ...wire.slice(1)];
@@ -1429,7 +1446,7 @@ function createChatHandler({
       if (!ready.ok) {
         const code = ready.code || 'machineUnreachable'; // #1851: or machineWrongModel
         console.warn(`[machines] ${routedRole || machineTarget.role} role's machine is ${ready.state}; the turn is not sent`);
-        if (earlyStream) { send({ type: 'error', code, text: ready.error }); res.end(); return; }
+        if (earlyStream) { send({ type: 'error', code, text: ready.error }); eventWire?.stop(); res.end(); return; }
         require('./chat-admission.cjs').log503(code === 'machineWrongModel' ? 'machine-wrong-model' : 'machine-unreachable'); // #1896
         return json(res, 503, { error: ready.error, code });
       }
@@ -1483,6 +1500,10 @@ function createChatHandler({
     // Routing ranks and may narrow the rest, but never drops a box this message asked for; the default boxes stay
     // ahead of the additions, as in requestToolboxes.
     const pinned = [...automaticAdded];
+    // #3992: an explicit webMode "on" keeps web-search past tool routing.
+    if (webChoice === 'on' && selectedBoxes.includes('web-search') && !pinned.includes('web-search')) {
+      pinned.push('web-search');
+    }
     if (selectedBoxes.includes('diary') && !pinned.includes('diary') && (toolModes.automaticBoxesFor(message).includes('diary') || (automaticLocal && toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() }).includes('diary')))) {
       pinned.push('diary');
     }
@@ -1501,7 +1522,7 @@ function createChatHandler({
     }
     if (routing.routed) console.log(`[tools] routed ${selectedBoxes.length} toolboxes to ${routing.ids.join(', ')}`);
     // A tool the account blocked is never offered, so the model cannot even ask for it.
-    const blocked = (name) => (serviceTurn && /^diary[_-]/i.test(String(name || ''))) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
+    const blocked = (name) => (serviceTurn && require('./diary-scope.cjs').isDiaryTool(name)) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
     // The ids are already this request's selection (Automatic included), so resolve exactly them: resolveTools reads
     // an Automatic project's list as the default set and would otherwise drop connectors, turn boxes and additions.
     const asSelection = (ids) => ({ ...project, toolsMode: 'manual', toolboxes: ids });
@@ -1863,7 +1884,7 @@ function createChatHandler({
     // any model request; an automatically loaded one is taken back out of the prompt instead.
     if (pinnedSkill) {
       const missing = instructionSkills.unmetRequirements(pinnedSkill.manifest.requirements.toolboxes, selectedBoxes);
-      if (missing.length) { send({ type: 'error', code: 'skill_requirements_unmet', text: `This skill needs toolboxes that ${provider.label || 'this provider'} cannot use: ${missing.join(', ')}. Nothing was run.` }); res.end(); return; }
+      if (missing.length) { send({ type: 'error', code: 'skill_requirements_unmet', text: `This skill needs toolboxes that ${provider.label || 'this provider'} cannot use: ${missing.join(', ')}. Nothing was run.` }); eventWire?.stop(); res.end(); return; }
     }
     if (autoSkills.some((s) => instructionSkills.unmetRequirements(s.requires, selectedBoxes).length)) {
       wire = wire.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: m.content.replace(`\n\n${autoSkillBlock}`, '').replace(autoSkillBlock, '') } : m));
@@ -1884,8 +1905,31 @@ function createChatHandler({
     const boxInfo = (id) => { const b = allToolboxes().find((x) => x.id === id); return { id, label: b?.label || id, inApp: isInAppBox(b) }; };
     // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given; so does a turn
     // whose composer chips (body.turnToolboxes) added a box neither the project nor Automatic carried (noevia-web#284).
-    const chipAdded = Array.isArray(body.turnToolboxes) && (() => { const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) }); return selectedBoxes.some((id) => !base.includes(id) && !automaticAdded.includes(id) && body.turnToolboxes.includes(id)); })();
-    const scopeIds = routing.narrowed ? routing.ids : (automaticAdded.length || chipAdded) ? (routing.routed ? routing.ids : selectedBoxes) : null;
+    // #3992: derive the turn footer (`tools_scope`) from the real per-turn enabled tool set (`resolved.tools`),
+    // so a toolbox that is off, blocked by account policy, or dropped by budget is never listed.
+    const resolvedToolNames = new Set(resolved.tools.map((t) => t?.function?.name).filter(Boolean));
+    const availableBoxes = allToolboxes();
+    const availableToolNames = new Set(availableBoxes.flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter(Boolean));
+    const resolvedMatchesCatalogue = resolvedToolNames.size === 0 || [...resolvedToolNames].some((n) => availableToolNames.has(n));
+    const boxEnabled = (id) => {
+      const b = availableBoxes.find((x) => x.id === id);
+      if (!b || !Array.isArray(b.tools) || !b.tools.length) return false;
+      if (resolvedMatchesCatalogue) return b.tools.some((t) => resolvedToolNames.has(t?.function?.name));
+      return b.tools.some((t) => t?.function?.name && !blocked(t.function.name));
+    };
+    const candidateScopeIds = routing.routed ? routing.ids : selectedBoxes;
+    const enabledScopeIds = candidateScopeIds.filter(boxEnabled);
+    const chipAdded = (() => {
+      const hasTurnPick = Array.isArray(body.turnToolboxes) && body.turnToolboxes.length > 0;
+      const webPinnedOn = webChoice === 'on';
+      if (!hasTurnPick && !webPinnedOn) return false;
+      const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) });
+      return enabledScopeIds.some((id) => !base.includes(id) && !automaticAdded.includes(id)
+        && ((webPinnedOn && id === 'web-search') || (hasTurnPick && body.turnToolboxes.includes(id))));
+    })();
+    const addedEnabled = automaticAdded.some((id) => enabledScopeIds.includes(id));
+    const personalEnabled = !inDiary() && enabledScopeIds.some((id) => tm.isPersonalBox(id) && toolPrefs.personal.includes(id));
+    const scopeIds = enabledScopeIds.length && (routing.narrowed || addedEnabled || chipAdded || personalEnabled) ? enabledScopeIds : null;
     send({ type: 'tools_scope', text: scopeIds ? scopeIds.map(boxLabel).join(', ') : '', ...(scopeIds ? { boxes: scopeIds.map(boxInfo) } : {}) });
     if (pinnedSkill) send({ type: 'skills_scope', text: pinnedSkill.record.name });
     else if (autoSkills.length) send({ type: 'skills_scope', text: autoSkills.map((s) => s.name).join(', ') });
@@ -2030,7 +2074,7 @@ function createChatHandler({
           egress: catalogue && { routeCloud: refusalInput.routeCloud, hybridUngranted: refusalInput.hybridUngranted, privateStripped: refusalInput.privateStripped,
             privateTools: catalogue.filter((n) => isPrivateTool(n)), publicTools: catalogue.filter((n) => isPublicTool(n)) },
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
-          startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto,
+          startedAt: exchangeStartedAt, timeZone: turnTimeZone, model, role: routedRole, auto: wantsAuto,
           routeSource: require('./system-one-router.cjs').routeSource({ wantsAuto, routeTarget, classification: classified, effectiveRole: routedRole }), effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
           providerId: provider.id, providerLabel: provider.label, upstreamUrl,
           // reasoning-effort.cjs reads these of the row (modeFor, budgetFieldFor, nativeThinking); never the key.
@@ -2162,7 +2206,7 @@ function createChatHandler({
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
       const result = String(await runToolRaw(call, async () => {
-        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId });
+        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, timeZone: turnTimeZone });
         recordToolUse(chatWorkspace, call.name);
         return out;
       }));
@@ -2277,7 +2321,7 @@ function createChatHandler({
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
       // #3603: a message too long for the model carries its code, so the client knows the turn was refused.
-      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});res.end();return;
+      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});eventWire.stop();res.end();return;
     }
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).
@@ -2449,8 +2493,9 @@ function createChatHandler({
     // #1693: tools ran but the reply has no answer yet (the last round spent on a tool call, or a round after tool
     // results that wrote only reasoning). One more round, with no tools, asks for the final answer.
     const gatheredSources = []; // #1693: links from successful tool results, for the fallback when no answer comes
-    let overflowPendingCompaction = false, overflowResumes = 0;
+    let overflowPendingCompaction = false, overflowResumes = 0, shortenedWarnedRound = -1;
     const MAX_OVERFLOW_RESUMES = 2;
+    const warnShortened = (round, n) => { if (n > 0 && shortenedWarnedRound !== round) { shortenedWarnedRound = round; send({ type: 'warning', text: `${n === 1 ? 'A tool result was' : `${n} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.` }); } };
     for (let round = 0; round < (finalPass ? toolRounds + 1 : toolRounds) && !chatSignal.signal.aborted && !cloudHold; round++) {
       if (nextToolRoutes) { toolRoutes = new Map([...toolRoutes, ...nextToolRoutes]); nextToolRoutes = null; }
       if (revokedSkills()) break; // a loaded skill was disabled or changed: no further model round
@@ -2470,13 +2515,17 @@ function createChatHandler({
       if(roundBudget.used>roundPolicy.threshold && roundBudget.used<=roundPolicy.hardCeiling) {
         overflowPendingCompaction=true;
       } else if(roundBudget.used>roundPolicy.hardCeiling) {
-        const continuation=await context.compactOverflow({
-          messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
-          beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
-          summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
-        });
-        roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
-        if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        try {
+          const continuation=await context.compactOverflow({
+            messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
+            beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
+            summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
+          });
+          roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
+          // #1587: an answer resting on a shortened tool result says so (#1551 shortens instead of failing).
+          warnShortened(round, continuation.truncated);
+          if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
+        } catch(error) { send({type:'error',text:error.message}); break; }
       }
       context.logRound({dir:chatWorkspace.dir,chatId:contextId,model,limit,round,compacted:!!continuationCompactedAt||!!prepared.meter.compactedAt&&prepared.meter.compactedAt>=requestStartedAt,messages:roundMessages,tools:activeTools,assertActive:assertWorkspaceActive});
       const snapshot=context.read(chatWorkspace.dir,contextId);snapshot.meter={...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt||prepared.meter.compactedAt,covered:continuationCompactedAt?continuationCovered:prepared.meter.covered};context.save(chatWorkspace.dir,contextId,snapshot,assertWorkspaceActive);
@@ -2533,7 +2582,7 @@ function createChatHandler({
         if (chatSignal.signal.aborted) break; // client went away; stop quietly
 
         send(provider.machine ? { type: 'error', code: 'machineUnreachable', text: chatMachines.connectError(machineTarget, err) } : { type: 'error', text: `${provider.label} unreachable: ${err.message}` });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
       if (!upstream.ok || !upstream.body) {
         const rawErr = (await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text;
@@ -2549,6 +2598,7 @@ function createChatHandler({
           });
           if (recovered.compacted) {
             roundMessages = recovered.messages; overflowPendingCompaction = false; overflowResumes++;
+            warnShortened(round, recovered.truncated);
             continuationCompactedAt = Date.now(); continuationCovered = recovered.covered;
             const snap = context.read(chatWorkspace.dir, contextId);
             snap.meter = { ...recovered.meter, historyCount: prepared.meter.historyCount, compactedAt: continuationCompactedAt, covered: continuationCovered };
@@ -2558,7 +2608,7 @@ function createChatHandler({
           }
         }
         send({ type: 'error', text: (isCtxOverflow && overflowResumes >= MAX_OVERFLOW_RESUMES) ? context.OVERFLOW_EXHAUSTED_TEXT : errText });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
 
       const toolCalls = new Map(); // index -> {id, name, args}
@@ -2586,7 +2636,7 @@ function createChatHandler({
             try {
               const evt = JSON.parse(payload);
               if(evt.choices?.[0]?.finish_reason==='length')send({type:'warning',text:'The model reached its thinking/answer token budget. This reply may be incomplete; try Low thinking or a narrower question.'});
-              if(evt.error){const text=chatgptProvider&&evt.error?.source==='chatgpt'&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});res.end();return;}
+              if(evt.error){const text=chatgptProvider&&evt.error?.source==='chatgpt'&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});eventWire?.stop();res.end();return;}
               const delta = evt.choices?.[0]?.delta || {};
               const meaningfulToolFragment = Array.isArray(delta.tool_calls) && delta.tool_calls.some(tc => tc?.id || tc?.function?.name || tc?.function?.arguments);
               // Detect output before handling usage: a compact provider may put
@@ -2662,11 +2712,11 @@ function createChatHandler({
         // #1574: named, with the wait it ran into. Tools run only after a round's stream ends, so none ran.
         if (err instanceof StreamIdleError) {
           send({ type: 'error', text: `The model sent no output for ${Number((err.ms / 1000).toFixed(1))} s after it started, so the reply was ended. No tool ran for this step. Try again, or choose another model.` });
-          break;
+          eventWire?.stop(); res.end(); return;
         }
         // Mapped text (#918): a stream that breaks mid-read must not show undici internals.
         send({ type: 'error', text: context.providerError(String(err?.message || ''), undefined, { partial: shownText }) });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
       // Cut off mid-stream by a revoked skill: keep what was already shown, request no tools.
       if (skillRevocation) {
@@ -2710,6 +2760,7 @@ function createChatHandler({
         } catch (err) {
           // Mapped or fixed text (#918): never a V8 SyntaxError quoting the body, or undici internals.
           if (err !== FALLBACK_REPORTED) send({ type: 'error', text: context.providerError(String(err?.message || ''), undefined, { partial: shownText }) });
+          eventWire?.stop(); res.end(); return;
         }
       }
 
@@ -3055,7 +3106,7 @@ function createChatHandler({
               if (!guarded) return notChecked();
               ownFence = guarded;
             }
-            const options = { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
+            const options = { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, timeZone: turnTimeZone, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
             // Early refusal only. The executor rechecks at its actual outbound write after all awaits.
             if (ownFence && !ownFence.open()) return notChecked();
             markWriteAttempt();
@@ -3157,7 +3208,7 @@ function createChatHandler({
     if (chatSignal.signal.aborted) return; // client gone — nothing more to write
     // Any path that saw a loaded skill revoked (round start, mid-stream, before or after an approval)
     // ends the reply with one explicit error; nothing after the revocation was run.
-    if (skillRevocation) { reportRevocation(); res.end(); return; }
+    if (skillRevocation) { reportRevocation(); eventWire?.stop(); res.end(); return; }
     if (cloudHold && !paused) {
       paused = true;
       send({ type: 'paused', reason: 'sensitive-tool-result', flag: cloudHold, applied: appliedWrites.length,

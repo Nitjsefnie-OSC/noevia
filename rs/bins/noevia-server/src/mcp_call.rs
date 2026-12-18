@@ -70,6 +70,8 @@ pub struct Request {
     pub write_fence: Option<String>,
     /// Whether the turn is provably local ([`chat_graph::turn_may_read_brain`]); `None`: not known, so not local.
     pub local_turn: Option<bool>,
+    /// #3601: the person's turn time zone (carried in the internal MCP capability token as `tz`).
+    pub time_zone: Option<String>,
 }
 
 impl fmt::Debug for Request {
@@ -163,6 +165,7 @@ impl Request {
             // checked (mcp_routes.rs): the front's own caller. Anything but a boolean is "not known". Core's relay
             // does not send `localTurn` today, so a relayed call counts as not local: the safe direction.
             local_turn: body.get("localTurn").as_bool(),
+            time_zone: optional("timeZone")?,
         })
     }
 }
@@ -266,6 +269,12 @@ pub trait Backend: Send + Sync {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether `name` is blocked by the account's per-tool policy (`tool_policies` mode == "block").
+    /// Enforced fail-closed at the egress choke point so a partial account block (e.g. `tavily_extract`
+    /// blocked while `tavily_search` is allowed) can never be bypassed on a deferred or native call (#3992).
+    fn tool_blocked(&self, _user: &str, _name: &str, _write: bool) -> bool {
+        false
+    }
     /// The configured servers: the operator's, then the directory's.
     fn servers(&self) -> impl Future<Output = Vec<ServerSpec>> + Send;
     fn key_headers(
@@ -294,6 +303,17 @@ pub trait Backend: Send + Sync {
         write: bool,
         target: Option<&str>,
     ) -> Option<String>;
+    /// Same as [`Backend::internal_token`], carrying an optional turn time zone (`tz`, #3601).
+    fn internal_token_with_tz(
+        &self,
+        uid: Option<&str>,
+        pid: Option<&str>,
+        write: bool,
+        target: Option<&str>,
+        _tz: Option<&str>,
+    ) -> Option<String> {
+        self.internal_token(uid, pid, write, target)
+    }
     /// Whether a directory server's address is still a public host.
     fn url_public(&self, url: &str) -> impl Future<Output = bool> + Send;
     /// Whether the front's storage-tools hook is on (`NOEVIA_RUST_STORAGE_TOOLS`), so that it claims a storage-named
@@ -434,8 +454,14 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     // noevia-rs#963 (privacy): a web egress tool of an account whose relayed turn has the Web chip OFF is
     // never sent (web_chip_turns.rs); core and the native executor both call through here.
     if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
-        eprintln!("[tools] {name} not run: the Web chip is off for this turn");
+        eprintln!("[tools] {name} not run: web search is off for this turn");
         return Answer::plain(text);
+    }
+    if b.tool_blocked(&req.user, name, req.write) {
+        eprintln!("[tools] {name} not run: blocked by account tool policy");
+        return Answer::plain(format!(
+            "ERROR: {name} was not run: this tool is not allowed for this account."
+        ));
     }
     // Default-deny for a turn that is not provably local: no tool argument may name the account's Brain or
     // Diary folders (brain_path_deny.rs). Nothing about the path is logged.
@@ -536,7 +562,8 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             let uid = Some(workspace).filter(|u| !u.is_empty());
             let pid = req.project.as_deref().filter(|p| !p.is_empty());
             inapp = uid.map(|u| (u.to_string(), pid.map(str::to_string), target.map(str::to_string)));
-            match b.internal_token(uid, pid, req.write, target) {
+            let tz = req.time_zone.as_deref().filter(|z| !z.is_empty());
+            match b.internal_token_with_tz(uid, pid, req.write, target, tz) {
                 Some(token) => bearer(&Zeroizing::new(token)),
                 None => return Answer::plain(format!("ERROR calling {name}: {UNAVAILABLE}")),
             }
@@ -696,6 +723,21 @@ pub fn mint_call_token(
     now_ms: i64,
     jti: &str,
 ) -> String {
+    mint_call_token_with_tz(key, uid, pid, write, target, None, now_ms, jti)
+}
+
+/// [`mint_call_token`] carrying an optional HMAC-covered turn time zone (`tz`, #3601).
+#[allow(clippy::too_many_arguments)]
+pub fn mint_call_token_with_tz(
+    key: &[u8],
+    uid: Option<&str>,
+    pid: Option<&str>,
+    write: bool,
+    target: Option<&str>,
+    tz: Option<&str>,
+    now_ms: i64,
+    jti: &str,
+) -> String {
     let id = |v: Option<&str>| v.map_or(JValue::Null, |s| JValue::Str(s.to_owned()));
     let mut pairs = vec![
         ("v", JValue::Num(1.0)),
@@ -709,6 +751,9 @@ pub fn mint_call_token(
     ];
     if let Some(t) = target.filter(|t| !t.is_empty()) {
         pairs.push(("t", JValue::Str(t.to_owned())));
+    }
+    if let Some(z) = tz.filter(|z| !z.is_empty()) {
+        pairs.push(("tz", JValue::Str(z.to_owned())));
     }
     let payload = js_json::stringify(&JValue::obj(pairs)).unwrap_or_default();
     crate::mcp_discovery_backend::sign_token(key, &payload)
@@ -811,6 +856,11 @@ impl Backend for AppBackend {
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.app.config.data_dir.clone()
+    }
+
+    fn tool_blocked(&self, user: &str, name: &str, write: bool) -> bool {
+        !user.is_empty()
+            && crate::connector_routes::mode_of(&self.app, user, name, write) == "block"
     }
 
     fn storage_tools_enabled(&self) -> bool {
@@ -982,14 +1032,26 @@ impl Backend for AppBackend {
         write: bool,
         target: Option<&str>,
     ) -> Option<String> {
+        self.internal_token_with_tz(uid, pid, write, target, None)
+    }
+
+    fn internal_token_with_tz(
+        &self,
+        uid: Option<&str>,
+        pid: Option<&str>,
+        write: bool,
+        target: Option<&str>,
+        tz: Option<&str>,
+    ) -> Option<String> {
         let key = crate::mcp_discovery_backend::internal_token_key(&self.mcp)?;
         let jti = crate::mcp_discovery_backend::uuid_v4();
-        Some(mint_call_token(
+        Some(mint_call_token_with_tz(
             &key,
             uid,
             pid,
             write,
             target,
+            tz,
             crate::identity::now_ms(),
             &jti,
         ))
@@ -1440,6 +1502,7 @@ mod tests {
             ]),
             write_fence: Some("lease-secret-token-999".into()),
             local_turn: None,
+            time_zone: None,
         };
         let compact = format!("{req:?}");
         let pretty = format!("{req:#?}");
@@ -1497,10 +1560,32 @@ mod tests {
             nextcloud: None,
             write_fence: None,
             local_turn: None,
+            time_zone: None,
         };
         let shown = format!("{none_req:?}");
         assert!(shown.contains("nextcloud: None"), "{shown}");
         assert!(shown.contains("write_fence: None"), "{shown}");
         assert!(!shown.contains("Basic "), "{shown}");
+    }
+
+    #[test]
+    fn mint_call_token_carries_optional_tz_and_omits_when_none() {
+        let key = b"synthetic-mcp-key";
+        let plain = mint_call_token(key, Some("u1"), None, false, None, 1_000, "j1");
+        let with_tz =
+            mint_call_token_with_tz(key, Some("u1"), None, false, None, Some("UTC"), 1_000, "j2");
+        let c1 = crate::mcp_internal_server::verify_token(key, &plain, 2_000).unwrap();
+        assert_eq!(c1.get("tz"), &JValue::Undefined);
+        let c2 = crate::mcp_internal_server::verify_token(key, &with_tz, 2_000).unwrap();
+        assert_eq!(c2.get("tz").as_str(), Some("UTC"));
+
+        let parsed = Request::from_json(
+            &js_json::parse(
+                r#"{"user":"u1","server":"noevia","name":"diary_read_today","arguments":{},"timeZone":"America/New_York"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed.time_zone.as_deref(), Some("America/New_York"));
     }
 }

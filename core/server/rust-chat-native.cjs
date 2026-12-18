@@ -562,6 +562,7 @@ function preparedTurn(t) {
     type: 'prepared', v: PREPARED_VERSION,
     // When this process began the turn (Date.now()): the reply's time to first token counts from it.
     startedAt: t.startedAt,
+    ...(typeof t.timeZone === 'string' && t.timeZone ? { timeZone: t.timeZone } : {}),
     model: t.model, role: t.role || null, auto: t.auto === true,
     // Who chose the role (system-one-router.cjs routeSource): the native front uses its own pick only for the two
     // decision_model_* sources. Text-free.
@@ -1134,8 +1135,9 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           const outcome = { failed: false };
           let out;
           try {
+            const turnTimeZone = typeof body.timeZone === 'string' && body.timeZone.trim() && body.timeZone.trim().length <= 64 ? body.timeZone.trim() : null;
             out = await executeToolCall(project, name, args, allowed, signal, outcome,
-              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}) });
+              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}), ...(turnTimeZone ? { timeZone: turnTimeZone } : {}) });
           } finally { fence?.started(); }
           const reply = { text: String(out ?? ''), failed: outcome.failed === true };
           // Refused at its outbound write (a closed fence): not run, so not counted (chat.cjs).

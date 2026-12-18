@@ -1008,7 +1008,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Gerenciamento de modelos",
   "engine.caps.yes": "Compatível",
   "engine.caps.no": "Indisponível",
-  "engine.drawer.title": "Motor",
+  "engine.drawer.title": "Modelos",
   "engine.drawer.desc": "Telemetria ao vivo do motor e controles rápidos de modelos.",
   "engine.drawer.engineCpu": "CPU do motor",
   "engine.drawer.modelsList": "Modelos instalados",

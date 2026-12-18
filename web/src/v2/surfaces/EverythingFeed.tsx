@@ -37,6 +37,7 @@ import {
   AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { Badge } from '../components/ui/badge';
+import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useIsMobile } from '../lib/use-mobile';
@@ -204,6 +205,7 @@ function FeedApprovalCard({
     }
   };
 
+  const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
     <article
       data-feed-card="approval"
@@ -217,15 +219,16 @@ function FeedApprovalCard({
         <ShieldCheck className={cn('mt-0.5 size-4 shrink-0', state === 'open' ? 'text-warning' : 'text-fg-muted')} aria-hidden />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-fg">{item.title}</h3>
-          <p className="mt-0.5 text-xs text-fg-muted">
+          <p className="mt-0.5 text-xs text-fg-muted break-words">
             {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
               agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
               action: <code className="font-mono text-fg">{item.action || item.title}</code>,
             })}
-            {item.detail ? ` · ${item.detail}` : ''}
+            {parsed.reason ? ` · ${parsed.reason}` : ''}
           </p>
         </div>
       </header>
+      <AgentApprovalArgs args={parsed.args} />
       {item.diff && renderDiff(item.diff)}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">

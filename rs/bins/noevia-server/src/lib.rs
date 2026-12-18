@@ -10,6 +10,7 @@ pub mod admin_user_routes;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
 pub mod approval_registry;
@@ -1158,6 +1159,7 @@ impl App {
         });
         if let Some(agents) = app.agents.as_ref() {
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
+            agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);
@@ -1188,7 +1190,7 @@ impl App {
                     Some(crate::reasoning_settings_routes::read_member_max_effort(&app))
                 }
             }));
-            // Start schedules and resume waiting runs only after loader + cap lookup are wired.
+            // Start schedules and resume waiting runs only after loader + tool host + cap lookup are wired.
             if let Some(dir) = app.config.data_dir.clone() {
                 agents.start_schedules(dir);
             }
@@ -1452,6 +1454,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::EngineDevices
                     | routes::Native::CodePolicy
                     | routes::Native::CodeHarnesses
+                    | routes::Native::CodeEgressStatus
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1609,6 +1612,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::EngineDevices
             | routes::Native::CodePolicy
             | routes::Native::CodeHarnesses
+            | routes::Native::CodeEgressStatus
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1859,6 +1863,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             code_harness_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodeEgressStatus) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_egress::serve_status(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {

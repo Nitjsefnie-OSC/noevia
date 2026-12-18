@@ -763,6 +763,7 @@ exit 3
         .env("NOEVIA_FRONT", "rust")
         .env("NOEVIA_SERVER_BIN", d.join("noevia-server"))
         .env("NOEVIA_WEB_SUPERVISOR_RUST", "1")
+        .env("NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE", "1")
         .env(
             "NOEVIA_WEB_SUPERVISOR_BIN",
             env!("CARGO_BIN_EXE_noevia-web-supervisor"),

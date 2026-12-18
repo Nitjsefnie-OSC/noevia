@@ -26,7 +26,8 @@ test('index.cjs refuses before authentication and no longer mounts the Node rout
   const refusal = src.indexOf("require('./rust-vault-mirror-preferences.cjs').refuseOwned(");
   assert.ok(refusal > 0);
   assert.ok(refusal > src.indexOf("require('./rust-storage-integrations.cjs').refuseOwned("));
-  assert.ok(refusal < src.indexOf('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = src.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(refusal > 0 && preAuthAt > 0 && refusal < preAuthAt);
   assert.ok(!src.includes('routes/chat-vault-mirror.cjs'));
   // The nudge is the front's now: no file poller and no nudge file in this process.
   assert.ok(!src.includes('startNudges') && !src.includes('chat-vault-mirror-nudges'));

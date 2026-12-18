@@ -1,0 +1,5 @@
+# Pre-existing core/server/*.test.cjs failures on main discovered when wiring core/server tests
+# into CI (#4249). Every entry must cite a tracking issue and reason.
+# CI enforces a ratchet: shard 1 runs every listed file and FAILS if a listed file now passes,
+# so entries must be removed as they are fixed and this list can only shrink to zero.
+# No Diary, parity, scope, or egress test may be listed here.

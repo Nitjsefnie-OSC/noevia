@@ -243,7 +243,6 @@ pub fn describe(launch: &plan::Launch) -> String {
     out
 }
 
-
 /// Total wall-time budget for the `--health` probe (matches `build/web-supervisor.sh`'s 5 s bound).
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_MAX_BYTES: usize = 1024;
@@ -321,7 +320,11 @@ pub fn health_probe(env: &Env) -> i32 {
     }
     let first_line = String::from_utf8_lossy(&buf);
     let line = first_line.split('\n').next().unwrap_or("");
-    if is_http_2xx_status_line(line) { 0 } else { 1 }
+    if is_http_2xx_status_line(line) {
+        0
+    } else {
+        1
+    }
 }
 
 /// The entrypoint: the exit code the container ends with. With `--check` it runs every pre-launch
@@ -339,8 +342,26 @@ pub fn run() -> i32 {
 
 /// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
 /// may call it with a step that can succeed without hardening.
+/// #4250 L6: refuses to supervise children as PID 1 without an init reaper (`init: true` / `--init`).
+/// One-shot probes (`--check`, `--health`) do not supervise children and remain permitted under PID 1.
+pub fn check_pid_1_guard(pid: u32, check_only: bool) -> Result<(), Refusal> {
+    if !check_only && pid == 1 {
+        return Err(Refusal(
+            "web-supervisor: refusing to start as PID 1 without an init reaper (set init: true in compose or pass docker run --init)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[doc(hidden)]
 pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
+    run_with_pid(std::process::id(), harden)
+}
+
+/// [`run_with`] with the process id supplied so tests can exercise the PID 1 guard (#4250 L6).
+#[doc(hidden)]
+pub fn run_with_pid(pid: u32, harden: impl FnOnce() -> Result<(), String>) -> i32 {
     // First, before the environment is read or any secret exists. Fail closed.
     if let Err(msg) = harden() {
         eprintln!("web-supervisor: {msg}; refusing to start");
@@ -350,6 +371,13 @@ pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
         return health_probe(&Env::from_process());
     }
     let check_only = std::env::args_os().skip(1).any(|a| a == "--check");
+    // #4250 L6: when supervising children, PID 1 must be an init reaper (compose `init: true` or
+    // `docker run --init`) so orphaned grandchildren are reaped. `--check` and `--health` are
+    // one-shot probes that do not supervise children and remain allowed under PID 1.
+    if let Err(Refusal(msg)) = check_pid_1_guard(pid, check_only) {
+        eprintln!("{msg}");
+        return 2;
+    }
     let mut env = Env::from_process();
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("web-supervisor: no working directory");
@@ -380,7 +408,10 @@ mod tests {
     #[test]
     fn a_hardening_that_fails_ends_the_start_with_exit_2_before_anything_else() {
         // `run_with` returns before it reads the environment, makes a secret or starts a child.
-        assert_eq!(super::run_with(|| Err("cannot set PR_SET_DUMPABLE=0: test".to_owned())), 2);
+        assert_eq!(
+            super::run_with(|| Err("cannot set PR_SET_DUMPABLE=0: test".to_owned())),
+            2
+        );
     }
 
     #[test]
@@ -404,5 +435,22 @@ mod tests {
         ] {
             assert!(!super::is_http_2xx_status_line(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn refuses_to_supervise_as_pid_1_4250() {
+        match super::check_pid_1_guard(1, false) {
+            Err(err) => assert!(err.0.contains("PID 1"), "unexpected refusal: {}", err.0),
+            Ok(()) => unreachable!("supervising as PID 1 must be refused"),
+        }
+        assert!(
+            super::check_pid_1_guard(1, true).is_ok(),
+            "--check under PID 1 remains permitted"
+        );
+        assert!(
+            super::check_pid_1_guard(42, false).is_ok(),
+            "non-PID-1 supervision is permitted"
+        );
+        assert_eq!(super::run_with_pid(1, || Ok(())), 2);
     }
 }

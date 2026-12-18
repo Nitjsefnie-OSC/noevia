@@ -3046,7 +3046,7 @@ fn gate_require_tool_choice_4xx_surfaces_without_retry() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let reqs = script.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1, "no retry on 4xx naming tool_choice");
     let events = sent(&script);
@@ -3086,7 +3086,7 @@ fn proxied_gate_refusal_on_round_request_carries_code_and_retryable() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let errs: Vec<&JValue> = events
         .iter()
@@ -3142,7 +3142,7 @@ fn proxied_gate_refusal_on_empty_stream_fallback_carries_code_and_retryable() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let errs: Vec<&JValue> = events
         .iter()
@@ -3198,7 +3198,7 @@ fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let err = events
         .iter()
@@ -3209,7 +3209,7 @@ fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
 
     let plain_case = case_named(&f, "engine_http_500");
     let (plain_script, plain_ended) = replay(&f, &plain_case);
-    assert!(matches!(plain_ended, Ended::Done));
+    assert!(matches!(plain_ended, Ended::Error));
     let plain_events = sent(&plain_script);
     let plain_err = plain_events
         .iter()
@@ -4156,6 +4156,64 @@ fn a_row_that_is_not_the_local_engine_is_never_asked_for_a_loop() {
             !r.body.contains("loop_depth") && !r.body.contains("loop_cd_omega"),
             "{}",
             r.body
+        );
+    }
+}
+
+/// #3627 (HIGH #2): every round/stream/fallback error path returns `Ended::Error` and skips
+/// post-step compaction, `telemetry(complete)`/`done`, and any LLM title call — even when partial
+/// content already streamed on a first-reply chat whose title generation is enabled.
+#[test]
+fn emitted_error_skips_close_and_title_and_returns_error_3627() {
+    let f = fixture();
+    for name in [
+        "engine_http_500",
+        "engine_unreachable",
+        "engine_stalls",
+        "fallback_fails_then_final_pass",
+        "thinking_cut_forced_fails",
+    ] {
+        let mut case = case_named(&f, name);
+        // Enable title generation on a first reply so a regression calling `self.close(&s)` after
+        // an error with partial content (e.g. `engine_stalls`) would visibly attempt a title call.
+        if let JValue::Obj(_) = case.get("handoff").get("prepared").get("title") {
+            let title = field_mut(
+                field_mut(field_mut(&mut case, "handoff"), "prepared"),
+                "title",
+            );
+            js::set(title, "enabled", JValue::Bool(true));
+            js::set(title, "firstReply", JValue::Bool(true));
+            js::set(title, "chatId", js::s("qa-title-3627"));
+        }
+        let (script, ended) = replay(&f, &case);
+        assert_eq!(
+            ended,
+            Ended::Error,
+            "{name}: emitted error must return Ended::Error, not {ended:?}"
+        );
+        let evs = sent(&script);
+        let types: Vec<&str> = evs.iter().filter_map(|e| e.get("type").as_str()).collect();
+        assert_eq!(
+            types.last().copied(),
+            Some("error"),
+            "{name}: no telemetry/done/title event may follow error, got {types:?}"
+        );
+        assert!(
+            !types.contains(&"done") && !types.contains(&"title"),
+            "{name}: close()/title() must not run after emitted error: {types:?}"
+        );
+        let title_reqs: Vec<_> = script
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.body.contains("Generate a short title") || r.body.contains("chat title"))
+            .cloned()
+            .collect();
+        assert!(
+            title_reqs.is_empty(),
+            "{name}: 0 title LLM calls may run after emitted error, got {}",
+            title_reqs.len()
         );
     }
 }

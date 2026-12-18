@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Shared Node + Rust parity vectors for Diary space, chat id, tool name, and journal marker normalisation (noevia#4222).",
+  "description": "Shared Node + Rust parity vectors for Diary space, chat id, tool name, and journal marker normalisation (noevia#4222, noevia#4249).",
   "space": [
     {
       "input": "diary",
@@ -257,6 +257,106 @@
     {
       "input": "d\u0430ry",
       "want": false
+    },
+    {
+      "input": "\u202aDiary",
+      "want": true
+    },
+    {
+      "input": "D\u202eiary",
+      "want": true
+    },
+    {
+      "input": "\u2066Diary",
+      "want": true
+    },
+    {
+      "input": "\u2069Diary",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary",
+      "want": true
+    },
+    {
+      "input": "\ufe00Diary",
+      "want": true
+    },
+    {
+      "input": "\u061cDiary",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01Diary",
+      "want": true
+    },
+    {
+      "input": "D\udb40\udc7fiary",
+      "want": true
+    },
+    {
+      "input": "\u3164Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b4Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b5Diary",
+      "want": true
+    },
+    {
+      "input": "\u115fDiary",
+      "want": true
+    },
+    {
+      "input": "\u1160Diary",
+      "want": true
+    },
+    {
+      "input": "\u180bDiary",
+      "want": true
+    },
+    {
+      "input": "\u180fDiary",
+      "want": true
+    },
+    {
+      "input": "\u206aDiary",
+      "want": true
+    },
+    {
+      "input": "\u206fDiary",
+      "want": true
+    },
+    {
+      "input": "\uffa0Diary",
+      "want": true
+    },
+    {
+      "input": "\ufff0Diary",
+      "want": true
+    },
+    {
+      "input": "\ufff8Diary",
+      "want": true
+    },
+    {
+      "input": "\ud82f\udca0Diary",
+      "want": true
+    },
+    {
+      "input": "\ud834\udd73Diary",
+      "want": true
+    },
+    {
+      "input": "\u202a",
+      "want": false
+    },
+    {
+      "input": "\udb40\udc01",
+      "want": false
     }
   ],
   "chatId": [
@@ -315,6 +415,34 @@
     {
       "input": "   ",
       "want": false
+    },
+    {
+      "input": "\u202adiary-abc",
+      "want": true
+    },
+    {
+      "input": "\u2066diary_abc",
+      "want": true
+    },
+    {
+      "input": "d\ufe0fiary-1",
+      "want": true
+    },
+    {
+      "input": "\u061cdiary_2",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01diary-3",
+      "want": true
+    },
+    {
+      "input": "\u3164diary_4",
+      "want": true
+    },
+    {
+      "input": "\u17b4diary-5",
+      "want": true
     }
   ],
   "tool": [
@@ -397,6 +525,38 @@
     {
       "input": "tavily_search",
       "want": false
+    },
+    {
+      "input": "\u202adiary_search",
+      "want": true
+    },
+    {
+      "input": "\u2066diary_read",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary_append",
+      "want": true
+    },
+    {
+      "input": "\u061cdiary_list",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01diary_search",
+      "want": true
+    },
+    {
+      "input": "\u3164diary_read",
+      "want": true
+    },
+    {
+      "input": "\u17b4diary_read",
+      "want": true
+    },
+    {
+      "input": "mcp__\u2066noevia_diary__search",
+      "want": true
     }
   ],
   "marker": [
@@ -459,6 +619,34 @@
     {
       "input": "",
       "want": false
+    },
+    {
+      "input": "\u202aDiary",
+      "want": true
+    },
+    {
+      "input": "\u2066journal",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary",
+      "want": true
+    },
+    {
+      "input": "\u061cDiary",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01cowork-diary-extras",
+      "want": true
+    },
+    {
+      "input": "\u3164Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b4journal",
+      "want": true
     }
   ]
 }

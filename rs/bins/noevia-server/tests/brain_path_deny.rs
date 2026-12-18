@@ -90,6 +90,7 @@ fn request(path: &str, local_turn: Option<bool>) -> Request {
         nextcloud: None,
         write_fence: None,
         local_turn,
+        time_zone: None,
     }
 }
 

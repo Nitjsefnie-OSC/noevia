@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
+import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -59,6 +60,7 @@ export interface AgentHomeFeedItem {
   agent?: string;
   action?: string;
   detail?: string;
+  arguments?: string;
   diff?: AgentHomeDiff;
   approval?: { id: string; state: ApprovalState };
   /** The runs a result links to (shown in full on the run's own page). */
@@ -126,8 +128,9 @@ function ApprovalHomeRow({
     }
   };
 
+  const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <li data-agent-row="" className="needs-row">
+    <li data-agent-row="" className="needs-row needs-row-approval">
       <Lead tone="needs" />
       <div data-agent-row-main="" className="grow">
         <h3 data-agent-row-title="" className="t">{item.title}</h3>
@@ -136,8 +139,9 @@ function ApprovalHomeRow({
             agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
             action: <code>{item.action || item.title}</code>,
           })}
-          {item.detail ? ` · ${item.detail}` : ''}
+          {parsed.reason ? ` · ${parsed.reason}` : ''}
         </p>
+        <AgentApprovalArgs args={parsed.args} />
         {item.diff && <div className="mt-2">{renderDiff(item.diff)}</div>}
         {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
       </div>

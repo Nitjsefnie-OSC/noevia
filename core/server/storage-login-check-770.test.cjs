@@ -50,9 +50,11 @@ test('checkLogin never throws and classifies statuses', async () => {
 // was rejected and where to fix it, in the toast and in the source-state text.
 function sourceStatus() {
   const exportsObject = {};
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/source-status.ts'), 'utf8'), {
+  const file = [path.join(__dirname, '../src/shared/source-status.ts'), path.join(__dirname, '../../web/src/shared/source-status.ts')].find((p) => fs.existsSync(p));
+  assert.ok(file, 'web/src/shared/source-status.ts not found');
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText, { exports: exportsObject });
+  }).outputText, { exports: exportsObject, require: (id) => (id === './safe-storage' ? { safeSession: () => null } : {}) });
   return exportsObject;
 }
 
@@ -64,8 +66,10 @@ test('a refresh 401/403 says the storage login was rejected and keeps the retain
   const t = (key) => `[${key}]`;
   assert.equal(s.sourceRefreshIssues([{ folder: 'F', reason: 'storage returned 403' }], t), 'F: [storage.refreshLoginRejected]');
   const toast = s.resolveSkippedToast({ signature: '', message: '' }, [{ folder: 'F', reason: 'storage returned 401', retained: true }], null, t);
-  assert.ok(s.mentionsStorageLogin(toast.show, t));
-  assert.ok(!s.mentionsStorageLogin('F: storage returned 404', t));
+  assert.ok(toast.show && toast.show.includes(t('storage.refreshLoginRejected')));
+  assert.equal(s.isStorageLoginRejected('storage returned 401'), true);
+  assert.equal(s.isStorageLoginRejected('storage returned 403'), true);
+  assert.equal(s.isStorageLoginRejected('storage returned 404'), false);
   assert.equal(s.sourceRefreshFailure(new Error('storage returned 401'), t), 'Sources could not be refreshed — [storage.refreshLoginRejected]');
   assert.equal(s.sourceRefreshFailure(new Error('storage returned 500')), 'Sources could not be refreshed — storage returned 500.');
   assert.match(s.sourceStatus({ document: { state: 'failed', stale: true, error: 'storage returned 401' } }), /Storage login rejected/);
@@ -77,7 +81,8 @@ test('#849: an upload the server failed with a refused storage login reads as th
   const rejected = Object.assign(new Error('Storage login rejected. Check your storage credentials in Settings → Diary & storage.'), { code: 'storageLoginRejected' });
   assert.equal(s.uploadFailureText(rejected), 'Storage login rejected. Check your storage credentials in Settings → Diary & storage.');
   assert.equal(s.uploadFailureText(rejected, t), '[storage.refreshLoginRejected]');
-  assert.ok(s.mentionsStorageLogin(s.uploadFailureText(rejected, t), t), 'the Settings link logic recognises it');
+  const toast = s.resolveSkippedToast({ signature: '', message: '' }, [{ folder: 'F', reason: 'storage returned 401' }], null, t);
+  assert.ok(toast.show && toast.show.includes(s.uploadFailureText(rejected, t)), 'upload refusal matches the refresh toast sentence');
   // Everything else keeps the server's message, or the caller's fallback for a non-Error.
   assert.equal(s.uploadFailureText(new Error('Could not create the storage folder; retry.'), t), 'Could not create the storage folder; retry.');
   assert.equal(s.uploadFailureText('boom', t, 'Upload failed'), 'Upload failed');

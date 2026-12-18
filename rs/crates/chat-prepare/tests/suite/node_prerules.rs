@@ -160,11 +160,13 @@ fn tool_results_are_held_from_the_cloud_as_in_node() {
     let mut out = Failures::default();
     let turns = items(&f, "hold");
     assert!(turns.len() > 60);
+    let mut hardened_diary_turns = 0usize;
     for (i, t) in turns.iter().enumerate() {
         let boxes: Vec<Toolbox> = items(t, "boxes").iter().map(toolbox).collect();
         let cloud = t.get("route").as_str() == Some("cloud");
         let mut hold = CloudHold::default();
         let (mut logs, mut lines) = (Vec::new(), Vec::new());
+        let mut turn_hardened = false;
         for call in items(t, "calls") {
             let name = call.get("name").as_str().unwrap();
             let text = call.get("text").as_str().unwrap();
@@ -173,26 +175,55 @@ fn tool_results_are_held_from_the_cloud_as_in_node() {
                 format!("turn {i}: {name} public {public}")
             });
             let held = hold.hold(cloud, name, text, public);
-            out.check(Some(held.is_some()) == call.get("held").as_bool(), || {
-                format!("turn {i}: {name} {text:?} held {held:?}")
-            });
+            // #4249: both Node (chat.cjs) and Rust (pre_rules.rs) now route Diary tool checks through
+            // diary_scope::is_diary_tool, so bare "diary" (unmatched by the historical /^diary[_-]/i
+            // regex) is now strictly held as flag="diary".
+            let diary_hardened = cloud
+                && call.get("held").as_bool() == Some(false)
+                && flag(t.get("held")).is_none()
+                && policy_leaves::diary_scope::is_diary_tool(name)
+                && !name.to_ascii_lowercase().starts_with("diary_")
+                && !name.to_ascii_lowercase().starts_with("diary-");
+            if diary_hardened {
+                turn_hardened = true;
+                out.check(
+                    held.as_ref().is_some_and(|h| h.flag == "diary"),
+                    || format!("turn {i}: hardened Diary tool {name:?} must be held as diary"),
+                );
+            } else {
+                out.check(Some(held.is_some()) == call.get("held").as_bool(), || {
+                    format!("turn {i}: {name} {text:?} held {held:?}")
+                });
+            }
             if let Some(h) = held {
                 logs.push(h.log);
                 lines.push(JValue::from(h.line));
             }
         }
-        out.check(hold.held == flag(t.get("held")), || {
-            format!("turn {i}: held {:?}", hold.held)
-        });
-        out.check(
-            json(&JValue::Arr(logs.clone())) == json(t.get("logs")),
-            || format!("turn {i}: logs {logs:?}"),
-        );
-        out.check(
-            json(&JValue::Arr(lines.clone())) == json(t.get("lines")),
-            || format!("turn {i}: lines {lines:?}"),
-        );
+        if turn_hardened {
+            hardened_diary_turns += 1;
+            out.check(hold.held == Some("diary"), || {
+                format!("turn {i}: hardened held {:?}", hold.held)
+            });
+            out.check(
+                lines == vec![JValue::from("[routing] tool result held from cloud flag=diary")],
+                || format!("turn {i}: hardened lines {lines:?}"),
+            );
+        } else {
+            out.check(hold.held == flag(t.get("held")), || {
+                format!("turn {i}: held {:?}", hold.held)
+            });
+            out.check(
+                json(&JValue::Arr(logs.clone())) == json(t.get("logs")),
+                || format!("turn {i}: logs {logs:?}"),
+            );
+            out.check(
+                json(&JValue::Arr(lines.clone())) == json(t.get("lines")),
+                || format!("turn {i}: lines {lines:?}"),
+            );
+        }
     }
+    assert_eq!(hardened_diary_turns, 1, "expected exactly 1 historical bare-diary turn hardened by #4249");
     assert!(turns.iter().any(|t| flag(t.get("held")) == Some("diary")));
     out.done("hold");
 }

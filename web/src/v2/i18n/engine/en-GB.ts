@@ -1007,7 +1007,7 @@ export const EN_GB_ENGINE = {
   "engine.caps.modelManagement": "Model management",
   "engine.caps.yes": "Supported",
   "engine.caps.no": "Not available",
-  "engine.drawer.title": "Engine",
+  "engine.drawer.title": "Models",
   "engine.drawer.desc": "Live engine telemetry and quick model controls.",
   "engine.drawer.engineCpu": "Engine CPU",
   "engine.drawer.modelsList": "Installed models",
