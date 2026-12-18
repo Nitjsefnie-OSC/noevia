@@ -929,10 +929,10 @@ jobs:
             base="$(basename "$entry")"
             case "$base" in server|contracts|tests) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
           done
-          mkdir -p "$ws/apps/web/server"
+          mkdir -p "$ws/apps/web/server" "$ws/apps/web/contracts" "$ws/apps/web/tests"
           cp -a "$PWD/core/server/." "$ws/apps/web/server/"
-          ln -s "$PWD/core/contracts" "$ws/apps/web/contracts"
-          ln -s "$PWD/core/tests" "$ws/apps/web/tests"
+          cp -a "$PWD/core/contracts/." "$ws/apps/web/contracts/"
+          cp -a "$PWD/core/tests/." "$ws/apps/web/tests/"
           mkdir -p "$ws/apps/web/server/wasm"
           cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" "$ws/apps/web/server/wasm/dav-parse.wasm"
           (cd "$ws/apps/web" && node tests/server/dav-parse-preflight.cjs)
