@@ -2517,6 +2517,19 @@ mod tests {
             .personal
             .push("storage-files".to_owned());
         let full_resolved = resolve_task_tools(&full_inp);
+        // Mid-run prefs.off change on an already-resolved allowlist also blocks find_tools.
+        let mut sess_mid_off = ToolSession::new(&full_resolved);
+        let mid_off_res = search_allowlisted_tools(
+            &JValue::obj([("query", JValue::from("tavily web search"))]),
+            &full_resolved,
+            &live_off,
+            &mut sess_mid_off,
+        );
+        assert!(
+            mid_off_res.matches.is_empty(),
+            "mid-run prefs.off must block discovery"
+        );
+        assert!(!sess_mid_off.is_loaded("tavily_search"));
         let mut live_unreadable = ok_live(
             HashMap::new(),
             code_policy::Known::Profile(code_policy::Profile::default()),
