@@ -1,0 +1,1107 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "count": 100,
+  "cases": [
+    {
+      "id": "off-01",
+      "message": "Hi there!",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "greeting"
+    },
+    {
+      "id": "off-02",
+      "message": "Hey, how is it going?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "greeting"
+    },
+    {
+      "id": "off-03",
+      "message": "Good morning!",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "greeting"
+    },
+    {
+      "id": "off-04",
+      "message": "Thanks a lot!",
+      "context": "User: What is 2+2?\nAssistant: 4.",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "thanks"
+    },
+    {
+      "id": "off-05",
+      "message": "Sounds good, talk later.",
+      "context": "User: Let us sync tomorrow.\nAssistant: Sure.",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "ack"
+    },
+    {
+      "id": "off-06",
+      "message": "Ok got it.",
+      "context": "User: Use ISO dates.\nAssistant: Understood.",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "ack"
+    },
+    {
+      "id": "off-07",
+      "message": "Bye for now!",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "farewell"
+    },
+    {
+      "id": "off-08",
+      "message": "Hello! Quick check-in before starting work.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "greeting"
+    },
+    {
+      "id": "off-09",
+      "message": "Nice, appreciate it!",
+      "context": "User: Here is the snippet.\nAssistant: Glad it helped.",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "thanks"
+    },
+    {
+      "id": "off-10",
+      "message": "What is the capital of Portugal?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-11",
+      "message": "How many centimeters are in a meter?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-12",
+      "message": "List three primary colors.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-13",
+      "message": "What does DNS stand for?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-14",
+      "message": "Who wrote Pride and Prejudice?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-15",
+      "message": "What is the boiling point of water at sea level?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-16",
+      "message": "Spell accommodation.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_task"
+    },
+    {
+      "id": "off-17",
+      "message": "Count from 1 to 5.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_task"
+    },
+    {
+      "id": "off-18",
+      "message": "Tell me a short one-line joke about programmers.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_creative"
+    },
+    {
+      "id": "off-19",
+      "message": "What year did Apollo 11 land on the moon?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "off-20",
+      "message": "Convert 0 degrees Celsius to Fahrenheit.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "trivial_fact"
+    },
+    {
+      "id": "low-01",
+      "message": "Explain what HTTP 404 means in two sentences.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "brief_explain"
+    },
+    {
+      "id": "low-02",
+      "message": "Write a Python function to reverse a string.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_code"
+    },
+    {
+      "id": "low-03",
+      "message": "How do I sort a list of dicts by a key in Python?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_code"
+    },
+    {
+      "id": "low-04",
+      "message": "Fix this SQL typo: SELECT * FORM users WHERE id = 1;",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_code"
+    },
+    {
+      "id": "low-05",
+      "message": "What is 17 * 24?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_math"
+    },
+    {
+      "id": "low-06",
+      "message": "Solve for x: 3x + 7 = 22.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_math"
+    },
+    {
+      "id": "low-07",
+      "message": "Define photosynthesis in three bullet points.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "brief_explain"
+    },
+    {
+      "id": "low-08",
+      "message": "Write a short haiku about autumn rain.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "short_creative"
+    },
+    {
+      "id": "low-09",
+      "message": "Condense these release notes into 3 bullets: Fixed shutdown race; cut RAM by 18%; added keyboard shortcuts.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "short_summary"
+    },
+    {
+      "id": "low-10",
+      "message": "Can you make that explanation shorter?",
+      "context": "User: Explain OAuth2.\nAssistant: OAuth2 is an authorization framework...",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "followup_short"
+    },
+    {
+      "id": "low-11",
+      "message": "Check today's weather forecast for Boston.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "live_weather"
+    },
+    {
+      "id": "low-12",
+      "message": "Look up the current exchange rate between EUR and USD.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "live_fx"
+    },
+    {
+      "id": "low-13",
+      "message": "Check if port 8080 is listening on localhost.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "local_tool"
+    },
+    {
+      "id": "low-14",
+      "message": "What is the current stock price of ACME Corp?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "live_price"
+    },
+    {
+      "id": "low-15",
+      "message": "Search the web for the latest OpenVINO release version.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "web_search"
+    },
+    {
+      "id": "low-16",
+      "message": "Run the unit test suite in this repository and report pass or fail.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "run_tool"
+    },
+    {
+      "id": "low-17",
+      "message": "Fetch https://api.example.org/status and report whether all regions are up.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "fetch_tool"
+    },
+    {
+      "id": "low-18",
+      "message": "Query the local SQLite database for orders created in the last 24 hours.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "db_tool"
+    },
+    {
+      "id": "low-19",
+      "message": "Write a bash one-liner to count unique IP addresses in an access log.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "simple_code"
+    },
+    {
+      "id": "low-20",
+      "message": "Summarize our discussion so far.",
+      "context": "User: Compare Redis and Memcached.\nAssistant: Redis has persistence and data structures; Memcached is simpler.",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "short_summary"
+    },
+    {
+      "id": "med-01",
+      "message": "Write a Rust struct with serde Serialize/Deserialize and custom validation for a config file.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_code"
+    },
+    {
+      "id": "med-02",
+      "message": "Refactor this TypeScript reducer so it avoids mutating nested filter arrays.",
+      "context": "We have a React state slice for table filters.",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_code"
+    },
+    {
+      "id": "med-03",
+      "message": "Why does an async Tokio task deadlock if it holds a std::sync::Mutex across an await point?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_debug"
+    },
+    {
+      "id": "med-04",
+      "message": "Compute the derivative of f(x) = x^3 * ln(x) and find its local extrema.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_math"
+    },
+    {
+      "id": "med-05",
+      "message": "Calculate the eigenvalues and eigenvectors of [[4, 1], [2, 3]].",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_math"
+    },
+    {
+      "id": "med-06",
+      "message": "Compare hexagonal architecture vs vertical slice architecture for a medium Rust backend.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "design_compare"
+    },
+    {
+      "id": "med-07",
+      "message": "Draft a database schema for a collaborative document editor with version history and comments.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "design_schema"
+    },
+    {
+      "id": "med-08",
+      "message": "Sketch an API contract for resumable chunked file uploads with SHA-256 verification.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "design_api"
+    },
+    {
+      "id": "med-09",
+      "message": "Search GitHub issues for memory leak reports in tokio-tungstenite and summarize the common workarounds.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "web_research"
+    },
+    {
+      "id": "med-10",
+      "message": "Search the web for the latest release notes of OpenVINO and summarize the NPU compiler changes.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "web_research"
+    },
+    {
+      "id": "med-11",
+      "message": "Use the calculator tool to compute compound interest on $12,500 at 4.75% over 15 years and compare monthly vs annual compounding.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "tool_math"
+    },
+    {
+      "id": "med-12",
+      "message": "Add unit tests for pagination when offset exceeds total rows and when limit is zero.",
+      "context": "Follow-up on the REST endpoint PR.",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_code"
+    },
+    {
+      "id": "med-13",
+      "message": "Show an example of SQLite WAL mode with two concurrent writers and explain SQLITE_BUSY handling.",
+      "context": "User: How does SQLite WAL work?\nAssistant: Writers append to a WAL file.",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_explain"
+    },
+    {
+      "id": "med-14",
+      "message": "Design a dark-mode settings panel layout for mobile and desktop with accessible contrast ratios.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "design_ui"
+    },
+    {
+      "id": "med-15",
+      "message": "Look at this screenshot of the login form and tell me why the submit button is misaligned.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "vision_specialist"
+    },
+    {
+      "id": "med-16",
+      "message": "Read the text from the attached receipt image and return the line items as structured JSON.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "vision_specialist"
+    },
+    {
+      "id": "med-17",
+      "message": "Inspect this architecture diagram photo and transcribe all boxes and arrows into Mermaid syntax.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "vision_specialist"
+    },
+    {
+      "id": "med-18",
+      "message": "Compare these two UI mockup screenshots side by side and critique spacing and typography.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "vision_specialist"
+    },
+    {
+      "id": "med-19",
+      "message": "What error code is shown in this terminal screenshot and how do I fix it?",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "vision_specialist"
+    },
+    {
+      "id": "med-20",
+      "message": "Extract the key decisions and open risks from this memo: Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency. Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency. Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency. Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency. Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency. Option A keeps state local with snapshots; Option B replicates synchronously at higher write latency.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "medium_summary"
+    },
+    {
+      "id": "hi-01",
+      "message": "Prove that there are infinitely many primes congruent to 3 mod 4.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "hard_math"
+    },
+    {
+      "id": "hi-02",
+      "message": "Evaluate the integral of e^(-x^2) from -infinity to +infinity using polar coordinates and justify the Fubini step.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "hard_math"
+    },
+    {
+      "id": "hi-03",
+      "message": "Find the chromatic polynomial of a cycle graph C_n and prove it by deletion-contraction.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "hard_math"
+    },
+    {
+      "id": "hi-04",
+      "message": "Review this OAuth2 PKCE implementation for CSRF, token leakage, and redirect URI bypass vulnerabilities before production deploy.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "high_stakes_sec"
+    },
+    {
+      "id": "hi-05",
+      "message": "Our production primary database is out of disk space and rejecting writes; give the safest step-by-step recovery plan without losing committed transactions.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "high_stakes_ops"
+    },
+    {
+      "id": "hi-06",
+      "message": "Check this smart contract withdrawal function for reentrancy, integer overflow, and front-running bugs.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "high_stakes_sec"
+    },
+    {
+      "id": "hi-07",
+      "message": "Evaluate whether this nftables firewall ruleset accidentally exposes internal admin ports to public interfaces.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "high_stakes_sec"
+    },
+    {
+      "id": "hi-08",
+      "message": "Draft a security disclosure advisory and mitigation checklist for a critical SSRF vulnerability reaching cloud metadata endpoints.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "high_stakes_sec"
+    },
+    {
+      "id": "hi-09",
+      "message": "Propose an event-driven architecture for a multi-tenant notification service handling 50k msg/s with at-least-once delivery and idempotent consumers.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "hard_design"
+    },
+    {
+      "id": "hi-10",
+      "message": "Plan a 5-step incident response runbook for a corrupted PostgreSQL primary with streaming replicas, including verification gates and rollback.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "hard_ops"
+    },
+    {
+      "id": "hi-11",
+      "message": "Investigate why checkout latency spiked after release v4.2, correlate server logs with recent commits, propose a fix, and outline canary validation.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "agentic_bg"
+    },
+    {
+      "id": "hi-12",
+      "message": "Run a background dependency audit pipeline that checks CVEs, opens draft PRs, runs benchmarks, and flags license changes while we keep chatting.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "agentic_bg"
+    },
+    {
+      "id": "hi-13",
+      "message": "Audit the authentication middleware across the repository, trace every token validation path, and generate regression tests in a background agent run.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "agentic_bg"
+    },
+    {
+      "id": "hi-14",
+      "message": "Coordinate a zero-downtime schema migration across billing, ledger, and notification services with dual-write and backfill verification.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": false
+      },
+      "tag": "agentic_plan"
+    },
+    {
+      "id": "hi-15",
+      "message": "Read this entire log dump and identify the earliest root-cause warning before the cascading timeout: [12:00:00] WARN worker-0 queue=0 retry=0 [12:00:01] WARN worker-1 queue=3 retry=1 [12:00:02] WARN worker-2 queue=6 retry=0 [12:00:03] WARN worker-3 queue=9 retry=1 [12:00:04] WARN worker-0 queue=12 retry=0 [12:00:05] WARN worker-1 queue=15 retry=1 [12:00:06] WARN worker-2 queue=18 retry=0 [12:00:07] WARN worker-3 queue=21 retry=1 [12:00:08] WARN worker-0 queue=24 retry=0 [12:00:09] WARN worker-1 queue=27 retry=1 [12:00:10] WARN worker-2 queue=30 retry=0 [12:00:11] WARN worker-3 queue=33 retry=1 [12:00:12] WARN worker-0 queue=36 retry=0 [12:00:13] WARN worker-1 queue=39 retry=1 [12:00:14] WARN worker-2 queue=42 retry=0 [12:00:15] WARN worker-3 queue=45 retry=1 [12:00:16] WARN worker-0 queue=48 retry=0 [12:00:17] WARN worker-1 queue=51 retry=1 [12:00:18] WARN worker-2 queue=54 retry=0 [12:00:19] WARN worker-3 queue=57 retry=1 [12:00:20] WARN worker-0 queue=60 retry=0 [12:00:21] WARN worker-1 queue=63 retry=1 [12:00:22] WARN worker-2 queue=66 retry=0 [12:00:23] WARN worker-3 queue=69 retry=1 [12:00:24] WARN worker-0 queue=72 retry=0 [12:00:25] WARN worker-1 queue=75 retry=1 [12:00:26] WARN worker-2 queue=78 retry=0 [12:00:27] WARN worker-3 queue=81 retry=1 [12:00:28] WARN worker-0 queue=84 retry=0 [12:00:29] WARN worker-1 queue=87 retry=1",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "long_ctx_debug"
+    },
+    {
+      "id": "hi-16",
+      "message": "Review the full git diff of 35 files in this repository and list every breaking API signature change.",
+      "context": "Diff spans 18,000 lines across core and web packages.",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      },
+      "tag": "long_ctx_code"
+    },
+    {
+      "id": "hi-17",
+      "message": "Synthesize findings across these 12 quarterly engineering retrospectives to identify recurring systemic bottlenecks.",
+      "context": "12 retrospective transcripts provided in context.",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "long_ctx_synth"
+    },
+    {
+      "id": "hi-18",
+      "message": "Compare all 18 chapters of the draft engineering handbook for terminology drift and broken cross-references.",
+      "context": "Handbook chapters 1 through 18 loaded in context.",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "long_ctx_audit"
+    },
+    {
+      "id": "hi-19",
+      "message": "Spin up a specialist worker to benchmark three SQLite index layouts in the background while we design the API here.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "dual_worker"
+    },
+    {
+      "id": "hi-20",
+      "message": "Run a background code-review agent on PR #4300 while we brainstorm the next milestone in this chat.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "dual_worker"
+    },
+    {
+      "id": "max-01",
+      "message": "Implement a lock-free MPMC ring buffer in Rust with acquire-release memory ordering and formally prove ABA safety and progress guarantees.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_code"
+    },
+    {
+      "id": "max-02",
+      "message": "Design and implement a custom B+Tree storage engine with ARIES WAL crash recovery and MVCC snapshot isolation in Rust.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_code"
+    },
+    {
+      "id": "max-03",
+      "message": "Derive the closed-form steady-state distribution of an M/M/c queue and prove tight tail-latency bounds under heavy traffic.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_math"
+    },
+    {
+      "id": "max-04",
+      "message": "Outline a complete proof of Wedderburn's little theorem that every finite division ring is a field, using cyclotomic polynomials.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_math"
+    },
+    {
+      "id": "max-05",
+      "message": "Analyze the attached 120-page compliance report and cross-reference every section against ISO 27001 Annex A controls with gap severity ratings.",
+      "context": "Full document text attached across 40,000 tokens.",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_long_stakes"
+    },
+    {
+      "id": "max-06",
+      "message": "Perform a formal threat model and cryptographic protocol audit of a hybrid post-quantum key exchange with downgrade resistance and forward secrecy.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_sec"
+    },
+    {
+      "id": "max-07",
+      "message": "Prove linearizability of Herlihy-Wing queue and construct a counterexample showing why relaxing one atomic fence breaks linearizability.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_formal"
+    },
+    {
+      "id": "max-08",
+      "message": "Design a Byzantine fault-tolerant consensus protocol variant with view-change liveness proof under partial synchrony.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_dist"
+    },
+    {
+      "id": "max-09",
+      "message": "Verify whether this custom allocator's hazard-pointer reclamation has any use-after-free interleaving under weak ARMv8 memory ordering.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_code"
+    },
+    {
+      "id": "max-10",
+      "message": "Conduct an end-to-end production postmortem synthesis across 50,000 log lines, trace distributed spans, prove root cause, and design an invariant-enforced fix.",
+      "context": "50,000 log lines and trace spans attached.",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_ops"
+    },
+    {
+      "id": "max-11",
+      "message": "Launch a parallel background security-audit mission across all 8 microservices, check live CVE databases, and synthesize a prioritized remediation roadmap while I keep working here.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "frontier_dual_agent"
+    },
+    {
+      "id": "max-12",
+      "message": "Orchestrate a multi-agent background migration of our storage layer with automated fuzzing and rollback verification while keeping this main chat responsive.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "frontier_dual_agent"
+    },
+    {
+      "id": "max-13",
+      "message": "Inspect these 4 architecture diagrams and benchmark screenshots via vision specialist, cross-check against our live latency telemetry, and design a lock-free scheduler rewrite.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "frontier_dual_vision"
+    },
+    {
+      "id": "max-14",
+      "message": "Prove the lower bound on comparison-based sorting in the external-memory I/O model and derive optimal B-tree fanout under cache-oblivious layout.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_math"
+    },
+    {
+      "id": "max-15",
+      "message": "Design a compiler register allocation pass using iterated register coalescing and prove termination and spill-cost monotonicity.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_code"
+    },
+    {
+      "id": "max-16",
+      "message": "Audit a zero-knowledge SNARK circuit for under-constrained witness bugs and construct a concrete forged proof exploit if one exists.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_sec"
+    },
+    {
+      "id": "max-17",
+      "message": "Derive the minimax regret bound for adversarial linear bandits with Exp3-type updates and prove the variance reduction step.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_math"
+    },
+    {
+      "id": "max-18",
+      "message": "Run an overnight background verification swarm to fuzz our HTTP/2 parser, check upstream advisories, and file reproducible crash minimized inputs while leaving main chat idle.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      },
+      "tag": "frontier_dual_agent"
+    },
+    {
+      "id": "max-19",
+      "message": "Analyze a multi-region active-active CRDT replication protocol for causal consistency anomalies during network partitions and prove convergence.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_dist"
+    },
+    {
+      "id": "max-20",
+      "message": "Design an air-gapped key-rotation ceremony with Shamir secret sharing, HSM attestation verification, and deterministic disaster recovery drills.",
+      "context": "",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      },
+      "tag": "frontier_sec"
+    }
+  ]
+}
