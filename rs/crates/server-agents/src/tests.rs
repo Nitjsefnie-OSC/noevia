@@ -977,8 +977,8 @@ fn an_archived_run_takes_its_feed_items_with_it() {
     s.finish(A, &run, "done", None, 300).unwrap();
     let ids = |items: Vec<FeedItem>| items.into_iter().map(|i| i.id).collect::<Vec<_>>();
     assert_eq!(s.archive(A, &run, true).unwrap(), Some(true));
-    assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), [free.clone()]);
-    assert_eq!(ids(s.feed_since(A, 0).unwrap()), [free.clone()]);
+    assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), std::slice::from_ref(&free));
+    assert_eq!(ids(s.feed_since(A, 0).unwrap()), std::slice::from_ref(&free));
     assert_eq!(s.counts(A).unwrap().0, 1);
     s.archive(A, &run, false).unwrap();
     assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), [free, linked]);

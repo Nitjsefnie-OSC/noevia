@@ -183,6 +183,7 @@ pub fn excerpt(day_text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {

@@ -798,7 +798,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .side.collapsed .side-head { justify-content: center; padding: 0 }
 .brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text); text-decoration: none; border-radius: var(--radius-sm) }
 .brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.side-scroll { flex: 1; overflow: auto; padding: var(--sp-1) var(--sp-2) var(--sp-3); overscroll-behavior: contain }
+.side-scroll { flex: 1; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); overscroll-behavior: contain }
 .side.collapsed .side-scroll, .side.collapsed .side-foot { padding-left: var(--sp-2); padding-right: var(--sp-2) }
 .nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
 .nav-i > span:not(.badge):not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -832,7 +832,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (hover: hover) and (pointer: fine) { .rail-search:hover { background: var(--hover); color: var(--text) } }
 .nav-i.primary, .nav-i.primary .i { color: var(--text) }
 .nav-i.primary { font-weight: 500 }
-.side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); background: var(--surface) }
+.side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); margin-top: 0; padding-top: var(--sp-3); padding-bottom: var(--sp-1); background: var(--surface) }
 .profile { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: calc(var(--row-h) + var(--sp-2)); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease }
 .profile .who { flex: 1; min-width: 0 }
 .side.collapsed .profile { justify-content: center; padding: 0 }
@@ -947,7 +947,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   [data-context-meter="ok"] { display: none }
   [data-slot="drawer-content"] { max-height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem) }
 }
-.recent a { color: inherit }
+.recent a { color: inherit; border-radius: var(--radius-sm) }
+.recent a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 
 /* Compact 3-column chat model picker (desktop popover & mobile bottom sheet). */
 @keyframes model-picker-in {

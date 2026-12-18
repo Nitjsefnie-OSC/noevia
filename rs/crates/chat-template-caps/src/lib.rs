@@ -210,6 +210,20 @@ pub fn analyze(template: &str) -> Result<Caps, CapsError> {
     Ok(caps)
 }
 
+/// Whether `template` references the `enable_thinking` template variable (top-level identifier
+/// inside `{{ … }}` or `{% … %}`, not a comment, string literal, prose text, or attribute).
+pub fn supports_enable_thinking(template: &str) -> bool {
+    if template.len() > MAX_TEMPLATE_BYTES || template.trim().is_empty() {
+        return false;
+    }
+    tokens(template).into_iter().any(|tok| {
+        matches!(
+            tok,
+            Tok::Ident { ref name, attr: false } if name == "enable_thinking"
+        )
+    })
+}
+
 /// `{"known":…,"tools":…,…,"sendTools":…}` or `{"error":"too_large"}`.
 pub fn reply_json(result: &Result<Caps, CapsError>) -> String {
     match result {
@@ -345,5 +359,25 @@ mod tests {
             r#"{"error":{"message":"Unable to generate parser for this template."}}"#,
         );
         assert_eq!(v.kind, Some(Kind::TemplateOrToolsUnsupported));
+    }
+
+    #[test]
+    fn supports_enable_thinking_detects_template_var_only() {
+        assert!(supports_enable_thinking(
+            "{%- set enable_thinking = enable_thinking | default(none) -%}"
+        ));
+        assert!(supports_enable_thinking(
+            "{% if enable_thinking is defined and enable_thinking is false %}{% endif %}"
+        ));
+        assert!(!supports_enable_thinking(
+            "enable_thinking {# {{ enable_thinking }} #} {{ 'enable_thinking' }} {{ msg.enable_thinking }}"
+        ));
+        assert!(!supports_enable_thinking(
+            "{% if reasoning_content %}{{ reasoning_content }}{% endif %}"
+        ));
+        assert!(!supports_enable_thinking("   "));
+        assert!(!supports_enable_thinking(
+            &"x".repeat(MAX_TEMPLATE_BYTES + 1)
+        ));
     }
 }

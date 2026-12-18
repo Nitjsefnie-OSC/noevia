@@ -860,6 +860,7 @@ pub fn cwd_pin_paths(harness: Option<&str>) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic, clippy::unwrap_used)]
     use super::*;
 
     #[test]

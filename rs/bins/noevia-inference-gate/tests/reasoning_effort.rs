@@ -606,3 +606,293 @@ async fn gate_negative_cache_suppresses_repeated_failed_props_probes() {
     );
     assert!(s.props_queries[0].contains("autoload=false"));
 }
+
+async fn start_custom_props_router(props_body: Value) -> (String, Arc<Mutex<Seen>>) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let seen_srv = Arc::clone(&seen);
+    let props_str = Arc::new(props_body.to_string());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_c = Arc::clone(&seen_srv);
+            let props_c = Arc::clone(&props_str);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                let resp = if target == "/v1/models" || target == "/models" {
+                    let b = json!({
+                        "data": [{"id": MODEL, "status": {"value": "loaded"}}]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    seen_c.lock().unwrap().props_queries.push(target.to_owned());
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        props_c.len(),
+                        props_c
+                    )
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    seen_c.lock().unwrap().chat_bodies.push(parsed);
+                    let b = json!({
+                        "id": "chatcmpl-et",
+                        "model": MODEL,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_maps_none_and_off_to_enable_thinking_false_for_capable_template() {
+    let props = json!({
+        "chat_template": "{%- set enable_thinking = enable_thinking | default(none) -%}{%- if enable_thinking is false -%}</think>{%- endif -%}",
+        "chat_template_caps": {
+            "supports_reasoning_effort": true,
+            "reasoning_effort_levels": ["low", "high", "xhigh"],
+            "reasoning_effort_rejected": ["minimal", "medium", "max"]
+        }
+    });
+    let (router_url, seen) = start_custom_props_router(props).await;
+    let gate = start_gate(test_config(router_url)).await;
+
+    // 1. reasoning_effort: "none" -> dropped + chat_template_kwargs.enable_thinking = false
+    let r_none = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "2+2"}],
+                "reasoning_effort": "none"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_none.status().as_u16(), 200);
+    assert_eq!(
+        r_none.headers().get("x-noevia-reasoning-effort").unwrap(),
+        "none"
+    );
+
+    // 2. reasoning_effort: "off" -> dropped + chat_template_kwargs.enable_thinking = false
+    let r_off = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "2+2"}],
+                "reasoning_effort": "off"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_off.status().as_u16(), 200);
+    assert_eq!(
+        r_off.headers().get("x-noevia-reasoning-effort").unwrap(),
+        "none"
+    );
+
+    // 3. Existing chat_template_kwargs preserved when adding enable_thinking = false
+    let r_merge = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "2+2"}],
+                "reasoning_effort": "NONE",
+                "chat_template_kwargs": {"preserve_thinking": true}
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_merge.status().as_u16(), 200);
+
+    // 4. low / medium / high do not inject enable_thinking
+    for (req, expected) in [("low", "low"), ("medium", "low"), ("high", "high")] {
+        let r = client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(
+                json!({
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "reasoning_effort": req
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(
+            r.headers().get("x-noevia-reasoning-effort").unwrap(),
+            expected
+        );
+    }
+
+    let s = seen.lock().unwrap();
+    assert_eq!(s.props_queries.len(), 1, "{:?}", s.props_queries);
+    assert!(s.props_queries[0].contains("autoload=false"));
+    assert_eq!(s.chat_bodies.len(), 6);
+
+    assert!(s.chat_bodies[0].get("reasoning_effort").is_none());
+    assert_eq!(
+        s.chat_bodies[0]["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert!(s.chat_bodies[1].get("reasoning_effort").is_none());
+    assert_eq!(
+        s.chat_bodies[1]["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert!(s.chat_bodies[2].get("reasoning_effort").is_none());
+    assert_eq!(
+        s.chat_bodies[2]["chat_template_kwargs"],
+        json!({"preserve_thinking": true, "enable_thinking": false})
+    );
+    assert_eq!(s.chat_bodies[3]["reasoning_effort"], "low");
+    assert!(s.chat_bodies[3].get("chat_template_kwargs").is_none());
+    assert_eq!(s.chat_bodies[4]["reasoning_effort"], "low");
+    assert!(s.chat_bodies[4].get("chat_template_kwargs").is_none());
+    assert_eq!(s.chat_bodies[5]["reasoning_effort"], "high");
+    assert!(s.chat_bodies[5].get("chat_template_kwargs").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_maps_none_and_off_for_enable_thinking_only_template() {
+    let props = json!({
+        "chat_template": "{% if enable_thinking is defined and enable_thinking is false %}</think>{% endif %}",
+        "chat_template_caps": {
+            "supports_reasoning_effort": false
+        }
+    });
+    let (router_url, seen) = start_custom_props_router(props).await;
+    let gate = start_gate(test_config(router_url)).await;
+
+    for req in ["none", "off"] {
+        let r = client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(
+                json!({
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "reasoning_effort": req
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(
+            r.headers().get("x-noevia-reasoning-effort").unwrap(),
+            "none"
+        );
+    }
+
+    let r_low = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "low"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_low.status().as_u16(), 200);
+    assert_eq!(
+        r_low.headers().get("x-noevia-reasoning-effort").unwrap(),
+        "dropped"
+    );
+
+    let s = seen.lock().unwrap();
+    assert_eq!(s.chat_bodies.len(), 3);
+    for idx in [0, 1] {
+        assert!(s.chat_bodies[idx].get("reasoning_effort").is_none());
+        assert_eq!(
+            s.chat_bodies[idx]["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+    }
+    assert!(s.chat_bodies[2].get("reasoning_effort").is_none());
+    assert!(s.chat_bodies[2].get("chat_template_kwargs").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_leaves_models_without_enable_thinking_capability_unchanged() {
+    let props = json!({
+        "chat_template": "{% for m in messages %}{{ m.content }}{% endfor %}",
+        "chat_template_caps": {
+            "supports_reasoning_effort": true,
+            "reasoning_effort_levels": ["low", "medium", "high"],
+            "reasoning_effort_rejected": []
+        }
+    });
+    let (router_url, seen) = start_custom_props_router(props).await;
+    let gate = start_gate(test_config(router_url)).await;
+
+    for req in ["none", "low", "medium", "high"] {
+        let r = client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(
+                json!({
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "reasoning_effort": req
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.headers().get("x-noevia-reasoning-effort").unwrap(), req);
+    }
+
+    let s = seen.lock().unwrap();
+    assert_eq!(s.chat_bodies.len(), 4);
+    for (idx, req) in ["none", "low", "medium", "high"].into_iter().enumerate() {
+        assert_eq!(s.chat_bodies[idx]["reasoning_effort"], req);
+        assert!(s.chat_bodies[idx].get("chat_template_kwargs").is_none());
+    }
+}

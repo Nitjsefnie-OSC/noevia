@@ -1654,6 +1654,7 @@ use axum::response::IntoResponse;
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
     use super::*;
 
     #[test]
