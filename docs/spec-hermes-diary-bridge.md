@@ -1,7 +1,7 @@
 # Spec: Owner-Explicit Read-Only Diary Bridge for Noevia-in-Hermes
 
-- **Status:** DRAFT — **SPEC ONLY, NO BUILD**
-- **Security / Diary:** **Yes** (requires owner sign-off on Decisions D1–D10 and Opus security/privacy review before any implementation PR)
+- **Status:** **APPROVED SPEC** (Owner approved all 10 defaults D1–D10 on 2026-12-18 09:35 UTC / 4:35 AM ET, including D6 = owner-approved per-fact proposals; implementation PRs require independent Opus security/privacy review and ship behind default-OFF held switch `NOEVIA_HERMES_DIARY_BRIDGE`)
+- **Security / Diary:** **Yes** (Opus security/privacy review required on implementation; live enablement and token remain a separate owner step)
 - **Scope:** Architecture, grant protocol, local-only enforcement, audit model, and threat model for allowing Noevia running inside a local Hermes agent workspace to read bounded excerpts from the owner's Diary after explicit per-session unlock.
 - **Non-goals:** No code changes, no schema migrations, no live config edits, no writes/deletes/exports to the Diary, and no access for cloud models, dev/CI environments, or coding agent lanes.
 
@@ -18,12 +18,12 @@ A **strictly local, read-only, owner-unlocked bridge** between your local Hermes
 1. **Locked by default, unlocked only by you for one session.** Hermes starts every session with **zero** Diary access. To let Noevia-in-Hermes read your Diary, you explicitly unlock it from the Noevia UI (one-time confirmation) for **that specific Hermes session** and for a short timer (default **15 minutes**, automatically expiring, with a one-click **Revoke Now** button).
 2. **Local-only, end to end.** Traffic travels only over your private LAN between your local Hermes host and your local Noevia server / Diary service. It is disabled in dev, CI, and cloud builds. Even more importantly, **only a verified local model** may run when the Diary is unlocked or has been read in that session — if a turn tries to use any external/cloud provider, Noevia refuses it fail-closed.
 3. **Read-only and bounded.** The bridge can only list available months and read bounded dates/date ranges (and, only if you approve D5, read-only Diary memory/context files). It can **never** write, append, edit, delete, or bulk-export your Diary. Every call is capped by date window, byte limit, and rate limit.
-4. **No silent saving into Hermes memory.** By default, Diary text read during a session is **never** written into Hermes's persistent memory, journal, skills, or telemetry logs — and once a session reads from your Diary, that session is latched as local-only so a later turn cannot accidentally send the chat history to a cloud model. (If you want Noevia-in-Hermes to remember a distilled preference about you, Decision D6 lets you choose between *never persist* or *propose short facts for your explicit yes/no approval*.)
+4. **No silent saving into Hermes memory.** By default, Diary text read during a session is **never** written into Hermes's persistent memory, journal, skills, or telemetry logs — and once a session reads from your Diary, that session is latched as local-only so a later turn cannot accidentally send the chat history to a cloud model. (Per approved **D6**, automatic/silent saves remain strictly forbidden; if Noevia wants to remember a distilled fact about you, she submits a short proposed fact into a pending queue and **nothing is saved** until you explicitly click **Approve** on that individual fact.)
 5. **Every read is logged and visible to you.** Noevia records **metadata only** (timestamp, session, grant, date range, entry/byte count, model used, allow/deny) — **never** Diary text or tokens — and shows you an active banner while unlocked plus a full audit log in Settings.
 
-### Exact Yes/No Decisions Needed From the Owner Before Any Build
+### Owner Decisions (Approved 2026-12-18 09:35 UTC / 4:35 AM ET)
 
-Please reply with your choice for each row (recommended defaults are marked):
+All 10 decisions below were approved by the owner (`"Yes as suggested"`, with **D6 = owner-approved per-fact proposals**):
 
 | ID | Decision | Options | Recommended default |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@ Please reply with your choice for each row (recommended defaults are marked):
 | **D3** | How do you unlock a session? | **(A) One-time Confirm in Noevia UI** (auto-delivered to that Hermes session over the private LAN, zero copy-paste) vs **(B) Copy-paste short-lived signed grant token** into Hermes | **(A) Noevia UI confirm** (no token in clipboard or chat text) |
 | **D4** | May the bridge answer **date-range** reads (e.g., up to 7 or 14 days per call), or **single-day / single-month** only? | **Date-range (capped at 14 days / 32 KiB per call)** vs **Single-day only** | **Date-range capped at 14 days / 32 KiB per call** (total cap 128 KiB per unlock) |
 | **D5** | May the bridge also read Diary context/memory files (`MEMORY.md`, `context.md`, `instructions.md`), or **dated entries only**? | **Yes (read-only, capped)** / **No (dated entries only)** | **Yes (read-only, capped at 32 KiB)** — useful for "learn about me" without scanning months of entries |
-| **D6** | May anything learned from Diary reads be saved into Hermes persistent memory? | **(A) Strictly forbidden (ephemeral session only)** vs **(B) Owner-approved distilled facts only** (Noevia proposes short bullet points; nothing saves until you click Approve on each item) | **(A) Strictly forbidden for v1**; revisit (B) in v2 only if needed |
+| **D6** | May anything learned from Diary reads be saved into Hermes persistent memory? | **(A) Strictly forbidden** vs **(B) Owner-approved distilled facts only** (Noevia proposes short facts; nothing saves until the owner approves each item) | **APPROVED: (B) Owner-approved per-fact proposals** (silent auto-writes remain strictly forbidden; raw Diary quotes refused; each proposed short fact requires explicit owner Approve/Reject before persisting) |
 | **D7** | While a Hermes session is Diary-unlocked (or Diary-tainted), should **external web/fetch/email/MCP tools** be automatically blocked in that same session (matching Noevia's `#4159` Diary egress rule)? | **Yes (block external tools in Diary-tainted sessions)** / **No** | **Yes** (strongest prompt-injection & exfiltration boundary) |
 | **D8** | Should Hermes **session transcripts** that used the Diary bridge be **ephemeral (not saved to disk)** or **saved locally with a `diary_tainted` lock** (local-only models forever, excluded from export/sync)? | **(A) Ephemeral (RAM only, discarded on session end)** vs **(B) Local encrypted/locked transcript (`diary_tainted`)** | **(A) Ephemeral for v1** (eliminates accidental disk/sync/backup leakage on the Hermes host) |
 | **D9** | Should the unlock require **re-authentication / step-up confirmation** (e.g., passkey/password re-prompt) or is an active signed-in owner browser session + explicit confirmation modal enough? | **Active owner session + explicit modal** vs **Step-up re-auth** | **Active owner session + explicit modal** (showing session ID, expiry, and bounds) |
@@ -248,7 +248,7 @@ Every lifecycle event and every read attempt (allowed OR denied) writes an appen
 
 ## Part 7 — Proposed Implementation & Verification Plan (Gated — Do NOT Build Yet)
 
-No code is written until the owner approves this spec and answers Decisions D1–D10. Once approved:
+Owner approved Decisions D1–D10 on 2026-12-18 09:35 UTC. Implementation proceeds under default-OFF held switch `NOEVIA_HERMES_DIARY_BRIDGE` and requires Opus security/privacy review before merge:
 
 1. **Phase 0 — Spec lock & Opus security review:** Record owner decisions D1–D10 in this spec; complete an independent Opus security/privacy review of the locked spec.
 2. **Phase 1 — Contract & vectors PR (`noevia`):** Add `core/contracts/hermes-diary-bridge-grant.v1.{schema,vectors}.json` (canonical JSON, HMAC-SHA256, expiry, revocation, malformed/truncated tokens, Unicode obfuscated tool-name vectors extending `diary-scope-parity.v1.vectors.json`).
