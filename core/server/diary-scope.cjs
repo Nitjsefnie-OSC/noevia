@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-// Explicit Unicode White_Space (all 25 code points, incl. U+0085 NEL and U+3000) and invisible /
-// default-ignorable strip set, matching rs/crates/policy-leaves/src/diary_scope.rs byte for byte
-// (pinned by core/contracts/diary-scope-parity.v1.vectors.json, noevia#4222).
-const INVISIBLE_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+// Explicit Unicode White_Space (all 25 code points, incl. U+0085 NEL and U+3000) and full Unicode
+// Default_Ignorable_Code_Point strip set (Unicode 17.0: 17 ranges, 4,174 code points), matching
+// rs/crates/policy-leaves/src/diary_scope.rs byte for byte (pinned by
+// core/contracts/diary-scope-parity.v1.vectors.json, noevia#4222, noevia#4249).
+const INVISIBLE_RE = /[\u{00AD}\u{034F}\u{061C}\u{115F}-\u{1160}\u{17B4}-\u{17B5}\u{180B}-\u{180F}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{206F}\u{3164}\u{FE00}-\u{FE0F}\u{FEFF}\u{FFA0}\u{FFF0}-\u{FFF8}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
 const EDGE_WS_RE = /^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
 const FULLWIDTH_ASCII_RE = /[\uFF01-\uFF5E]/g;
 

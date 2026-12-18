@@ -1121,7 +1121,7 @@ function createChatHandler({
       const rmod = require('./routing-modes.cjs');
       // #1592: the health rule holds only a private-data tool's result (the user's own files or records); a
       // public result such as a web search about a condition is not the user's data. Unknown tools count as private.
-      const hit = /^diary[_-]/i.test(String(name || '')) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
+      const hit = require('./diary-scope.cjs').isDiaryTool(name) ? 'diary' : rmod.preRule(String(text || ''), { health: !isPublicTool(name) });
       if (!hit) return false;
       cloudHold = hit;
       try { routingModes.log({ mode: 'tool-result', route: 'held', reason: 'sensitive-rule', flag: hit }); } catch { /* codes only */ }
@@ -1505,7 +1505,7 @@ function createChatHandler({
     }
     if (routing.routed) console.log(`[tools] routed ${selectedBoxes.length} toolboxes to ${routing.ids.join(', ')}`);
     // A tool the account blocked is never offered, so the model cannot even ask for it.
-    const blocked = (name) => (serviceTurn && /^diary[_-]/i.test(String(name || ''))) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
+    const blocked = (name) => (serviceTurn && require('./diary-scope.cjs').isDiaryTool(name)) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
     // The ids are already this request's selection (Automatic included), so resolve exactly them: resolveTools reads
     // an Automatic project's list as the default set and would otherwise drop connectors, turn boxes and additions.
     const asSelection = (ids) => ({ ...project, toolsMode: 'manual', toolboxes: ids });

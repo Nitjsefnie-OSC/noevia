@@ -260,6 +260,16 @@ pub fn check_call(
     } else {
         provider
     };
+    if policy_leaves::diary_scope::is_diary_tool(name) && provider_egress::external_strict(provider)
+    {
+        let label = match provider {
+            Some(p) if !p.label.is_empty() => String::from_utf16_lossy(&p.label),
+            _ => "an external provider".to_string(),
+        };
+        return refuse(format!(
+            "ERROR: {name} is not available with {label}: Diary content is never sent to an external provider."
+        ));
+    }
     let name: Vec<u16> = name.encode_utf16().collect();
     match provider_egress::tool_refusal(provider, &name, raw_args, storage) {
         Some(text) => refuse(String::from_utf16_lossy(&text)),
