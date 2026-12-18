@@ -81,7 +81,7 @@ function createToolGate({ enabled, decide, boxes = DEFAULT_BOXES, isWriteTool, l
       return undefined;
     }
   }
-  const project = (offered) => offeredProjection(offered, readOnly);
+  const project = (offered, connectorRanks) => offeredProjection(offered, readOnly, connectorRanks);
   /** The host's own floor under the crate: a decision forces only a tool this request offers and that is read-only, with the
    *  arguments of its mode. Anything else is a fault of the crate (counted warning), never a forced tool. */
   function confined(decision, offered, what) {
@@ -102,7 +102,7 @@ function createToolGate({ enabled, decide, boxes = DEFAULT_BOXES, isWriteTool, l
     return true;
   }
 
-  async function readout(message, offered, bias) {
+  async function readout(message, offered, bias, connectorRanks) {
     // #1639: the wording of the model behind the service; only the compact question is longer than the port
     // counts, so only it lowers the choice budget (default wording: the limits as given, as before #1639).
     let words = STANDARD;
@@ -114,7 +114,7 @@ function createToolGate({ enabled, decide, boxes = DEFAULT_BOXES, isWriteTool, l
     const blocked = stage2Blocked();
     if (blocked) return { reason: blocked };
     // #739: a confirmed "search" frame puts the offered web and project-search tools first, so they survive option trimming.
-    const shaped = ask((m) => m.toolGateOptions(project(offered), Array.isArray(bias?.prefer) ? bias.prefer.map(keyOf) : null,
+    const shaped = ask((m) => m.toolGateOptions(project(offered, connectorRanks), Array.isArray(bias?.prefer) ? bias.prefer.map(keyOf) : null,
       hint || null, limitsProjection(lim), boxesProjection(boxes)));
     if (shaped === undefined) return { reason: 'impl-fault' };
     if (!shaped.options.length) return { reason: 'no-options-fit' };
@@ -159,7 +159,7 @@ function createToolGate({ enabled, decide, boxes = DEFAULT_BOXES, isWriteTool, l
    * @param {object[]} offeredTools  the OpenAI-shaped tools this request will actually send
    * @param {object|null} [bias]  chat-frame-steering.cjs gateBias(): may only narrow or prefer
    */
-  async function evaluate(message, offeredTools, bias = null) {
+  async function evaluate(message, offeredTools, bias = null, opts = null) {
     const started = now();
     const done = (out, extra = {}) => {
       const result = { ...out, elapsedMs: Math.max(0, now() - started) };
@@ -184,7 +184,7 @@ function createToolGate({ enabled, decide, boxes = DEFAULT_BOXES, isWriteTool, l
         if (!confined(ruled.decision, offered, 'rule')) return done({ decision: 'none', source: 'none' }, { reason: 'impl-fault' });
         return done({ decision: ruled.decision, source: 'rule' }, { rule: ruled.rule });
       }
-      const read = await readout(message, offered, bias);
+      const read = await readout(message, offered, bias, opts?.connectorRanks || null);
       if (read.decision) return done({ decision: read.decision, source: 'decision', confidence: read.confidence }, read.extra);
       return done({ decision: 'none', source: 'none', ...(typeof read.confidence === 'number' ? { confidence: read.confidence } : {}) }, { reason: read.reason, ...read.extra });
     } catch (error) {
@@ -259,17 +259,52 @@ const ARG_KEYS = ['urls', 'url', 'query', 'q', 'month'];
 const keyOf = (k) => (typeof k === 'symbol' ? null : String(k));
 /** One offered tool: name, readOnly(name), String(description || ''), which argument names its
  *  parameters.properties has (own) and holds truthy, whether it has any key, and required. */
-function toolProjection(tool, readOnly) {
+function toolProjection(tool, readOnly, connectorRank = null) {
   const name = toolName(tool);
   const props = propsOf(tool);
   return {
     name, readOnly: readOnly(name) === true, description: String(tool.function?.description || ''),
     own: ARG_KEYS.filter((k) => Object.hasOwn(props, k)), truthy: ARG_KEYS.filter((k) => !!props[k]),
     anyProps: Object.keys(props).length > 0, required: Array.from(requiredOf(tool), keyOf),
+    ...(Number.isInteger(connectorRank) && connectorRank >= 0 ? { connector: connectorRank } : {}),
   };
 }
 /** The request's Map of offered tools, in its order. */
-const offeredProjection = (offered, readOnly) => [...offered.values()].map((t) => toolProjection(t, readOnly));
+const offeredProjection = (offered, readOnly, connectorRanks = null) => [...offered.values()].map((t) => {
+  const name = toolName(t);
+  const rank = connectorRanks instanceof Map ? connectorRanks.get(name)
+    : (connectorRanks && typeof connectorRanks === 'object' && Object.hasOwn(connectorRanks, name) ? connectorRanks[name] : null);
+  return toolProjection(t, readOnly, rank);
+});
+/** Provenance check (#3550): mirrors Rust `chat_prepare::offer::is_user_connector_box`. */
+function isUserConnectorBox(box, isPersonalBox) {
+  return !!box && box.source !== 'builtin' && box.server !== 'noevia' && isPersonalBox(box.id);
+}
+/** Deterministic connector enable-order ranks (#3550): mirrors Rust `chat_prepare::offer::connector_ranks`. */
+function connectorRanksFor({ boxes = [], selectedIds = [], turnToolboxes = null, project = null, manualProject = false, personalOn = [], isPersonalBox, boxesConfig = DEFAULT_BOXES }) {
+  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const enableOrder = [];
+  const push = (id) => { if (typeof id === 'string' && selected.has(id) && !enableOrder.includes(id)) enableOrder.push(id); };
+  if (Array.isArray(turnToolboxes)) for (const id of turnToolboxes) push(id);
+  if (manualProject && Array.isArray(project?.toolboxes)) for (const id of project.toolboxes) push(id);
+  if (Array.isArray(personalOn)) for (const id of personalOn) push(id);
+  for (const id of selected) push(id);
+  const boxedNames = new Set(Object.values(boxesConfig || DEFAULT_BOXES).flat().filter((n) => typeof n === 'string'));
+  const ranks = new Map();
+  let nextRank = 0;
+  for (const id of enableOrder) {
+    let box = null;
+    for (let i = boxes.length - 1; i >= 0; i--) if (boxes[i]?.id === id) { box = boxes[i]; break; }
+    if (!isUserConnectorBox(box, isPersonalBox)) continue;
+    const reads = new Set(Array.isArray(box.reads) ? box.reads : []);
+    if ([...reads].some((r) => boxedNames.has(r))) continue;
+    for (const tool of Array.isArray(box.tools) ? box.tools : []) {
+      const name = toolName(tool);
+      if (typeof name === 'string' && reads.has(name) && !ranks.has(name)) ranks.set(name, nextRank++);
+    }
+  }
+  return ranks;
+}
 /** boxes in Object.keys order; a list each (a missing one is empty; anything else that is not a
  *  list cannot be projected). */
 function boxesProjection(boxes) {
@@ -294,4 +329,4 @@ function limitsProjection(limits) {
     maxChoiceChars: numberProjection(Number(limits.maxChoiceChars) || Infinity) };
 }
 module.exports = { createToolGate, BUDGET_QUESTION_CHARS, budgetLimits, prefetchableSearch, DEFAULT_BOXES, DEFAULT_MIN_CONFIDENCE,
-  toolProjection, offeredProjection, boxesProjection, limitsProjection, numberProjection, QUESTION, COMPACT_QUESTION, questionFor };
+  toolProjection, offeredProjection, boxesProjection, limitsProjection, numberProjection, QUESTION, COMPACT_QUESTION, questionFor, isUserConnectorBox, connectorRanksFor };

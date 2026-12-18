@@ -37,6 +37,7 @@ async fn gate_with(message: &str, offered: &[JValue], web_chip: bool) -> Option<
         timeout_ms: &timeout,
         bias: None,
         web_chip,
+        connector_ranks: None,
     };
     native::gate_evaluate(message, offered, &|_: &str| true, &cfg)
         .await

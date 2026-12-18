@@ -729,6 +729,11 @@ pub struct Tool {
     pub truthy: u8,
     pub any_props: bool,
     pub required: Vec<Option<Vec<u16>>>,
+    /// Provenance (#3550): deterministic enable rank (`Some(0)` = highest priority, e.g. user's
+    /// enable order) when this tool comes from a user-enabled connector box; `None` for built-in,
+    /// in-app, public web, or unflagged tools. Defaults to `None` when omitted in JSON so
+    /// `tool-gate.v1.json` and older callers remain byte-identical.
+    pub connector_rank: Option<u32>,
 }
 
 impl Tool {
@@ -1155,39 +1160,29 @@ pub fn options(
         };
         keys.push(key);
     }
-    // #3550: pick the best NON-core read-only tool outside every box (e.g. a calendar or mail
-    // connector). Default `core` built-ins (`get_current_time`, `read_project_file`) are offered
-    // first in production and must not steal the reserved connector slot. When a hint is present,
-    // prefer the non-core unboxed tool whose name/description best matches the hint's topic tokens.
+    // #3550: reserve ONLY for unboxed read-only tools whose provenance (`connector_rank`) marks
+    // them as coming from a user-enabled connector box, ranked strictly by deterministic enable
+    // order (lowest `connector_rank`, then earliest offered index) — never by tool name or
+    // description text.
+    // Search across ALL `ordered` read-only tools (not just `all`, which is capped at
+    // `maxOptions - 1 = 7` under production `SERVICE_LIMITS`), so built-in/in-app/web tools ahead
+    // in `ordered` cannot slice off a user-enabled connector before reservation runs.
     let has_hint = hint.is_some_and(|h| !h.is_empty());
-    let hint_tokens = hint
-        .filter(|h| !h.is_empty())
-        .map(ascii_topic_tokens)
-        .unwrap_or_default();
-    let mut best_unboxed: Option<(usize, usize)> = None; // (hint_overlap_score, index)
-    for (i, k) in keys.iter().enumerate() {
-        if k.0 != 1 || k.1 != usize::MAX {
-            continue;
-        }
-        let Some(tool) = all.get(i) else {
+    let in_any_box = |name: &[u16]| {
+        boxes
+            .iter()
+            .any(|(_, names)| names.iter().any(|n| n.as_deref() == Some(name)))
+    };
+    let mut best_unboxed: Option<(u32, usize)> = None; // (connector_rank, index in `ordered`)
+    for (i, t) in ordered.iter().enumerate() {
+        let Some(rank) = t.connector_rank else {
             continue;
         };
-        if is_core_builtin(&tool.name) {
+        if in_any_box(&t.name) {
             continue;
         }
-        work.charge(
-            tool.name
-                .len()
-                .saturating_add(tool.description.len())
-                .min(256),
-        )?;
-        let score = if hint_tokens.is_empty() {
-            0
-        } else {
-            hint_overlap_score(&hint_tokens, &tool.name, &tool.description)
-        };
-        if best_unboxed.is_none_or(|(best_score, _)| score > best_score) {
-            best_unboxed = Some((score, i));
+        if best_unboxed.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best_unboxed = Some((rank, i));
         }
     }
     let best_unboxed = best_unboxed.map(|(_, i)| i);
@@ -1203,12 +1198,13 @@ pub fn options(
             work.charge(k)?;
             let base_kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
             // On the 40-char target pass (#3550), try reserving the last slot for the best
-            // non-core unboxed connector when at least 2 tools fit, subject to two guards:
+            // user-enabled connector when at least 2 tools fit, subject to two guards:
             //   1. Never displace a frame-preferred (`key.0 == 0`) tool.
             //   2. On unframed chats (no hint), only displace a duplicate (`key.1 >= 1`) so
             //      every core box (search, diary, drive) keeps its first representative.
             // Always fall back to the plain top-k at the SAME `k` if the reservation pushes `per`
             // below `floor`, so a long-named connector can never shrink Stage 2 to fewer tools.
+            // Indices in `kept` refer to `ordered` (`all` is a prefix of `ordered`).
             let reserved_kept = if pass == 0 && k >= 2 {
                 best_unboxed.and_then(|unboxed| {
                     if base_kept.contains(&unboxed) {
@@ -1231,7 +1227,10 @@ pub fn options(
             };
             for mut kept in [reserved_kept, Some(base_kept)].into_iter().flatten() {
                 kept.sort_unstable();
-                let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
+                let tools: Vec<&Tool> = kept
+                    .iter()
+                    .filter_map(|&i| ordered.get(i).copied())
+                    .collect();
                 let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
                 let per = limits
                     .max_label
@@ -1257,85 +1256,6 @@ pub fn options(
         }
     }
     Ok((read.len(), Vec::new()))
-}
-
-/// Default `core` toolbox read-only built-ins (`chat-prepare/src/toolboxes.rs`, `toolboxes.cjs`).
-/// Offered first in production; excluded from the unboxed connector reservation (#3550).
-const CORE_BUILTIN_TOOLS: [&str; 2] = ["get_current_time", "read_project_file"];
-
-/// Generic words from frame hints that do not name a specific connector tool.
-const HINT_STOP_WORDS: [&str; 22] = [
-    "the",
-    "user",
-    "framed",
-    "this",
-    "chat",
-    "for",
-    "with",
-    "and",
-    "from",
-    "that",
-    "request",
-    "get",
-    "something",
-    "done",
-    "tool",
-    "expected",
-    "lookup",
-    "action",
-    "about",
-    "into",
-    "using",
-    "only",
-];
-
-fn is_core_builtin(name: &[u16]) -> bool {
-    CORE_BUILTIN_TOOLS.iter().any(|builtin| {
-        name.len() == builtin.len()
-            && name
-                .iter()
-                .zip(builtin.bytes())
-                .all(|(&u, b)| u == u16::from(b))
-    })
-}
-
-fn ascii_topic_tokens(input: &[u16]) -> Vec<Vec<u8>> {
-    let mut out: Vec<Vec<u8>> = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
-    let flush = |cur: &mut Vec<u8>, out: &mut Vec<Vec<u8>>| {
-        if cur.len() >= 3 {
-            let stop = HINT_STOP_WORDS
-                .iter()
-                .any(|w| w.as_bytes() == cur.as_slice());
-            if !stop && !out.iter().any(|existing| existing == cur) {
-                out.push(std::mem::take(cur));
-                return;
-            }
-        }
-        cur.clear();
-    };
-    for &u in input.iter().take(256) {
-        if u <= 0x7f && (u as u8).is_ascii_alphanumeric() {
-            cur.push((u as u8).to_ascii_lowercase());
-        } else {
-            flush(&mut cur, &mut out);
-        }
-    }
-    flush(&mut cur, &mut out);
-    out
-}
-
-fn hint_overlap_score(hint_tokens: &[Vec<u8>], name: &[u16], description: &[u16]) -> usize {
-    let mut tool_tokens = ascii_topic_tokens(name);
-    for tok in ascii_topic_tokens(description) {
-        if !tool_tokens.iter().any(|existing| existing == &tok) {
-            tool_tokens.push(tok);
-        }
-    }
-    hint_tokens
-        .iter()
-        .filter(|ht| tool_tokens.iter().any(|tt| tt == *ht))
-        .count()
 }
 
 fn slice_to_tools<'a>(tools: &[&'a Tool], end: f64) -> Vec<&'a Tool> {
@@ -1474,6 +1394,19 @@ fn keys_of(v: Option<&Value>) -> R<u8> {
     Ok(bits)
 }
 
+fn connector_rank_of(v: Option<&Value>) -> R<Option<u32>> {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(u32::MAX)),
+        Some(Value::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= f64::from(u32::MAX) =>
+        {
+            Ok(Some(*n as u32))
+        }
+        _ => Err(Refusal::Input),
+    }
+}
+
 fn tool_of(v: &Value, work: &mut Work) -> R<Tool> {
     work.charge(0)?;
     Ok(Tool {
@@ -1484,6 +1417,7 @@ fn tool_of(v: &Value, work: &mut Work) -> R<Tool> {
         truthy: keys_of(v.get("truthy"))?,
         any_props: boolean(v.get("anyProps"))?,
         required: v.get("required").map(opt_strings).ok_or(Refusal::Input)??,
+        connector_rank: connector_rank_of(v.get("connector"))?,
     })
 }
 

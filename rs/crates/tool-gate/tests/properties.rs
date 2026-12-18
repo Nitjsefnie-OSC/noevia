@@ -65,6 +65,7 @@ fn tool() -> impl Strategy<Value = Tool> {
                 truthy: truthy & own,
                 any_props: any_props || own != 0,
                 required: required.into_iter().map(|r| r.map(units)).collect(),
+                connector_rank: None,
             },
         )
 }
