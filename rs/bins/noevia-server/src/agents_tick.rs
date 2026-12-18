@@ -34,6 +34,7 @@ use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -65,7 +66,7 @@ pub struct TickRunnerConfig {
     pub workspace_root: PathBuf,
     /// Pinned digest container image (`^[a-z0-9./-]+@sha256:[0-9a-f]{64}$`).
     pub container_image: String,
-    /// Hard wall-clock timeout for the zero-mount container (capped at 30s).
+    /// Hard wall-clock timeout for the zero-mount container (default 30s, capped at 180s).
     pub timeout: Duration,
     /// Maximum STDOUT bytes accepted before killing the container (capped at 32 KiB).
     pub max_stdout_bytes: usize,
@@ -317,6 +318,18 @@ pub async fn execute_sealed_tick_container(
     execute_container_with_script(cfg, TICK_STEP_PY_EMBEDDED, &["--stdin-json"], stdin_json).await
 }
 
+static CONTAINER_SEQ: AtomicU64 = AtomicU64::new(1);
+
+async fn force_remove_container(name: &str) {
+    let mut rm = tokio::process::Command::new("docker");
+    rm.args(["rm", "-f", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), rm.status()).await;
+}
+
 async fn execute_container_with_script(
     cfg: &TickRunnerConfig,
     python_code: &str,
@@ -331,12 +344,16 @@ async fn execute_container_with_script(
     let timeout = cfg
         .timeout
         .min(Duration::from_secs(MAX_RUNNER_TIMEOUT_SECS));
+    let seq = CONTAINER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let container_name = format!("noevia-tick-{}-{seq}", std::process::id());
 
     let mut cmd = tokio::process::Command::new("docker");
     cmd.args([
         "run",
         "--rm",
         "--pull=never",
+        "--name",
+        &container_name,
         "-i",
         "--network",
         "none",
@@ -360,7 +377,7 @@ async fn execute_container_with_script(
     cmd.args(extra_py_args);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
 
     let mut child = cmd
@@ -395,6 +412,7 @@ async fn execute_container_with_script(
             }
             if out.len().saturating_add(n) > cap {
                 let _ = child.kill().await;
+                force_remove_container(&container_name).await;
                 return Err(TickDispatchError::InvalidProposal("stdout_overflow"));
             }
             if let Some(slice) = chunk.get(..n) {
@@ -415,6 +433,7 @@ async fn execute_container_with_script(
         Ok(res) => res,
         Err(_) => {
             let _ = child.kill().await;
+            force_remove_container(&container_name).await;
             Err(TickDispatchError::InvalidProposal("runner_timeout"))
         }
     }
