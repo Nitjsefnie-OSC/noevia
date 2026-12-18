@@ -925,14 +925,18 @@ jobs:
             ln -s "$entry" "$ws/services/$(basename "$entry")"
           done
           ln -s "$PWD/core/code-sandbox" "$ws/services/code-sandbox"
+          ln -s "$PWD/.env.example" "$ws/.env.example"
+          ln -s "$PWD/rs" "$ws/apps/rs"
           for entry in "$PWD"/web/*; do
             base="$(basename "$entry")"
-            case "$base" in server|contracts|tests) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
+            case "$base" in server|contracts|tests|tools) ;; *) ln -s "$entry" "$ws/apps/web/$base" ;; esac
           done
-          mkdir -p "$ws/apps/web/server" "$ws/apps/web/contracts" "$ws/apps/web/tests"
+          mkdir -p "$ws/apps/web/server" "$ws/apps/web/contracts" "$ws/apps/web/tests" "$ws/apps/web/tools"
           cp -a "$PWD/core/server/." "$ws/apps/web/server/"
           cp -a "$PWD/core/contracts/." "$ws/apps/web/contracts/"
           cp -a "$PWD/core/tests/." "$ws/apps/web/tests/"
+          cp -a "$PWD/web/tools/." "$ws/apps/web/tools/"
+          cp -a "$PWD/core/tools/." "$ws/apps/web/tools/"
           mkdir -p "$ws/apps/web/server/wasm"
           cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" "$ws/apps/web/server/wasm/dav-parse.wasm"
           (cd "$ws/apps/web" && node tests/server/dav-parse-preflight.cjs)

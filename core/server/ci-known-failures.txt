@@ -36,3 +36,11 @@ specialist-page-save.test.cjs
 storage-login-check-770.test.cjs
 tool-exchange.test.cjs
 write-decline-666.test.cjs
+
+# #4253: pre-existing main path/env drifts after web v2 / monorepo split / #4247
+deployment-config.test.cjs
+gdrive-tools.test.cjs
+model-loader-contract.test.cjs
+project-docs-drive-659.test.cjs
+project-name-limit.test.cjs
+write-safety-658.test.cjs
