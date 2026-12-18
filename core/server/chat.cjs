@@ -411,9 +411,11 @@ function createChatHandler({
     // #778: once the routing question has opened the event stream, a later refusal is sent as an
     // error event on it rather than as a second set of headers. Before that, exactly as it was.
     let earlyStream = false;
+    let eventWire = null;
     const json = (r, status, payload) => {
       if (!earlyStream) return jsonOut(r, status, payload);
       send({ type: 'error', text: String(payload?.error || 'Request failed') });
+      eventWire?.stop();
       if (!r.writableEnded) r.end();
     };
     // User-perceived first-token time includes routing, model/context preparation and
@@ -473,7 +475,7 @@ function createChatHandler({
     res.on('error', () => {});
     // Chat port S7 (rust-chat-wire.cjs): the turn's headers, heartbeat and events. The front's relay reads them as
     // NDJSON and writes the event stream itself; anyone else gets the event stream from here, as before.
-    const eventWire = require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req));
+    eventWire = require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req));
 
     // Captured up front rather than resolved inside the stream loop: usage is
     // recorded after the upstream response has been iterated, and pinning the
@@ -1444,7 +1446,7 @@ function createChatHandler({
       if (!ready.ok) {
         const code = ready.code || 'machineUnreachable'; // #1851: or machineWrongModel
         console.warn(`[machines] ${routedRole || machineTarget.role} role's machine is ${ready.state}; the turn is not sent`);
-        if (earlyStream) { send({ type: 'error', code, text: ready.error }); res.end(); return; }
+        if (earlyStream) { send({ type: 'error', code, text: ready.error }); eventWire?.stop(); res.end(); return; }
         require('./chat-admission.cjs').log503(code === 'machineWrongModel' ? 'machine-wrong-model' : 'machine-unreachable'); // #1896
         return json(res, 503, { error: ready.error, code });
       }
@@ -1882,7 +1884,7 @@ function createChatHandler({
     // any model request; an automatically loaded one is taken back out of the prompt instead.
     if (pinnedSkill) {
       const missing = instructionSkills.unmetRequirements(pinnedSkill.manifest.requirements.toolboxes, selectedBoxes);
-      if (missing.length) { send({ type: 'error', code: 'skill_requirements_unmet', text: `This skill needs toolboxes that ${provider.label || 'this provider'} cannot use: ${missing.join(', ')}. Nothing was run.` }); res.end(); return; }
+      if (missing.length) { send({ type: 'error', code: 'skill_requirements_unmet', text: `This skill needs toolboxes that ${provider.label || 'this provider'} cannot use: ${missing.join(', ')}. Nothing was run.` }); eventWire?.stop(); res.end(); return; }
     }
     if (autoSkills.some((s) => instructionSkills.unmetRequirements(s.requires, selectedBoxes).length)) {
       wire = wire.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: m.content.replace(`\n\n${autoSkillBlock}`, '').replace(autoSkillBlock, '') } : m));
@@ -2319,7 +2321,7 @@ function createChatHandler({
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
       // #3603: a message too long for the model carries its code, so the client knows the turn was refused.
-      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});res.end();return;
+      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});eventWire.stop();res.end();return;
     }
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).
@@ -2580,7 +2582,7 @@ function createChatHandler({
         if (chatSignal.signal.aborted) break; // client went away; stop quietly
 
         send(provider.machine ? { type: 'error', code: 'machineUnreachable', text: chatMachines.connectError(machineTarget, err) } : { type: 'error', text: `${provider.label} unreachable: ${err.message}` });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
       if (!upstream.ok || !upstream.body) {
         const rawErr = (await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text;
@@ -2606,7 +2608,7 @@ function createChatHandler({
           }
         }
         send({ type: 'error', text: (isCtxOverflow && overflowResumes >= MAX_OVERFLOW_RESUMES) ? context.OVERFLOW_EXHAUSTED_TEXT : errText });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
 
       const toolCalls = new Map(); // index -> {id, name, args}
@@ -2634,7 +2636,7 @@ function createChatHandler({
             try {
               const evt = JSON.parse(payload);
               if(evt.choices?.[0]?.finish_reason==='length')send({type:'warning',text:'The model reached its thinking/answer token budget. This reply may be incomplete; try Low thinking or a narrower question.'});
-              if(evt.error){const text=chatgptProvider&&evt.error?.source==='chatgpt'&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});res.end();return;}
+              if(evt.error){const text=chatgptProvider&&evt.error?.source==='chatgpt'&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});eventWire?.stop();res.end();return;}
               const delta = evt.choices?.[0]?.delta || {};
               const meaningfulToolFragment = Array.isArray(delta.tool_calls) && delta.tool_calls.some(tc => tc?.id || tc?.function?.name || tc?.function?.arguments);
               // Detect output before handling usage: a compact provider may put
@@ -2710,11 +2712,11 @@ function createChatHandler({
         // #1574: named, with the wait it ran into. Tools run only after a round's stream ends, so none ran.
         if (err instanceof StreamIdleError) {
           send({ type: 'error', text: `The model sent no output for ${Number((err.ms / 1000).toFixed(1))} s after it started, so the reply was ended. No tool ran for this step. Try again, or choose another model.` });
-          break;
+          eventWire?.stop(); res.end(); return;
         }
         // Mapped text (#918): a stream that breaks mid-read must not show undici internals.
         send({ type: 'error', text: context.providerError(String(err?.message || ''), undefined, { partial: shownText }) });
-        break;
+        eventWire?.stop(); res.end(); return;
       }
       // Cut off mid-stream by a revoked skill: keep what was already shown, request no tools.
       if (skillRevocation) {
@@ -2758,6 +2760,7 @@ function createChatHandler({
         } catch (err) {
           // Mapped or fixed text (#918): never a V8 SyntaxError quoting the body, or undici internals.
           if (err !== FALLBACK_REPORTED) send({ type: 'error', text: context.providerError(String(err?.message || ''), undefined, { partial: shownText }) });
+          eventWire?.stop(); res.end(); return;
         }
       }
 
@@ -3205,7 +3208,7 @@ function createChatHandler({
     if (chatSignal.signal.aborted) return; // client gone — nothing more to write
     // Any path that saw a loaded skill revoked (round start, mid-stream, before or after an approval)
     // ends the reply with one explicit error; nothing after the revocation was run.
-    if (skillRevocation) { reportRevocation(); res.end(); return; }
+    if (skillRevocation) { reportRevocation(); eventWire?.stop(); res.end(); return; }
     if (cloudHold && !paused) {
       paused = true;
       send({ type: 'paused', reason: 'sensitive-tool-result', flag: cloudHold, applied: appliedWrites.length,

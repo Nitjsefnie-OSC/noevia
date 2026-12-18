@@ -719,9 +719,12 @@ export async function startChatStream(opts: {
           }).catch(() => undefined);
         }
       } else if (ev.type === 'error') {
+        // #3627: a too-long refusal is terminal before any model call; clear the kept wait immediately
+        // so Stop clears on that event instead of staying visible while polling history.
+        if (ev.code === 'message_too_long') clearKeptTurn(chatId);
         // web#301 review: the server ended a kept turn and said so while this tab was still connected. It may save nothing (no
         // text yet), so the short wait applies, not the long one for a turn still running elsewhere.
-        if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
+        else if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
         throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code } : {});
       } else if (ev.type === 'done') {
         if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince, true);

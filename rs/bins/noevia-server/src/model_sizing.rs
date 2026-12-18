@@ -43,6 +43,11 @@ const ADMIN_REQUIRED: &str = "Administrator required for shared model profiles";
 const IMPL_SUGGEST_ERROR: &str = "No settings suggested: the Rust sizing port did not confirm this suggestion and the JS one is not the smaller. Size the context manually and load-test it.";
 const IMPL_INPUTS_ERROR: &str = "Estimate unavailable: the memory estimate (Will it fit?) could not be confirmed by the Rust sizing port, and the JS estimate is not the larger one.";
 const NO_MODEL_FILE: &str = "The model file is not visible under noevia's read-only model mounts.";
+const MISSING_SPLIT_PART: &str =
+    "A split model part is missing under noevia's read-only model mounts.";
+/// Upper bound on split GGUF parts (`-00001-of-NNNNN`), matching llama.cpp's bounded splits
+/// and preventing a crafted filename from triggering tens of thousands of stat calls.
+const MAX_SPLIT_PARTS: u32 = 256;
 const NO_PROJECTOR: &str =
     "The vision projector is not visible under noevia's read-only model mounts.";
 
@@ -765,20 +770,99 @@ fn join(root: &str, rest: &str) -> String {
 /// Where the inference host mounts the model library (read-only): a preset's `model = /library/...`.
 pub(crate) const LIBRARY_PREFIX: &str = "/library/";
 
+/// Parses a split GGUF container path (`<stem>-<idx:05>-of-<total:05>.<ext>`) from the
+/// filename component only (never matching a directory segment). Returns `(stem_with_dir, idx, total, ext)`.
+fn parse_split_path(container: &str) -> Option<(&str, u32, u32, &str)> {
+    const SUFFIX_LEN: usize = 15; // "-00001-of-00002"
+    let slash = container.rfind('/').map_or(0, |i| i + 1);
+    let file = container.get(slash..)?;
+    let dot = file.rfind('.')?;
+    if dot + 1 >= file.len() || dot < SUFFIX_LEN {
+        return None;
+    }
+    let span = file.get(dot - SUFFIX_LEN..dot)?.as_bytes();
+    if span.first() != Some(&b'-') || span.get(6..10) != Some(b"-of-") {
+        return None;
+    }
+    let digits = |bs: &[u8]| -> Option<u32> {
+        if bs.len() != 5 || !bs.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(bs).ok()?.parse::<u32>().ok()
+    };
+    let idx = digits(span.get(1..6)?)?;
+    let total = digits(span.get(10..15)?)?;
+    Some((
+        container.get(..slash + dot - SUFFIX_LEN)?,
+        idx,
+        total,
+        file.get(dot..)?,
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelFileError {
+    Missing,
+    IncompleteSplit,
+}
+
 impl Sizing {
-    /// The size of the file a library path (`/library/...`) names, read from `LLAMACPP_LIBRARY_PATH` with the same
+    /// The size of the file a library path (`/library/...`) names (summing every shard of a split
+    /// model, `None` when any shard is missing), read from `LLAMACPP_LIBRARY_PATH` with the same
     /// containment as [`Sizing::local_file`] (the real path stays inside the library, so a link out is refused,
     /// and it must be a file). `None`: no library configured, not a library path, not a file, or unreadable.
     pub(crate) fn library_file_bytes(&self, container: &str) -> Option<u64> {
         if self.library_path.is_empty() || !container.starts_with(LIBRARY_PREFIX) {
             return None;
         }
-        self.local_file_path(container).map(|(_, size)| size)
+        self.local_model_file(Some(&FileRef::Path(container.to_owned())))
+            .ok()
+            .map(|(_, size)| size)
     }
 
     /// [`Sizing::local_file`] for a container path (the maintenance work, model_maint).
     pub(crate) fn local_file_path(&self, container: &str) -> Option<(PathBuf, u64)> {
         self.local_file(Some(&FileRef::Path(container.to_owned())))
+    }
+
+    /// Resolves a model file under the read-only mounts; for a split model (`-00001-of-NNNNN.<ext>`),
+    /// sums the byte size of every shard `1..=total` (each checked with [`Sizing::local_file`]) and
+    /// returns shard 1's real path for GGUF header metadata. Refuses (`IncompleteSplit`) when any
+    /// shard is missing, outside the mount, or the split index/count is invalid.
+    fn local_model_file(&self, r: Option<&FileRef>) -> Result<(PathBuf, u64), ModelFileError> {
+        let Some(FileRef::Path(container)) = r else {
+            return Err(ModelFileError::Missing);
+        };
+        let Some((primary_file, primary_size)) = self.local_file(r) else {
+            return Err(ModelFileError::Missing);
+        };
+        let Some((stem, idx, total, ext)) = parse_split_path(container) else {
+            return Ok((primary_file, primary_size));
+        };
+        if idx == 0 || total == 0 || idx > total || total > MAX_SPLIT_PARTS {
+            return Err(ModelFileError::IncompleteSplit);
+        }
+        if total == 1 {
+            return Ok((primary_file, primary_size));
+        }
+        let mut total_bytes: u64 = 0;
+        let mut first_shard: Option<PathBuf> = None;
+        for part in 1..=total {
+            let (path, size) = if part == idx {
+                (primary_file.clone(), primary_size)
+            } else {
+                let sibling = format!("{stem}-{part:05}-of-{total:05}{ext}");
+                self.local_file(Some(&FileRef::Path(sibling)))
+                    .ok_or(ModelFileError::IncompleteSplit)?
+            };
+            if part == 1 {
+                first_shard = Some(path);
+            }
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or(ModelFileError::IncompleteSplit)?;
+        }
+        Ok((first_shard.unwrap_or(primary_file), total_bytes))
     }
 
     /// llamacpp-manager.cjs `localFile`: the real file and its size under a read-only mount.
@@ -1046,8 +1130,14 @@ impl Sizing {
         let model_ref = flag(&args, &["--model", "-m"], preset_model);
         let mmproj_ref = flag(&args, &["--mmproj", "-mm"], preset_mmproj)
             .filter(|r| !matches!(r, FileRef::Path(p) if p.is_empty()));
-        let Some((model_file, model_bytes)) = self.local_file(model_ref.as_ref()) else {
-            return Err(Stop::Answer(404, error_body(NO_MODEL_FILE)));
+        let (model_file, model_bytes) = match self.local_model_file(model_ref.as_ref()) {
+            Ok(found) => found,
+            Err(ModelFileError::Missing) => {
+                return Err(Stop::Answer(404, error_body(NO_MODEL_FILE)));
+            }
+            Err(ModelFileError::IncompleteSplit) => {
+                return Err(Stop::Answer(404, error_body(MISSING_SPLIT_PART)));
+            }
         };
         let mmproj = match &mmproj_ref {
             Some(r) => match self.local_file(Some(r)) {
@@ -1449,5 +1539,105 @@ mod tests {
                 });
             assert_eq!(sizing.sizing_budget_gib(8.0), expected);
         }
+    }
+
+    #[test]
+    fn split_model_file_sums_every_part_and_refuses_when_a_part_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("split");
+        std::fs::create_dir(&sub).unwrap();
+        let p1 = sub.join("demo-00001-of-00003.gguf");
+        let p2 = sub.join("demo-00002-of-00003.gguf");
+        let p3 = sub.join("demo-00003-of-00003.gguf");
+        std::fs::write(&p1, vec![0u8; 100]).unwrap();
+        std::fs::write(&p2, vec![0u8; 250]).unwrap();
+        std::fs::write(&p3, vec![0u8; 150]).unwrap();
+
+        let engine = Arc::new(
+            server_stats::Engine::new(
+                server_stats::Kind::LlamaCpp,
+                "http://127.0.0.1:9/v1",
+                None,
+                server_stats::Timeouts::default(),
+            )
+            .unwrap(),
+        );
+        let root = dir.path().to_str().unwrap().to_owned();
+        let s = Sizing::from_lookup(server_stats::Kind::LlamaCpp, engine, &|k| match k {
+            "LLAMACPP_MODELS_PATH" | "LLAMACPP_LIBRARY_PATH" => Some(root.clone()),
+            _ => None,
+        });
+
+        // Complete 3-part split sums all three shards, whether referenced via shard 1 or shard 2.
+        let (f1, total1) = s
+            .local_model_file(Some(&FileRef::Path(
+                "/models/split/demo-00001-of-00003.gguf".into(),
+            )))
+            .unwrap();
+        assert_eq!(total1, 500);
+        assert_eq!(f1, std::fs::canonicalize(&p1).unwrap());
+        let (f2, total2) = s
+            .local_model_file(Some(&FileRef::Path(
+                "/models/split/demo-00002-of-00003.gguf".into(),
+            )))
+            .unwrap();
+        assert_eq!(total2, 500);
+        assert_eq!(f2, std::fs::canonicalize(&p1).unwrap());
+        assert_eq!(
+            s.library_file_bytes("/library/split/demo-00001-of-00003.gguf"),
+            Some(500)
+        );
+
+        // Missing middle shard refuses (cannot estimate) instead of counting only shard 1.
+        std::fs::remove_file(&p2).unwrap();
+        assert_eq!(
+            s.local_model_file(Some(&FileRef::Path(
+                "/models/split/demo-00001-of-00003.gguf".into(),
+            ))),
+            Err(ModelFileError::IncompleteSplit)
+        );
+        assert_eq!(
+            s.library_file_bytes("/library/split/demo-00001-of-00003.gguf"),
+            None
+        );
+
+        // A sibling symlink escaping the mount is refused as an incomplete split.
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), vec![0u8; 250]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &p2).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            s.local_model_file(Some(&FileRef::Path(
+                "/models/split/demo-00001-of-00003.gguf".into(),
+            ))),
+            Err(ModelFileError::IncompleteSplit)
+        );
+
+        // Invalid shard numbers refuse cleanly without unbounded stat loops.
+        for bad in [
+            "bad-00000-of-00002.gguf",
+            "bad-00003-of-00002.gguf",
+            "bad-00001-of-00000.gguf",
+            "bad-00001-of-99999.gguf",
+        ] {
+            std::fs::write(sub.join(bad), vec![0u8; 10]).unwrap();
+            assert_eq!(
+                s.local_model_file(Some(&FileRef::Path(format!("/models/split/{bad}")))),
+                Err(ModelFileError::IncompleteSplit),
+                "{bad}"
+            );
+        }
+
+        // A split-like directory name with an ordinary filename is NOT treated as split.
+        let dir_split = dir.path().join("pack-00001-of-00002.d");
+        std::fs::create_dir(&dir_split).unwrap();
+        std::fs::write(dir_split.join("plain.gguf"), vec![0u8; 77]).unwrap();
+        let (_, plain_total) = s
+            .local_model_file(Some(&FileRef::Path(
+                "/models/pack-00001-of-00002.d/plain.gguf".into(),
+            )))
+            .unwrap();
+        assert_eq!(plain_total, 77);
     }
 }

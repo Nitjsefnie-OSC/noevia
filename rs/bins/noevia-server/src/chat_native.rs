@@ -1113,6 +1113,7 @@ async fn drive_prepared(
         pre_request_slot: Mutex::new(None),
         emit_slot: Mutex::new(Weak::new()),
         context_size: AtomicU64::new(model_ctx),
+        terminal_error_emitted: AtomicBool::new(false),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1160,7 +1161,17 @@ async fn drive_prepared(
     if let Some(journal) = host.journal.get() {
         journal.finish().await;
     }
-    let left = matches!(ended, native::Ended::Left) || host.left();
+    let stopped = detach.as_ref().is_some_and(|d| d.stopped());
+    let stale_turn = host
+        .answers
+        .as_ref()
+        .is_some_and(|(_, _, _, mark)| !mark.latest());
+    // #3627: on a non-detached turn, chat_wire closes `tx` right after emitting a terminal error
+    // to a live client; scope that classification solely to persistence here (never override
+    // `Host::left()`, so in-turn cancellation and TurnMark fences remain untouched).
+    let error_reached_live_client =
+        host.terminal_error_emitted.load(Ordering::Acquire) && !stopped && !stale_turn;
+    let left = matches!(ended, native::Ended::Left) || (host.left() && !error_reached_live_client);
     // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
     // keeps its finished reply, whether or not the client is still there.
     let client = if left {
@@ -1637,6 +1648,9 @@ pub(crate) struct FrontHost {
     /// Weak handle to the active round's `TurnSlot` so `emit` marks it streaming on the first token without extending its lifetime.
     emit_slot: Mutex<Weak<crate::inference_queue::TurnSlot>>,
     context_size: AtomicU64,
+    /// #3627: set when a terminal `error` event is emitted while the client is still connected;
+    /// chat_wire ends the stream right away, so `tx.is_closed()` after that is not a client disconnect.
+    terminal_error_emitted: AtomicBool,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -2291,6 +2305,11 @@ impl Host for FrontHost {
             }
         }
         if !left {
+            if event.get("type").as_str() == Some("error") {
+                // #3627: chat_wire closes the client stream immediately after an error frame; record
+                // that the terminal error went out to a live client before `tx` closes.
+                self.terminal_error_emitted.store(true, Ordering::Release);
+            }
             let _ = push(
                 &self.tx,
                 &self.queued,
@@ -4652,6 +4671,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -5107,6 +5127,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         };
         (host, rx)
     }
@@ -5627,6 +5648,7 @@ mod tests {
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
             };
             (host, rx)
         };
@@ -6080,6 +6102,7 @@ mod tests {
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
         });
 
         let host_in = Arc::clone(&host);
@@ -6253,6 +6276,7 @@ mod tests {
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
             };
             (Arc::new(host), rx)
         };
@@ -6472,5 +6496,78 @@ mod engine_metrics_captured_fixture_tests {
             assert_eq!(enriched.get("drafted"), &js::n(23.0));
             assert_eq!(enriched.get("accepted"), &js::n(23.0));
         }
+    }
+
+    /// #3627 (MED #3): emitting a terminal error must NOT override `Host::left()` globally — once
+    /// the wire closes and a newer `TurnMark` starts in the same chat (even with `hold == true`),
+    /// `Host::left()` still reports `true` and `Host::cancelled()` resolves immediately.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn turn_mark_newer_turn_still_fences_left_and_cancelled_after_terminal_error_3627() {
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (hold, _) = tokio::sync::watch::channel(true);
+        let first_mark = TurnMark::start("qa-user-3627", "qa-chat-3627");
+        let host = FrontHost {
+            app: Arc::clone(&app),
+            user: "qa-user-3627".into(),
+            user_dir: d.path().to_path_buf(),
+            data_dir: d.path().to_path_buf(),
+            tx,
+            queued: Arc::new(Queued::default()),
+            saving: Mutex::new(Saving::new(TurnRecord::at(0))),
+            partial: PartialGate::default(),
+            journal: OnceLock::new(),
+            lease: Mutex::new(None),
+            lease_token: Mutex::new(None),
+            lease_model: Mutex::new(None),
+            ticket_current: Mutex::new(None),
+            approvals: approvals(&app),
+            client: engine_client(),
+            #[cfg(feature = "rust-storage-reads")]
+            default_key: None,
+            hold,
+            answers: Some((
+                "qa-chat-3627".into(),
+                "QA prompt".into(),
+                Some(1),
+                Arc::clone(&first_mark),
+            )),
+            turn_fence: None,
+            approved_at: AtomicI64::new(0),
+            egress: false,
+            local_turn: true,
+            diary_turn: AtomicBool::new(false),
+            uses_local_engine: true,
+            detach: None,
+            first_token: Arc::new(AtomicBool::new(false)),
+            pre_request_slot: Mutex::new(None),
+            emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
+        };
+        host.emit(&js::obj([
+            ("type", js::s("error")),
+            ("code", js::s("message_too_long")),
+            ("text", js::s("too long")),
+        ]));
+        assert!(host.terminal_error_emitted.load(Ordering::Acquire));
+        // Close the receiver (client/wire closed) and start a newer turn in the same chat.
+        drop(rx);
+        let _newer_mark = TurnMark::start("qa-user-3627", "qa-chat-3627");
+        assert!(
+            host.left(),
+            "TurnMark newer-turn fence must still mark Host::left() true after terminal_error_emitted"
+        );
+        tokio::time::timeout(Duration::from_millis(200), host.cancelled())
+            .await
+            .unwrap();
     }
 }
