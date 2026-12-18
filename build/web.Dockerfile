@@ -51,7 +51,7 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
       if grep -qx 'rust-export = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-export"; fi; \
       if grep -q '^rust-chatgpt-status = ' bins/noevia-server/Cargo.toml; then features="$features,rust-chatgpt-status"; fi; \
       cargo build --release --locked -p noevia-server --features "$features"; \
-      cp target/release/noevia-server /out/noevia-server; \
+      cp target/release/noevia-server /out/noevia-server; rm -f target/release/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
     else \
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
@@ -70,7 +70,7 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
     set -e; mkdir -p /out; \
     find /src -path /src/target -prune -o -type f -exec touch {} +; \
     cargo build --release --locked -p web-supervisor; \
-    cp target/release/noevia-web-supervisor /out/noevia-web-supervisor
+    cp target/release/noevia-web-supervisor /out/noevia-web-supervisor; rm -f target/release/noevia-web-supervisor
 
 # The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
 # SHA256SUMS and built alone with its own lock). Installed under /opt/autoengine (binary + rules and the
@@ -87,7 +87,7 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
     if [ -f vendor/ae-plan/Cargo.toml ]; then \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
       cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
-      cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; \
+      cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; rm -f vendor/ae-plan/target/release/ae-plan; \
       cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
 
