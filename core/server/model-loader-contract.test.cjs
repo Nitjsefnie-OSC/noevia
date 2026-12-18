@@ -74,19 +74,33 @@ function serverCalls() {
   return out;
 }
 
+// Optional probe endpoints that the browser handles 404 on when the manager omits them.
+const OPTIONAL_BROWSER_PROBES = new Set(['GET /api/v1/card']);
+
 function browserCalls() {
-  const dir = path.join(root, 'apps', 'web', 'src', 'components', 'models');
+  const dirs = [
+    path.join(root, 'apps', 'web', 'src', 'v2', 'data'),
+    path.join(root, 'apps', 'web', 'src', 'shared', 'models'),
+  ].filter((d) => fs.existsSync(d));
   const out = new Set();
-  for (const f of fs.readdirSync(dir).filter(f => /\.tsx?$/.test(f))) {
-    const src = fs.readFileSync(path.join(dir, f), 'utf8');
-    // mm<T>(`path`, {...}) and the download queue's act(`path`) helper (always POST, empty body).
-    for (const m of src.matchAll(/\b(mm|act)(?:<[^()]*?>)?\(\s*([`'])((?:(?!\2).)*)\2/g)) {
-      const [, fn, , raw] = m;
-      // Options belong to this call only: stop at the next mm call on the same line.
-      const rest = src.slice(m.index + m[0].length).split('\n')[0].split(/\bmm(?:<|\()/)[0];
-      if (fn === 'act' && f !== 'DownloadTab.tsx') continue;
-      const method = fn === 'act' ? 'POST' : (/method:\s*'(GET|POST|PUT|DELETE)'/.exec(rest)?.[1] || (/\bbody\b/.test(rest) ? 'POST' : 'GET'));
-      out.add(key(method, '/api/v1/' + cleanPath(raw)));
+  for (const dir of dirs) {
+    for (const f of fs.readdirSync(dir).filter(f => /\.tsx?$/.test(f))) {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8');
+      // mm<T>(`path`, {...})
+      for (const m of src.matchAll(/\bmm(?:<[^()]*?>)?\(\s*([`'])((?:(?!\1).)*)\1/g)) {
+        const [, , raw] = m;
+        const rest = src.slice(m.index + m[0].length).split('\n')[0].split(/\bmm(?:<|\()/)[0];
+        const method = /method:\s*'(GET|POST|PUT|DELETE)'/.exec(rest)?.[1] || (/\bbody\b/.test(rest) ? 'POST' : 'GET');
+        out.add(key(method, '/api/v1/' + cleanPath(raw)));
+      }
+      // Direct readJson/apiFetch(`/api/model-manager/...`) calls in v2 data modules.
+      for (const m of src.matchAll(/(?:readJson|apiFetch)\(\s*([`'])\/api\/model-manager\/((?:(?!\1).)*)\1/g)) {
+        const [, , raw] = m;
+        const rest = src.slice(m.index + m[0].length).split('\n')[0];
+        const method = /method:\s*'(GET|POST|PUT|DELETE)'/.exec(rest)?.[1] || 'GET';
+        const k = key(method, '/api/v1/' + cleanPath(raw));
+        if (raw && !OPTIONAL_BROWSER_PROBES.has(k)) out.add(k);
+      }
     }
   }
   return out;
@@ -106,10 +120,13 @@ test('the doc route table matches the routes model-loader serves', () => {
 test('every route web calls is served, and the doc marks each caller kind', () => {
   const rows = documented(), code = served();
   const server = serverCalls(), browser = browserCalls();
-  assert.ok(server.size >= 3 && browser.size > 20, 'caller scans look broken');
+  assert.ok(server.size >= 3 && browser.size >= 8, `caller scans look broken (server=${server.size}, browser=${browser.size})`);
   for (const k of [...server, ...browser]) assert.ok(code.has(k), `web calls ${k}, which model-loader does not serve`);
   assert.deepEqual([...rows].filter(([, who]) => who.has('server')).map(([k]) => k).sort(), [...server].sort(), 'doc "server" rows differ from the routes the web server calls');
-  assert.deepEqual([...rows].filter(([, who]) => who.has('browser')).map(([k]) => k).sort(), [...browser].sort(), 'doc "browser" rows differ from the routes the admin UI calls');
+  // Classic UI (components/models) was retired in PB29; v2 calls a subset of the documented browser routes
+  // while model-loader continues serving the full v1 admin surface. Every live v2 browser call must be marked "browser".
+  const docBrowser = new Set([...rows].filter(([, who]) => who.has('browser')).map(([k]) => k));
+  assert.deepEqual(diff(browser, docBrowser), [], 'web v2 calls browser routes not marked "browser" in the contract doc');
   for (const [k, who] of rows) assert.ok([...who].every(w => ['server', 'browser', 'proxy', 'healthcheck'].includes(w)), `unknown caller kind on ${k}`);
 });
 

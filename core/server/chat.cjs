@@ -2510,6 +2510,8 @@ function createChatHandler({
             summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
           });
           roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
+          // #1587: an answer resting on a shortened tool result says so (#1551 shortens instead of failing).
+          if(continuation.truncated>0)send({type:'warning',text:`${continuation.truncated===1?'A tool result was':`${continuation.truncated} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.`});
           if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
         } catch(error) { send({type:'error',text:error.message}); break; }
       }

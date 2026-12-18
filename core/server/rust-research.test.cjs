@@ -133,8 +133,8 @@ test('Kiwix keeps the page cleaner research used to lend it', () => {
 // a secret in by hand, which is how that slipped through; these read the wiring itself.
 test('index.cjs hands the lease and the bridge the secret it took before clientFromEnv deleted it', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
-  const taken = index.indexOf("const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || '');");
-  const deleted = index.indexOf('clientFromEnv(process.env)');
+  const taken = index.indexOf("const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);");
+  const deleted = index.indexOf('clientFromEnv(process.env');
   assert.ok(taken > 0 && deleted > 0 && taken < deleted, 'the secret is taken before clientFromEnv removes it from process.env');
   assert.equal(index.slice(deleted).includes('process.env.NOEVIA_PROJECT_STORE_TOKEN'), false, 'nothing reads the deleted variable afterwards');
   for (const ctor of ["require('./inference-admission-lease.cjs').createAdmissionRoutes({", "require('./rust-research-bridge.cjs').createResearchBridge({"]) {

@@ -21,7 +21,9 @@ test('projects.cjs keeps no copy of the name cap: the Rust front cuts project na
 });
 
 test('the client reads the identical JSON file (src/project-limits.ts), so the dialogs cannot drift from the server cap', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/project-limits.ts'), 'utf8');
+  const file = [path.join(__dirname, '../src/shared/project-limits.ts'), path.join(__dirname, '../../web/src/shared/project-limits.ts')].find((p) => fs.existsSync(p));
+  assert.ok(file, 'web/src/shared/project-limits.ts not found');
+  const src = fs.readFileSync(file, 'utf8');
   assert.match(src, /project-limits\.json/);
   assert.match(src, /PROJECT_NAME_MAX_LENGTH/);
 });

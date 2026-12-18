@@ -90,7 +90,10 @@ test('a coworker conversation offers the tool, asks with the card, and sends the
   assert.equal(r.pending.name, WRITE);
   assert.equal(r.pending.once, true, 'the card says it is a one-call approval');
   assert.deepEqual(JSON.parse(r.pending.args), { title: 'QA plan', content: '# QA\nbody' });
-  assert.deepEqual(r.saves, [{ user: h.user.id, projectId: COWORKER, chatId: CONVERSATION, title: 'QA plan', content: '# QA\nbody' }]);
+  assert.equal(r.saves.length, 1);
+  const { writeFence, ...saved } = r.saves[0];
+  assert.deepEqual(saved, { user: h.user.id, projectId: COWORKER, chatId: CONVERSATION, title: 'QA plan', content: '# QA\nbody' });
+  assert.match(String(writeFence || ''), require('./tool-write-fence.cjs').LEASE, 'writeFence lease travels to the front');
   const done = r.events.find((e) => e.type === 'tool_result' || (e.type === 'tool' && e.result));
   assert.ok(JSON.stringify(r.events).includes('/spaces/space-1/page-1'), `the link reaches the stream: ${JSON.stringify(done)}`);
 });
