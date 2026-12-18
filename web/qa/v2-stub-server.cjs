@@ -548,7 +548,7 @@ const state = {
     },
   ],
   approvals: [{ chat: 'qa-c2', id: 'qa-ap1', kind: 'write', card: { id: 'qa-ap1', name: 'write_file', args: '{"path":"Plans/groceries.md"}', target: 'Plans/groceries.md', targetKind: 'drive', provenance: [{ source: 'a web page', field: 'content' }] } }],
-  reasoningDefault: 'default',
+  reasoningDefault: 'default', reasoningMax: process.env.QA_MAX_EFFORT || 'high',
   // G9/G10/G12 Settings > Integrations (synthetic, in memory). Drive: a device-code sign-in that Google "approves" 5 seconds after Connect; a
   // Nextcloud sign-in that is handed over on the third check; providers and ChatGPT as the real routes shape them.
   drive: { id: 'gdrive', state: process.env.QA_CONNECT === 'drive' ? 'connected' : 'disconnected', email: process.env.QA_CONNECT === 'drive' ? 'qa.tester@gmail.com' : null, connectAt: 0,
@@ -2188,7 +2188,14 @@ http.createServer(async (req, res) => {
     state.idleUnload.applied = true;
     return json({ unloaded: b.unload ? resident : [] });
   }
-  if (p === '/api/reasoning-settings') { if (req.method === 'PUT') state.reasoningDefault = b.default; return json({ default: state.reasoningDefault, effort: 'default', mode: 'real', admin: true }); }
+  if (p === '/api/reasoning-settings') {
+    if (req.method === 'PUT') {
+      if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+      if (b.default) state.reasoningDefault = b.default;
+      if (b.maxEffort) state.reasoningMax = b.maxEffort;
+    }
+    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: 'real', admin: USER.role === 'admin' });
+  }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }
   if (p === '/api/auto-roles') {

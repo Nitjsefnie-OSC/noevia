@@ -1594,8 +1594,13 @@ function createChatHandler({
     // effort is the account default: a project's own reasoningEffort is an explicit choice and is kept.
     const effortFrom = turnEffort ? { ...project, reasoningEffort: turnEffort } : project;
     const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
-    const effort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
+    const uncappedEffort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
       : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null, message);
+    // Missing or invalid `reasoning_effort_max` row intentionally means no cap ('high') for older databases.
+    const maxEffortSetting = authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_max'").get()?.value;
+    const effort = (authn && authn.user?.role !== 'admin' && typeof reasoningEffort.capEffort === 'function')
+      ? reasoningEffort.capEffort(uncappedEffort, maxEffortSetting)
+      : uncappedEffort;
     // #1788 reopen + #3635: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
     // Automatic turn routed Fast at the account-default effort runs with thinking OFF on the local engine, through the
     // template switch the describe call uses (enable_thinking: false; gemma-4 and Qwen3/3.5 templates read it, others

@@ -1429,8 +1429,8 @@ pub fn prepare_project_files_with(
     }))
 }
 
-/// Reads SQLite settings rows `reasoning_effort_default` and `auto_sampling_presets_enabled` fresh.
-fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
+/// Reads SQLite settings rows `reasoning_effort_default`, `reasoning_effort_max`, and `auto_sampling_presets_enabled` fresh.
+fn settings_rows(app: &App) -> Option<(JValue, JValue, JValue)> {
     let read = |key: &str| -> Option<JValue> {
         let row = app
             .writes
@@ -1456,6 +1456,7 @@ fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
     };
     Some((
         read("reasoning_effort_default")?,
+        read("reasoning_effort_max")?,
         read("auto_sampling_presets_enabled")?,
     ))
 }
@@ -2221,7 +2222,7 @@ async fn serve(
     let Ok(Some((
         (chat_framing, step_supervision, tool_gate, routing_modes, system_one, provenance),
         multimodal_enabled,
-        (effort_default, sampling_presets),
+        (effort_default, effort_max, sampling_presets),
     ))) = flags_and_settings
     else {
         return Outcome::Defer("flags");
@@ -3400,6 +3401,11 @@ async fn serve(
             message,
         )
     };
+    // #4202: enforce admin-configured maximum thinking level for non-admin members on the server.
+    // A missing or non-text `reasoning_effort_max` row intentionally means no cap ("high") for
+    // backwards compatibility with older databases; only validated admin PUT writes the row.
+    let max_effort = effort_max.as_str().unwrap_or("high");
+    let chosen_effort = enforce_effort_cap(authn.user.role, chosen_effort, max_effort);
     let kind_env = std::env::var("MODEL_MANAGER_KIND")
         .ok()
         .or_else(|| dep.manager_enabled.then(|| dep.kind.clone()));
@@ -5163,6 +5169,56 @@ mod explicit_role_thinking_tests {
             !template_allows_tools(model),
             "template_allows_tools must consult chat_tool_move_native::gate() cached verdicts"
         );
+    }
+
+    #[test]
+    fn enforce_effort_cap_caps_members_not_admins_4202() {
+        use chat_prepare::effort::Effort;
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Default, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "default"),
+            Effort::Default
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Low, "default"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "high"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::High, "low"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::Default, "low"),
+            Effort::Default
+        );
+    }
+}
+
+/// Enforces the admin-configured member thinking cap (#4202). Admins keep their chosen effort;
+/// non-admin members are clamped to `max_effort` on the server regardless of client payload.
+fn enforce_effort_cap(
+    role: server_auth::Role,
+    chosen: chat_prepare::effort::Effort,
+    max_effort: &str,
+) -> chat_prepare::effort::Effort {
+    if role == server_auth::Role::Admin {
+        return chosen;
+    }
+    match server_reasoning_settings::cap_effort(chosen.as_str(), max_effort) {
+        "low" => chat_prepare::effort::Effort::Low,
+        "high" => chat_prepare::effort::Effort::High,
+        _ => chat_prepare::effort::Effort::Default,
     }
 }
 

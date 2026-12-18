@@ -263,7 +263,21 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
         (Method::GET, ["feed", "messages"]) => feed_messages(svc, user, q).await,
         (Method::POST, ["feed", "reply"]) => {
-            feed_reply_as(app.config.data_dir.clone(), svc, user, body, trigger).await
+            let max_effort = if authn.user.role == Role::Admin {
+                "high".to_owned()
+            } else {
+                crate::reasoning_settings_routes::read_member_max_effort(app)
+            };
+            feed_reply_as(
+                app.config.data_dir.clone(),
+                svc,
+                user,
+                body,
+                trigger,
+                authn.user.role,
+                &max_effort,
+            )
+            .await
         }
         (Method::POST, ["feed", "proposals", id, "confirm"]) => {
             feed_proposal_confirm(app.config.data_dir.clone(), svc, user, (*id).to_owned(), body)
@@ -296,7 +310,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         (Method::GET, ["summary"]) => summary(svc, user, q).await,
         (Method::GET, ["runs"]) => runs(svc, user, q).await,
-        (Method::POST, ["runs"]) => create(svc, user, body, trigger).await,
+        (Method::POST, ["runs"]) => {
+            let max_effort = if authn.user.role == Role::Admin {
+                "high".to_owned()
+            } else {
+                crate::reasoning_settings_routes::read_member_max_effort(app)
+            };
+            create(svc, user, body, trigger, authn.user.role, &max_effort).await
+        }
         (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
         (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
         (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
@@ -1954,7 +1975,33 @@ pub(crate) async fn run_steer(svc: Arc<Service>, user: String, id: String, body:
     }
 }
 
-async fn create(svc: Arc<Service>, user: String, body: Body, trigger: &'static str) -> Answer {
+/// Enforces the admin-configured member thinking cap on agent tasks (#4202 MED-2).
+/// Maps agent `"medium"` <-> canonical `"default"`; missing/corrupt max row defaults to `"high"`
+/// (uncapped) by design for older databases. Admins are uncapped.
+pub(crate) fn cap_agent_effort(role: Role, effort: String, max_effort: &str) -> String {
+    if role == Role::Admin {
+        return effort;
+    }
+    let mapped = match effort.as_str() {
+        "low" => "low",
+        "medium" => "default",
+        _ => "high",
+    };
+    match server_reasoning_settings::cap_effort(mapped, max_effort) {
+        "low" => "low".to_owned(),
+        "default" => "medium".to_owned(),
+        _ => "high".to_owned(),
+    }
+}
+
+async fn create(
+    svc: Arc<Service>,
+    user: String,
+    body: Body,
+    trigger: &'static str,
+    role: Role,
+    max_effort: &str,
+) -> Answer {
     let o = object(body).await?;
     if o.contains_key("routineId") {
         return Err(Box::new(bad(
@@ -2024,6 +2071,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body, trigger: &'static s
                     )));
                 }
             };
+            let effort = cap_agent_effort(role, effort, max_effort);
             let approval = match o.get("approval") {
                 None | Some(Value::Null) => "ask".to_owned(),
                 Some(Value::String(a)) if matches!(a.as_str(), "ask" | "auto") => a.clone(),
@@ -3774,7 +3822,7 @@ async fn feed_reply(
     user: String,
     body: Body,
 ) -> Answer {
-    feed_reply_as(data_dir, svc, user, body, "manual").await
+    feed_reply_as(data_dir, svc, user, body, "manual", Role::Admin, "high").await
 }
 
 /// A reply in the feed; a task it starts is recorded with `trigger` (noevia#4085: only `manual` may load a model).
@@ -3784,6 +3832,8 @@ async fn feed_reply_as(
     user: String,
     body: Body,
     trigger: &'static str,
+    role: Role,
+    max_effort: &str,
 ) -> Answer {
     let o = object(body).await?;
     for k in o.keys() {
@@ -3871,6 +3921,7 @@ async fn feed_reply_as(
         Some(Value::String(e)) if matches!(e.as_str(), "low" | "medium" | "high") => e.clone(),
         _ => return Err(Box::new(bad("Effort must be low, medium or high.", "bad_effort"))),
     };
+    let effort = cap_agent_effort(role, effort, max_effort);
     let approval = match o.get("approval") {
         None | Some(Value::Null) => "ask".to_owned(),
         Some(Value::String(a)) if matches!(a.as_str(), "ask" | "auto") => a.clone(),
@@ -4673,6 +4724,8 @@ mod channels_authz_tests {
                 "user-b".into(),
                 Body::from(json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string()),
                 "manual",
+                Role::Admin,
+                "high",
             ).await,
         ).await;
         assert_eq!(st, 404, "another user's channel must return 404: {v}");
@@ -4684,6 +4737,8 @@ mod channels_authz_tests {
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"}).to_string()),
                 "manual",
+                Role::Admin,
+                "high",
             ).await,
         ).await;
         assert_eq!(st, 404, "missing channel must return 404: {v}");
@@ -4695,6 +4750,8 @@ mod channels_authz_tests {
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string()),
                 "manual",
+                Role::Admin,
+                "high",
             ).await,
         ).await;
         assert_eq!(st, 400, "invalid channel name must return 400: {v}");
@@ -4706,6 +4763,8 @@ mod channels_authz_tests {
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string()),
                 "manual",
+                Role::Admin,
+                "high",
             ).await,
         ).await;
         assert_eq!(st, 400, "reserved channel slug must return 400: {v}");
@@ -4718,6 +4777,8 @@ mod channels_authz_tests {
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"}).to_string()),
                 "manual",
+                Role::Admin,
+                "high",
             ).await,
         ).await;
         assert_eq!(st, 202, "own channel task must be accepted: {v}");
@@ -4819,7 +4880,7 @@ mod channels_authz_tests {
                 None,
             );
             let body = Body::from(json!({ "text": "check the disks" }).to_string());
-            let answered = feed_reply_as(Some(tmp.path().to_path_buf()), svc, "user-a".into(), body, trigger).await;
+            let answered = feed_reply_as(Some(tmp.path().to_path_buf()), svc, "user-a".into(), body, trigger, Role::Admin, "high").await;
             assert!(answered.is_ok_and(|r| r.status().is_success()), "{trigger}");
             let runs = store.runs("user-a", None, None, 10).expect("runs");
             assert_eq!(runs.len(), 1, "{trigger}");

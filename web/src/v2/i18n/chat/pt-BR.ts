@@ -235,6 +235,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.lowHint": "Respostas rápidas",
   "chat.model.effort.highHint": "Pensa por mais tempo",
   "chat.model.effortAdminOnly": "Somente um administrador pode alterar o esforço padrão.",
+  "chat.model.effortCapped": "Até {max} (definido pelo administrador)",
   "chat.model.effortFailed": "Não foi possível alterar o esforço.",
   "chat.model.moreInEngine": "Mais modelos…",
   "chat.model.thisServer": "Este servidor",

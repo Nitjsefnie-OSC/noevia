@@ -204,6 +204,8 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Basso",
   "settings.engine.effortHigh": "Alto",
+  "settings.engine.maxEffort": "Massimo per i membri",
+  "settings.engine.maxEffortHint": "Livello massimo di ragionamento che i membri possono scegliere per una chat.",
   "settings.engine.sampling": "Campionamento",
   "settings.engine.samplingLabel": "Usa il campionamento consigliato di ogni modello",
   "settings.engine.samplingHint": "Temperatura e top-p dalla scheda del modello.",
