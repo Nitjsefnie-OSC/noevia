@@ -6993,10 +6993,12 @@ mod engine_metrics_captured_fixture_tests {
         );
 
         // drive_prepared must finish bounded by TITLE_SAVE_WAIT (well under shutdown DRAIN = 5 s).
-        tokio::time::timeout(Duration::from_secs(4), drive)
-            .await
-            .expect("drive_prepared must not stall past TITLE_SAVE_WAIT")
-            .unwrap();
+        let finished = tokio::time::timeout(Duration::from_secs(4), drive).await;
+        assert!(
+            finished.is_ok(),
+            "drive_prepared must not stall past TITLE_SAVE_WAIT: {finished:?}"
+        );
+        assert!(finished.unwrap().is_ok());
         assert!(
             started.elapsed() < Duration::from_secs(4),
             "drive_prepared took too long: {:?}",
