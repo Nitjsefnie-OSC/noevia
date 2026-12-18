@@ -3511,8 +3511,7 @@ fn run_schedule_tick(
         .drain(..)
         .filter(|p| {
             let age = now.saturating_sub(p.due_at_ms);
-            age >= 0
-                && age <= crate::agents_routes::CATCH_UP_MS
+            (0..=crate::agents_routes::CATCH_UP_MS).contains(&age)
                 && !fresh_keys.contains(&(p.user.clone(), p.id.clone()))
         })
         .collect();
