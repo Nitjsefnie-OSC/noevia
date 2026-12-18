@@ -41,6 +41,8 @@ pub enum TickDispatchError {
     TaskToolsDisabled,
     UserPaused,
     InvalidProposal(&'static str),
+    NonUtf8Input,
+    ControlCharsForbidden,
     Refused(server_agents::Refusal),
     StoreError(String),
 }
@@ -86,10 +88,18 @@ pub fn dispatch_tick_proposal(
         return Err(TickDispatchError::InvalidProposal("bad_prompt"));
     }
 
-    // Check raw unsanitized family BEFORE `sanitize_slug`, plus canonical server Diary guards.
-    if proposal.family.validate_no_diary().is_err() {
-        audit_denied(svc, user, now_ms, "diary_marker");
-        return Err(TickDispatchError::DiaryForbidden);
+    // Single-authority fail-closed check: reject control characters and canonical Diary markers
+    // on raw unsanitized family BEFORE `sanitize_slug`, plus title/prompt/hash/feeling_words.
+    match proposal.validate_no_diary() {
+        Ok(()) => {}
+        Err(TickError::ControlCharsForbidden) => {
+            audit_denied(svc, user, now_ms, "control_chars");
+            return Err(TickDispatchError::ControlCharsForbidden);
+        }
+        Err(_) => {
+            audit_denied(svc, user, now_ms, "diary_marker");
+            return Err(TickDispatchError::DiaryForbidden);
+        }
     }
     if let Some(raw_box) = proposal.family.raw_box_id() {
         if text_touches_diary_canonical(raw_box) {
@@ -155,6 +165,43 @@ pub fn dispatch_tick_proposal(
             "create_task_triggered_checked failed: {err:?}"
         ))),
     }
+}
+
+/// Single-authority fail-closed server ingress for raw runner-emitted `tick_proposal.json` bytes.
+///
+/// Rejects non-UTF-8 bytes, control characters, oversized payloads, and any canonical Diary marker
+/// BEFORE constructing or dispatching a governed Agents run.
+pub fn dispatch_tick_proposal_bytes(
+    svc: &Arc<Service>,
+    user: &str,
+    privacy: SessionPrivacy,
+    raw_proposal_bytes: &[u8],
+    now_ms: i64,
+) -> Result<String, TickDispatchError> {
+    let proposal = match TickProposal::from_json_bytes(raw_proposal_bytes) {
+        Ok(p) => p,
+        Err(TickError::NonUtf8Input) => {
+            audit_denied(svc, user, now_ms, "non_utf8");
+            return Err(TickDispatchError::NonUtf8Input);
+        }
+        Err(TickError::ControlCharsForbidden) => {
+            audit_denied(svc, user, now_ms, "control_chars");
+            return Err(TickDispatchError::ControlCharsForbidden);
+        }
+        Err(TickError::DiaryMarkerDetected | TickError::DiaryForbidden) => {
+            audit_denied(svc, user, now_ms, "diary_marker");
+            return Err(TickDispatchError::DiaryForbidden);
+        }
+        Err(TickError::StateTooLarge) => {
+            audit_denied(svc, user, now_ms, "proposal_too_large");
+            return Err(TickDispatchError::InvalidProposal("proposal_too_large"));
+        }
+        Err(_) => {
+            audit_denied(svc, user, now_ms, "invalid_proposal_json");
+            return Err(TickDispatchError::InvalidProposal("invalid_proposal_json"));
+        }
+    };
+    dispatch_tick_proposal(svc, user, privacy, &proposal, now_ms)
 }
 
 /// Feed a completed run or approval decision back into `TickEngine` (`7.5x` setback +

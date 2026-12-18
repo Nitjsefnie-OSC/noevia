@@ -443,4 +443,112 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn tick_telemetry_http_route_enforces_flag_auth_role_method_and_scrubbed_body(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use http_body_util::BodyExt as _;
+        use server_store::{db_path, rusqlite::Connection};
+
+        let make_app = |flag_on: bool| -> Result<
+            (tempfile::TempDir, Connection, Arc<App>),
+            Box<dyn std::error::Error>,
+        > {
+            let dir = tempfile::tempdir()?;
+            let db = Connection::open(db_path(dir.path()))?;
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))?;
+            let now = crate::identity::now_ms();
+            let uid = "00000000-0000-4000-8000-000000000042";
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synth','synth','Synth','admin','unused','wa',?2,?2)",
+                (uid, now),
+            )?;
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synth','127.0.0.1')",
+                (
+                    server_auth::js::digest("synth-tick-session"),
+                    uid,
+                    server_auth::js::digest("synth-tick-csrf"),
+                    now,
+                    now + 60_000,
+                ),
+            )?;
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES('feature:nativeClientAuth','true')",
+                [],
+            )?;
+            let flag_val = if flag_on { "1" } else { "0" };
+            let cfg = crate::config::Config::from_lookup(|key| match key {
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+                "NOEVIA_START_ID" => Some("22222222222222222222222222222222".into()),
+                "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+                "TRUST_PROXY" => Some("true".into()),
+                "NOEVIA_BRAIN_HANDOVER_V1" => Some(flag_val.into()),
+                _ => None,
+            })?;
+            Ok((dir, db, App::new(cfg)))
+        };
+
+        let make_req =
+            |method: &str, signed: bool| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+                let mut b = Request::builder()
+                    .method(method)
+                    .uri(TICK)
+                    .header("origin", "https://noevia.example.test");
+                if signed {
+                    b = b
+                        .header(
+                            "cookie",
+                            "cowork_session=synth-tick-session; cowork_csrf=synth-tick-csrf",
+                        )
+                        .header("x-csrf-token", "synth-tick-csrf");
+                }
+                Ok(b.body(Body::empty())?)
+            };
+
+        // 1. Feature flag OFF (default): unauthenticated -> 401; authenticated admin -> 404.
+        let (_dir_off, _db_off, app_off) = make_app(false)?;
+        let r_unauth_off = serve(&app_off, make_req("GET", false)?, TICK.to_owned()).await;
+        assert_eq!(r_unauth_off.status(), StatusCode::UNAUTHORIZED);
+        let r_admin_off = serve(&app_off, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_admin_off.status(), StatusCode::NOT_FOUND);
+
+        // 2. Feature flag ON: 401 unauth, 403 member, 405 POST admin, 200 GET admin.
+        let (_dir_on, db_on, app_on) = make_app(true)?;
+        let r_unauth_on = serve(&app_on, make_req("GET", false)?, TICK.to_owned()).await;
+        assert_eq!(r_unauth_on.status(), StatusCode::UNAUTHORIZED);
+
+        db_on.execute("UPDATE users SET role='member'", [])?;
+        let r_member = serve(&app_on, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_member.status(), StatusCode::FORBIDDEN);
+
+        db_on.execute("UPDATE users SET role='admin'", [])?;
+        let r_post = serve(&app_on, make_req("POST", true)?, TICK.to_owned()).await;
+        assert_eq!(r_post.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        assert!(app_on
+            .brain_harness
+            .record_tick_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::HealthCheck,
+                false,
+                true,
+                now_u64,
+            )
+            .is_ok());
+        let r_ok = serve(&app_on, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_ok.status(), StatusCode::OK);
+        let body_bytes = r_ok.into_body().collect().await?.to_bytes();
+        let tel: autorouter::tick::TickNowTelemetry = serde_json::from_slice(&body_bytes)?;
+        assert_eq!(tel.v, 1);
+        assert!(tel.backed_off_families.contains(&"health_check".to_owned()));
+        assert!(tel
+            .backed_off_needs
+            .contains(&autorouter::tick::NeedKind::Maintenance));
+        Ok(())
+    }
 }

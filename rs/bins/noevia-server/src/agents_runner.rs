@@ -858,6 +858,13 @@ impl Service {
         let _ = self.tick_harness.set(harness);
     }
 
+    fn is_tick_run(&self, run: &str) -> bool {
+        self.tick_families
+            .lock()
+            .ok()
+            .is_some_and(|m| m.contains_key(run))
+    }
+
     fn record_tick_approval_rejected(&self, run: &str, now_ms: i64) {
         let family = self
             .tick_families
@@ -2981,6 +2988,10 @@ impl Service {
                         "denied",
                         Some("flag-off"),
                     );
+                    if self.is_tick_run(run) {
+                        // Wave 4 N2/M6: never continue a rhythm_tick into a toolless completion or false win.
+                        return Err(Stop::Failed("task_tools_disabled"));
+                    }
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -3450,6 +3461,7 @@ impl Service {
                             }
                             _ => {
                                 let _ = self.store.set_feed_approval_state(user, &approval_id, "expired");
+                                self.record_tick_approval_rejected(run, crate::identity::now_ms());
                                 self.audit_tool(
                                     user,
                                     run,
@@ -8390,4 +8402,349 @@ mod task_tests {
         );
     }
 
+    #[tokio::test]
+    async fn rhythm_tick_expired_approval_counts_as_rejection_never_win() {
+        let (eng, _) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_find_web",
+                            "type": "function",
+                            "function": { "name": "find_tools", "arguments": "{\"query\":\"tavily web search\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{
+                    "message": {
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_tmo_tick",
+                            "type": "function",
+                            "function": { "name": "tavily_search", "arguments": "{\"query\":\"workspace check\"}" }
+                        }]
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                "choices": [{ "message": { "content": "Approval expired; stopping." } }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let exec = Arc::clone(&host.executed);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(60),
+            no_model_max: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60),
+        };
+        let svc = Service::new_with_approval_timeout(
+            store,
+            Some(eng),
+            timing,
+            Arc::new(|| 0),
+            None,
+            Duration::from_millis(60),
+        );
+        svc.set_tool_host(host);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::HealthCheck,
+            reason_code: autorouter::tick::TickReasonCode::NewFailureSignature,
+            urgency: autorouter::tick::TickUrgency::High,
+            title: "Workspace check failed".to_owned(),
+            prompt: "Inspect report digest deadbeef1234.".to_owned(),
+            world_state_hash: "a".repeat(64),
+            top_need: autorouter::tick::NeedKind::Maintenance,
+            top_need_value: 0.90,
+            feeling_words: "alert and focused".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Synthetic,
+        };
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("admitted");
+
+        wait_run_state(&svc, "qa-member", &run_id, "done").await;
+        assert!(exec.lock().unwrap().is_empty(), "expired tool must never run");
+
+        // N2: expired approval MUST record a 7.5x setback + family & need backoff, NEVER a win!
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        let tick_now = harness.readout_tick_now(now_u64 + 1_000).unwrap();
+        assert!(
+            tick_now.feeling.mood < 0.0,
+            "expired approval must lower mood (-0.30 from +0.20 -> -0.10), got {}",
+            tick_now.feeling.mood
+        );
+        assert!(
+            tick_now
+                .backed_off_families
+                .contains(&"health_check".to_owned()),
+            "expired approval must put health_check in failure backoff: {:?}",
+            tick_now.backed_off_families
+        );
+        assert!(
+            tick_now
+                .backed_off_needs
+                .contains(&autorouter::tick::NeedKind::Maintenance),
+            "expired approval must put Maintenance need in failure backoff: {:?}",
+            tick_now.backed_off_needs
+        );
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_real_mid_flight_task_tools_toggle_halts_and_records_setback() {
+        struct FlipMidFlightEngine {
+            store: Arc<Store>,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Engine for FlipMidFlightEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                Box::pin(async { Some(vec![json!({ "id": "synth-model", "status": { "value": "loaded" } })]) })
+            }
+            fn complete<'a>(
+                &'a self,
+                _body: Value,
+                _limit: Duration,
+            ) -> BoxFut<'a, Result<Value, ()>> {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let store = Arc::clone(&self.store);
+                Box::pin(async move {
+                    // REAL mid-flight toggle: flip task_tools_enabled=false AFTER dispatch & Round 0 start!
+                    if n == 0 {
+                        let _ = store.update_admin(|a| {
+                            a.task_tools_enabled = false;
+                        });
+                        Ok(json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 20, "completion_tokens": 10 },
+                            "choices": [{
+                                "message": {
+                                    "content": null,
+                                    "tool_calls": [{
+                                        "id": "call_read_1",
+                                        "type": "function",
+                                        "function": { "name": "read_project_file", "arguments": "{\"path\":\"README.md\"}" }
+                                    }]
+                                }
+                            }]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "model": "synth-model",
+                            "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                            "choices": [{ "message": { "content": "Should never reach round 1." } }]
+                        }))
+                    }
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let llm_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eng = Arc::new(FlipMidFlightEngine {
+            store: Arc::clone(&store),
+            calls: Arc::clone(&llm_calls),
+        });
+        let host = Arc::new(FakeToolHost::new());
+        let exec = Arc::clone(&host.executed);
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(60),
+                no_model_max: Duration::from_secs(60),
+                max_wait: Duration::from_secs(60),
+            },
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_tool_host(host);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let proposal = autorouter::tick::TickProposal {
+            schema_version: 1,
+            at_utc_ms: 1_766_000_000_000,
+            family: autorouter::tick::TickActionFamily::PassionExplore,
+            reason_code: autorouter::tick::TickReasonCode::NeedThresholdCrossed,
+            urgency: autorouter::tick::TickUrgency::Low,
+            title: "Curiosity thread check-in".to_owned(),
+            prompt: "Inspect workspace README.md safely.".to_owned(),
+            world_state_hash: "b".repeat(64),
+            top_need: autorouter::tick::NeedKind::Curiosity,
+            top_need_value: 0.85,
+            feeling_words: "curious and calm".to_owned(),
+            habituation_relief: 1.0,
+            provenance: autorouter::tick::TickProvenance::Synthetic,
+        };
+        let run_id = crate::agents_tick::dispatch_tick_proposal(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &proposal,
+            1_766_000_000_000,
+        )
+        .expect("admitted while task_tools_enabled=true");
+
+        wait_run_state(&svc, "qa-member", &run_id, "failed").await;
+        let run = store.run("qa-member", &run_id).unwrap().unwrap();
+        assert_eq!(run.error_code.as_deref(), Some("task_tools_disabled"));
+        assert_eq!(
+            llm_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "mid-flight task_tools_enabled=false must halt immediately without Round 1 LLM call"
+        );
+        assert!(exec.lock().unwrap().is_empty(), "zero tools must execute");
+
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        let tick_now = harness.readout_tick_now(now_u64 + 1_000).unwrap();
+        assert!(
+            tick_now.feeling.mood < 0.0,
+            "mid-flight halt must record setback, never a win (mood={})",
+            tick_now.feeling.mood
+        );
+        assert!(tick_now
+            .backed_off_families
+            .contains(&"passion_explore".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_bytes_ingress_fails_closed_on_non_utf8_control_chars_and_obfuscated_diary() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![]);
+        let svc = Service::new(
+            store,
+            Some(eng),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+
+        // Non-UTF-8 raw bytes -> NonUtf8Input
+        assert_eq!(
+            crate::agents_tick::dispatch_tick_proposal_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &[0xff, 0xfe, b'{', b'}'],
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::NonUtf8Input)
+        );
+
+        // NUL control char inside prompt -> ControlCharsForbidden / DiaryForbidden
+        let nul_proposal = json!({
+            "schema_version": 1,
+            "at_utc_ms": 1_766_000_000_000_u64,
+            "family": "passion_explore",
+            "reason_code": "need_threshold_crossed",
+            "urgency": "low",
+            "title": "Workspace note",
+            "prompt": "read /di\u{0000}ary/2026.md",
+            "world_state_hash": "a".repeat(64),
+            "top_need": "curiosity",
+            "top_need_value": 0.85,
+            "feeling_words": "curious",
+            "habituation_relief": 1.0,
+            "provenance": "synthetic"
+        });
+        let res_nul = crate::agents_tick::dispatch_tick_proposal_bytes(
+            &svc,
+            "qa-member",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            nul_proposal.to_string().as_bytes(),
+            1_766_000_000_000,
+        );
+        assert!(
+            matches!(
+                res_nul,
+                Err(crate::agents_tick::TickDispatchError::ControlCharsForbidden
+                    | crate::agents_tick::TickDispatchError::DiaryForbidden)
+            ),
+            "NUL control char must fail closed: {res_nul:?}"
+        );
+
+        // Invisibles inside percent escape, fullwidth percent, 3-layer percent -> DiaryForbidden
+        for obfuscated in [
+            "check /%6\u{200b}4iary/2026.md",
+            "check \u{ff05}2fdiary",
+            "check %25252fdiary",
+        ] {
+            let p = json!({
+                "schema_version": 1,
+                "at_utc_ms": 1_766_000_000_000_u64,
+                "family": "passion_explore",
+                "reason_code": "need_threshold_crossed",
+                "urgency": "low",
+                "title": "Workspace note",
+                "prompt": obfuscated,
+                "world_state_hash": "a".repeat(64),
+                "top_need": "curiosity",
+                "top_need_value": 0.85,
+                "feeling_words": "curious",
+                "habituation_relief": 1.0,
+                "provenance": "synthetic"
+            });
+            assert_eq!(
+                crate::agents_tick::dispatch_tick_proposal_bytes(
+                    &svc,
+                    "qa-member",
+                    autorouter::handover::SessionPrivacy::StandardLocal,
+                    p.to_string().as_bytes(),
+                    1_766_000_000_000,
+                ),
+                Err(crate::agents_tick::TickDispatchError::DiaryForbidden),
+                "must block obfuscated Diary prompt {obfuscated:?}"
+            );
+        }
+    }
 }

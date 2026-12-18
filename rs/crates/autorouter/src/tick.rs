@@ -50,8 +50,13 @@ pub const HABITUATION_WINDOW_MS: u64 = 86_400_000;
 pub const FAILURE_BACKOFF_BASE_MS: u64 = 3_600_000;
 /// Maximum failure-backoff cooldown (24 hours in ms).
 pub const FAILURE_BACKOFF_MAX_MS: u64 = 86_400_000;
-/// Maximum consecutive failure counter stored per family.
+/// Maximum consecutive failure counter stored per family or need.
 pub const MAX_CONSECUTIVE_FAILURES: u32 = 10;
+/// Pending-proposal cooldown window while awaiting Waiting Room / owner decision (6 hours in ms).
+/// Cleared immediately once `record_outcome` resolves the proposal.
+pub const PENDING_PROPOSAL_COOLDOWN_MS: u64 = 6 * 60 * 60 * 1_000;
+/// Maximum layers of nested percent-decoding before failing closed (matches `brain_path_deny`).
+const DIARY_PERCENT_DECODE_LAYERS: usize = 8;
 
 /// Quiet need level (`0.70`) at or above which non-urgent wakes are suppressed.
 pub const QUIET_SUPPRESS_MILLI: i32 = 700;
@@ -491,12 +496,21 @@ pub enum TickReasonCode {
     QuietSuppressed,
     HabituationCooledDown,
     FailureBackoffActive,
+    PendingProposalActive,
     FlapDedupSuppressed,
     BriefAlreadyEmittedToday,
     GpuBusyDeferred,
     NewFailureSignature,
     ScheduledBrief,
     NeedThresholdCrossed,
+}
+
+/// Pending proposal guard stored while a previous proposal awaits dispatch/owner resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingProposal {
+    pub family: TickActionFamily,
+    pub emitted_at_utc_ms: u64,
+    pub cooldown_until_utc_ms: u64,
 }
 
 /// Typed proposal emitted when a zero-LLM tick decides something warrants downstream handling.
@@ -515,6 +529,45 @@ pub struct TickProposal {
     pub feeling_words: String,
     pub habituation_relief: f64,
     pub provenance: TickProvenance,
+}
+
+impl TickProposal {
+    /// Fail-closed validation of a runner-returned proposal (control chars + canonical Diary scan).
+    pub fn validate_no_diary(&self) -> Result<(), TickError> {
+        self.family.validate_no_diary()?;
+        for s in [
+            self.title.as_str(),
+            self.prompt.as_str(),
+            self.world_state_hash.as_str(),
+            self.feeling_words.as_str(),
+        ] {
+            if contains_control_chars(s) {
+                return Err(TickError::ControlCharsForbidden);
+            }
+            if contains_diary_marker(s) {
+                return Err(TickError::DiaryMarkerDetected);
+            }
+        }
+        Ok(())
+    }
+
+    /// Single-authority fail-closed parser for raw runner-emitted `tick_proposal.json` bytes.
+    pub fn from_json_bytes(raw: &[u8]) -> Result<Self, TickError> {
+        if raw.len() > MAX_TICK_STATE_BYTES {
+            return Err(TickError::StateTooLarge);
+        }
+        let text = std::str::from_utf8(raw).map_err(|_| TickError::NonUtf8Input)?;
+        if contains_non_ws_control_chars(text) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if contains_diary_marker_json(text) {
+            return Err(TickError::DiaryMarkerDetected);
+        }
+        let proposal: Self = serde_json::from_str(text)
+            .map_err(|_| TickError::InvalidNumericField("proposal_json"))?;
+        proposal.validate_no_diary()?;
+        Ok(proposal)
+    }
 }
 
 /// Outcome of one zero-LLM tick step.
@@ -544,6 +597,10 @@ pub struct TickNowTelemetry {
     pub pending_after_count: usize,
     pub habituated_families: Vec<String>,
     pub backed_off_families: Vec<String>,
+    #[serde(default)]
+    pub backed_off_needs: Vec<NeedKind>,
+    #[serde(default)]
+    pub pending_proposal_active: bool,
     pub last_reason_code: TickReasonCode,
 }
 
@@ -553,6 +610,8 @@ pub enum TickError {
     DiaryForbidden,
     TemporaryNotPersisted,
     DiaryMarkerDetected,
+    NonUtf8Input,
+    ControlCharsForbidden,
     InvalidNumericField(&'static str),
     InvalidFailureSignature,
     InvalidFamily,
@@ -581,6 +640,12 @@ pub struct TickState {
     pub action_history: Vec<ActionHistoryEntry>,
     #[serde(default)]
     pub family_failure_backoff: BTreeMap<String, FailureBackoff>,
+    /// Per-need failure backoff so a rejected family cannot spill into a sibling family on the same need.
+    #[serde(default)]
+    pub need_failure_backoff: BTreeMap<NeedKind, FailureBackoff>,
+    /// Pending proposal cooldown while awaiting Waiting Room / owner approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_proposal: Option<PendingProposal>,
     #[serde(default)]
     pub delayed_effects: Vec<DelayedEffect>,
     #[serde(default)]
@@ -604,6 +669,8 @@ impl Default for TickState {
             last_brief_utc_day: None,
             action_history: Vec::new(),
             family_failure_backoff: BTreeMap::new(),
+            need_failure_backoff: BTreeMap::new(),
+            pending_proposal: None,
             delayed_effects: Vec::new(),
             last_habituation_note: None,
             last_reason_code: TickReasonCode::NoChangeKeepGoing,
@@ -616,17 +683,35 @@ impl Default for TickState {
 impl TickState {
     /// Fail-closed Diary scan over every string/key in persisted state BEFORE any sanitization.
     pub fn validate_no_diary(&self) -> Result<(), TickError> {
+        if contains_control_chars(&self.feeling.words) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if contains_diary_marker(&self.feeling.words) {
+            return Err(TickError::DiaryMarkerDetected);
+        }
+        if let Some(ref p) = self.pending_proposal {
+            p.family.validate_no_diary()?;
+        }
         if let Some(ref s) = self.last_world_state_hash {
+            if contains_control_chars(s) {
+                return Err(TickError::ControlCharsForbidden);
+            }
             if contains_diary_marker(s) {
                 return Err(TickError::DiaryMarkerDetected);
             }
         }
         if let Some(ref s) = self.last_failure_signature {
+            if contains_control_chars(s) {
+                return Err(TickError::ControlCharsForbidden);
+            }
             if contains_diary_marker(s) {
                 return Err(TickError::DiaryMarkerDetected);
             }
         }
         if let Some(ref s) = self.last_habituation_note {
+            if contains_control_chars(s) {
+                return Err(TickError::ControlCharsForbidden);
+            }
             if contains_diary_marker(s) {
                 return Err(TickError::DiaryMarkerDetected);
             }
@@ -734,6 +819,26 @@ impl TickState {
         }
         self.family_failure_backoff = clean_backoff;
 
+        let mut clean_need_backoff = BTreeMap::new();
+        for (&kind, bo) in &self.need_failure_backoff {
+            clean_need_backoff.insert(
+                kind,
+                FailureBackoff {
+                    consecutive_failures: bo
+                        .consecutive_failures
+                        .clamp(1, MAX_CONSECUTIVE_FAILURES),
+                    cooldown_until_utc_ms: bo.cooldown_until_utc_ms,
+                },
+            );
+        }
+        self.need_failure_backoff = clean_need_backoff;
+
+        if let Some(ref mut p) = self.pending_proposal {
+            if let TickActionFamily::ToolTask(ref mut s) = p.family {
+                *s = sanitize_slug(s);
+            }
+        }
+
         for eff in &mut self.delayed_effects {
             eff.id = truncate_chars(eff.id.trim(), MAX_EFFECT_ID_CHARS);
             if eff.id.is_empty() {
@@ -750,6 +855,65 @@ impl TickState {
         }
         if self.delayed_effects.len() > MAX_DELAYED_EFFECTS {
             self.delayed_effects.truncate(MAX_DELAYED_EFFECTS);
+        }
+
+        self.trim_to_byte_budget();
+    }
+
+    /// Deterministically trim oldest historical entries so pretty-printed state always fits
+    /// within `MAX_TICK_STATE_BYTES` (32 KiB) without permanently breaking persistence.
+    pub fn trim_to_byte_budget(&mut self) {
+        for _ in 0..512 {
+            let Ok(encoded) = serde_json::to_string_pretty(self) else {
+                break;
+            };
+            if encoded.len() <= MAX_TICK_STATE_BYTES {
+                return;
+            }
+            if !self.action_history.is_empty() {
+                self.action_history.remove(0);
+                continue;
+            }
+            if let Some(oldest_sig) = self
+                .emitted_failure_sigs_day
+                .iter()
+                .min_by_key(|(k, &day)| (day, (*k).clone()))
+                .map(|(k, _)| k.clone())
+            {
+                self.emitted_failure_sigs_day.remove(&oldest_sig);
+                continue;
+            }
+            if let Some((idx, _)) = self
+                .delayed_effects
+                .iter()
+                .enumerate()
+                .min_by_key(|(i, e)| (e.due_at_utc_ms, *i))
+            {
+                self.delayed_effects.remove(idx);
+                continue;
+            }
+            if let Some(oldest_fam) = self
+                .family_failure_backoff
+                .iter()
+                .min_by_key(|(k, bo)| (bo.cooldown_until_utc_ms, (*k).clone()))
+                .map(|(k, _)| k.clone())
+            {
+                self.family_failure_backoff.remove(&oldest_fam);
+                continue;
+            }
+            if let Some(oldest_need) = self
+                .need_failure_backoff
+                .iter()
+                .min_by_key(|(k, bo)| (bo.cooldown_until_utc_ms, **k))
+                .map(|(k, _)| *k)
+            {
+                self.need_failure_backoff.remove(&oldest_need);
+                continue;
+            }
+            if self.last_habituation_note.take().is_some() {
+                continue;
+            }
+            break;
         }
     }
 }
@@ -773,17 +937,27 @@ impl TickEngine {
         Ok(Self { state })
     }
 
-    /// Parse from JSON string enforcing `< 32 KiB` cap and fail-closed Diary scan.
-    pub fn from_json_str(raw: &str) -> Result<Self, TickError> {
+    /// Single-authority fail-closed parser for raw `tick_state.json` bytes:
+    /// enforces `< 32 KiB`, valid UTF-8, no control characters, and canonical Diary scan.
+    pub fn from_json_bytes(raw: &[u8]) -> Result<Self, TickError> {
         if raw.len() > MAX_TICK_STATE_BYTES {
             return Err(TickError::StateTooLarge);
         }
-        if contains_diary_marker(raw) {
+        let text = std::str::from_utf8(raw).map_err(|_| TickError::NonUtf8Input)?;
+        if contains_non_ws_control_chars(text) {
+            return Err(TickError::ControlCharsForbidden);
+        }
+        if contains_diary_marker_json(text) {
             return Err(TickError::DiaryMarkerDetected);
         }
         let state: TickState =
-            serde_json::from_str(raw).map_err(|_| TickError::InvalidNumericField("state_json"))?;
+            serde_json::from_str(text).map_err(|_| TickError::InvalidNumericField("state_json"))?;
         Self::try_from_state(state)
+    }
+
+    /// Parse from JSON string enforcing `< 32 KiB` cap, no control chars, and canonical Diary scan.
+    pub fn from_json_str(raw: &str) -> Result<Self, TickError> {
+        Self::from_json_bytes(raw.as_bytes())
     }
 
     /// Serialize state enforcing the `< 32 KiB` cap.
@@ -870,6 +1044,34 @@ impl TickEngine {
             .family_failure_backoff
             .get(&family.canonical_key())
             .map(|b| b.cooldown_until_utc_ms)
+    }
+
+    /// Active failure-backoff cooldown deadline for a `NeedKind`, if any.
+    #[must_use]
+    pub fn need_failure_backoff_until(&self, need: NeedKind) -> Option<u64> {
+        self.state
+            .need_failure_backoff
+            .get(&need)
+            .map(|b| b.cooldown_until_utc_ms)
+    }
+
+    fn is_family_or_need_backed_off(
+        &self,
+        family: &TickActionFamily,
+        need: NeedKind,
+        now_utc_ms: u64,
+    ) -> bool {
+        if let Some(until) = self.failure_backoff_until(family) {
+            if now_utc_ms < until {
+                return true;
+            }
+        }
+        if let Some(until) = self.need_failure_backoff_until(need) {
+            if now_utc_ms < until {
+                return true;
+            }
+        }
+        false
     }
 
     /// Queue a delayed `after` felt effect (evaluated on subsequent ticks; capped at 32).
@@ -971,9 +1173,14 @@ impl TickEngine {
         let new_failure = has_failure && !same_as_last_sig && !already_emitted_today;
         let flap_deduped = has_failure && !same_as_last_sig && already_emitted_today;
 
+        let pending_active = self
+            .state
+            .pending_proposal
+            .as_ref()
+            .is_some_and(|p| now < p.cooldown_until_utc_ms);
         if signals.run_all_exit_code == 0 {
             self.state.last_failure_signature = None;
-        } else if new_failure {
+        } else if new_failure && !pending_active {
             self.state.needs.add_milli(NeedKind::Maintenance, 450);
         }
 
@@ -999,7 +1206,18 @@ impl TickEngine {
             .emitted_failure_sigs_day
             .retain(|_, &mut d| d >= utc_day.saturating_sub(1));
 
-        // 4. Wake Gate: urgent failure & scheduled brief first, then GPU/quiet/backoff/habituation.
+        // 4. Pending-proposal gate: nothing re-emits while a proposal is awaiting decision/outcome.
+        if pending_active {
+            self.state.last_world_state_hash = Some(world_hash.clone());
+            return Ok(self.emit_skip(
+                TickReasonCode::PendingProposalActive,
+                world_hash,
+                fired_after_count,
+            ));
+        }
+        self.state.pending_proposal = None;
+
+        // 5. Wake Gate: urgent failure & scheduled brief first, then GPU/quiet/backoff/habituation.
         if flap_deduped {
             self.state.last_failure_signature = Some(validated_sig);
             self.state.last_world_state_hash = Some(world_hash.clone());
@@ -1011,15 +1229,17 @@ impl TickEngine {
         }
 
         if new_failure {
-            if let Some(until) = self.failure_backoff_until(&TickActionFamily::HealthCheck) {
-                if now < until {
-                    self.state.last_world_state_hash = Some(world_hash.clone());
-                    return Ok(self.emit_skip(
-                        TickReasonCode::FailureBackoffActive,
-                        world_hash,
-                        fired_after_count,
-                    ));
-                }
+            if self.is_family_or_need_backed_off(
+                &TickActionFamily::HealthCheck,
+                NeedKind::Maintenance,
+                now,
+            ) {
+                self.state.last_world_state_hash = Some(world_hash.clone());
+                return Ok(self.emit_skip(
+                    TickReasonCode::FailureBackoffActive,
+                    world_hash,
+                    fired_after_count,
+                ));
             }
             self.state.last_failure_signature = Some(validated_sig.clone());
             if self.state.emitted_failure_sigs_day.len() >= MAX_EMITTED_SIGS {
@@ -1063,14 +1283,16 @@ impl TickEngine {
                     fired_after_count,
                 ));
             }
-            if let Some(until) = self.failure_backoff_until(&TickActionFamily::BriefNudge) {
-                if now < until {
-                    return Ok(self.emit_skip(
-                        TickReasonCode::FailureBackoffActive,
-                        world_hash,
-                        fired_after_count,
-                    ));
-                }
+            if self.is_family_or_need_backed_off(
+                &TickActionFamily::BriefNudge,
+                NeedKind::FollowThrough,
+                now,
+            ) {
+                return Ok(self.emit_skip(
+                    TickReasonCode::FailureBackoffActive,
+                    world_hash,
+                    fired_after_count,
+                ));
             }
             self.state.last_brief_utc_day = Some(utc_day);
             return Ok(self.emit_proposal(
@@ -1121,15 +1343,13 @@ impl TickEngine {
 
         self.state.last_world_state_hash = Some(world_hash.clone());
 
-        // Check per-family failure backoff BEFORE proposing.
-        if let Some(until) = self.failure_backoff_until(&candidate_family) {
-            if now < until {
-                return Ok(self.emit_skip(
-                    TickReasonCode::FailureBackoffActive,
-                    world_hash,
-                    fired_after_count,
-                ));
-            }
+        // Check per-family AND per-need failure backoff BEFORE proposing (prevents sibling spillover).
+        if self.is_family_or_need_backed_off(&candidate_family, top_kind, now) {
+            return Ok(self.emit_skip(
+                TickReasonCode::FailureBackoffActive,
+                world_hash,
+                fired_after_count,
+            ));
         }
 
         // Never mask HabituationCooledDown as NoChangeKeepGoing when need >= base threshold.
@@ -1169,7 +1389,11 @@ impl TickEngine {
         self.state.validate_no_diary()?;
         self.state.normalize();
 
+        // Any resolved outcome (win, failure, rejection, expiry) clears the pending-proposal lock.
+        self.state.pending_proposal = None;
+
         let fam_key = family.canonical_key();
+        let primary_need = family.primary_need();
         let relief_m = self.habituation_relief_milli(&family, now_utc_ms);
         let is_setback = !ok || rejected_approval;
         let mood_m = float_to_milli_clamped(self.state.feeling.mood, -1_000, 1_000, 200);
@@ -1212,6 +1436,26 @@ impl TickEngine {
                     cooldown_until_utc_ms: now_utc_ms.saturating_add(cooldown_ms),
                 },
             );
+            // Also back off the underlying NEED so a rejected family cannot spill into a sibling family.
+            let prev_need_fail = self
+                .state
+                .need_failure_backoff
+                .get(&primary_need)
+                .map_or(0, |b| b.consecutive_failures);
+            let next_need_fail = prev_need_fail
+                .saturating_add(1)
+                .min(MAX_CONSECUTIVE_FAILURES);
+            let need_shift = next_need_fail.saturating_sub(1).min(5);
+            let need_cooldown_ms = FAILURE_BACKOFF_BASE_MS
+                .saturating_mul(1_u64 << need_shift)
+                .min(FAILURE_BACKOFF_MAX_MS);
+            self.state.need_failure_backoff.insert(
+                primary_need,
+                FailureBackoff {
+                    consecutive_failures: next_need_fail,
+                    cooldown_until_utc_ms: now_utc_ms.saturating_add(need_cooldown_ms),
+                },
+            );
         } else {
             let win_delta = (WIN_MOOD_MILLI * relief_m) / MILLI_SCALE;
             self.state.feeling.mood = milli_to_float((mood_m + win_delta).clamp(-1_000, 1_000));
@@ -1225,8 +1469,9 @@ impl TickEngine {
             self.state
                 .needs
                 .add_milli(family.primary_need(), need_relief);
-            // Reset failure backoff on verified win.
+            // Reset both family and need failure backoff on verified win.
             self.state.family_failure_backoff.remove(&fam_key);
+            self.state.need_failure_backoff.remove(&primary_need);
 
             if matches!(family, TickActionFamily::BriefNudge) {
                 let mut nd = BTreeMap::new();
@@ -1273,6 +1518,7 @@ impl TickEngine {
             self.state.feeling.energy,
             &self.state.needs,
         );
+        self.state.trim_to_byte_budget();
         Ok(())
     }
 
@@ -1313,6 +1559,18 @@ impl TickEngine {
         }
         habituated.sort();
         backed_off.sort();
+        let backed_off_needs: Vec<NeedKind> = self
+            .state
+            .need_failure_backoff
+            .iter()
+            .filter(|(_, bo)| now_utc_ms < bo.cooldown_until_utc_ms)
+            .map(|(&k, _)| k)
+            .collect();
+        let pending_proposal_active = self
+            .state
+            .pending_proposal
+            .as_ref()
+            .is_some_and(|p| now_utc_ms < p.cooldown_until_utc_ms);
 
         TickNowTelemetry {
             v: TICK_SCHEMA_VERSION,
@@ -1324,6 +1582,8 @@ impl TickEngine {
             pending_after_count: self.state.delayed_effects.len(),
             habituated_families: habituated,
             backed_off_families: backed_off,
+            backed_off_needs,
+            pending_proposal_active,
             last_reason_code: self.state.last_reason_code,
         }
     }
@@ -1381,6 +1641,12 @@ impl TickEngine {
         let habituation_relief = self.habituation_relief(&family, now_utc_ms);
         self.state.proposals_emitted_total = self.state.proposals_emitted_total.saturating_add(1);
         self.state.last_reason_code = reason_code;
+        self.state.pending_proposal = Some(PendingProposal {
+            family: family.clone(),
+            emitted_at_utc_ms: now_utc_ms,
+            cooldown_until_utc_ms: now_utc_ms.saturating_add(PENDING_PROPOSAL_COOLDOWN_MS),
+        });
+        self.state.trim_to_byte_budget();
         TickDecision::Propose {
             proposal: Box::new(TickProposal {
                 schema_version: TICK_SCHEMA_VERSION,
@@ -1419,30 +1685,87 @@ pub fn habituation_relief_for_count(recent_count: u32) -> f64 {
     milli_to_float(habituation_relief_milli_for_count(recent_count))
 }
 
-/// Canonical fail-closed Diary marker check reusing `policy_leaves::diary_scope`
-/// (Unicode invisibles stripping, full-width ASCII folding, Turkish `İ -> i`, 2-layer percent
-/// decoding, `\` -> `/` path normalization, and canonical server Diary needles).
+/// Returns `true` if `s` contains ANY Unicode control character (C0 `0x00..=0x1F`, DEL `0x7F`,
+/// C1 `0x80..=0x9F`). Used to fail closed on NUL/UTF-16/control-char smuggling in runner strings.
+#[must_use]
+pub fn contains_control_chars(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+/// Returns `true` if raw JSON container text contains any control character other than standard
+/// JSON structural whitespace (`\n`, `\r`, `\t`).
+#[must_use]
+pub fn contains_non_ws_control_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+/// Single-authority fail-closed Diary marker check reusing `policy_leaves::diary_scope`:
+/// - fails closed immediately on ANY control character (defeats NUL / UTF-16LE / C0 / C1 smuggling),
+/// - runs `diary_scope::normalise` (17 Default_Ignorable ranges, fullwidth folding, `İ -> i`)
+///   BEFORE AND AFTER percent decoding on each layer (defeats invisibles/fullwidth inside `%XX`),
+/// - decodes up to 8 nested percent-encoding layers and fails closed if still changing after 8
+///   layers or if any `%XX` sequence decodes to invalid UTF-8 or a control character.
 #[must_use]
 pub fn contains_diary_marker(raw: &str) -> bool {
     if raw.is_empty() {
         return false;
     }
+    if contains_control_chars(raw) {
+        return true;
+    }
+    contains_diary_marker_core(raw)
+}
+
+/// Variant of `contains_diary_marker` for raw pretty-printed JSON documents (allows JSON
+/// structural `\n`/`\r`/`\t` whitespace, still rejects NUL and all other control chars).
+#[must_use]
+pub fn contains_diary_marker_json(raw: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    if contains_non_ws_control_chars(raw) {
+        return true;
+    }
+    let cleaned = raw.replace(['\n', '\r', '\t'], " ");
+    contains_diary_marker_core(&cleaned)
+}
+
+fn contains_diary_marker_core(raw: &str) -> bool {
     if check_diary_single(raw) {
         return true;
     }
-    if raw.contains('%') {
-        let d1 = percent_decode_lossy(raw);
-        if d1 != raw && check_diary_single(&d1) {
+    let mut cur = raw.to_owned();
+    for _ in 0..DIARY_PERCENT_DECODE_LAYERS {
+        let norm = diary_scope::normalise(&cur);
+        if contains_control_chars(&norm) || check_diary_single(&norm) {
             return true;
         }
-        if d1.contains('%') {
-            let d2 = percent_decode_lossy(&d1);
-            if d2 != d1 && check_diary_single(&d2) {
-                return true;
-            }
+        let Some(decoded) = percent_decode_strict(&norm) else {
+            // Invalid UTF-8 bytes hidden inside `%XX`: fail closed.
+            return true;
+        };
+        if decoded == norm {
+            return false;
+        }
+        if contains_control_chars(&decoded) || check_diary_single(&decoded) {
+            return true;
+        }
+        cur = decoded;
+    }
+    // Fail closed if still changing after DIARY_PERCENT_DECODE_LAYERS (matches brain_path_deny).
+    let tail_norm = diary_scope::normalise(&cur);
+    if contains_control_chars(&tail_norm) || check_diary_single(&tail_norm) {
+        return true;
+    }
+    match percent_decode_strict(&tail_norm) {
+        None => true,
+        Some(tail_dec) => {
+            tail_dec != tail_norm
+                || contains_control_chars(&tail_dec)
+                || check_diary_single(&tail_dec)
         }
     }
-    false
 }
 
 fn check_diary_single(text: &str) -> bool {
@@ -1480,7 +1803,8 @@ fn check_diary_single(text: &str) -> bool {
         .any(|tok| tok == "diary" || tok == "diaries" || tok == "diaryro")
 }
 
-fn percent_decode_lossy(input: &str) -> String {
+/// Percent-decode one layer strictly; returns `None` (fail-closed) on non-UTF-8 decoded bytes.
+fn percent_decode_strict(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1499,7 +1823,7 @@ fn percent_decode_lossy(input: &str) -> String {
         }
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -1585,7 +1909,10 @@ fn float_to_milli_clamped(v: f64, lo_milli: i32, hi_milli: i32, fallback_milli: 
     if !v.is_finite() {
         return fallback_milli;
     }
-    let scaled = (v * f64::from(MILLI_SCALE)).round_ties_even();
+    let lo_f = f64::from(lo_milli) / f64::from(MILLI_SCALE);
+    let hi_f = f64::from(hi_milli) / f64::from(MILLI_SCALE);
+    let pre_clamped = v.clamp(lo_f, hi_f);
+    let scaled = (pre_clamped * f64::from(MILLI_SCALE)).round_ties_even();
     let clamped = scaled.clamp(f64::from(lo_milli), f64::from(hi_milli));
     #[allow(clippy::cast_possible_truncation)]
     let out = clamped as i32;
@@ -1888,6 +2215,15 @@ mod tests {
             TickDecision::Propose { ref proposal, .. }
                 if proposal.reason_code == TickReasonCode::NewFailureSignature
         ));
+        engine
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::HealthCheck,
+                true,
+                false,
+                t0 + 60_000,
+            )
+            .unwrap();
 
         // Flap: green tick then same failure signature again on same UTC day -> FlapDedupSuppressed.
         let green = base_signals(t0 + 1_800_000);
@@ -1913,6 +2249,15 @@ mod tests {
             TickDecision::Propose { ref proposal, .. }
                 if proposal.prompt.contains("exit-00000002")
         ));
+        engine
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::HealthCheck,
+                true,
+                false,
+                t0 + 5_500_000,
+            )
+            .unwrap();
 
         // Prompt-injection / non-hex failure_signature is rejected fail-closed.
         let mut bad_sig = base_signals(t0 + 7_200_000);
@@ -1923,7 +2268,7 @@ mod tests {
             Err(TickError::InvalidFailureSignature)
         );
 
-        // Brief dedup: second brief pass on same UTC day is suppressed.
+        // Brief dedup: second brief pass on same UTC day is suppressed even after outcome recorded.
         let mut brief = base_signals(t0 + 9_000_000);
         brief.is_brief_pass = true;
         let b1 = engine.step(SessionPrivacy::StandardLocal, &brief).unwrap();
@@ -1932,6 +2277,15 @@ mod tests {
             TickDecision::Propose { ref proposal, .. }
                 if proposal.reason_code == TickReasonCode::ScheduledBrief
         ));
+        engine
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::BriefNudge,
+                true,
+                false,
+                t0 + 9_100_000,
+            )
+            .unwrap();
         brief.now_utc_ms = t0 + 9_300_000;
         let b2 = engine.step(SessionPrivacy::StandardLocal, &brief).unwrap();
         assert!(matches!(
@@ -2068,6 +2422,21 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid parity JSON");
 
+        if let Some(round_cases) = doc.get("rounding_cases").and_then(|v| v.as_array()) {
+            for case in round_cases {
+                let raw = case["raw"].as_f64().unwrap();
+                let lo = i32::try_from(case["lo_milli"].as_i64().unwrap()).unwrap();
+                let hi = i32::try_from(case["hi_milli"].as_i64().unwrap()).unwrap();
+                let exp = i32::try_from(case["expected_milli"].as_i64().unwrap()).unwrap();
+                let got = float_to_milli_clamped(raw, lo, hi, 0);
+                assert_eq!(
+                    got, exp,
+                    "half-even rounding parity mismatch for {}: raw={raw}",
+                    case["name"]
+                );
+            }
+        }
+
         for case in doc["habituation_cases"].as_array().unwrap() {
             let n = u32::try_from(case["recent_count"].as_u64().unwrap()).unwrap();
             let expected = case["expected_relief"].as_f64().unwrap();
@@ -2151,5 +2520,294 @@ mod tests {
                 assert_eq!(got_hash, exp_hash, "hash mismatch on {}", case["name"]);
             }
         }
+    }
+
+    #[test]
+    fn pending_proposal_cooldown_blocks_reemission_until_outcome_or_expiry() {
+        let t0 = 1_766_000_000_000_u64;
+        let mut st = TickState::default();
+        st.needs.curiosity = 0.85;
+        st.needs.quiet = 0.10;
+        let mut engine = TickEngine::try_from_state(st).unwrap();
+
+        let first = engine
+            .step(SessionPrivacy::StandardLocal, &base_signals(t0))
+            .unwrap();
+        assert!(matches!(first, TickDecision::Propose { .. }));
+        assert!(engine.telemetry_now(t0 + 60_000).pending_proposal_active);
+
+        // Next 5 consecutive 30-minute ticks without record_outcome MUST stay silent.
+        for i in 1..=5_u64 {
+            let dec = engine
+                .step(
+                    SessionPrivacy::StandardLocal,
+                    &base_signals(t0 + i * 1_800_000),
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    dec,
+                    TickDecision::SkipKeepGoing {
+                        reason_code: TickReasonCode::PendingProposalActive,
+                        ..
+                    }
+                ),
+                "tick {i} must return PendingProposalActive while waiting: {dec:?}"
+            );
+        }
+        assert_eq!(engine.state().proposals_emitted_total, 1);
+
+        // Resolving outcome clears pending_proposal immediately.
+        engine
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::PassionExplore,
+                true,
+                false,
+                t0 + 6 * 1_800_000,
+            )
+            .unwrap();
+        assert!(engine.state().pending_proposal.is_none());
+        assert!(
+            !engine
+                .telemetry_now(t0 + 6 * 1_800_000 + 1_000)
+                .pending_proposal_active
+        );
+    }
+
+    #[test]
+    fn health_check_and_brief_backoff_exponential_and_block_sibling_spillover() {
+        let t0 = 1_766_000_000_000_u64;
+        let mut st = TickState::default();
+        st.needs.maintenance = 0.50;
+        st.needs.quiet = 0.05;
+        let mut engine = TickEngine::try_from_state(st).unwrap();
+
+        // 1. New failure emits HealthCheck (+0.45 maintenance -> 0.95).
+        let mut fail_sig = base_signals(t0);
+        fail_sig.run_all_exit_code = 1;
+        fail_sig.failure_signature = "deadbeef01".to_owned();
+        let d1 = engine
+            .step(SessionPrivacy::StandardLocal, &fail_sig)
+            .unwrap();
+        assert!(matches!(
+            d1,
+            TickDecision::Propose { ref proposal, .. }
+                if proposal.family == TickActionFamily::HealthCheck
+        ));
+
+        // 2. Owner rejects HealthCheck -> backs off BOTH health_check AND NeedKind::Maintenance.
+        engine
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::HealthCheck,
+                false,
+                true,
+                t0 + 60_000,
+            )
+            .unwrap();
+        assert!(engine
+            .telemetry_now(t0 + 120_000)
+            .backed_off_needs
+            .contains(&NeedKind::Maintenance));
+
+        // 3. Next 30m tick with SAME failure (same_as_last_sig=true) & elevated maintenance >= 0.75:
+        //    MUST NOT spill over into sibling WikiGarden!
+        fail_sig.now_utc_ms = t0 + 1_800_000;
+        let d_spill = engine
+            .step(SessionPrivacy::StandardLocal, &fail_sig)
+            .unwrap();
+        assert!(
+            matches!(
+                d_spill,
+                TickDecision::SkipKeepGoing {
+                    reason_code: TickReasonCode::FailureBackoffActive,
+                    ..
+                }
+            ),
+            "rejected HealthCheck must back off Maintenance need and prevent WikiGarden spillover: {d_spill:?}"
+        );
+
+        // 4. Different failure signature during HealthCheck backoff is ALSO blocked.
+        let mut fail_sig2 = base_signals(t0 + 2_400_000);
+        fail_sig2.run_all_exit_code = 1;
+        fail_sig2.failure_signature = "cafebabe02".to_owned();
+        let d_hc_bo = engine
+            .step(SessionPrivacy::StandardLocal, &fail_sig2)
+            .unwrap();
+        assert!(matches!(
+            d_hc_bo,
+            TickDecision::SkipKeepGoing {
+                reason_code: TickReasonCode::FailureBackoffActive,
+                ..
+            }
+        ));
+
+        // 5. Exponential backoff progression: 1h -> 2h -> 4h -> 8h -> 16h -> 24h (never flat 1h).
+        let mut exp_eng = TickEngine::new();
+        let expected_hours = [1_u64, 2, 4, 8, 16, 24, 24];
+        for (i, &hrs) in expected_hours.iter().enumerate() {
+            let at = t0 + (i as u64) * 60_000;
+            exp_eng
+                .record_outcome(
+                    SessionPrivacy::StandardLocal,
+                    TickActionFamily::HealthCheck,
+                    false,
+                    true,
+                    at,
+                )
+                .unwrap();
+            let until = exp_eng
+                .failure_backoff_until(&TickActionFamily::HealthCheck)
+                .unwrap();
+            assert_eq!(
+                until - at,
+                hrs * 3_600_000,
+                "failure #{}: expected {hrs}h backoff",
+                i + 1
+            );
+        }
+
+        // 6. BriefNudge failure backoff blocks a brief pass even on a new UTC day while active.
+        let mut brief_eng = TickEngine::new();
+        brief_eng
+            .record_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::BriefNudge,
+                false,
+                true,
+                t0,
+            )
+            .unwrap();
+        let mut brief_sig = base_signals(t0 + 1_800_000);
+        brief_sig.is_brief_pass = true;
+        let d_brief = brief_eng
+            .step(SessionPrivacy::StandardLocal, &brief_sig)
+            .unwrap();
+        assert!(matches!(
+            d_brief,
+            TickDecision::SkipKeepGoing {
+                reason_code: TickReasonCode::FailureBackoffActive,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn single_authority_diary_control_chars_and_non_utf8_fail_closed() {
+        // Non-UTF-8 bytes fail closed on both TickEngine and TickProposal parsers.
+        assert_eq!(
+            TickEngine::from_json_bytes(&[0xff, 0xfe, 0x00, 0x64]),
+            Err(TickError::NonUtf8Input)
+        );
+        assert_eq!(
+            TickProposal::from_json_bytes(&[0xff, 0xfe, b'{', b'}']),
+            Err(TickError::NonUtf8Input)
+        );
+
+        // UTF-16LE and embedded NUL / C0 control chars fail closed.
+        let mut utf16le_diary = Vec::new();
+        for u in "/var/lib/noevia-diary/diary.db".encode_utf16() {
+            utf16le_diary.extend_from_slice(&u.to_le_bytes());
+        }
+        assert!(TickEngine::from_json_bytes(&utf16le_diary).is_err());
+        assert!(contains_diary_marker("read /di\x00ary/2026.md"));
+        assert!(contains_diary_marker("safe\x07bell"));
+        assert!(contains_diary_marker("safe\x1bescape"));
+
+        // Invisibles inside percent escapes, fullwidth percent, 3 layers, >8 layers, and %00.
+        for payload in [
+            "%6\u{200b}4iary",
+            "/%6\u{200b}4iary",
+            "\u{ff05}2fdiary",
+            "%25252fdiary",
+            "%2525252525252525252fdiary",
+            "%25252525252525252520safe",
+            "/di%00ary",
+            "%ff%fe",
+        ] {
+            assert!(
+                contains_diary_marker(payload),
+                "single-authority Rust Diary matcher must reject {payload:?}"
+            );
+        }
+
+        // Control chars inside raw JSON string fail closed.
+        let st = TickState {
+            last_habituation_note: Some("ok\x00hidden".to_owned()),
+            ..TickState::default()
+        };
+        let raw_json = serde_json::to_string(&st).unwrap();
+        assert_eq!(
+            TickEngine::from_json_bytes(raw_json.as_bytes()),
+            Err(TickError::ControlCharsForbidden)
+        );
+
+        // Benign strings with literal '%' (not hex escapes) or valid percent-space stay allowed.
+        assert!(!contains_diary_marker("100% done with workspace review"));
+        assert!(!contains_diary_marker("workspace%20summary"));
+    }
+
+    #[test]
+    fn max_populated_state_trims_under_32kib_and_half_even_rounding_and_huge_float_clamp() {
+        // Half-even rounding at 4th decimal (reverting round_ties_even() -> round() MUST fail).
+        assert_eq!(float_to_milli_clamped(0.3505, 0, 1_000, 0), 350);
+        assert_eq!(float_to_milli_clamped(0.3515, 0, 1_000, 0), 352);
+        assert_eq!(float_to_milli_clamped(0.1225, 0, 1_000, 0), 122);
+        assert_eq!(float_to_milli_clamped(0.1235, 0, 1_000, 0), 124);
+        assert_eq!(float_to_milli_clamped(-0.3505, -1_000, 1_000, 0), -350);
+
+        // Huge finite floats clamp cleanly before scaling (parity with Python 1e306 clamp).
+        assert_eq!(float_to_milli_clamped(1e306, 0, 1_000, 250), 1_000);
+        assert_eq!(float_to_milli_clamped(-1e306, -1_000, 1_000, 0), -1_000);
+        assert_eq!(float_to_milli_clamped(1e306, -1_000, 1_000, 0), 1_000);
+
+        // Max-populated normalized state (>40 KiB raw) MUST trim deterministically <= 32 KiB.
+        let mut big = TickState::default();
+        for i in 0..MAX_ACTION_HISTORY {
+            big.action_history.push(ActionHistoryEntry {
+                family: TickActionFamily::ToolTask(format!("project-task-slug-{i:02}-abcdefghij")),
+                at_utc_ms: 1_766_000_000_000 + (i as u64) * 1_000,
+                ok: true,
+            });
+            big.family_failure_backoff.insert(
+                format!("tool_task:project-backoff-{i:02}-abcdefghij"),
+                FailureBackoff {
+                    consecutive_failures: 3,
+                    cooldown_until_utc_ms: 1_766_000_000_000 + (i as u64) * 60_000,
+                },
+            );
+        }
+        for i in 0..MAX_EMITTED_SIGS {
+            big.emitted_failure_sigs_day
+                .insert(format!("{i:064x}"), 20_440 + (i as u64) % 2);
+        }
+        for i in 0..MAX_DELAYED_EFFECTS {
+            let mut nd = BTreeMap::new();
+            nd.insert(NeedKind::Quiet, 0.15);
+            nd.insert(NeedKind::Curiosity, 0.10);
+            big.delayed_effects.push(DelayedEffect {
+                id: format!("after-effect-{i:02}-{}", "a".repeat(40)),
+                due_at_utc_ms: 1_766_000_000_000 + (i as u64) * 60_000,
+                family: TickActionFamily::ToolTask(format!("eff-slug-{i:02}-abcdefghij")),
+                mood_delta: 0.05,
+                need_deltas: nd,
+                felt: "w".repeat(190),
+            });
+        }
+        let raw_len = serde_json::to_string_pretty(&big).unwrap().len();
+        assert!(
+            raw_len > MAX_TICK_STATE_BYTES,
+            "fixture must exceed 32 KiB before trim (got {raw_len})"
+        );
+        let engine = TickEngine::try_from_state(big).unwrap();
+        let trimmed_json = engine.to_json_string().unwrap();
+        assert!(
+            trimmed_json.len() <= MAX_TICK_STATE_BYTES,
+            "trimmed state must fit <= 32 KiB (got {})",
+            trimmed_json.len()
+        );
+        // Round-trip of trimmed state succeeds.
+        assert!(TickEngine::from_json_bytes(trimmed_json.as_bytes()).is_ok());
     }
 }
