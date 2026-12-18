@@ -850,6 +850,7 @@ mod tests {
         let app = crate::App::new(config);
         let caps = EffortCaps {
             supports_reasoning_effort: true,
+            supports_enable_thinking: false,
             levels: vec!["low".into(), "high".into()],
             rejected: vec!["medium".into()],
             partial: false,
