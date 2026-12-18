@@ -9108,12 +9108,91 @@ mod task_tests {
         )
         .expect("valid propose bundle dispatches");
         assert!(run_id.is_some(), "propose bundle must dispatch an Agents run");
+
+        // 6. R5-4 / R5-5: Pre-normalization server-only Diary guard test!
+        let mut past_200_note = skip_bundle.clone();
+        past_200_note.state.last_habituation_note =
+            Some(format!("{} /%2564iary/2026", "a".repeat(210)));
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &serde_json::to_vec(&past_200_note).unwrap(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+
+        let mut tainted_now_words = skip_bundle.clone();
+        tainted_now_words.now.feeling.words = "Calm /%2564iary/2026".to_owned();
+        assert_eq!(
+            crate::agents_tick::ingest_runner_bundle_bytes(
+                &svc,
+                "qa-member",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &serde_json::to_vec(&tainted_now_words).unwrap(),
+                1_766_000_000_000,
+            ),
+            Err(crate::agents_tick::TickDispatchError::DiaryForbidden)
+        );
+    }
+
+    #[tokio::test]
+    async fn rhythm_tick_cas_drops_stale_result_and_preserves_concurrent_rejection_setback() {
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_u64;
+
+        let (stale_state, gen0) = harness.snapshot_tick_state_with_gen().unwrap();
+
+        harness
+            .record_tick_outcome(
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                autorouter::tick::TickActionFamily::PassionExplore,
+                false,
+                true,
+                t0,
+            )
+            .expect("record rejection");
+
+        let applied = harness
+            .apply_verified_tick_state_cas(gen0, stale_state)
+            .expect("cas call");
+        assert!(
+            !applied,
+            "CAS must drop stale runner state when concurrent rejection moved generation"
+        );
+
+        let now_view = harness.readout_tick_now(t0 + 1_000).unwrap();
+        assert!(
+            now_view.feeling.mood < 0.0,
+            "setback mood must survive stale CAS"
+        );
+        assert!(
+            now_view
+                .backed_off_families
+                .contains(&"passion_explore".to_owned()),
+            "family backoff must survive stale CAS"
+        );
+        assert!(
+            now_view
+                .backed_off_needs
+                .contains(&autorouter::tick::NeedKind::Curiosity),
+            "need backoff must survive stale CAS"
+        );
+
+        let (fresh_state, gen1) = harness.snapshot_tick_state_with_gen().unwrap();
+        assert_ne!(gen0, gen1);
+        assert_eq!(
+            harness.apply_verified_tick_state_cas(gen1, fresh_state),
+            Ok(true)
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn rhythm_tick_end_to_end_live_zero_mount_docker_container() {
-        let Some(img) = crate::agents_tick::tests::detect_local_python_digest() else {
+        let Some(img) = crate::agents_tick::tests::require_local_python_digest() else {
             return;
         };
 
@@ -9123,9 +9202,28 @@ mod task_tests {
         std::fs::create_dir_all(ws.join("Wiki")).unwrap();
         std::fs::create_dir_all(ws.join("Journal")).unwrap();
         std::fs::create_dir_all(ws.join("Shared")).unwrap();
-        std::fs::write(ws.join("Wiki/decisions.md"), "- [ ] Open: verify release notes\n").unwrap();
-        std::fs::write(ws.join("Journal/passions.md"), "- Local indexing\n").unwrap();
-        std::fs::write(ws.join("Shared/plans.md"), "- [ ] Ship Wave 4 PR 1\n").unwrap();
+        std::fs::write(
+            ws.join("Wiki/decisions.md"),
+            "- [ ] Open: verify release notes
+- [ ] Pending: sync roadmap
+",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("Wiki/open-threads.md"),
+            "- [ ] Awaiting: review checklist
+",
+        )
+        .unwrap();
+        std::fs::write(ws.join("Journal/passions.md"), "- Local indexing
+").unwrap();
+        std::fs::write(
+            ws.join("Shared/plans.md"),
+            "- [ ] Ship Wave 4 PR 1
+- [ ] Write PR 2 spec
+",
+        )
+        .unwrap();
 
         let store_dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(store_dir.path()).unwrap());
@@ -9142,24 +9240,11 @@ mod task_tests {
         svc.set_tick_harness(Arc::clone(&harness));
 
         let mut cfg = crate::agents_tick::TickRunnerConfig::new(ws, img);
-        cfg.timeout = Duration::from_secs(180);
+        cfg.timeout = Duration::from_secs(120);
         let t0 = 1_766_000_000_000_u64;
-        let brief_sig = autorouter::tick::TickSignals {
-            now_utc_ms: t0,
-            local_hour: 8,
-            run_all_exit_code: 0,
-            failure_signature: String::new(),
-            aging_thread_count: 1,
-            oldest_thread_hours: 24,
-            passion_count: 1,
-            active_plan_count: 1,
-            waiting_room_count: 0,
-            is_brief_pass: true,
-            gpu_idle: true,
-        };
+        let brief_sig =
+            crate::agents_tick::TickContainerSignals::for_workspace_sensing(t0, 8, true, true);
 
-        // Run #1: REAL zero-mount Docker container executes tick_step.py (STDIN JSON -> STDOUT JSON)
-        // and Rust validates + dispatches a governed rhythm_tick run!
         let (b1, run1) = crate::agents_tick::run_sealed_tick_and_ingest(
             &svc,
             &harness,
@@ -9171,24 +9256,35 @@ mod task_tests {
         )
         .await
         .expect("live zero-mount container brief run succeeds");
-        assert!(run1.is_some(), "live brief container run must dispatch Agents task");
+        assert!(
+            run1.is_some(),
+            "live brief container run must dispatch Agents task"
+        );
         assert_eq!(
             b1.constants_digest,
             autorouter::tick::constants_digest().unwrap()
+        );
+        assert!(
+            b1.state.needs.follow_through > 0.30,
+            "workspace markdown sensing must lift follow_through (got {})",
+            b1.state.needs.follow_through
+        );
+        assert!(
+            b1.state.needs.creation > 0.30,
+            "workspace markdown sensing must lift creation (got {})",
+            b1.state.needs.creation
         );
         assert!(matches!(
             b1.decision,
             autorouter::tick::TickDecision::Propose { .. }
         ));
 
-        // Run #2 (30m later): REAL container sees persisted pending_proposal from BrainHarnessState
-        // and returns SkipKeepGoing(PendingProposalActive) with zero duplicate dispatch!
-        let day_sig = autorouter::tick::TickSignals {
-            now_utc_ms: t0 + 1_800_000,
-            local_hour: 11,
-            is_brief_pass: false,
-            ..brief_sig
-        };
+        let day_sig = crate::agents_tick::TickContainerSignals::for_workspace_sensing(
+            t0 + 1_800_000,
+            11,
+            false,
+            true,
+        );
         let (b2, run2) = crate::agents_tick::run_sealed_tick_and_ingest(
             &svc,
             &harness,

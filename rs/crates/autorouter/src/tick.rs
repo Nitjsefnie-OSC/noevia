@@ -830,46 +830,62 @@ impl TickRunnerOutput {
     /// `<= 8 KiB`, finite clamped floats, valid families) and recomputes `out.now` canonically
     /// from the normalized `out.state`.
     pub fn from_json_bytes(raw: &[u8]) -> Result<Self, TickError> {
+        Self::from_json_bytes_with_pre_norm_guard::<TickError, _>(raw, |_| Ok(()))
+    }
+
+    /// Fail-closed parser that runs a caller-supplied pre-normalization guard (e.g. the server's
+    /// canonical 5-guard Diary check) on the raw decoded `TickRunnerOutput` **before**
+    /// `TickState::normalize()` truncates notes or replaces `now.feeling.words`.
+    pub fn from_json_bytes_with_pre_norm_guard<E, F>(
+        raw: &[u8],
+        pre_norm_guard: F,
+    ) -> Result<Self, E>
+    where
+        E: From<TickError>,
+        F: FnOnce(&Self) -> Result<(), E>,
+    {
         let expected_digest = verify_compiled_constants()?;
         if raw.len() > MAX_TICK_STATE_BYTES {
-            return Err(TickError::StateTooLarge);
+            return Err(TickError::StateTooLarge.into());
         }
         let text = std::str::from_utf8(raw).map_err(|_| TickError::NonUtf8Input)?;
         if contains_non_ws_control_chars(text) {
-            return Err(TickError::ControlCharsForbidden);
+            return Err(TickError::ControlCharsForbidden.into());
         }
         if contains_diary_marker_json(text) {
-            return Err(TickError::DiaryMarkerDetected);
+            return Err(TickError::DiaryMarkerDetected.into());
         }
         let mut out: Self = serde_json::from_str(text)
             .map_err(|_| TickError::InvalidNumericField("runner_output_json"))?;
         if out.v != TICK_SCHEMA_VERSION {
-            return Err(TickError::InvalidNumericField("runner_output_version"));
+            return Err(TickError::InvalidNumericField("runner_output_version").into());
         }
         if contains_control_chars(&out.constants_digest) {
-            return Err(TickError::ControlCharsForbidden);
+            return Err(TickError::ControlCharsForbidden.into());
         }
         if out.constants_digest != expected_digest {
-            return Err(TickError::ConstantsMismatch);
+            return Err(TickError::ConstantsMismatch.into());
         }
+        // Run caller pre-normalization guard BEFORE any truncation or canonical `now` recomputation.
+        pre_norm_guard(&out)?;
         out.state.validate_no_diary()?;
 
         // R4-1: Validate untrusted `now` telemetry strictly AFTER JSON decode (v==1, <= 8 KiB,
         // finite bounded floats, no control chars or Diary markers, valid canonical families).
         if out.now.v != TICK_SCHEMA_VERSION {
-            return Err(TickError::InvalidNumericField("now_version"));
+            return Err(TickError::InvalidNumericField("now_version").into());
         }
         let now_json =
             serde_json::to_vec(&out.now).map_err(|_| TickError::InvalidNumericField("now_json"))?;
         if now_json.len() > MAX_NOW_JSON_BYTES {
-            return Err(TickError::StateTooLarge);
+            return Err(TickError::StateTooLarge.into());
         }
         if !out.now.feeling.mood.is_finite()
             || !(-1.0..=1.0).contains(&out.now.feeling.mood)
             || !out.now.feeling.energy.is_finite()
             || !(-1.0..=1.0).contains(&out.now.feeling.energy)
         {
-            return Err(TickError::InvalidNumericField("now_feeling"));
+            return Err(TickError::InvalidNumericField("now_feeling").into());
         }
         for v in [
             out.now.needs.maintenance,
@@ -879,14 +895,14 @@ impl TickRunnerOutput {
             out.now.needs.quiet,
         ] {
             if !v.is_finite() || !(0.0..=1.0).contains(&v) {
-                return Err(TickError::InvalidNumericField("now_needs"));
+                return Err(TickError::InvalidNumericField("now_needs").into());
             }
         }
         if contains_control_chars(&out.now.feeling.words) {
-            return Err(TickError::ControlCharsForbidden);
+            return Err(TickError::ControlCharsForbidden.into());
         }
         if contains_diary_marker(&out.now.feeling.words) {
-            return Err(TickError::DiaryMarkerDetected);
+            return Err(TickError::DiaryMarkerDetected.into());
         }
         for fam in out
             .now
@@ -895,14 +911,14 @@ impl TickRunnerOutput {
             .chain(out.now.backed_off_families.iter())
         {
             if contains_control_chars(fam) {
-                return Err(TickError::ControlCharsForbidden);
+                return Err(TickError::ControlCharsForbidden.into());
             }
             if contains_diary_marker(fam) {
-                return Err(TickError::DiaryMarkerDetected);
+                return Err(TickError::DiaryMarkerDetected.into());
             }
             let parsed = TickActionFamily::parse_wire(fam)?;
             if parsed.canonical_key() != *fam {
-                return Err(TickError::InvalidFamily);
+                return Err(TickError::InvalidFamily.into());
             }
         }
 
@@ -913,13 +929,13 @@ impl TickRunnerOutput {
                 ..
             } => {
                 if contains_control_chars(world_state_hash) {
-                    return Err(TickError::ControlCharsForbidden);
+                    return Err(TickError::ControlCharsForbidden.into());
                 }
                 if contains_diary_marker(world_state_hash) {
-                    return Err(TickError::DiaryMarkerDetected);
+                    return Err(TickError::DiaryMarkerDetected.into());
                 }
                 if world_state_hash.len() != 64 || !is_valid_hex(world_state_hash, 64) {
-                    return Err(TickError::InvalidNumericField("world_state_hash"));
+                    return Err(TickError::InvalidNumericField("world_state_hash").into());
                 }
             }
             TickDecision::Propose { ref proposal, .. } => {
@@ -1124,8 +1140,8 @@ impl TickState {
         self.feeling.words = describe_feeling(self.feeling.mood, self.feeling.energy, &self.needs);
         self.wake_threshold = milli_to_float(float_to_milli_clamped(
             self.wake_threshold,
-            300,
-            980,
+            WAKE_THRESHOLD_MIN_MILLI,
+            WAKE_THRESHOLD_MAX_MILLI,
             DEFAULT_WAKE_THRESHOLD_MILLI,
         ));
 
@@ -1387,8 +1403,8 @@ impl TickEngine {
     ) -> i32 {
         let base = float_to_milli_clamped(
             self.state.wake_threshold,
-            300,
-            980,
+            WAKE_THRESHOLD_MIN_MILLI,
+            WAKE_THRESHOLD_MAX_MILLI,
             DEFAULT_WAKE_THRESHOLD_MILLI,
         );
         let relief = self.habituation_relief_milli(family, now_utc_ms);
@@ -1556,16 +1572,21 @@ impl TickEngine {
         if signals.run_all_exit_code == 0 {
             self.state.last_failure_signature = None;
         } else if new_failure && !pending_active {
-            self.state.needs.add_milli(NeedKind::Maintenance, 450);
+            self.state
+                .needs
+                .add_milli(NeedKind::Maintenance, FAILURE_MAINTENANCE_BUMP_MILLI);
         }
 
         if state_changed && signals.aging_thread_count > 0 && signals.oldest_thread_hours >= 24 {
             let count_capped = i32::try_from(signals.aging_thread_count.min(5)).unwrap_or(5);
-            let bump = (40 * count_capped).min(200);
+            let bump =
+                (AGING_THREAD_BUMP_PER_ITEM_MILLI * count_capped).min(AGING_THREAD_BUMP_CAP_MILLI);
             self.state.needs.add_milli(NeedKind::FollowThrough, bump);
         }
         if state_changed && signals.active_plan_count > 0 {
-            self.state.needs.add_milli(NeedKind::Creation, 20);
+            self.state
+                .needs
+                .add_milli(NeedKind::Creation, ACTIVE_PLAN_BUMP_MILLI);
         }
 
         // Clamp backward clock skew: updated_at_utc_ms never moves backwards.
@@ -1710,8 +1731,8 @@ impl TickEngine {
         let candidate_family = family_for_need(top_kind);
         let base_threshold_m = float_to_milli_clamped(
             self.state.wake_threshold,
-            300,
-            980,
+            WAKE_THRESHOLD_MIN_MILLI,
+            WAKE_THRESHOLD_MAX_MILLI,
             DEFAULT_WAKE_THRESHOLD_MILLI,
         );
         let eff_threshold_m = self.effective_wake_threshold_milli(&candidate_family, now);
@@ -1781,7 +1802,9 @@ impl TickEngine {
             self.state.feeling.energy =
                 milli_to_float((energy_m + SETBACK_ENERGY_MILLI).clamp(-1_000, 1_000));
             // Step back: raise quiet and relieve the rejected/failed need slightly.
-            self.state.needs.add_milli(NeedKind::Quiet, 250);
+            self.state
+                .needs
+                .add_milli(NeedKind::Quiet, SETBACK_QUIET_BUMP_MILLI);
             self.state
                 .needs
                 .add_milli(family.primary_need(), SETBACK_NEED_RELIEF_MILLI);
@@ -1840,7 +1863,7 @@ impl TickEngine {
                 WIN_ENERGY_MILLI
             };
             self.state.feeling.energy = milli_to_float((energy_m + e_delta).clamp(-1_000, 1_000));
-            let need_relief = -((350 * relief_m) / MILLI_SCALE);
+            let need_relief = -((WIN_NEED_RELIEF_MILLI * relief_m) / MILLI_SCALE);
             self.state
                 .needs
                 .add_milli(family.primary_need(), need_relief);
@@ -1850,7 +1873,7 @@ impl TickEngine {
 
             if matches!(family, TickActionFamily::BriefNudge) {
                 let mut nd = BTreeMap::new();
-                nd.insert(NeedKind::Quiet, 0.15);
+                nd.insert(NeedKind::Quiet, milli_to_float(BRIEF_AFTER_QUIET_MILLI));
                 let _ = self.schedule_after_effect(
                     privacy,
                     DelayedEffect {

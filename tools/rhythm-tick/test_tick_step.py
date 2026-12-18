@@ -361,5 +361,57 @@ class TickStepTests(unittest.TestCase):
             self.assertEqual(st_after["feeling"]["words"], case["expected_feeling_words"], f"hour {hour}")
 
 
+    def test_r5_5_sense_workspace_files_counts_and_none_signal_fallback(self):
+        # Kills zero-count mutation in sense_workspace_files and verifies None overrides use sensed counts.
+        populated = {
+            "Wiki/decisions.md": "- [ ] Open: verify release notes\n- [ ] Pending: sync roadmap\n",
+            "Wiki/open-threads.md": "- [ ] Awaiting: review checklist\n",
+            "Journal/passions.md": "- Local indexing\n- Systems reliability\n",
+            "Shared/plans.md": "- [ ] Ship Wave 4 PR 1\n- [ ] Write PR 2 spec\n- [ ] Audit alerts\n",
+        }
+        sensed = tick_step.sense_workspace_files(populated)
+        self.assertEqual(sensed["aging_thread_count"], 3)
+        self.assertEqual(sensed["oldest_thread_hours"], 24)
+        self.assertEqual(sensed["passion_count"], 2)
+        self.assertEqual(sensed["active_plan_count"], 3)
+
+        t0 = 1_766_000_000_000
+        req_pop = {
+            "v": 1,
+            "constants": tick_step.SHARED_CONSTANTS,
+            "constants_digest": tick_step.compute_constants_digest(tick_step.SHARED_CONSTANTS),
+            "workspace_files": populated,
+            "state": None,
+            "signals": {
+                "now_utc_ms": t0,
+                "local_hour": 11,
+                "run_all_exit_code": 0,
+                "failure_signature": "",
+                "aging_thread_count": None,
+                "oldest_thread_hours": None,
+                "passion_count": None,
+                "active_plan_count": None,
+                "waiting_room_count": 0,
+                "is_brief_pass": False,
+                "gpu_idle": True,
+            },
+        }
+        req_empty = dict(req_pop, workspace_files={})
+        out_pop = json.loads(tick_step.run_pure_request(req_pop))
+        out_empty = json.loads(tick_step.run_pure_request(req_empty))
+        self.assertGreater(
+            out_pop["state"]["needs"]["follow_through"],
+            out_empty["state"]["needs"]["follow_through"],
+        )
+        self.assertGreater(
+            out_pop["state"]["needs"]["creation"],
+            out_empty["state"]["needs"]["creation"],
+        )
+        self.assertNotEqual(
+            out_pop["state"]["last_world_state_hash"],
+            out_empty["state"]["last_world_state_hash"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

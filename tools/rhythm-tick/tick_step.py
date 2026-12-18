@@ -1111,10 +1111,26 @@ def run_pure_request(req: dict[str, Any]) -> str:
         "local_hour": int(raw_signals.get("local_hour", 11)),
         "run_all_exit_code": int(raw_signals.get("run_all_exit_code", 0)),
         "failure_signature": raw_signals.get("failure_signature", ""),
-        "aging_thread_count": int(raw_signals.get("aging_thread_count", sensed["aging_thread_count"])),
-        "oldest_thread_hours": int(raw_signals.get("oldest_thread_hours", sensed["oldest_thread_hours"])),
-        "passion_count": int(raw_signals.get("passion_count", sensed["passion_count"])),
-        "active_plan_count": int(raw_signals.get("active_plan_count", sensed["active_plan_count"])),
+        "aging_thread_count": int(
+            sensed["aging_thread_count"]
+            if raw_signals.get("aging_thread_count") is None
+            else raw_signals["aging_thread_count"]
+        ),
+        "oldest_thread_hours": int(
+            sensed["oldest_thread_hours"]
+            if raw_signals.get("oldest_thread_hours") is None
+            else raw_signals["oldest_thread_hours"]
+        ),
+        "passion_count": int(
+            sensed["passion_count"]
+            if raw_signals.get("passion_count") is None
+            else raw_signals["passion_count"]
+        ),
+        "active_plan_count": int(
+            sensed["active_plan_count"]
+            if raw_signals.get("active_plan_count") is None
+            else raw_signals["active_plan_count"]
+        ),
         "waiting_room_count": max(0, int(raw_signals.get("waiting_room_count", 0))),
         "is_brief_pass": bool(raw_signals.get("is_brief_pass", False)),
         "gpu_idle": bool(raw_signals.get("gpu_idle", True)),

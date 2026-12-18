@@ -1199,6 +1199,16 @@ impl App {
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
+                #[cfg(unix)]
+                if let Some(rt) = app.config.rhythm_tick.clone() {
+                    let _ = agents_tick::start_rhythm_tick_scheduler(
+                        Arc::clone(agents),
+                        Arc::clone(&app.brain_harness),
+                        rt.runner,
+                        rt.user,
+                        rt.interval,
+                    );
+                }
             }
         }
         app

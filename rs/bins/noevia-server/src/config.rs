@@ -49,6 +49,21 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 
+/// Wave 4 Mechanic 1 zero-LLM rhythm tick scheduler switch (strict, off by default).
+pub const RHYTHM_TICK_V1: &str = "NOEVIA_RHYTHM_TICK_V1";
+pub const RHYTHM_TICK_WORKSPACE_ROOT: &str = "NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT";
+pub const RHYTHM_TICK_IMAGE: &str = "NOEVIA_RHYTHM_TICK_IMAGE";
+pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
+pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
+
+/// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RhythmTickSettings {
+    pub runner: crate::agents_tick::TickRunnerConfig,
+    pub user: String,
+    pub interval: std::time::Duration,
+}
+
 /// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
 pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
@@ -362,6 +377,11 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// Wave 4 Mechanic 1 (`NOEVIA_RHYTHM_TICK_V1=1`, strict, off by default): admin-only server
+    /// config for the background zero-LLM rhythm tick scheduler. Requires `NOEVIA_BRAIN_HANDOVER_V1=1`,
+    /// `NOEVIA_AGENTS_FEED=1`, valid compiled tick constants, a non-system/non-Diary absolute
+    /// workspace root, a digest-pinned container image, and a configured target user.
+    pub rhythm_tick: Option<RhythmTickSettings>,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -906,6 +926,59 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let rhythm_tick_on =
+            crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
+        let rhythm_tick = if rhythm_tick_on {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{RHYTHM_TICK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::tick::verify_compiled_constants()
+                .map_err(|_| format!("{RHYTHM_TICK_V1}: tick constants mismatch at startup"))?;
+            let ws_raw = get(RHYTHM_TICK_WORKSPACE_ROOT)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_WORKSPACE_ROOT}")
+                })?;
+            if !ws_raw.starts_with('/')
+                || ws_raw.split('/').any(|seg| seg == "..")
+                || autorouter::tick::contains_control_chars(&ws_raw)
+                || autorouter::tick::contains_diary_marker(&ws_raw)
+                || crate::agents_tick::path_is_forbidden_system_or_diary_root(&ws_raw)
+            {
+                return Err(format!(
+                    "{RHYTHM_TICK_WORKSPACE_ROOT}: invalid workspace root"
+                ));
+            }
+            let image = get(RHYTHM_TICK_IMAGE)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_IMAGE}"))?;
+            crate::agents_tick::validate_pinned_container_image(&image)
+                .map_err(|_| format!("{RHYTHM_TICK_IMAGE}: must be a pinned @sha256 image"))?;
+            let user = get(RHYTHM_TICK_USER)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_USER}"))?;
+            if user.len() > 128 || autorouter::tick::contains_control_chars(&user) {
+                return Err(format!("{RHYTHM_TICK_USER}: invalid account identifier"));
+            }
+            let interval_secs = match get(RHYTHM_TICK_INTERVAL_SECS).filter(|s| !s.is_empty()) {
+                None => 1_800_u64,
+                Some(raw) => raw
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&v| (60..=86_400).contains(&v))
+                    .ok_or_else(|| format!("{RHYTHM_TICK_INTERVAL_SECS}: must be 60..=86400"))?,
+            };
+            Some(RhythmTickSettings {
+                runner: crate::agents_tick::TickRunnerConfig::new(PathBuf::from(ws_raw), image),
+                user,
+                interval: std::time::Duration::from_secs(interval_secs),
+            })
+        } else {
+            None
+        };
         let ui_v2_default =
             crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
@@ -1333,6 +1406,7 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            rhythm_tick,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2486,6 +2560,70 @@ mod export_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rhythm_tick_switch_is_strict_off_by_default_and_validates_admin_config() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(lookup(&base).unwrap().rhythm_tick.is_none());
+
+        // Garbage flag value refused without echoing secret.
+        let mut bad = base.to_vec();
+        bad.push((RHYTHM_TICK_V1, "secret-val"));
+        let err = lookup(&bad).unwrap_err();
+        assert!(err.contains(RHYTHM_TICK_V1));
+        assert!(!err.contains("secret-val"));
+
+        // Turning on without prerequisites or with unpinned image / forbidden root fails closed.
+        let mut missing_prereqs = base.to_vec();
+        missing_prereqs.push((RHYTHM_TICK_V1, "1"));
+        assert!(lookup(&missing_prereqs).is_err());
+
+        let valid_img =
+            "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732";
+        let mut bad_img = base.to_vec();
+        bad_img.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, "python:3-alpine"),
+            (RHYTHM_TICK_USER, "qa-admin"),
+        ]);
+        assert!(lookup(&bad_img).is_err());
+
+        let mut bad_root = base.to_vec();
+        bad_root.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/var/lib/noevia-diary"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+        ]);
+        assert!(lookup(&bad_root).is_err());
+
+        let mut valid_all = base.to_vec();
+        valid_all.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INTERVAL_SECS, "900"),
+        ]);
+        let parsed = lookup(&valid_all).unwrap().rhythm_tick.unwrap();
+        assert_eq!(
+            parsed.runner.workspace_root,
+            PathBuf::from("/srv/noevia-workspace")
+        );
+        assert_eq!(parsed.runner.container_image, valid_img);
+        assert_eq!(parsed.user, "qa-admin");
+        assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
     }
 
     #[test]
