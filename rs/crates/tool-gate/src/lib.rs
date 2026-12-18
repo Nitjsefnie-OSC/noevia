@@ -1155,13 +1155,42 @@ pub fn options(
         };
         keys.push(key);
     }
-    // #3550: the first read-only tool outside every box (e.g. a calendar or mail connector).
-    // When the 40-char cap leaves room for at least 2 tools and boxed tools would take every slot,
-    // reserve the last slot for this tool so unboxed connectors are not crowded out every time.
-    let first_unboxed = keys
-        .iter()
-        .enumerate()
-        .find_map(|(i, k)| (k.0 == 1 && k.1 == usize::MAX).then_some(i));
+    // #3550: pick the best NON-core read-only tool outside every box (e.g. a calendar or mail
+    // connector). Default `core` built-ins (`get_current_time`, `read_project_file`) are offered
+    // first in production and must not steal the reserved connector slot. When a hint is present,
+    // prefer the non-core unboxed tool whose name/description best matches the hint's topic tokens.
+    let has_hint = hint.is_some_and(|h| !h.is_empty());
+    let hint_tokens = hint
+        .filter(|h| !h.is_empty())
+        .map(ascii_topic_tokens)
+        .unwrap_or_default();
+    let mut best_unboxed: Option<(usize, usize)> = None; // (hint_overlap_score, index)
+    for (i, k) in keys.iter().enumerate() {
+        if k.0 != 1 || k.1 != usize::MAX {
+            continue;
+        }
+        let Some(tool) = all.get(i) else {
+            continue;
+        };
+        if is_core_builtin(&tool.name) {
+            continue;
+        }
+        work.charge(
+            tool.name
+                .len()
+                .saturating_add(tool.description.len())
+                .min(256),
+        )?;
+        let score = if hint_tokens.is_empty() {
+            0
+        } else {
+            hint_overlap_score(&hint_tokens, &tool.name, &tool.description)
+        };
+        if best_unboxed.is_none_or(|(best_score, _)| score > best_score) {
+            best_unboxed = Some((score, i));
+        }
+    }
+    let best_unboxed = best_unboxed.map(|(_, i)| i);
     let mut by_priority: Vec<usize> = (0..all.len()).collect();
     by_priority.sort_by_key(|&i| keys.get(i).copied().unwrap_or((2, 0, i)));
     // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
@@ -1172,45 +1201,142 @@ pub fn options(
     for (pass, floor) in [target, MIN_LABEL_CHARS].into_iter().enumerate() {
         for k in (1..=all.len()).rev() {
             work.charge(k)?;
-            let mut kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
-            // On the 40-char target pass (#3550), reserve one slot for the first unboxed
-            // read-only tool when at least 2 tools fit; the tiny-budget MIN_LABEL_CHARS fallback
-            // keeps pure priority order.
-            if pass == 0 {
-                if let Some(unboxed) = first_unboxed {
-                    if k >= 2 && !kept.contains(&unboxed) {
-                        if let Some(last) = kept.last_mut() {
-                            *last = unboxed;
+            let base_kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
+            // On the 40-char target pass (#3550), try reserving the last slot for the best
+            // non-core unboxed connector when at least 2 tools fit, subject to two guards:
+            //   1. Never displace a frame-preferred (`key.0 == 0`) tool.
+            //   2. On unframed chats (no hint), only displace a duplicate (`key.1 >= 1`) so
+            //      every core box (search, diary, drive) keeps its first representative.
+            // Always fall back to the plain top-k at the SAME `k` if the reservation pushes `per`
+            // below `floor`, so a long-named connector can never shrink Stage 2 to fewer tools.
+            let mut candidates: [Option<Vec<usize>>; 2] = [None, None];
+            let mut candidate_count = 0usize;
+            if pass == 0 && k >= 2 {
+                if let Some(unboxed) = best_unboxed {
+                    if !base_kept.contains(&unboxed) {
+                        if let Some(&victim) = base_kept.last() {
+                            let victim_key = keys.get(victim).copied().unwrap_or((2, 0, victim));
+                            if victim_key.0 > 0 && (victim_key.1 >= 1 || has_hint) {
+                                let mut reserved = base_kept.clone();
+                                if let Some(last) = reserved.last_mut() {
+                                    *last = unboxed;
+                                }
+                                candidates[candidate_count] = Some(reserved);
+                                candidate_count += 1;
+                            }
                         }
                     }
                 }
             }
-            kept.sort_unstable();
-            let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
-            let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
-            let per = limits
-                .max_label
-                .min(((budget - id_chars) / tools.len() as f64).floor());
-            if per >= floor {
-                let trimmed = read.len() - tools.len();
-                let mut opts = Vec::with_capacity(tools.len() + 1);
-                for t in &tools {
-                    let d = describe(t, work)?;
-                    let base = if d.is_empty() { &t.name } else { &d };
+            candidates[candidate_count] = Some(base_kept);
+            candidate_count += 1;
+            for mut kept in candidates.into_iter().take(candidate_count).flatten() {
+                kept.sort_unstable();
+                let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
+                let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
+                let per = limits
+                    .max_label
+                    .min(((budget - id_chars) / tools.len() as f64).floor());
+                if per >= floor {
+                    let trimmed = read.len() - tools.len();
+                    let mut opts = Vec::with_capacity(tools.len() + 1);
+                    for t in &tools {
+                        let d = describe(t, work)?;
+                        let base = if d.is_empty() { &t.name } else { &d };
+                        opts.push(Opt {
+                            id: t.name.clone(),
+                            label: slice_to(base, per).to_vec(),
+                        });
+                    }
                     opts.push(Opt {
-                        id: t.name.clone(),
-                        label: slice_to(base, per).to_vec(),
+                        id: units(NONE_ID),
+                        label: units(NONE_LABEL_LIMITED),
                     });
+                    return Ok((trimmed, opts));
                 }
-                opts.push(Opt {
-                    id: units(NONE_ID),
-                    label: units(NONE_LABEL_LIMITED),
-                });
-                return Ok((trimmed, opts));
             }
         }
     }
     Ok((read.len(), Vec::new()))
+}
+
+/// Default `core` toolbox read-only built-ins (`chat-prepare/src/toolboxes.rs`, `toolboxes.cjs`).
+/// Offered first in production; excluded from the unboxed connector reservation (#3550).
+const CORE_BUILTIN_TOOLS: [&str; 2] = ["get_current_time", "read_project_file"];
+
+/// Generic words from frame hints that do not name a specific connector tool.
+const HINT_STOP_WORDS: [&str; 22] = [
+    "the",
+    "user",
+    "framed",
+    "this",
+    "chat",
+    "for",
+    "with",
+    "and",
+    "from",
+    "that",
+    "request",
+    "get",
+    "something",
+    "done",
+    "tool",
+    "expected",
+    "lookup",
+    "action",
+    "about",
+    "into",
+    "using",
+    "only",
+];
+
+fn is_core_builtin(name: &[u16]) -> bool {
+    CORE_BUILTIN_TOOLS.iter().any(|builtin| {
+        name.len() == builtin.len()
+            && name
+                .iter()
+                .zip(builtin.bytes())
+                .all(|(&u, b)| u == u16::from(b))
+    })
+}
+
+fn ascii_topic_tokens(input: &[u16]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    let flush = |cur: &mut Vec<u8>, out: &mut Vec<Vec<u8>>| {
+        if cur.len() >= 3 {
+            let stop = HINT_STOP_WORDS
+                .iter()
+                .any(|w| w.as_bytes() == cur.as_slice());
+            if !stop && !out.iter().any(|existing| existing == cur) {
+                out.push(std::mem::take(cur));
+                return;
+            }
+        }
+        cur.clear();
+    };
+    for &u in input.iter().take(256) {
+        if u <= 0x7f && (u as u8).is_ascii_alphanumeric() {
+            cur.push((u as u8).to_ascii_lowercase());
+        } else {
+            flush(&mut cur, &mut out);
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+fn hint_overlap_score(hint_tokens: &[Vec<u8>], name: &[u16], description: &[u16]) -> usize {
+    let mut tool_tokens = ascii_topic_tokens(name);
+    for tok in ascii_topic_tokens(description) {
+        if !tool_tokens.iter().any(|existing| existing == &tok) {
+            tool_tokens.push(tok);
+        }
+    }
+    hint_tokens
+        .iter()
+        .filter(|ht| tool_tokens.iter().any(|tt| tt == *ht))
+        .count()
 }
 
 fn slice_to_tools<'a>(tools: &[&'a Tool], end: f64) -> Vec<&'a Tool> {
