@@ -1224,3 +1224,35 @@ fn approval_feed_card_round_trip_owner_scoped_and_expires() {
         .unwrap();
     assert_eq!(card2.body["approval"]["state"], "expired");
 }
+
+#[test]
+fn recover_resuming_cancels_rhythm_tick_rows_and_preserves_older_manual_waiting_run() {
+    let (_d, s) = store();
+    let (manual_id, _) = s
+        .create_run_with(A, "task", "manual", "tasks", "waiting manual", 100, false, false)
+        .unwrap()
+        .unwrap();
+    // Insert a NEWER queued rhythm_tick row alongside the older manual waiting run.
+    let tick_id = new_id();
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)              VALUES(?1,?2,'default','rhythm_tick','task','queued','tasks','staged tick',200)",
+            params![tick_id, A],
+        )
+    })
+    .unwrap();
+
+    let (count, kept) = s.recover_resuming(300).unwrap();
+    assert_eq!(count, 1, "only the rhythm_tick row should be ended");
+    assert_eq!(
+        kept,
+        Some((A.to_owned(), manual_id.clone())),
+        "older waiting manual run must be kept and NOT evicted by newer rhythm_tick row"
+    );
+    let tick_row = s.run(A, &tick_id).unwrap().unwrap();
+    assert_eq!(tick_row.state, "cancelled");
+    assert_eq!(tick_row.error_code.as_deref(), Some("restart"));
+
+    let manual_row = s.run(A, &manual_id).unwrap().unwrap();
+    assert_eq!(manual_row.state, "queued");
+}

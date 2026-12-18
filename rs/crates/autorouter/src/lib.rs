@@ -23,6 +23,7 @@ pub mod mode_switch;
 pub mod route_table;
 pub mod shadow;
 pub mod telemetry;
+pub mod tick;
 pub mod types;
 pub mod watchdog;
 

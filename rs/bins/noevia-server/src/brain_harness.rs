@@ -12,11 +12,15 @@
 //! - Zero hard-coded model names.
 
 use crate::{identity, reply, App};
+use autorouter::handover::SessionPrivacy;
 use autorouter::handover::{HandoverCoordinator, HandoverStore};
 use autorouter::mind::{
     FeedView, MemoriesView, MindHarness, MindReadout, MindView, NowView, WhoView,
 };
 use autorouter::mode_switch::{BrainHarnessConfig, ModeSwitchArbiter};
+use autorouter::tick::{
+    verify_compiled_constants, TickActionFamily, TickEngine, TickError, TickNowTelemetry, TickState,
+};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
@@ -25,6 +29,7 @@ use axum::{
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
@@ -34,8 +39,9 @@ pub const FEED: &str = "/api/brain/harness/feed";
 pub const MIND: &str = "/api/brain/harness/mind";
 pub const MEMORIES: &str = "/api/brain/harness/memories";
 pub const WHO: &str = "/api/brain/harness/who";
+pub const TICK: &str = "/api/brain/harness/tick";
 
-pub const PATHS: [&str; 5] = [NOW, FEED, MIND, MEMORIES, WHO];
+pub const PATHS: [&str; 6] = [NOW, FEED, MIND, MEMORIES, WHO, TICK];
 
 const GATE_PERMITS: usize = 32;
 /// Hard cap on a single persisted handover JSON file read from disk (256 KiB).
@@ -139,12 +145,25 @@ pub struct BrainHarnessState {
     pub arbiter: Mutex<ModeSwitchArbiter>,
     pub coordinator: Mutex<HandoverCoordinator>,
     pub mind: Mutex<MindHarness>,
+    pub tick: Mutex<TickEngine>,
+    tick_gen: AtomicU64,
+    tick_flight: Arc<tokio::sync::Mutex<()>>,
+    tick_constants_digest: Result<&'static str, TickError>,
     gate: Arc<Semaphore>,
 }
 
 impl BrainHarnessState {
     #[must_use]
     pub fn new(enabled: bool) -> Self {
+        // R4-3 / R5-4: Verify compiled Rust tick constants against embedded parity_cases.v1.json at startup.
+        Self::with_constants_digest(enabled, verify_compiled_constants())
+    }
+
+    #[must_use]
+    pub(crate) fn with_constants_digest(
+        enabled: bool,
+        tick_constants_digest: Result<&'static str, TickError>,
+    ) -> Self {
         let cfg = BrainHarnessConfig {
             enabled,
             ..BrainHarnessConfig::default()
@@ -153,8 +172,70 @@ impl BrainHarnessState {
             arbiter: Mutex::new(ModeSwitchArbiter::new(cfg)),
             coordinator: Mutex::new(HandoverCoordinator::default()),
             mind: Mutex::new(MindHarness::default()),
+            tick: Mutex::new(TickEngine::new()),
+            tick_gen: AtomicU64::new(1),
+            tick_flight: Arc::new(tokio::sync::Mutex::new(())),
+            tick_constants_digest,
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
         }
+    }
+
+    /// Acquire the single-flight async mutex serializing `snapshot -> container -> CAS apply`.
+    pub async fn lock_tick_flight(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.tick_flight).lock_owned().await
+    }
+
+    /// Startup-verified 64-char SHA-256 digest of the shared tick constants.
+    pub fn tick_constants_digest(&self) -> Result<&'static str, TickError> {
+        self.tick_constants_digest.clone()
+    }
+
+    /// Read the current monotonic CAS generation for `TickState`.
+    #[must_use]
+    pub fn current_tick_gen(&self) -> u64 {
+        self.tick_gen.load(Ordering::SeqCst)
+    }
+
+    /// Snapshot the current persisted `TickState` and its monotonic CAS generation.
+    #[must_use]
+    pub fn snapshot_tick_state_with_gen(&self) -> Option<(TickState, u64)> {
+        let tick = self.tick.lock().ok()?;
+        let gen = self.tick_gen.load(Ordering::SeqCst);
+        Some((tick.state().clone(), gen))
+    }
+
+    /// Snapshot the current persisted `TickState` from the server store.
+    #[must_use]
+    pub fn snapshot_tick_state(&self) -> Option<TickState> {
+        self.snapshot_tick_state_with_gen().map(|(s, _)| s)
+    }
+
+    /// Atomically replace server `TickEngine` state with a verified runner state ONLY if the
+    /// generation still matches `expected_gen`. Returns `Ok(false)` (dropping the stale runner
+    /// state) if a concurrent outcome (e.g. owner rejection setback) moved the state meanwhile.
+    pub fn apply_verified_tick_state_cas(
+        &self,
+        expected_gen: u64,
+        state: TickState,
+    ) -> Result<bool, TickError> {
+        self.tick_constants_digest.as_ref().map_err(|e| e.clone())?;
+        let engine = TickEngine::try_from_state(state)?;
+        let fatigue = engine.fatigue_factor();
+        {
+            let mut tick = self
+                .tick
+                .lock()
+                .map_err(|_| TickError::InvalidNumericField("tick_lock"))?;
+            if self.tick_gen.load(Ordering::SeqCst) != expected_gen {
+                return Ok(false);
+            }
+            *tick = engine;
+            self.tick_gen.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(mut mind) = self.mind.lock() {
+            mind.set_fatigue_factor(fatigue);
+        }
+        Ok(true)
     }
 
     /// Snapshot the full 5-view local-only readout (fail-closed if any mutex is poisoned).
@@ -164,7 +245,9 @@ impl BrainHarnessState {
             let guard = self.arbiter.lock().ok()?;
             (guard.mode().clone(), guard.card1_free_for_specialist())
         };
-        let mind = self.mind.lock().ok()?;
+        let fatigue = self.tick.lock().ok()?.fatigue_factor();
+        let mut mind = self.mind.lock().ok()?;
+        mind.set_fatigue_factor(fatigue);
         Some(mind.readout(mode, card1_free, in_rest_window, now_ms))
     }
 
@@ -191,6 +274,39 @@ impl BrainHarnessState {
     #[must_use]
     pub fn readout_who(&self, now_ms: u64) -> Option<WhoView> {
         self.snapshot(now_ms, false).map(|r| r.who)
+    }
+
+    #[must_use]
+    pub fn readout_tick_now(&self, now_ms: u64) -> Option<TickNowTelemetry> {
+        if self.tick_constants_digest.is_err() {
+            return None;
+        }
+        let tick = self.tick.lock().ok()?;
+        Some(tick.telemetry_now(now_ms))
+    }
+
+    /// Record a background tick run outcome (or approval rejection) and sync fatigue to MindHarness.
+    pub fn record_tick_outcome(
+        &self,
+        privacy: SessionPrivacy,
+        family: TickActionFamily,
+        ok: bool,
+        rejected_approval: bool,
+        now_ms: u64,
+    ) -> Result<(), TickError> {
+        let fatigue = {
+            let mut tick = self
+                .tick
+                .lock()
+                .map_err(|_| TickError::InvalidNumericField("tick_lock"))?;
+            tick.record_outcome(privacy, family, ok, rejected_approval, now_ms)?;
+            self.tick_gen.fetch_add(1, Ordering::SeqCst);
+            tick.fatigue_factor()
+        };
+        if let Ok(mut mind) = self.mind.lock() {
+            mind.set_fatigue_factor(fatigue);
+        }
+        Ok(())
     }
 }
 
@@ -243,6 +359,19 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         MIND => serde_json::to_value(&readout.mind),
         MEMORIES => serde_json::to_value(&readout.memories),
         WHO => serde_json::to_value(&readout.who),
+        TICK => {
+            if app.brain_harness.tick_constants_digest().is_err() {
+                return reply::error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "tick_constants_mismatch",
+                    true,
+                );
+            }
+            let Some(tick_now) = app.brain_harness.readout_tick_now(now_ms) else {
+                return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
+            };
+            serde_json::to_value(&tick_now)
+        }
         _ => return reply::error(StatusCode::NOT_FOUND, "Not found", true),
     };
     match val {
@@ -367,5 +496,219 @@ mod tests {
             assert!(!readout.now.card1_free_for_specialist);
             assert!(readout.feed.entries.is_empty());
         }
+    }
+    #[test]
+    fn tick_telemetry_route_is_registered_and_rejection_syncs_fatigue_to_mind() {
+        assert!(PATHS.contains(&TICK));
+        let state = BrainHarnessState::new(false);
+        let t0 = 1_766_000_000_000_u64;
+        let before_mind = state.readout_mind(t0);
+        assert!(before_mind.is_some());
+        let res = state.record_tick_outcome(
+            SessionPrivacy::StandardLocal,
+            TickActionFamily::PassionExplore,
+            false,
+            true,
+            t0,
+        );
+        assert!(res.is_ok());
+        let tick_now = state.readout_tick_now(t0 + 1_000);
+        assert!(tick_now.is_some());
+        let after_mind = state.readout_mind(t0 + 1_000);
+        assert!(after_mind.is_some());
+        if let (Some(bm), Some(tn), Some(am)) = (before_mind, tick_now, after_mind) {
+            assert_eq!(tn.v, 1);
+            assert!((tn.feeling.mood - (-0.1)).abs() < 1e-9);
+            assert!(tn
+                .backed_off_families
+                .contains(&"passion_explore".to_owned()));
+            assert!(
+                am.effective_max_load < bm.effective_max_load,
+                "setback energy drop must lower MindHarness effective_max_load ({} -> {})",
+                bm.effective_max_load,
+                am.effective_max_load
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tick_telemetry_http_route_enforces_flag_auth_role_method_and_scrubbed_body(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use http_body_util::BodyExt as _;
+        use server_store::{db_path, rusqlite::Connection};
+
+        let make_app = |flag_on: bool| -> Result<
+            (tempfile::TempDir, Connection, Arc<App>),
+            Box<dyn std::error::Error>,
+        > {
+            let dir = tempfile::tempdir()?;
+            let db = Connection::open(db_path(dir.path()))?;
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))?;
+            let now = crate::identity::now_ms();
+            let uid = "00000000-0000-4000-8000-000000000042";
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synth','synth','Synth','admin','unused','wa',?2,?2)",
+                (uid, now),
+            )?;
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synth','127.0.0.1')",
+                (
+                    server_auth::js::digest("synth-tick-session"),
+                    uid,
+                    server_auth::js::digest("synth-tick-csrf"),
+                    now,
+                    now + 60_000,
+                ),
+            )?;
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES('feature:nativeClientAuth','true')",
+                [],
+            )?;
+            let flag_val = if flag_on { "1" } else { "0" };
+            let cfg = crate::config::Config::from_lookup(|key| match key {
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+                "NOEVIA_START_ID" => Some("22222222222222222222222222222222".into()),
+                "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+                "TRUST_PROXY" => Some("true".into()),
+                "NOEVIA_BRAIN_HANDOVER_V1" => Some(flag_val.into()),
+                _ => None,
+            })?;
+            Ok((dir, db, App::new(cfg)))
+        };
+
+        let make_req =
+            |method: &str, signed: bool| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+                let mut b = Request::builder()
+                    .method(method)
+                    .uri(TICK)
+                    .header("origin", "https://noevia.example.test");
+                if signed {
+                    b = b
+                        .header(
+                            "cookie",
+                            "cowork_session=synth-tick-session; cowork_csrf=synth-tick-csrf",
+                        )
+                        .header("x-csrf-token", "synth-tick-csrf");
+                }
+                Ok(b.body(Body::empty())?)
+            };
+
+        // 1. Feature flag OFF (default): unauthenticated -> 401; authenticated admin -> 404.
+        let (_dir_off, _db_off, app_off) = make_app(false)?;
+        let r_unauth_off = serve(&app_off, make_req("GET", false)?, TICK.to_owned()).await;
+        assert_eq!(r_unauth_off.status(), StatusCode::UNAUTHORIZED);
+        let r_admin_off = serve(&app_off, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_admin_off.status(), StatusCode::NOT_FOUND);
+
+        // 2. Feature flag ON: 401 unauth, 403 member, 405 POST admin, 200 GET admin.
+        let (_dir_on, db_on, app_on) = make_app(true)?;
+        let r_unauth_on = serve(&app_on, make_req("GET", false)?, TICK.to_owned()).await;
+        assert_eq!(r_unauth_on.status(), StatusCode::UNAUTHORIZED);
+
+        db_on.execute("UPDATE users SET role='member'", [])?;
+        let r_member = serve(&app_on, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_member.status(), StatusCode::FORBIDDEN);
+
+        db_on.execute("UPDATE users SET role='admin'", [])?;
+        let r_post = serve(&app_on, make_req("POST", true)?, TICK.to_owned()).await;
+        assert_eq!(r_post.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        assert!(app_on
+            .brain_harness
+            .record_tick_outcome(
+                SessionPrivacy::StandardLocal,
+                TickActionFamily::HealthCheck,
+                false,
+                true,
+                now_u64,
+            )
+            .is_ok());
+        let r_ok = serve(&app_on, make_req("GET", true)?, TICK.to_owned()).await;
+        assert_eq!(r_ok.status(), StatusCode::OK);
+        let body_bytes = r_ok.into_body().collect().await?.to_bytes();
+        let tel: autorouter::tick::TickNowTelemetry = serde_json::from_slice(&body_bytes)?;
+        assert_eq!(tel.v, 1);
+        assert!(tel.backed_off_families.contains(&"health_check".to_owned()));
+        assert!(tel
+            .backed_off_needs
+            .contains(&autorouter::tick::NeedKind::Maintenance));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tick_telemetry_http_route_surfaces_503_on_startup_constants_mismatch(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use http_body_util::BodyExt as _;
+        use server_store::{db_path, rusqlite::Connection};
+
+        let dir = tempfile::tempdir()?;
+        let db = Connection::open(db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        let now = crate::identity::now_ms();
+        let uid = "00000000-0000-4000-8000-000000000043";
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synth2','synth2','Synth2','admin','unused','wa',?2,?2)",
+            (uid, now),
+        )?;
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synth2','127.0.0.1')",
+            (
+                server_auth::js::digest("synth-mismatch-session"),
+                uid,
+                server_auth::js::digest("synth-mismatch-csrf"),
+                now,
+                now + 60_000,
+            ),
+        )?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('feature:nativeClientAuth','true')",
+            [],
+        )?;
+        let cfg = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("33333333333333333333333333333333".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "TRUST_PROXY" => Some("true".into()),
+            "NOEVIA_BRAIN_HANDOVER_V1" => Some("1".into()),
+            _ => None,
+        })?;
+        // Build BrainHarnessState with a simulated startup constants mismatch.
+        let bad_harness = Arc::new(BrainHarnessState::with_constants_digest(
+            true,
+            Err(TickError::ConstantsMismatch),
+        ));
+        assert!(bad_harness.readout_tick_now(1_766_000_000_000).is_none());
+        assert_eq!(
+            bad_harness.apply_verified_tick_state_cas(1, TickState::default()),
+            Err(TickError::ConstantsMismatch)
+        );
+        // Swap into an App-like test harness by constructing a fresh App with mismatched harness:
+        let mut app_owned =
+            Arc::try_unwrap(App::new(cfg)).map_err(|_| "expected unique App Arc")?;
+        app_owned.brain_harness = bad_harness;
+        let app = Arc::new(app_owned);
+        let req = Request::builder()
+            .method("GET")
+            .uri(TICK)
+            .header("origin", "https://noevia.example.test")
+            .header(
+                "cookie",
+                "cowork_session=synth-mismatch-session; cowork_csrf=synth-mismatch-csrf",
+            )
+            .header("x-csrf-token", "synth-mismatch-csrf")
+            .body(Body::empty())?;
+        let resp = serve(&app, req, TICK.to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let body = std::str::from_utf8(&bytes)?;
+        assert!(body.contains("tick_constants_mismatch"), "got {body}");
+        Ok(())
     }
 }

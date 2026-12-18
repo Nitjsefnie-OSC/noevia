@@ -105,6 +105,8 @@ pub enum Refusal {
     Cap,
     /// The run names a channel that does not exist (deleted meanwhile).
     ChannelGone,
+    /// Task tools are turned off by the administrator (checked atomically inside admission).
+    TaskToolsDisabled,
 }
 
 impl Refusal {
@@ -115,6 +117,7 @@ impl Refusal {
             Refusal::Cap => "cap",
             Refusal::NotAllowed => "not_allowed",
             Refusal::ChannelGone => "channel_missing",
+            Refusal::TaskToolsDisabled => "task_tools_disabled",
         }
     }
 }
@@ -512,7 +515,7 @@ impl Store {
             for (u, rid) in &orphaned_ids {
                 expire_run_approvals_in(&tx, u, rid)?;
             }
-            let active: Vec<(String, String, bool, bool, i64)> = {
+            let active: Vec<(String, String, bool, bool, i64, String)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
                      (r.tool_calls > 0 OR EXISTS( \
@@ -520,7 +523,7 @@ impl Store {
                          WHERE e.run_id = r.id AND e.user_id = r.user_id \
                            AND e.event IN ('tool.started', 'tool.completed') \
                      )) AS had_tool, \
-                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at \
+                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at, r.trig \
                      FROM runs r WHERE r.state IN {ACTIVE}"
                 ))?;
                 let rows = stmt.query_map([], |r| {
@@ -530,22 +533,27 @@ impl Store {
                         r.get::<_, i64>(2)? != 0,
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
                     ))
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut count = orphaned;
-            // The one run that keeps waiting: the newest queued run that never started and did nothing.
+            // The one run that keeps waiting: the newest non-rhythm_tick queued run that never
+            // started and did nothing. `rhythm_tick` rows (pre-CAS staged or post-CAS queued) are
+            // NEVER kept or resumed across a restart (R8-1).
             let kept: Option<(String, String)> = if resume {
                 active
                     .iter()
-                    .filter(|(_, _, had_tool, waiting, _)| *waiting && !*had_tool)
-                    .max_by_key(|(_, _, _, _, created)| *created)
-                    .map(|(id, user, _, _, _)| (user.clone(), id.clone()))
+                    .filter(|(_, _, had_tool, waiting, _, trig)| {
+                        *waiting && !*had_tool && trig != "rhythm_tick"
+                    })
+                    .max_by_key(|(_, _, _, _, created, _)| *created)
+                    .map(|(id, user, _, _, _, _)| (user.clone(), id.clone()))
             } else {
                 None
             };
-            for (id, user, had_tool, _, _) in active {
+            for (id, user, had_tool, waiting, _, trig) in active {
                 if kept.as_ref().is_some_and(|(u, i)| *u == user && *i == id) {
                     continue;
                 }
@@ -559,12 +567,17 @@ impl Store {
                 } else {
                     "restart"
                 };
+                let next_state = if trig == "rhythm_tick" && waiting && !had_tool {
+                    "cancelled"
+                } else {
+                    "interrupted"
+                };
                 let changed = tx.execute(
                     &format!(
-                        "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=?2 \
+                        "UPDATE runs SET state=?5, ended_at=?1, error_code='restart', reason=?2 \
                          WHERE id=?3 AND user_id=?4 AND state IN {ACTIVE}"
                     ),
-                    params![now, reason, id, user],
+                    params![now, reason, id, user, next_state],
                 )?;
                 if changed > 0 {
                     expire_run_approvals_in(&tx, &user, &id)?;
@@ -583,6 +596,20 @@ impl Store {
             )?;
             tx.commit()?;
             Ok((count, kept))
+        })
+    }
+
+    /// Look up the persisted `rhythm_tick` action family recorded in `audit.target` at dispatch time
+    /// so outcome/rejection setbacks survive even if the in-memory `tick_families` map is empty (R8-1).
+    pub fn tick_dispatch_family(&self, user: &str, run_id: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT target FROM audit WHERE user_id=?1 AND run_id=?2                  AND actor='rhythm_tick' AND action='tick.dispatch' AND outcome='accepted'                  ORDER BY at DESC LIMIT 1",
+                params![user, run_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|o| o.flatten())
         })
     }
 
@@ -684,12 +711,97 @@ impl Store {
         supersede: bool,
         check_allowed: bool,
     ) -> Result<std::result::Result<Created, Refusal>> {
+        self.create_run_checked(
+            user,
+            kind,
+            trigger,
+            channel,
+            title,
+            now,
+            supersede,
+            check_allowed,
+            false,
+        )
+    }
+
+    /// Read-only dry admission check matching [`Store::create_run_checked`] (without inserting
+    /// a run or superseding anything). Checks `admin.allows(user)`, `admin.task_tools_enabled`,
+    /// `settings.paused`, active-run busy state, and daily/global token caps.
+    pub fn check_run_admission(
+        &self,
+        user: &str,
+        now: i64,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<(), Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
+            }
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            let active: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
+                [],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            Ok(Ok(()))
+        })
+    }
+
+    /// Like [`Store::create_run_with`], and with `require_task_tools` checks
+    /// `admin.task_tools_enabled` inside the same IMMEDIATE transaction (`TaskToolsDisabled`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_run_checked(
+        &self,
+        user: &str,
+        kind: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+        supersede: bool,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<Created, Refusal>> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read in the same transaction as the insert and the supersede: a stop or a removal that
             // committed while the request was in flight admits nothing and ends nobody's run.
-            if check_allowed && !admin_in(&tx)?.allows(user) {
-                return Ok(Err(Refusal::NotAllowed));
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
             }
             let settings = settings_in(&tx, user)?;
             if settings.paused {
