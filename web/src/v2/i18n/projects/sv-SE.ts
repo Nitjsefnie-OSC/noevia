@@ -424,6 +424,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.technical": "Tekniskt namn:",
   "projects.code.repository": "Repo",
   "projects.code.noHarness": "Ingen är inställd på den här servern",
+  "projects.code.noHarnessSetup": "Ställ in en kodassistent i Inställningar → Agent.",
   "projects.code.prepares": "Hur den förbereder sig",
   "projects.code.readPlan": "Låt mig läsa planen innan den körs",
   "projects.code.sandboxNet": "Den körs i en sandlåda: inga lösenord eller nycklar och inget nätverk förutom webbplatserna som listas nedan.",

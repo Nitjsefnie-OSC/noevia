@@ -424,6 +424,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.technical": "Nombre técnico:",
   "projects.code.repository": "Repositorio",
   "projects.code.noHarness": "Ninguno configurado en este servidor",
+  "projects.code.noHarnessSetup": "Configura un asistente de programación en Ajustes → Agente.",
   "projects.code.prepares": "Cómo se prepara",
   "projects.code.readPlan": "Déjame leer el plan antes de que se ejecute",
   "projects.code.sandboxNet": "Se ejecuta en un entorno aislado: sin contraseñas ni claves, y sin red salvo los sitios indicados abajo.",

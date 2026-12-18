@@ -424,6 +424,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.technical": "Technische naam:",
   "projects.code.repository": "Repository",
   "projects.code.noHarness": "Geen ingesteld op deze server",
+  "projects.code.noHarnessSetup": "Stel een codeassistent in via Instellingen → Agent.",
   "projects.code.prepares": "Hoe ze zich voorbereidt",
   "projects.code.readPlan": "Laat me het plan lezen voordat het wordt uitgevoerd",
   "projects.code.sandboxNet": "Ze draait in een sandbox: geen wachtwoorden of sleutels en geen netwerk behalve de hieronder genoemde sites.",

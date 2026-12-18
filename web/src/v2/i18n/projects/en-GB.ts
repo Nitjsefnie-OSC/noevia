@@ -423,6 +423,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.technical": "Technical name:",
   "projects.code.repository": "Repository",
   "projects.code.noHarness": "None set up on this server",
+  "projects.code.noHarnessSetup": "Set up a coding assistant in Settings → Agent.",
   "projects.code.prepares": "How it prepares",
   "projects.code.readPlan": "Let me read the plan before it runs",
   "projects.code.sandboxNet": "It runs in a sandbox: no passwords or keys, and no network except the sites listed below.",

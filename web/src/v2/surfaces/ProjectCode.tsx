@@ -123,6 +123,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
   const offered = offeredPreparations(state.promptPreparation);
   const prep = effectivePreparationId(offered, preparation);
   const noRepositories = state.repositories.length === 0;
+  const noHarnesses = state.harnesses.length === 0;
+  const activeHarness = state.harnesses.some((h) => h.id === harness) ? harness : (state.harnesses[0]?.id ?? '');
   const toggle = (a: CodeAction) => setCapabilities((list) => (list.includes(a) ? list.filter((x) => x !== a) : [...list, a]));
   const decide = (task: CodeTask, decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
@@ -131,8 +133,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
     if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
     void act(`decide:${task.id}`, () => decideTask(project.id, task.id, approvalId, decision), () => decisionFailed());
   };
-  const start = () => !canAct ? Promise.resolve() : act('start', () => startTask(project.id, {
-    repository, prompt, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: prep,
+  const start = () => (!canAct || noHarnesses) ? Promise.resolve() : act('start', () => startTask(project.id, {
+    repository, prompt, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness: activeHarness, promptPreparation: prep,
     ...(prep === PLANNER_PREPARATION && reviewPlan ? { approvePlan: true } : {}), domains: domainList(domains),
   }), startFailure, () => setPrompt(''));
   const stop = (task: CodeTask) => { setStopping(null); void act(`cancel:${task.id}`, () => cancelTask(project.id, task.id), (e) => plainError(e, cancelFailed())); };
@@ -156,15 +158,17 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
           </select>
         </label>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          {state.harnesses.length > 1
+          {!noHarnesses
             ? <label className="flex min-w-0 flex-col gap-1 text-sm">{t('projects.code.assistant')}
-                <select value={harness} disabled={running || !!busy} onChange={(e) => setHarness(e.target.value)} aria-label={t('projects.code.assistant')} className={SELECT}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select>
+                <select value={activeHarness} disabled={running || !!busy} onChange={(e) => setHarness(e.target.value)} aria-label={t('projects.code.assistant')} className={SELECT}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select>
               </label>
-            : (() => {
-                const single = state.harnesses[0] ? harnessLabel(state.harnesses[0]) : '';
-                if (single && single === t('projects.code.assistant')) return <p className="text-sm text-fg-subtle">{single}</p>;
-                return <p className="text-sm"><span className="text-fg-subtle">{t('projects.code.assistantColon')} </span>{single || t('projects.code.noHarness')}</p>;
-              })()}
+            : <div className="flex min-w-0 flex-col gap-1 text-sm" data-code-no-harness="">
+                <span className="text-fg">{t('projects.code.assistant')}</span>
+                <p id="code-no-harness-note" role="status" className="flex min-h-control flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md bg-field px-3 py-1.5 text-xs text-fg-muted">
+                  <span>{t('projects.code.noHarness')}.</span>
+                  <a href="#/settings/agent" className="rounded-sm underline underline-offset-2 text-fg hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('projects.code.noHarnessSetup')}</a>
+                </p>
+              </div>}
           {offered.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1 text-sm">
               <label className="flex min-w-0 flex-col gap-1">{t('projects.code.prepares')}
@@ -206,8 +210,9 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
             <span className="text-xs text-fg-subtle">{t('projects.code.sitesHint')}</span>
           </label>
         )}
-        <div className="flex flex-wrap gap-2">
-          <Button variant="brand" disabled={!prompt.trim() || !repository || running || !!busy} onClick={() => void start()}>{busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')}</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="brand" aria-describedby={noHarnesses ? 'code-no-harness-note' : undefined} disabled={!prompt.trim() || !repository || noHarnesses || running || !!busy} onClick={() => void start()}>{busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')}</Button>
+          {noHarnesses && <span className="text-xs text-fg-subtle">{t('projects.code.noHarness')}</span>}
         </div>
         {running && <p role="status" className="text-xs text-fg-subtle">{t('projects.code.onePerProject')}</p>}
         </>}
