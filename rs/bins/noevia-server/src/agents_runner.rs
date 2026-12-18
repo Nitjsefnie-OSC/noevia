@@ -415,6 +415,8 @@ pub struct Service {
     npu_attention_hook_v1: std::sync::atomic::AtomicBool,
     /// Optional injectable resident NPU decision advisor (only invoked when `npu_attention_hook_v1`).
     npu_attention_advisor: Mutex<Option<Arc<dyn crate::agents_attention::NpuAttentionAdvisor>>>,
+    /// Single-flight mutex serializing Attention Budget check+record/park transactions (`HIGH-3`).
+    attention_gate_lock: Mutex<()>,
     /// Configured owner local timezone for Decide-Then-Speak & Attention quiet-hours evaluation.
     owner_tz: Mutex<chrono_tz::Tz>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
@@ -907,6 +909,7 @@ impl Service {
             attention_waiting_room_v1: std::sync::atomic::AtomicBool::new(false),
             npu_attention_hook_v1: std::sync::atomic::AtomicBool::new(false),
             npu_attention_advisor: Mutex::new(None),
+            attention_gate_lock: Mutex::new(()),
             owner_tz: Mutex::new(chrono_tz::UTC),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
@@ -1007,6 +1010,12 @@ impl Service {
             .lock()
             .ok()
             .and_then(|g| g.as_ref().map(Arc::clone))
+    }
+
+    pub(crate) fn lock_attention_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.attention_gate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Configure the owner's local timezone for Decide-Then-Speak quiet-hours evaluation (`r3-LOW-2`).
@@ -1640,8 +1649,18 @@ impl Service {
             self.store.check_run_admission(user, now_ms, false, false),
             Ok(Err(server_agents::Refusal::Cap))
         );
-        let local_hour = crate::agents_tick::local_hour_in_tz(now_ms, self.owner_tz());
-        let quiet_hours = settings.is_quiet_hour(local_hour);
+        let quiet_hours = if self.attention_waiting_room_v1() {
+            let local_min =
+                crate::agents_attention::local_minute_of_day_in_tz(now_ms, self.owner_tz());
+            autorouter::attention::is_quiet_minute(
+                local_min,
+                settings.quiet_start_min,
+                settings.quiet_end_min,
+            )
+        } else {
+            let local_hour = crate::agents_tick::local_hour_in_tz(now_ms, self.owner_tz());
+            settings.is_quiet_hour(local_hour)
+        };
 
         let canonical_content = format!("{title}\n{body_text}");
         let world_state_hash = autorouter::decide_speak::rationale_sha256(&canonical_content);
@@ -1699,6 +1718,32 @@ impl Service {
                     | autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
             ) =>
             {
+                // HIGH-1: When NOEVIA_ATTENTION_WAITING_ROOM_V1 is ON, Tier-0 DeferToWaitingRoom
+                // must actually queue the deferred item in agent_waiting_room (never silently drop).
+                if envelope.decision == autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
+                    && self.attention_waiting_room_v1()
+                {
+                    let reason = if quiet_hours {
+                        autorouter::attention::DeferredReason::QuietHours
+                    } else if budget_cap_hit {
+                        autorouter::attention::DeferredReason::InterruptionBudget
+                    } else {
+                        autorouter::attention::DeferredReason::AttentionCap
+                    };
+                    let _ = crate::agents_attention::park_tier0_deferred_item(
+                        self,
+                        autorouter::handover::SessionPrivacy::StandardLocal,
+                        user,
+                        channel,
+                        family,
+                        target_id,
+                        &world_state_hash,
+                        title,
+                        body_text,
+                        reason,
+                        now_ms,
+                    );
+                }
                 let _ = self.store.record_decision_event(
                     &server_agents::NewDecisionEvent {
                         user_id: user,
@@ -5201,13 +5246,18 @@ where
     outcomes
 }
 
-fn run_schedule_tick(
+pub(crate) fn run_schedule_tick(
     svc: &Arc<Service>,
     dir: &std::path::Path,
     state: &mut crate::agents_routes::SchedulerState,
     now: i64,
     failing: &mut bool,
 ) -> Vec<(String, String, &'static str)> {
+    // MED-1: Run 72h natural fading & 30d archive prune on every schedule tick when flag ON
+    // (immediate no-op with zero DDL/reads when NOEVIA_ATTENTION_WAITING_ROOM_V1 is OFF).
+    if svc.attention_waiting_room_v1() {
+        let _ = crate::agents_attention::run_waiting_room_fade_pass(svc, None, now);
+    }
     run_schedule_tick_inner(
         svc,
         dir,

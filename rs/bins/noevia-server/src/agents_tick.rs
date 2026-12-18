@@ -1473,7 +1473,22 @@ pub async fn run_sealed_tick_and_ingest(
                 let qh = svc_cap
                     .store
                     .settings(&user_cap)
-                    .map(|s| s.is_quiet_hour(local_hour))
+                    .map(|s| {
+                        if svc_cap.attention_waiting_room_v1() {
+                            let local_min = crate::agents_attention::local_minute_of_day_in_tz(
+                                now_ms,
+                                svc_cap.owner_tz(),
+                            );
+                            let cfg = crate::agents_attention::budget_config_from_settings(&s);
+                            autorouter::attention::is_quiet_minute(
+                                local_min,
+                                cfg.quiet_start_min,
+                                cfg.quiet_end_min,
+                            )
+                        } else {
+                            s.is_quiet_hour(local_hour)
+                        }
+                    })
                     .unwrap_or(false);
                 let cap = matches!(
                     svc_cap
@@ -1540,12 +1555,14 @@ pub async fn run_sealed_tick_and_ingest(
             let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
             let setback_fam = outcome.phase_b_had_setback.then(|| proposal.family.clone());
 
-            // Suppressed / deferred by Phase A: commit TickState via CAS and skip task dispatch.
-            if matches!(
-                outcome.envelope.decision,
-                autorouter::decide_speak::DecisionKind::Silent
-                    | autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
-            ) {
+            // Suppressed / deferred / parked in Waiting Room: commit TickState via CAS and skip task dispatch.
+            if outcome.parked_in_waiting_room
+                || matches!(
+                    outcome.envelope.decision,
+                    autorouter::decide_speak::DecisionKind::Silent
+                        | autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
+                )
+            {
                 let harness_cas = Arc::clone(harness);
                 let next_state = bundle.state.clone();
                 let cas_res = tokio::task::spawn_blocking(move || {
@@ -1680,6 +1697,18 @@ pub(crate) async fn run_scheduler_tick_once(
     // zero Docker spawns when paused or disabled!
     if check_tick_governance_async(svc, user).await.is_err() {
         return Ok(None);
+    }
+    if svc.attention_waiting_room_v1() {
+        let svc_fade = Arc::clone(svc);
+        let user_fade = user.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::agents_attention::run_waiting_room_fade_pass(
+                &svc_fade,
+                Some(&user_fade),
+                now_i64,
+            );
+        })
+        .await;
     }
     let signals = build_scheduler_tick_signals(svc, tz, now_i64);
     let out = run_sealed_tick_and_ingest(
@@ -2669,6 +2698,169 @@ pub(crate) mod tests {
         assert!(
             !after_state.family_failure_backoff.is_empty(),
             "r2-MED-1: deferred Phase-B setback MUST still be applied onto the committed TickState"
+        );
+    }
+    #[tokio::test]
+    async fn test_live_r2_high1_dual_flags_parked_tick_dispatches_no_run() {
+        let img = match std::env::var("NOEVIA_TEST_TICK_IMAGE") {
+            Ok(v) if !v.trim().is_empty() => v,
+            _ => {
+                let out = std::process::Command::new("docker")
+                    .args([
+                        "image",
+                        "inspect",
+                        "--format",
+                        "{{index .RepoDigests 0}}",
+                        "python:3-alpine",
+                    ])
+                    .output();
+                match out {
+                    Ok(o) if o.status.success() => {
+                        let d = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+                        if d.contains("@sha256:") {
+                            d
+                        } else {
+                            return;
+                        }
+                    }
+                    _ => return,
+                }
+            }
+        };
+        struct DualFlagEngine {
+            replies: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+        }
+        impl crate::agents_runner::Engine for DualFlagEngine {
+            fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<serde_json::Value>>> {
+                Box::pin(async {
+                    Some(vec![serde_json::json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(
+                &self,
+                _body: serde_json::Value,
+                _timeout: Duration,
+            ) -> crate::agents_runner::BoxFut<'_, Result<serde_json::Value, ()>> {
+                let next = self.replies.lock().unwrap().pop_front();
+                Box::pin(async move { next.ok_or(()) })
+            }
+        }
+
+        let ws = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+
+        let speak_json = serde_json::to_string(&serde_json::json!({
+            "summary": "Synthetic note.",
+            "claims": []
+        }))
+        .unwrap();
+        let eng: Arc<dyn crate::agents_runner::Engine> = Arc::new(DualFlagEngine {
+            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
+                serde_json::json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                    "choices": [{
+                        "message": {
+                            "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"Synthetic thread waiting.\",\"urgency\":\"normal\"}"
+                        }
+                    }]
+                }),
+                serde_json::json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
+                    "choices": [{ "message": { "content": speak_json } }]
+                }),
+            ])),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_attention_waiting_room_v1(true);
+        svc.set_owner_tz(chrono_tz::America::New_York);
+        let harness = Arc::new(BrainHarnessState::new(true));
+        svc.set_tick_harness(Arc::clone(&harness));
+
+        let (mut init_state, init_gen) = harness.snapshot_tick_state_with_gen().unwrap();
+        init_state.needs.follow_through = 0.95;
+        assert!(harness
+            .apply_verified_tick_state_cas(init_gen, init_state)
+            .unwrap());
+
+        let cfg = TickRunnerConfig {
+            workspace_root: ws.path().to_path_buf(),
+            container_image: img,
+            instance_scope: "test-r2-high1-dual".to_owned(),
+            timeout: Duration::from_secs(30),
+            max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: true,
+        };
+
+        // Daytime 11:00 EST with daily cap ALREADY FULL (3/3):
+        // Phase-C NotifyOwner MUST park in agent_waiting_room AND agents_tick MUST dispatch ZERO runs!
+        let t_day = chrono::DateTime::parse_from_rfc3339("2026-01-21T16:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        for k in 0..3_i64 {
+            store
+                .record_proactive_delivery(
+                    "qa-member",
+                    "tasks",
+                    "health_check",
+                    &format!("full-cap-{k}"),
+                    false,
+                    true,
+                    t_day - (4 + k) * 3_600_000,
+                )
+                .unwrap();
+        }
+        let signals = TickContainerSignals::for_workspace_sensing(
+            u64::try_from(t_day).unwrap(),
+            11,
+            false,
+            true,
+        );
+        let (bundle, emitted) = run_sealed_tick_and_ingest(
+            &svc,
+            &harness,
+            &cfg,
+            "qa-member",
+            SessionPrivacy::StandardLocal,
+            &signals,
+            t_day,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(bundle.decision, TickDecision::Propose { .. }));
+        assert!(
+            emitted.is_none(),
+            "parked dual-flag tick must NOT emit feed or run_id"
+        );
+        assert!(
+            store.runs("qa-member", None, None, 20).unwrap().is_empty(),
+            "parked dual-flag tick must dispatch ZERO rhythm_tick runs"
+        );
+        let waiting = store
+            .list_waiting_room_at("qa-member", "waiting", 20, Some(t_day))
+            .unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            waiting[0].deferred_reason.as_deref(),
+            Some("interruption_budget")
         );
     }
 }

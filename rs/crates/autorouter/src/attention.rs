@@ -480,6 +480,7 @@ impl Default for AttentionBudgetConfig {
 /// Complete input to `evaluate_attention_gate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttentionGateInput {
+    pub channel: String,
     pub kind: MindItemKind,
     pub title: String,
     pub summary: String,
@@ -521,6 +522,7 @@ pub fn evaluate_attention_gate(
 ) -> Result<AttentionGateDecision, AttentionError> {
     // 0. Canonical Rust privacy + Diary + control-char guards FIRST.
     check_privacy(privacy)?;
+    verify_text_non_diary(&input.channel)?;
     verify_text_non_diary(&input.title)?;
     verify_text_non_diary(&input.summary)?;
     verify_text_non_diary(&input.family)?;
@@ -849,6 +851,7 @@ mod tests {
 
     fn base_input() -> AttentionGateInput {
         AttentionGateInput {
+            channel: "tasks".to_owned(),
             kind: MindItemKind::Want,
             title: "Synthetic maintenance check".to_owned(),
             summary: "Workspace health check summary.".to_owned(),
@@ -1197,6 +1200,19 @@ mod tests {
         ctrl.title = "Bad\x07title".to_owned();
         assert_eq!(
             evaluate_attention_gate(SessionPrivacy::StandardLocal, &ctrl),
+            Err(AttentionError::ControlCharsForbidden)
+        );
+        // LOW-1: channel must also pass canonical Diary + control-char guards!
+        let mut diary_chan = base_input();
+        diary_chan.channel = "/var/lib/noevia-diary".to_owned();
+        assert_eq!(
+            evaluate_attention_gate(SessionPrivacy::StandardLocal, &diary_chan),
+            Err(AttentionError::DiaryForbidden)
+        );
+        let mut ctrl_chan = base_input();
+        ctrl_chan.channel = "tasks\x07".to_owned();
+        assert_eq!(
+            evaluate_attention_gate(SessionPrivacy::StandardLocal, &ctrl_chan),
             Err(AttentionError::ControlCharsForbidden)
         );
     }

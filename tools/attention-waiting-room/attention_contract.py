@@ -133,16 +133,19 @@ def evaluate_npu_priority_hint(
     if signals.get("autoload", False) is not False:
         return 0
     lat = signals.get("latency_ms")
-    if not isinstance(lat, int) or lat < 0 or lat > CONSTANTS["npu_s1_deadline_ms"]:
+    if isinstance(lat, bool) or not isinstance(lat, int) or lat < 0 or lat > CONSTANTS["npu_s1_deadline_ms"]:
         return 0
     stakes = signals.get("stakes_index")
     diff = signals.get("difficulty_index")
     follow_up = signals.get("follow_up", 0.0)
     if (
-        not isinstance(stakes, int)
+        isinstance(stakes, bool)
+        or not isinstance(stakes, int)
         or not (0 <= stakes <= 3)
+        or isinstance(diff, bool)
         or not isinstance(diff, int)
         or not (0 <= diff <= 4)
+        or isinstance(follow_up, bool)
         or not isinstance(follow_up, (int, float))
         or not math.isfinite(follow_up)
     ):

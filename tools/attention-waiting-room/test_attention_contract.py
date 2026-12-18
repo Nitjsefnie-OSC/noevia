@@ -81,6 +81,25 @@ class AttentionContractTests(unittest.TestCase):
             "Waiting room: 4 queued (oldest: 'Check retrieval bench drift', 18h).",
         )
 
+    def test_npu_hint_rejects_bool_for_int_or_float_fields(self) -> None:
+        base = {
+            "resident": True,
+            "autoload": False,
+            "latency_ms": 16,
+            "stakes_index": 3,
+            "difficulty_index": 4,
+            "follow_up": 0.9,
+        }
+        self.assertEqual(ac.evaluate_npu_priority_hint(True, base), 9)
+        for key in ("latency_ms", "stakes_index", "difficulty_index", "follow_up"):
+            bad = dict(base)
+            bad[key] = True
+            self.assertEqual(
+                ac.evaluate_npu_priority_hint(True, bad),
+                0,
+                f"LOW-2: bool for {key} must be rejected (return 0) for Rust parity",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1807,6 +1807,20 @@ fn waiting_room_zero_ddl_when_flag_off_cap64_atomic_transitions_and_72h_fade() {
         WaitingRoomTransition::AlreadyDecided("promoted".to_owned())
     );
 
+    // MED-1: list_waiting_room_at filters out expired items EVEN BEFORE fade pass runs!
+    assert_eq!(
+        s.list_waiting_room_at(A, "waiting", 128, Some(t0 + 71 * HOUR_MS + 59 * 60_000))
+            .unwrap()
+            .len(),
+        63
+    );
+    assert!(
+        s.list_waiting_room_at(A, "waiting", 128, Some(t0 + 72 * HOUR_MS + 120_000))
+            .unwrap()
+            .is_empty(),
+        "MED-1: list_waiting_room_at must hide expired items even before fade pass runs"
+    );
+
     // 72h natural fading: at 71h59m -> 0 faded; at 72h02m -> all remaining 63 waiting items fade!
     assert_eq!(
         s.fade_expired_waiting_room(Some(A), t0 + 71 * HOUR_MS + 59 * 60_000)

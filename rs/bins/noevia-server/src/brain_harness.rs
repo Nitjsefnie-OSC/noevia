@@ -238,6 +238,15 @@ impl BrainHarnessState {
             .is_ok()
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_attention_constants_error(enabled: bool) -> Self {
+        let mut h = Self::new(enabled);
+        h.attention_constants_digest =
+            Err(autorouter::attention::AttentionError::ConstantsMismatch);
+        h
+    }
+
     /// Startup-verified 64-char SHA-256 digest of the shared Attention & Waiting Room constants.
     pub fn attention_constants_digest(
         &self,
