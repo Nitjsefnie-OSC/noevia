@@ -4395,3 +4395,140 @@ fn persistent_echo_after_timeout_returns_fallback_never_user_message_3567() {
     assert_ne!(saved, ISSUE_3567_PROMPT);
     check_valid_stream(&case, &script);
 }
+
+/// #3567: shared Node/Rust parity fixture locking exact normalization and echo verdicts across
+/// reformat, uppercase/Title Case, quote/backtick wrap, two-fenced-blocks, Greek final sigma,
+/// U+0085 (NEL), and U+FEFF (BOM).
+#[test]
+fn prompt_echo_shared_parity_fixture_3567() {
+    let raw = include_str!("../../../../core/tests/fixtures/prompt-echo-3567.v1.json");
+    let doc: serde_json::Value = serde_json::from_str(raw).expect("valid parity fixture JSON");
+    let cases = doc["cases"].as_array().expect("cases array");
+    assert!(cases.len() >= 20, "expected full parity matrix");
+    for c in cases {
+        let name = c["name"].as_str().expect("case name");
+        let user = c["user"].as_str().expect("user string");
+        let reply = c["reply"].as_str().expect("reply string");
+        let expected = c["echo"].as_bool().expect("echo bool");
+        assert_eq!(
+            chat_turn::echo::is_user_message_echo(reply, user),
+            expected,
+            "case {name}: expected echo={expected}"
+        );
+        if let Some(norm_u) = c.get("expectedNormalizedUser").and_then(|v| v.as_str()) {
+            assert_eq!(
+                chat_turn::echo::normalize(user),
+                norm_u,
+                "case {name}: normalized user"
+            );
+        }
+        if let Some(norm_r) = c.get("expectedNormalizedReply").and_then(|v| v.as_str()) {
+            assert_eq!(
+                chat_turn::echo::normalize(reply),
+                norm_r,
+                "case {name}: normalized reply"
+            );
+        }
+    }
+}
+
+/// #3567 negative: reformatting a one-line SQL prompt into a fenced multi-line SQL block is a
+/// legitimate transformation and must never be dropped or retried as an echo.
+#[test]
+fn legitimate_reformat_not_dropped_as_echo_3567() {
+    let f = fixture();
+    let sql_prompt = "SELECT id, name, email FROM users WHERE active = 1;";
+    let sql_reply = "```sql\nSELECT id, name, email\nFROM users\nWHERE active = 1;\n```";
+    let mut case = case_named(&f, "plain");
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    let turn = field_mut(prepared, "turn");
+    js::set(turn, "message", js::s(sql_prompt));
+    if let JValue::Arr(msgs) = field_mut(prepared, "messages") {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").as_str() == Some("user"))
+        {
+            js::set(last_user, "content", js::s(sql_prompt));
+        }
+    }
+    let input = field_mut(&mut case, "input");
+    js::set(
+        input,
+        "chunks",
+        JValue::Arr(vec![sse_text_chunks(sql_reply)]),
+    );
+
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no echo retry");
+    assert!(
+        !sent(&script)
+            .iter()
+            .any(|e| e.get("type").as_str() == Some("preamble")),
+        "no preamble emitted for legitimate reformat"
+    );
+    assert_eq!(saved_assistant_content(&script), sql_reply);
+    check_valid_stream(&case, &script);
+}
+
+/// #3567: multimodal user message (parts array) preserves strict user/assistant alternation when
+/// attaching ECHO_RETRY_NOTE on retry.
+#[test]
+fn multimodal_echo_retry_appends_text_part_without_consecutive_user_3567() {
+    let f = fixture();
+    let answer = "Three facts about the moon: orbits Earth, drives tides, shows phases.";
+    let mut case = timeout_echo_case(
+        &f,
+        vec![sse_text_chunks(ISSUE_3567_PROMPT), sse_text_chunks(answer)],
+    );
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    if let JValue::Arr(msgs) = field_mut(prepared, "messages") {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").as_str() == Some("user"))
+        {
+            js::set(
+                last_user,
+                "content",
+                JValue::Arr(vec![
+                    js::obj([("type", js::s("text")), ("text", js::s(ISSUE_3567_PROMPT))]),
+                    js::obj([
+                        ("type", js::s("image_url")),
+                        (
+                            "image_url",
+                            js::obj([("url", js::s("data:image/png;base64,AA=="))]),
+                        ),
+                    ]),
+                ]),
+            );
+        }
+    }
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    let retry_body = wtf16::parse(&reqs[1].body).unwrap();
+    let JValue::Arr(msgs) = retry_body.get("messages") else {
+        panic!("messages array expected");
+    };
+    let roles: Vec<&str> = msgs.iter().filter_map(|m| m.get("role").as_str()).collect();
+    for pair in roles.windows(2) {
+        assert!(!(pair[0] == "user" && pair[1] == "user"), "{roles:?}");
+    }
+    let last_user = msgs
+        .iter()
+        .rev()
+        .find(|m| m.get("role").as_str() == Some("user"))
+        .expect("user message");
+    let JValue::Arr(parts) = last_user.get("content") else {
+        panic!("expected multimodal parts array");
+    };
+    assert!(parts.iter().any(|p| {
+        p.get("type").as_str() == Some("text")
+            && p.get("text").as_str() == Some(chat_turn::echo::ECHO_RETRY_NOTE)
+    }));
+    assert_eq!(saved_assistant_content(&script), answer);
+    check_valid_stream(&case, &script);
+}

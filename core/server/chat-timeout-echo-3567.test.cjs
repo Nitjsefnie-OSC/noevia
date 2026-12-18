@@ -191,16 +191,25 @@ async function runAutoTimeoutTurn(t, { message, replies, requireTool = null }) {
   return { bodies, executed, events, routerLogs, gateLogs };
 }
 
-test('prompt-echo: detects verbatim/normalized echo while allowing normal answers, short text, and explicit repeat requests', () => {
-  assert.equal(promptEcho.isUserMessageEcho(ISSUE_3567_PROMPT, ISSUE_3567_PROMPT), true);
-  assert.equal(promptEcho.isUserMessageEcho(ISSUE_3567_PROMPT.replace(/\n/g, '   ').toUpperCase(), ISSUE_3567_PROMPT), true);
-  assert.equal(promptEcho.isUserMessageEcho(`"${ISSUE_3567_PROMPT}"`, ISSUE_3567_PROMPT), true);
-  assert.equal(promptEcho.isUserMessageEcho(`\`\`\`text\n${ISSUE_3567_PROMPT}\n\`\`\``, ISSUE_3567_PROMPT), true);
-  assert.equal(promptEcho.isUserMessageEcho('Three moon facts: orbits Earth, drives tides, shows phases.', ISSUE_3567_PROMPT), false);
-  assert.equal(promptEcho.isUserMessageEcho('Hello there!', 'Hello there!'), false);
-  assert.equal(promptEcho.isUserMessageEcho('', ISSUE_3567_PROMPT), false);
-  const repeatAsk = 'Please repeat this back to me verbatim: synthetic alpha beta gamma.';
-  assert.equal(promptEcho.isUserMessageEcho(repeatAsk, repeatAsk), false);
+const PARITY_FIXTURE = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '../tests/fixtures/prompt-echo-3567.v1.json'), 'utf8'),
+);
+
+test('prompt-echo: shared Node/Rust parity fixture (reformat, uppercase, quote-wrap, two-fenced-blocks, Greek sigma, NEL, BOM)', () => {
+  assert.ok(PARITY_FIXTURE.cases.length >= 20, 'fixture must hold full parity matrix');
+  for (const c of PARITY_FIXTURE.cases) {
+    assert.equal(
+      promptEcho.isUserMessageEcho(c.reply, c.user),
+      c.echo,
+      `case ${c.name}: expected echo=${c.echo}`,
+    );
+    if (typeof c.expectedNormalizedUser === 'string') {
+      assert.equal(promptEcho.normalize(c.user), c.expectedNormalizedUser, `case ${c.name}: normalized user`);
+    }
+    if (typeof c.expectedNormalizedReply === 'string') {
+      assert.equal(promptEcho.normalize(c.reply), c.expectedNormalizedReply, `case ${c.name}: normalized reply`);
+    }
+  }
 });
 
 test('#3567 Auto decision-model timeout: wrong tool is not executed and echoed reply is cleared and regenerated', async (t) => {
@@ -258,5 +267,18 @@ test('#3567 Auto decision-model timeout: persistent echo on both tries never ret
   }
   assert.equal(visibleAnswer(r.events), promptEcho.ECHO_FALLBACK_NOTE);
   assert.notEqual(visibleAnswer(r.events), ISSUE_3567_PROMPT);
+  assert.ok(r.events.some((e) => e.type === 'done'));
+});
+
+test('#3567 negative: legitimate SQL reformat into a multi-line fenced block is not dropped as an echo', async (t) => {
+  const sqlPrompt = 'SELECT id, name, email FROM users WHERE active = 1;';
+  const sqlReply = '```sql\nSELECT id, name, email\nFROM users\nWHERE active = 1;\n```';
+  const r = await runAutoTimeoutTurn(t, {
+    message: sqlPrompt,
+    replies: [text(sqlReply)],
+  });
+  assert.equal(r.bodies.length, 1, 'reformatted reply must not trigger an echo retry');
+  assert.equal(r.events.some((e) => e.type === 'preamble'), false);
+  assert.equal(visibleAnswer(r.events), sqlReply);
   assert.ok(r.events.some((e) => e.type === 'done'));
 });

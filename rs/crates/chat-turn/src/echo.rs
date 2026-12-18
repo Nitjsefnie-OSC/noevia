@@ -1,6 +1,6 @@
 //! #3567: detect when an answering model repeats the user's message word for word
 //! (observed on Auto after a decision-model timeout) instead of answering it.
-//! Mirrors `core/server/prompt-echo.cjs`.
+//! Mirrors `core/server/prompt-echo.cjs` (verified by `core/tests/fixtures/prompt-echo-3567.v1.json`).
 
 pub const MIN_USER_CHARS: usize = 24;
 
@@ -17,76 +17,159 @@ const REPEAT_REQUEST_PHRASES: &[&str] = &[
     "repeat verbatim",
     "echo back",
     "echo this",
+    "echo the",
     "say back",
     "copy verbatim",
     "quote back",
     "word for word",
 ];
 
-const QUOTE_PAIRS: &[(&str, &str)] = &[
-    ("\"", "\""),
-    ("'", "'"),
-    ("\u{201c}", "\u{201d}"),
-    ("\u{2018}", "\u{2019}"),
-    ("`", "`"),
-];
-
-fn strip_outer_fence(s: &str) -> &str {
-    let Some(rest) = s.strip_prefix("```") else {
-        return s;
-    };
-    let Some(without_end) = rest.strip_suffix("```") else {
-        return s;
-    };
-    let Some((_, body)) = without_end.split_once('\n') else {
-        return s;
-    };
-    body.trim()
+// Explicit shared Unicode whitespace classification matching core/server/prompt-echo.cjs
+// so Node and Rust agree on \u{0085} (NEL), \u{FEFF} (BOM), and all other space/break characters.
+fn is_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
-fn strip_outer_quotes(s: &str) -> &str {
-    for &(open, close) in QUOTE_PAIRS {
-        if let Some(inner) = s.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
-            if !inner.is_empty() {
-                return inner.trim();
-            }
-        }
-    }
-    s
+fn is_horizontal_space(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\t' | '\u{000b}' | '\u{000c}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
 }
 
-pub fn normalize(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let unfenced = strip_outer_fence(trimmed);
-    let unquoted = strip_outer_quotes(unfenced);
-    let mut out = String::with_capacity(unquoted.len());
-    let mut prev_ws = false;
-    for ch in unquoted.chars() {
-        if ch.is_whitespace() {
-            if !out.is_empty() && !prev_ws {
-                out.push(' ');
-                prev_ws = true;
+fn is_any_space(ch: char) -> bool {
+    is_line_break(ch) || is_horizontal_space(ch)
+}
+
+fn normalize_line_breaks(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            out.push('\n');
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
             }
+        } else if is_line_break(ch) {
+            out.push('\n');
         } else {
-            for lower in ch.to_lowercase() {
-                out.push(lower);
-            }
-            prev_ws = false;
+            out.push(ch);
         }
-    }
-    if out.ends_with(' ') {
-        out.pop();
     }
     out
 }
 
+fn count_leading_backticks(s: &str) -> usize {
+    s.bytes().take_while(|&b| b == b'`').count()
+}
+
+/// Strip at most ONE outer fenced code block, and only when the entire string is a single
+/// fenced block (no interior fence delimiter line with `>= opening_backticks`).
+pub fn strip_outer_fence(s: &str) -> &str {
+    let lines: Vec<&str> = s.split('\n').collect();
+    if lines.len() < 2 {
+        return s;
+    }
+    let Some(&open) = lines.first() else {
+        return s;
+    };
+    let fence_len = count_leading_backticks(open);
+    if fence_len < 3 {
+        return s;
+    }
+    if open.get(fence_len..).is_some_and(|info| info.contains('`')) {
+        return s;
+    }
+    let Some(&close) = lines.last() else {
+        return s;
+    };
+    let close_trimmed = close.trim_matches(is_horizontal_space);
+    if close_trimmed.len() < fence_len
+        || count_leading_backticks(close_trimmed) != close_trimmed.len()
+    {
+        return s;
+    }
+    if let Some(interior) = lines.get(1..lines.len() - 1) {
+        for &line in interior {
+            let line_trimmed = line.trim_matches(is_horizontal_space);
+            if count_leading_backticks(line_trimmed) >= fence_len {
+                return s;
+            }
+        }
+    }
+    let Some(start) = s.find('\n').map(|i| i + 1) else {
+        return s;
+    };
+    let Some(end) = s.rfind('\n') else {
+        return s;
+    };
+    if end < start {
+        return "";
+    }
+    s.get(start..end)
+        .map_or(s, |inner| inner.trim_matches(is_any_space))
+}
+
+fn collapse_horizontal_runs_per_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (idx, line) in s.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let mut line_out = String::with_capacity(line.len());
+        let mut in_space = false;
+        for ch in line.chars() {
+            if is_horizontal_space(ch) {
+                if !in_space {
+                    line_out.push(' ');
+                    in_space = true;
+                }
+            } else {
+                line_out.push(ch);
+                in_space = false;
+            }
+        }
+        // Strip trailing horizontal space on each line, while preserving leading indentation
+        // (collapsed to a single space) so indented lines never equal unindented lines.
+        if line_out.ends_with(' ') {
+            line_out.pop();
+        }
+        out.push_str(&line_out);
+    }
+    out
+}
+
+pub fn normalize(text: &str) -> String {
+    let unified = normalize_line_breaks(text);
+    let trimmed = unified.trim_matches(is_any_space);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let unfenced = strip_outer_fence(trimmed);
+    if unfenced.is_empty() {
+        return String::new();
+    }
+    collapse_horizontal_runs_per_line(unfenced)
+}
+
 pub fn requests_verbatim_repeat(norm_user: &str) -> bool {
+    let mut lower = String::with_capacity(norm_user.len());
+    let mut prev_nl = false;
+    for ch in norm_user.chars() {
+        if ch == '\n' {
+            if !prev_nl {
+                lower.push(' ');
+                prev_nl = true;
+            }
+        } else {
+            lower.push(ch.to_ascii_lowercase());
+            prev_nl = false;
+        }
+    }
     REPEAT_REQUEST_PHRASES
         .iter()
-        .any(|phrase| norm_user.contains(phrase))
+        .any(|phrase| lower.contains(phrase))
 }
 
 pub fn is_user_message_echo(reply: &str, user_message: &str) -> bool {
@@ -116,32 +199,54 @@ Line five checks the send button stays reachable.\n\
 Line six for extra height.";
 
     #[test]
-    fn catches_exact_issue_3567_echo() {
+    fn catches_exact_issue_3567_echo_and_single_fenced_echo() {
         assert!(is_user_message_echo(ISSUE_3567_PROMPT, ISSUE_3567_PROMPT));
-    }
-
-    #[test]
-    fn catches_whitespace_case_and_quoted_echo() {
-        let collapsed = ISSUE_3567_PROMPT.replace('\n', "   ").to_uppercase();
-        assert!(is_user_message_echo(&collapsed, ISSUE_3567_PROMPT));
-        let quoted = format!("\"{ISSUE_3567_PROMPT}\"");
-        assert!(is_user_message_echo(&quoted, ISSUE_3567_PROMPT));
+        let spaced = ISSUE_3567_PROMPT.replace(" ", "   ");
+        assert!(is_user_message_echo(&spaced, ISSUE_3567_PROMPT));
         let fenced = format!("```text\n{ISSUE_3567_PROMPT}\n```");
         assert!(is_user_message_echo(&fenced, ISSUE_3567_PROMPT));
     }
 
     #[test]
-    fn ignores_real_answers_and_short_prompts() {
+    fn allows_reformat_uppercase_quote_wrap_and_two_fenced_blocks() {
+        // Reformatting 1-line SQL into a multi-line fenced block must NOT be flagged as an echo.
+        let sql_prompt = "SELECT id, name, email FROM users WHERE active = 1;";
+        let sql_reply = "```sql\nSELECT id, name, email\nFROM users\nWHERE active = 1;\n```";
+        assert!(!is_user_message_echo(sql_reply, sql_prompt));
+
+        // Indenting an already multi-line snippet must NOT be flagged as an echo.
+        let js_prompt = "function add(a, b) {\nreturn a + b;\n}";
+        let js_reply = "function add(a, b) {\n  return a + b;\n}";
+        assert!(!is_user_message_echo(js_reply, js_prompt));
+
+        // Case conversion (UPPERCASE / Title Case) must NOT be flagged as an echo.
+        let lower = "quarterly budget review for north america operations";
+        assert!(!is_user_message_echo(&lower.to_uppercase(), lower));
+        assert!(!is_user_message_echo(
+            "Quarterly Budget Review For North America Operations",
+            lower
+        ));
+
+        // Quote-wrapping and backtick-wrapping must NOT be flagged as an echo.
+        let cmd = "git status --short --branch";
+        assert!(!is_user_message_echo(&format!("\"{cmd}\""), cmd));
+        assert!(!is_user_message_echo(&format!("`{cmd}`"), cmd));
+
+        // Two separate fenced blocks must NOT be corrupted by strip_outer_fence.
+        let two_blocks = "```js\nconst alpha = 1;\n```\nand\n```js\nconst beta = 2;\n```";
+        assert_eq!(strip_outer_fence(two_blocks), two_blocks);
+        let broken_interior = "const alpha = 1;\n```\nand\n```js\nconst beta = 2;";
+        assert!(!is_user_message_echo(broken_interior, two_blocks));
+    }
+
+    #[test]
+    fn ignores_real_answers_short_prompts_and_repeat_requests() {
         assert!(!is_user_message_echo(
             "Here are three facts about the moon: it orbits Earth, has phases, and drives tides.",
             ISSUE_3567_PROMPT
         ));
         assert!(!is_user_message_echo("Hello there!", "Hello there!"));
         assert!(!is_user_message_echo("", ISSUE_3567_PROMPT));
-    }
-
-    #[test]
-    fn respects_explicit_repeat_requests() {
         let ask = "Please repeat this back to me verbatim: synthetic alpha beta gamma.";
         assert!(!is_user_message_echo(ask, ask));
     }
