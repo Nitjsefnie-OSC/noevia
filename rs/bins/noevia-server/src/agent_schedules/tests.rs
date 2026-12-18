@@ -911,13 +911,17 @@ fn resolve_pending_drops_disabled_or_deleted_and_picks_up_edited_prompt_and_titl
     let deleted = create(d.path(), "qa-a", &del_in, NOW + 2).unwrap();
 
     // Edit title + prompt on `keep`, disable `paused`, and delete `deleted`.
-    let mut edit = Patch::default();
-    edit.title = Some("Edited title".to_owned());
-    edit.prompt = Some("Edited prompt".to_owned());
+    let edit = Patch {
+        title: Some("Edited title".to_owned()),
+        prompt: Some("Edited prompt".to_owned()),
+        ..Default::default()
+    };
     update(d.path(), "qa-a", &keep.id, &edit, NOW + 3).unwrap();
 
-    let mut disable = Patch::default();
-    disable.enabled = Some(false);
+    let disable = Patch {
+        enabled: Some(false),
+        ..Default::default()
+    };
     update(d.path(), "qa-a", &paused.id, &disable, NOW + 4).unwrap();
 
     delete(d.path(), "qa-a", &deleted.id, NOW + 5).unwrap();
