@@ -955,6 +955,7 @@ const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ sec
   // noevia-core#443: what the bridge's egress rules read (chat.cjs egressToolRefusal) and the audit a refusal writes.
   egressStorage: (userId) => authService.getStorage(userId), audit: (...args) => authService.audit(...args),
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
+    saveAsync: (projectId, chatId, title, firstMessage) => projectStore.setChatTitleAsync(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   chatBodyCap: STORED_HISTORY_BYTES });
 // #682: a decision experiment switched on that cannot run (no service, or one without `choice`)
@@ -1022,6 +1023,7 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
   },
   // #1785: a generated title is saved in the signed-in user's own lists, over the derived title only.
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
+    saveAsync: (projectId, chatId, title, firstMessage) => projectStore.setChatTitleAsync(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool, executeToolCall,
   oauthServerIds, accountReady, chatWideApproved, redeemChatGrant, openApproval, awaitApproval, revokeChatGrant, recordUsage, recordToolUse, automaticToolsReady, recordChatPath: (entry) => recordDecision('chat-path', entry),

@@ -44,10 +44,10 @@ test('#1785: cleanTitle keeps a short title and drops wrappers, thinking and jun
   assert.equal(titles.cleanTitle(null), null);
 });
 
-async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'http://default.invalid' }, project = {}, titleReply = 'Friendly Greeting', titleStatus = 200, wired = true, busy, autoNamed, message = FIRST, repeat = 1, userFor = () => 'synthetic-user' } = {}) {
+async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'http://default.invalid' }, project = {}, titleReply = 'Friendly Greeting', titleStatus = 200, wired = true, busy, autoNamed, saveAsync, onEnd, message = FIRST, repeat = 1, userFor = () => 'synthetic-user' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-1785-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const events = [], requests = [], saved = [], busyCalls = [], autoNamedCalls = [];
-  const res = new EventEmitter(); res.writeHead = () => {}; res.end = () => { res.writableEnded = true; res.emit('finish'); };
+  const res = new EventEmitter(); res.writeHead = () => {}; res.end = () => { onEnd?.(); res.writableEnded = true; res.emit('finish'); };
   res.write = (chunk) => { for (const line of String(chunk).split('\n')) if (line.startsWith('data:')) { try { events.push(JSON.parse(line.slice(5))); } catch { /* not json */ } } };
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -72,6 +72,7 @@ async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'htt
     lastLoadedModel: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
     allToolboxes: () => [{ id: 'core' }], grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => 'unused', awaitApproval: async () => 'approve',
     ...(wired ? { chatTitles: { save: (...args) => { saved.push(args); return true; },
+      ...(saveAsync ? { saveAsync } : {}),
       ...(autoNamed === undefined ? {} : { autoNamed: (...args) => { autoNamedCalls.push(args); return typeof autoNamed === 'function' ? autoNamed(...args) : autoNamed; } }) } } : {}),
   });
   for (let i = 0; i < repeat; i++) { currentUser = userFor(i); await handleChat({}, res, { projectId: 'fixture-project', chatId: 'fixture-chat', message, history }); }
@@ -282,4 +283,22 @@ test('#3836: server-created project chat (no chatId) gets titled and replaces Ne
   } finally {
     fs.rmSync(ws.dir, { recursive: true, force: true });
   }
+});
+
+test('#3546: chat.cjs awaits async chatTitles.saveAsync persistence before res.end()', async (t) => {
+  let persisted = false;
+  let persistedAtResEnd = null;
+  const { events } = await turn(t, {
+    saveAsync: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      persisted = true;
+      return true;
+    },
+    onEnd: () => {
+      persistedAtResEnd = persisted;
+    },
+  });
+  assert.equal(persisted, true, 'async saveAsync must settle');
+  assert.equal(persistedAtResEnd, true, 'saveAsync must settle BEFORE res.end() closes the stream');
+  assert.ok(events.some((e) => e.type === 'title' && e.title === 'Friendly Greeting'));
 });
