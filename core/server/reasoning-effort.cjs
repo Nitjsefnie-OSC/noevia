@@ -16,8 +16,18 @@ const rejectedBudget = new Set();
 const HINTS = Object.freeze({ low: 'Answer directly and concisely; skip step-by-step reasoning.',
   high: 'Work this out carefully and check it before you reply. Then give the final answer only: do not show your working, a "Reasoning:" section, or corrections such as "Wait, let me re-calculate".' });
 function validEffort(value) { return EFFORTS.includes(value); }
+const EFFORT_RANK = Object.freeze({ low: 0, default: 1, high: 2 });
 function resolveEffort(project, globalDefault) {
   return validEffort(project?.reasoningEffort) ? project.reasoningEffort : validEffort(globalDefault) ? globalDefault : 'default';
+}
+/** Clamps a requested effort to at most `maxAllowed` (unknown/empty `maxAllowed` defaults to 'high'). */
+// Clamp member effort against admin maxAllowed (`low` < `default` < `high`).
+// By design, a missing or invalid maxAllowed row defaults to `'high'` (no cap) for backwards
+// compatibility with older databases; only validated admin PUT writes `reasoning_effort_max`.
+function capEffort(requested, maxAllowed) {
+  const req = validEffort(requested) ? requested : 'default';
+  const cap = validEffort(maxAllowed) ? maxAllowed : 'high';
+  return EFFORT_RANK[req] > EFFORT_RANK[cap] ? cap : req;
 }
 // #1788 (after #1475): the decision service routes a turn Fast when it judges it simple ("Say hello"). The account's
 // default effort used to apply anyway, so a greeting got the High hint and its thinking cap and thought for ~19 s.
@@ -148,4 +158,4 @@ async function requestWithEffort(fetcher, url, options, body, provider, model, e
   return capped;
 }
 
-module.exports = { HINTS, localEngine, machineThinkingSwitch, nativeThinking, validEffort, resolveEffort, effortForRoute, fastRouteThinkingOff, modeFor, requestBody, requestWithEffort, forcedAnswerBody };
+module.exports = { HINTS, localEngine, machineThinkingSwitch, nativeThinking, validEffort, resolveEffort, capEffort, effortForRoute, fastRouteThinkingOff, modeFor, requestBody, requestWithEffort, forcedAnswerBody };

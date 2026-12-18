@@ -684,7 +684,7 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
 }
 
 /** #1509: the effort settings for the deployment (no project) or one project, shared in flight. */
-export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; effort: string; mode: string; admin: boolean }> {
+export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; maxEffort?: 'default' | 'low' | 'high'; effort: string; mode: string; admin: boolean }> {
   return cached(REASONING_KEY_PREFIX + (projectId || ''), () => getJson('/api/reasoning-settings' + (projectId ? '?projectId=' + encodeURIComponent(projectId) : '')), REASONING_TTL_MS);
 }
 

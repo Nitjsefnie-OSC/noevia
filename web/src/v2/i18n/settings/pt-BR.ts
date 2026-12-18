@@ -204,6 +204,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Baixo",
   "settings.engine.effortHigh": "Alto",
+  "settings.engine.maxEffort": "Máximo para membros",
+  "settings.engine.maxEffortHint": "Maior nível de reflexão que membros podem escolher em uma conversa.",
   "settings.engine.sampling": "Amostragem",
   "settings.engine.samplingLabel": "Usar a amostragem recomendada de cada modelo",
   "settings.engine.samplingHint": "Temperatura e top-p da ficha do modelo.",

@@ -235,6 +235,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.lowHint": "Snelle antwoorden",
   "chat.model.effort.highHint": "Denkt langer na",
   "chat.model.effortAdminOnly": "Alleen een beheerder kan de standaardinspanning wijzigen.",
+  "chat.model.effortCapped": "Tot {max} (ingesteld door beheerder)",
   "chat.model.effortFailed": "De inspanning kon niet worden gewijzigd.",
   "chat.model.moreInEngine": "Meer modellen…",
   "chat.model.thisServer": "Deze server",
