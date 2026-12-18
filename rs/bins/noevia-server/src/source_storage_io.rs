@@ -100,6 +100,14 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: a source operation skipped storage: the endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
+    // R5-1: Diary-tainted tenant cannot access external connected storage via ChildTransport.
+    if !crate::egress::url_allowed_for_source(
+        &app.egress_source,
+        Some(authn.user.id.as_str()),
+        &connection.base_url,
+    ) {
+        return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
+    }
     let Some(program) = app.storage_child.clone() else {
         return Opened::Refused(503, BUSY);
     };
@@ -161,6 +169,56 @@ fn failure(f: Failure) -> StorageError {
     e
 }
 
+/// Transport wrapper that re-evaluates Diary taint on every individual storage request/chunk
+/// before spawning a child (R6-5(1)).
+struct TaintCheckedTransport<'a> {
+    program: PathBuf,
+    cancelled: &'a AtomicBool,
+    egress_source: Arc<crate::egress::TaintSource>,
+    user: String,
+    base_url: String,
+    start: Instant,
+    taint_refused: bool,
+}
+
+impl TaintCheckedTransport<'_> {
+    fn child(&mut self) -> Result<ChildTransport<'_>, TransportFailure> {
+        if !crate::egress::url_allowed_for_source(
+            &self.egress_source,
+            Some(self.user.as_str()),
+            &self.base_url,
+        ) {
+            self.taint_refused = true;
+            return Err(TransportFailure::Dns);
+        }
+        let allow_external = !self
+            .egress_source
+            .is_tainted_blocking(Some(self.user.as_str()));
+        Ok(
+            ChildTransport::new(self.program.clone(), &[CHILD_ARG], self.cancelled)
+                .with_external_egress(allow_external),
+        )
+    }
+}
+
+impl Transport for TaintCheckedTransport<'_> {
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+    fn amz_date(&self) -> String {
+        ChildTransport::new(self.program.clone(), &[CHILD_ARG], self.cancelled).amz_date()
+    }
+    fn attempt(&mut self, request: Request) -> Result<Response, TransportFailure> {
+        self.child()?.attempt(request)
+    }
+    fn attempt_chunk(&mut self, request: Request) -> Result<Chunk, TransportFailure> {
+        self.child()?.attempt_chunk(request)
+    }
+    fn delay(&mut self, delay: Duration) -> Result<(), TransportFailure> {
+        ChildTransport::new(self.program.clone(), &[CHILD_ARG], self.cancelled).delay(delay)
+    }
+}
+
 /// A transport that takes an admission slot (`acquire`) for each chunk request only, not for a whole
 /// streamed read: a read of 96 MiB is a dozen requests over minutes, and a slot held across them would
 /// refuse every other storage write of the account (a project create, a file delete) for that long. A
@@ -217,8 +275,18 @@ impl Session {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    fn transport(&self) -> ChildTransport<'_> {
-        ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
+    /// Returns a transport that re-checks tenant Diary taint on EVERY single HTTP/chunk attempt
+    /// (R6-5(1): closes mid-session taint TOCTOU during long source syncs or tool calls).
+    fn transport(&self) -> TaintCheckedTransport<'_> {
+        TaintCheckedTransport {
+            program: self.program.clone(),
+            cancelled: &self.cancelled,
+            egress_source: Arc::clone(&self.app.egress_source),
+            user: self.user.clone(),
+            base_url: self.connection().base_url.clone(),
+            start: Instant::now(),
+            taint_refused: false,
+        }
     }
 
     /// One in-app storage tool call (noevia#2858, storage_tools_call.rs) over this session, with the
@@ -260,6 +328,9 @@ impl Session {
             refused: false,
         };
         let out = storage_tools::run(call, connection, &mut t, Some(&connection.corpus_root));
+        if t.inner.taint_refused {
+            return refuse(crate::egress::TAINTED_ERR_CODE);
+        }
         if t.refused {
             return refuse(BUSY);
         }

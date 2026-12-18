@@ -26,17 +26,16 @@ const HEADING_WEIGHT: u32 = 2;
 
 /// Words that carry no topic (English, with the commonest Swedish, German, French, Spanish and Dutch).
 const STOP: &[&str] = &[
-    "about", "after", "again", "also", "because", "been", "before", "being", "between", "both", "could",
-    "does", "doing", "done", "each", "even", "every", "from", "have", "having", "here", "into", "just",
-    "like", "made", "make", "many", "more", "most", "much", "must", "need", "only", "other", "over",
-    "same", "should", "some", "such", "than", "that", "their", "them", "then", "there", "these", "they",
-    "this", "those", "through", "today", "very", "want", "were", "what", "when", "where", "which",
-    "while", "will", "with", "would", "your", "http", "https", "www", "todo",
-    "att", "det", "den", "och", "som", "för", "med", "inte", "har", "var", "till", "från",
-    "und", "der", "die", "das", "nicht", "mit", "ein", "eine", "ist", "auch", "für",
-    "les", "des", "une", "est", "pas", "pour", "dans", "que", "qui", "avec",
-    "los", "las", "una", "por", "con", "para", "pero", "que", "del",
-    "het", "een", "van", "niet", "voor", "met", "zijn", "maar",
+    "about", "after", "again", "also", "because", "been", "before", "being", "between", "both",
+    "could", "does", "doing", "done", "each", "even", "every", "from", "have", "having", "here",
+    "into", "just", "like", "made", "make", "many", "more", "most", "much", "must", "need", "only",
+    "other", "over", "same", "should", "some", "such", "than", "that", "their", "them", "then",
+    "there", "these", "they", "this", "those", "through", "today", "very", "want", "were", "what",
+    "when", "where", "which", "while", "will", "with", "would", "your", "http", "https", "www",
+    "todo", "att", "det", "den", "och", "som", "för", "med", "inte", "har", "var", "till", "från",
+    "und", "der", "die", "das", "nicht", "mit", "ein", "eine", "ist", "auch", "für", "les", "des",
+    "une", "est", "pas", "pour", "dans", "que", "qui", "avec", "los", "las", "una", "por", "con",
+    "para", "pero", "que", "del", "het", "een", "van", "niet", "voor", "met", "zijn", "maar",
 ];
 
 /// One suggested tag and the weight that put it there.
@@ -69,7 +68,9 @@ fn prose_only(text: &str) -> String {
             .map(|c| (c, lead.chars().take_while(|x| *x == c).count()))
             .filter(|(_, n)| *n >= 3);
         if let Some((c, n)) = fence {
-            if token.is_some_and(|(tc, tn)| tc == c && tn >= n && lead.trim() == c.to_string().repeat(tn)) {
+            if token.is_some_and(|(tc, tn)| {
+                tc == c && tn >= n && lead.trim() == c.to_string().repeat(tn)
+            }) {
                 fence = None;
             }
             continue;
@@ -112,9 +113,15 @@ fn tag_char(c: char) -> bool {
 pub fn existing_tags(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     for token in prose_only(text).split_whitespace() {
-        let Some(name) = token.strip_prefix('#') else { continue };
+        let Some(name) = token.strip_prefix('#') else {
+            continue;
+        };
         let tag: String = name.chars().take_while(|c| tag_char(*c)).collect();
-        if tag.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+        if tag
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
             out.insert(tag.to_lowercase());
         }
     }
@@ -134,10 +141,9 @@ pub fn existing_tags(text: &str) -> HashSet<String> {
                 _ if in_tags => item.strip_prefix('-'),
                 _ => None,
             };
-            for part in value
-                .unwrap_or("")
-                .split(|c: char| c == ',' || c.is_whitespace() || matches!(c, '[' | ']' | '"' | '\''))
-            {
+            for part in value.unwrap_or("").split(|c: char| {
+                c == ',' || c.is_whitespace() || matches!(c, '[' | ']' | '"' | '\'')
+            }) {
                 let tag = part.trim_start_matches('#').to_lowercase();
                 if !tag.is_empty() && tag.chars().all(tag_char) {
                     out.insert(tag);
@@ -172,7 +178,9 @@ fn words(line: &str) -> Vec<String> {
 fn usable(word: &str) -> bool {
     let n = word.chars().count();
     (MIN_CHARS..=MAX_CHARS).contains(&n)
-        && !word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '_'))
+        && !word
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '_'))
         && word.chars().next().is_some_and(char::is_alphanumeric)
         && !STOP.contains(&word)
 }
@@ -199,7 +207,8 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
     let mut uses: HashMap<String, u32> = HashMap::new();
     let mut weight: HashMap<String, u32> = HashMap::new();
     for line in prose_only(text).lines() {
-        let heading = line.trim_start().starts_with('#') && line.trim_start().trim_start_matches('#').starts_with(' ');
+        let heading = line.trim_start().starts_with('#')
+            && line.trim_start().trim_start_matches('#').starts_with(' ');
         for w in words(line) {
             if usable(&w) {
                 *uses.entry(w.clone()).or_default() += 1;
@@ -215,7 +224,9 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
     }
     let mut ranked: Vec<Suggestion> = uses
         .into_iter()
-        .filter(|(w, n)| !have.contains(w) && (*n >= MIN_USES || weight.get(w).copied().unwrap_or(0) > 0))
+        .filter(|(w, n)| {
+            !have.contains(w) && (*n >= MIN_USES || weight.get(w).copied().unwrap_or(0) > 0)
+        })
         .map(|(w, n)| {
             let score = n + weight.get(&w).copied().unwrap_or(0);
             Suggestion { tag: w, score }
@@ -245,12 +256,16 @@ mod tests {
     fn a_word_used_once_is_not_a_tag_unless_it_heads_or_links() {
         assert!(tags("A single mention of gardening here.").is_empty());
         assert_eq!(tags("# Gardening\nnothing else"), ["gardening"]);
-        assert_eq!(tags("Notes on [[Projects/Homelab]] only."), ["homelab", "projects"]);
+        assert_eq!(
+            tags("Notes on [[Projects/Homelab]] only."),
+            ["homelab", "projects"]
+        );
     }
 
     #[test]
     fn tags_the_file_already_has_are_not_suggested_again() {
-        let text = "---\ntags: [garden, soil]\n---\ngarden garden soil soil compost compost #compost";
+        let text =
+            "---\ntags: [garden, soil]\n---\ngarden garden soil soil compost compost #compost";
         assert!(existing_tags(text).contains("compost"));
         assert!(tags(text).is_empty());
         let list = "---\ntags:\n  - garden\n---\ngarden garden orchard orchard";

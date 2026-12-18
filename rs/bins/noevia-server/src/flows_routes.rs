@@ -295,6 +295,11 @@ pub async fn serve(
         }
         return write_or_try(svc, &user, target, &body).await;
     }
+    if matches!(target, Target::Run(_)) && parts.method == Method::POST {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+            return refused;
+        }
+    }
     handle(svc, &user, &parts.method, target, &query, &body)
 }
 
@@ -378,7 +383,13 @@ async fn hook(
     })
     .await;
     let user = match checked {
-        Ok(Ok(user)) => user,
+        Ok(Ok(user)) => {
+            crate::egress::set_current_tenant(&user);
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
+            user
+        }
         Ok(Err(HookRefusal::Unknown)) => return not_found(),
         Ok(Err(HookRefusal::TooMany)) => return too_many(),
         _ => return unavailable(store::Error::Unavailable),

@@ -375,7 +375,7 @@ fn body(typesafe: bool, state: &str, question: &str, shaped: &[(String, String)]
 
 /// One POST; the reply text (lossy UTF-8), size-capped.
 async fn exchange(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: &str,
     auth: Option<&str>,
@@ -620,9 +620,9 @@ async fn choice(
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
         .map(|(_, v)| v.clone());
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .pool_max_idle_per_host(0)
         .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {
             link_local: backend.link_local,
@@ -636,7 +636,7 @@ async fn choice(
         return Err(failure("aborted"));
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let sent = tokio::time::timeout(SLOT_HOLD_MAX, async {
             match exchange(&client, &url, &body, auth.as_deref()).await {
                 Err(e) if e.transient && !tx.is_closed() => {

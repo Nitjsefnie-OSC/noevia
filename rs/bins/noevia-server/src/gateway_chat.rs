@@ -604,6 +604,7 @@ pub async fn chat(
     swap: bool,
     allow_above_high: bool,
     lane: crate::inference_queue::Lane,
+    diary_tainted: bool,
     raw: &Bytes,
 ) -> Response<Body> {
     let started = Instant::now();
@@ -614,6 +615,17 @@ pub async fn chat(
     let Some(gate) = app.config.maint.gate.clone() else {
         return unavailable();
     };
+    // Dispatch-time credential taint enforcement: classify BOTH the deployment's default row AND
+    // the resolved dispatch upstream URL (`gate.base()`) via `provider_egress` op 1 AND op 7.
+    if diary_tainted {
+        let (ref def_id, ref def_row) = app.config.default_provider_row;
+        let resolved_ok = crate::hermes_diary_bridge::verify_upstream_row_local(def_row, def_id)
+            .is_ok()
+            && crate::hermes_diary_bridge::verify_upstream_url_local(gate.base(), def_id).is_ok();
+        if !resolved_ok {
+            return crate::gateway::diary_tainted_refused();
+        }
+    }
     // A pin may not make the engine swap models (it flushes the owner's cache and takes a minute or two): it must
     // name a model that is loaded now, unless the token holds the allow-swap grant (default off).
     let mut known_loaded: Option<std::collections::HashSet<String>> = None;
@@ -924,7 +936,7 @@ fn stream(
     let total = Duration::from_secs(app.config.gateway_total_s);
     let app_clone = Arc::clone(app);
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _slot = slot;
         let end = tokio::time::Instant::now() + total;
         let wait_end = tokio::time::Instant::now() + max_wait.min(total);

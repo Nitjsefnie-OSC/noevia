@@ -128,15 +128,15 @@ pub struct LoaderWriter {
     endpoint: String,
     fence_endpoint: String,
     token: Option<String>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     fence: std::sync::Arc<WriteFence>,
 }
 
 impl LoaderWriter {
     /// `MODEL_LOADER_URL` and `MODEL_LOADER_TOKEN` (never printed).
     pub fn new(url: &str, token: Option<&str>) -> Result<LoaderWriter, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model-loader client: {e}"))?;
@@ -166,7 +166,7 @@ impl LoaderWriter {
         url: &str,
         body: &Value,
         timeout: Duration,
-    ) -> reqwest::RequestBuilder {
+    ) -> crate::egress::RequestBuilder {
         let mut req = self
             .client
             .request(method, url)

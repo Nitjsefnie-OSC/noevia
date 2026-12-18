@@ -699,7 +699,7 @@ impl<I: Io> Watch<I> {
 /// The front's loopback calls to Core (the per-start secret, as the maintenance lease's).
 #[derive(Clone)]
 pub struct NodeBridge {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     token: Option<HeaderValue>,
     /// The budget read by this front as well (shadow) or instead (native): `crate::inference_budget`'s
@@ -719,8 +719,8 @@ impl std::fmt::Debug for NodeBridge {
 
 impl NodeBridge {
     pub fn new(base: Option<&str>, token: Option<&str>) -> Result<NodeBridge, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("budget watch bridge client: {e}"))?;

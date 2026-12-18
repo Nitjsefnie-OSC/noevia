@@ -427,7 +427,7 @@ where
     parts.headers.remove(header::CONTENT_LENGTH);
     let (tx, rx) = mpsc::unbounded_channel();
     let queued = Arc::new(Queued::default());
-    tokio::spawn(drive(
+    crate::egress::spawn_in_context(drive(
         Arc::clone(app),
         identity,
         core,
@@ -514,7 +514,7 @@ impl Staged {
                 let _ = push(&self.tx, &self.queued, crate::chat_detach::event(true));
             }
         }
-        tokio::spawn(drive_prepared(
+        crate::egress::spawn_in_context(drive_prepared(
             self.app,
             self.identity,
             self.user,
@@ -861,12 +861,12 @@ async fn run_with_turn_tasks<Fut>(
 where
     Fut: std::future::Future,
 {
-    let ticks = tokio::spawn(ticks(Arc::clone(&host), chat));
+    let ticks = crate::egress::spawn_in_context(ticks(Arc::clone(&host), chat));
     // Node's `close` handler gives the lease back the moment the client leaves, before the turn's
     // own end (the audit, the tool-use count and the save come after it).
     let watcher = {
         let host = Arc::clone(&host);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             closed(&host.tx).await;
             host.release_lease();
         })
@@ -1321,14 +1321,14 @@ impl Lines {
 }
 
 /// One client for every native turn's engine calls; like Node's fetch it takes no proxy from the environment.
-fn engine_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+fn engine_client() -> crate::egress::Client {
+    static CLIENT: std::sync::OnceLock<crate::egress::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
+                .unwrap_or_else(|_| crate::egress::Client::new())
         })
         .clone()
 }
@@ -1403,7 +1403,7 @@ struct Journal {
 impl Journal {
     fn start(app: Arc<App>, user: String, handle: String) -> Journal {
         let (tx, mut rx) = mpsc::unbounded_channel::<JournalItem>();
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let mut live = true;
             while let Some(first) = rx.recv().await {
                 let mut events = Vec::new();
@@ -1476,7 +1476,7 @@ impl Journal {
             ("finish", JValue::Bool(true)),
         ]);
         let app = Arc::clone(app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
@@ -1622,7 +1622,7 @@ pub(crate) struct FrontHost {
     /// The ticket of the request that took the turn's current lease: a renewed lease brings a new one.
     ticket_current: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     /// noevia#2996 R2: the default row's deployment key for this turn's `upstreamUrl` (switch on only).
     #[cfg(feature = "rust-storage-reads")]
     default_key: Option<crate::chat_provider::DefaultKey>,
@@ -1800,12 +1800,12 @@ pub(crate) struct EngineBody {
 /// sbstndalton/noevia-rs#843 R-c), and the default row's `bearer` last, in place of any
 /// `Authorization` the request carries (#843 N1: never two). Answers the lease value sent.
 fn engine_headers(
-    mut r: reqwest::RequestBuilder,
+    mut r: crate::egress::RequestBuilder,
     headers: &[(String, String)],
     current: Option<String>,
     ticket: Option<String>,
     bearer: Option<HeaderValue>,
-) -> (reqwest::RequestBuilder, Option<String>) {
+) -> (crate::egress::RequestBuilder, Option<String>) {
     let mut sent = None;
     for (k, v) in headers {
         if k.eq_ignore_ascii_case(LEASE_HEADER) {
@@ -1901,7 +1901,7 @@ impl FrontHost {
         let counter = Arc::clone(&self.queued);
         let first_token = Arc::clone(&self.first_token);
         let (lane, ticket, model) = (queued.lane, queued.ticket.clone(), model.to_owned());
-        tokio::spawn(prefill_loop(
+        crate::egress::spawn_in_context(prefill_loop(
             tx,
             counter,
             first_token,
@@ -2251,7 +2251,7 @@ impl FrontHost {
 
     fn core_later_handle(&self, path: &'static str, body: JValue) -> tokio::task::JoinHandle<()> {
         let app = Arc::clone(&self.app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
@@ -2522,7 +2522,7 @@ impl Host for FrontHost {
         self.clear_pending_slot();
         let lease = self.lease.lock().ok().and_then(|mut l| l.take());
         if let Some(l) = lease {
-            tokio::spawn(l.release());
+            crate::egress::spawn_in_context(l.release());
         }
     }
 
@@ -3930,7 +3930,7 @@ where
 }
 
 async fn send_bounded(
-    r: reqwest::RequestBuilder,
+    r: crate::egress::RequestBuilder,
     first_byte_ms: Option<u64>,
 ) -> Result<reqwest::Response, String> {
     let sent = match first_byte_ms {
@@ -3987,7 +3987,7 @@ mod tests {
     /// ticket, never the first lease's ticket beside the new lease.
     #[test]
     fn a_renewed_lease_replaces_the_ticket_with_the_lease() {
-        let c = reqwest::Client::new();
+        let c = crate::egress::Client::new();
         let headers: Vec<(String, String)> = [
             ("x-noevia-lease", "lease-1"),
             ("x-noevia-ticket", "ticket-1"),
@@ -3995,7 +3995,7 @@ mod tests {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-        let value = |r: reqwest::RequestBuilder, name: &str| {
+        let value = |r: crate::egress::RequestBuilder, name: &str| {
             r.build()
                 .unwrap()
                 .headers()
@@ -4066,7 +4066,7 @@ mod tests {
     /// the default row's bearer it is sent once, that bearer, last; the lease is the current one.
     #[test]
     fn engine_headers_send_the_bearer_sensitive_and_once() {
-        let c = reqwest::Client::new();
+        let c = crate::egress::Client::new();
         let hs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs
                 .iter()
@@ -4133,8 +4133,8 @@ mod tests {
         url
     }
 
-    fn post(url: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::builder()
+    fn post(url: &str) -> crate::egress::RequestBuilder {
+        crate::egress::Client::builder()
             .no_proxy()
             .build()
             .unwrap()
@@ -4688,7 +4688,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -5144,7 +5144,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -5667,7 +5667,7 @@ mod tests {
                 lease_token: Mutex::new(None),
                 lease_model: Mutex::new(None),
                 ticket_current: Mutex::new(None),
-                client: reqwest::Client::new(),
+                client: crate::egress::Client::new(),
                 #[cfg(feature = "rust-storage-reads")]
                 default_key: None,
                 hold: tokio::sync::watch::Sender::new(false),
@@ -6122,7 +6122,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -6297,7 +6297,7 @@ mod tests {
                 lease_token: Mutex::new(None),
                 lease_model: Mutex::new(None),
                 ticket_current: Mutex::new(None),
-                client: reqwest::Client::new(),
+                client: crate::egress::Client::new(),
                 #[cfg(feature = "rust-storage-reads")]
                 default_key: None,
                 hold: tokio::sync::watch::Sender::new(false),

@@ -98,11 +98,11 @@ pub fn skipped_entry(cause: &str) -> JValue {
     ])
 }
 
-fn client() -> Option<&'static reqwest::Client> {
-    static C: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+fn client() -> Option<&'static crate::egress::Client> {
+    static C: OnceLock<Option<crate::egress::Client>> = OnceLock::new();
     C.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .ok()
