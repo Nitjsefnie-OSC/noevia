@@ -513,6 +513,24 @@ pub fn answer(default: &str, effort: &str, mode: &str, admin: bool) -> String {
     )
 }
 
+/// `{ default, effort, mode, admin, maxEffort }` for the #4202 member cap contract.
+pub fn answer_with_max(
+    default: &str,
+    effort: &str,
+    mode: &str,
+    admin: bool,
+    max_effort: &str,
+) -> String {
+    let text = |s: &str| wtf16::stringify(&JValue::Str(s.to_string())).unwrap_or_default();
+    format!(
+        "{{\"default\":{},\"effort\":{},\"mode\":{},\"admin\":{admin},\"maxEffort\":{}}}",
+        text(default),
+        text(effort),
+        text(mode),
+        text(max_effort)
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

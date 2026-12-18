@@ -15,11 +15,345 @@
 # If either process exits, the other is stopped and the container exits non-zero, so Docker's
 # restart policy brings both back together.
 set -uo pipefail
+# The native supervisor (sbstndalton/noevia#2702, port-25): NOEVIA_RUST_SUPERVISOR selects who supervises the
+# web container. Strict: unset, "" or 0 = this script's pair supervisor exactly as before (nothing below runs);
+# 1 = the native supervisor: tini (Debian's tini, MIT, the init Docker's --init ships) is PID 1 and reaps
+# zombies and forwards signals to this script, which starts noevia-server alone, restarts it on a crash
+# with backoff and stops it on SIGTERM/SIGINT. Node runs only with NOEVIA_RUST_SUPERVISOR_NODE=1 (same
+# strict rule), and then only as the supervised child "this script in pair mode", so every Core/front
+# pairing probe below still runs before Node starts. Any other value of either switch refuses startup,
+# without echoing the value.
+# Node-free boot step 2 (nfboot2): the native supervisor is not released (noevia-rs#605, noevia#2984), so
+# it also needs NOEVIA_RUST_SUPERVISOR_ACK=1 (strict; anything else refuses, naming the variable only).
+# Alone it runs `noevia-server --ensure-schema` then `--ensure-secrets-key` (either failing stops it,
+# non-zero), then the front with NOEVIA_FRONT_ONLY=1, which only this block ever sets (an inherited value
+# is scrubbed below, so a front beside Node never answers /api/ready without asking Node). More than 5
+# restarts within 60 s, or more than 10 within 15 min (a slow loop the 30 s backoff keeps under the first cap,
+# noevia#3199), ends it non-zero, so Docker's restart policy and health see a crash loop (crash_cap below).
+strict_switch() { # name -> prints 0 or 1; returns 1 on any other value
+  local v
+  if [ -z "${!1+set}" ]; then echo 0; return 0; fi
+  v="${!1}"
+  case "$v" in ''|0) echo 0 ;; 1) echo 1 ;; *) return 1 ;; esac
+}
+health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bounded at 5 s
+  local p="${UI_PORT:-8021}"
+  if [ "$(strict_switch NOEVIA_RUST_SUPERVISOR 2>/dev/null || echo bad)" = 1 ] || ! command -v node >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1; then
+      local code
+      code="$(curl -sS -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$p/api/setup/status")" || return 1
+      [[ "$code" =~ ^2[0-9][0-9]$ ]]; return
+    fi
+    # No curl either: a bare HTTP/1.0 GET over bash's /dev/tcp, 2xx only.
+    local line
+    exec 3<>"/dev/tcp/127.0.0.1/$p" || return 1
+    printf 'GET /api/setup/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3
+    IFS= read -r -t 5 line <&3 || return 1
+    exec 3>&-
+    [[ "$line" =~ ^HTTP/1\.[01]\ 2[0-9][0-9] ]]; return
+  fi
+  node -e "fetch('http://127.0.0.1:'+(process.env.UI_PORT||8021)+'/api/setup/status',{redirect:'manual',signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status>=200&&r.status<300?0:1)).catch(()=>process.exit(1))"
+}
+# #4250 L2: NOEVIA_WEB_SUPERVISOR_BIN may override /usr/local/bin/noevia-web-supervisor ONLY in
+# non-image test harnesses that set NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 when the shipped
+# binary does not exist. In a shipped image (or without the test marker) an override refuses (exit 2).
+resolve_rust_web_supervisor_bin() {
+  local shipped="/usr/local/bin/noevia-web-supervisor"
+  if [ -n "${NOEVIA_WEB_SUPERVISOR_BIN:-}" ]; then
+    if [ "${NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE:-}" = "1" ] && [ ! -e "$shipped" ]; then
+      printf '%s\n' "$NOEVIA_WEB_SUPERVISOR_BIN"
+      return 0
+    fi
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_BIN override is not allowed; refusing to start" >&2
+    return 2
+  fi
+  printf '%s\n' "$shipped"
+}
+if [ "${1:-}" = --health ]; then
+  if ! web_sup_rust_h="$(strict_switch NOEVIA_WEB_SUPERVISOR_RUST)"; then
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing health check" >&2
+    exit 2
+  fi
+  if [ "$web_sup_rust_h" = 1 ]; then
+    if ! web_sup_bin="$(resolve_rust_web_supervisor_bin)"; then
+      exit 2
+    fi
+    if [ -x "$web_sup_bin" ]; then
+      exec "$web_sup_bin" --health
+    fi
+  fi
+  health_probe; exit $?
+fi
+
+# sbstndalton/noevia#4183: the web container runs hardened (compose `user:`, `cap_drop`, `security_opt`). Three modes
+# support that; the default start never reaches them.
+#   --check-hardened [--root] [MASK]    prints the process's ids and capability sets and exits non-zero unless it is
+#                                       hardened (below).
+#   --require-hardened [--root] [MASK]  the same check, then the normal start (the compose `command`): a container
+#                                       started without the hardening refuses to run instead of running unhardened.
+#   --chown-state UID:GID DIR...        one-shot, idempotent hand-over of root-owned state to that user (the
+#                                       `web-init` compose service). Only entries owned by root move.
+# Hardened means, read from /proc/self/status: no real/effective/saved/fs uid 0, no gid 0 and no supplementary group 0;
+# NoNewPrivs set; and the permitted, effective, ambient and bounding capability sets all inside MASK (hex, default 0,
+# so none). The inheritable set grants nothing by itself and is not checked. With --root (the reduced-root profile
+# while Code mode is on) uid 0, gid 0 and group 0 are accepted, and MASK is then the exact set compose adds back
+# (`b` = CHOWN, DAC_OVERRIDE, FOWNER). The status file is /proc/self/status and nothing in the environment changes that;
+# tests source this file (functions only) and hand the functions a fixture.
+hardening_verdict() { # STATUS_FILE ALLOW_ROOT(0|1) MASK_HEX -> 0 hardened, 1 not, 2 unreadable or malformed
+  local f="$1" root="$2" mask="$3" ids line k v nnp=""
+  local uids gids groups
+  [[ "$mask" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: the capability mask is not hex" >&2; return 2; }
+  [ -r "$f" ] || { echo "web-supervisor: hardening check: cannot read the process status; refusing" >&2; return 2; }
+  uids=$(awk '$1=="Uid:"{print $2,$3,$4,$5; exit}' "$f") && gids=$(awk '$1=="Gid:"{print $2,$3,$4,$5; exit}' "$f") || return 2
+  groups=$(awk '$1=="Groups:"{$1=""; print; exit}' "$f")
+  nnp=$(awk '$1=="NoNewPrivs:"{print $2; exit}' "$f")
+  [[ "$uids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$gids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$nnp" =~ ^[01]$ ]] \
+    || { echo "web-supervisor: hardening check: the process status is not readable as expected; refusing" >&2; return 2; }
+  [[ -z "${groups// /}" || "$groups" =~ ^[\ 0-9]+$ ]] || { echo "web-supervisor: hardening check: the group list is malformed; refusing" >&2; return 2; }
+  local caps="" bad=0
+  for k in CapPrm CapEff CapAmb CapBnd; do
+    v=$(awk -v k="$k:" '$1==k{print $2; exit}' "$f")
+    [[ "$v" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: $k is missing or malformed; refusing" >&2; return 2; }
+    caps="$caps ${k,,}=$v"
+    if (( (16#$v & ~16#$mask) != 0 )); then bad=1; echo "web-supervisor: not hardened: $k holds capabilities beyond the allowed set" >&2; fi
+  done
+  echo "web-supervisor: hardening: uid=${uids// //} gid=${gids// /\/} groups=[${groups# }]$caps nonewprivs=$nnp" >&2
+  if [ "$root" != 1 ]; then
+    for ids in $uids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: running as root (a uid is 0)" >&2; bad=1; break; }; done
+    for ids in $gids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: gid 0 (the root group)" >&2; bad=1; break; }; done
+    for ids in $groups; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: a supplementary group is 0" >&2; bad=1; break; }; done
+  fi
+  [ "$nnp" = 1 ] || { echo "web-supervisor: not hardened: no-new-privileges is not set" >&2; bad=1; }
+  return "$bad"
+}
+check_hardened() { # [--root] [MASK]
+  local root=0
+  if [ "${1:-}" = --root ]; then root=1; shift; fi
+  hardening_verdict /proc/self/status "$root" "${1:-0}"
+}
+# nested_mounts DIR [MOUNTINFO] -> prints how many mounts lie strictly below DIR (a count, never names); rc 1 if the table
+# cannot be read. Field 5 of a mountinfo line is the mount point, with space, tab, newline and backslash written as \040,
+# \011, \012 and \134.
+nested_mounts() {
+  local d info="${2:-/proc/self/mountinfo}" n=0 mp line f
+  d=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+  [ -r "$info" ] || return 1
+  while IFS= read -r line; do
+    read -r -a f <<< "$line"
+    mp=${f[4]:-}
+    mp=${mp//\\040/ }; mp=${mp//\\011/$'\t'}; mp=${mp//\\012/$'\n'}; mp=${mp//\\134/\\}
+    case "$mp" in "${d%/}"/*) n=$((n + 1)) ;; esac
+  done < "$info"
+  echo "$n"
+}
+chown_state() { # UID:GID DIR...
+  local owner="${1:-}" dir dots left rc rc2 uid matched handed nested
+  shift || true
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
+  uid="${owner%%:*}"
+  [ "$((10#$uid))" -ne 0 ] || { echo "web-supervisor: chown-state refuses to hand state to root" >&2; return 2; }
+  [ "$#" -ge 1 ] || { echo "web-supervisor: chown-state needs a directory" >&2; return 2; }
+  for dir in "$@"; do
+    case "$dir" in /|.|..|'') echo "web-supervisor: chown-state refuses '$dir'" >&2; return 2 ;; esac
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "web-supervisor: chown-state: not a plain directory: $dir" >&2; return 2; fi
+    # An opt-out that is left in place must show on every start, with nothing left over or not.
+    if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
+      echo "web-supervisor: chown-state: $dir: WARNING: NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 is set: leftovers and nested mounts will not stop this start. Remove the override once the state directory is clean" >&2
+    fi
+    # Both walks stay on this filesystem (-xdev), but web sees a mount below the directory too, with whatever root owns
+    # there. Count them (a count only) and refuse, so strict mode cannot pass while web fails on a mount it never walked.
+    nested=$(nested_mounts "$dir") || { echo "web-supervisor: chown-state: $dir: cannot read the mount table; refusing" >&2; [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ] || return 1; nested=0; }
+    if [ "$nested" -gt 0 ]; then
+      echo "web-supervisor: chown-state: $dir: $nested mount(s) lie below it; this hand-over does not cross filesystems, but web does. Keep the state directory on one filesystem (no sub-dataset or bind inside it), or hand those mounts over on the host" >&2
+      [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ] || return 1
+    fi
+    # One walk. Only what root owns; -xdev stays on this volume; no -L. -execdir runs chown from the entry's own
+    # directory with a bare ./name, so nothing is resolved from the top again at chown time and a directory renamed
+    # to a link in between cannot send the chown elsewhere; -h changes a link itself, never its target.
+    rc=0
+    # The tools' own error text names files, so it is dropped: the log says how many, never which.
+    dots=$(find "$dir" -xdev -user 0 -printf . -execdir chown -h "$owner" {} + 2>/dev/null) || rc=$?
+    matched=${#dots}
+    # Then count what root still owns (a count only, never names). The matches printed before the batched chown ran, so
+    # `matched` over-counts when a chown failed; what was handed over is matched less what is left.
+    rc2=0
+    left=$(find "$dir" -xdev -user 0 -printf . 2>/dev/null) || rc2=$?
+    left=${#left}
+    handed=$((matched - left)); [ "$handed" -ge 0 ] || handed=0
+    echo "web-supervisor: chown-state: $dir: $matched root-owned entries found, $handed handed to $owner, $left still root-owned" >&2
+    if [ "$rc" -ne 0 ] || [ "$rc2" -ne 0 ] || [ "$left" -gt 0 ]; then
+      # A root-owned file left in the state directory (a database, its -wal or -shm) is readable but not writable by the
+      # unprivileged web: it would pass its health check and fail on its first write. Fail here instead.
+      if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
+        echo "web-supervisor: chown-state: $dir: WARNING: $left root-owned entries remain (find exit $rc/$rc2); continuing because NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1" >&2
+      else
+        echo "web-supervisor: chown-state: $dir: refusing: $left root-owned entries remain (find exit $rc/$rc2); web would fail on them later. On the host, list them with: find <host state dir> -xdev -user 0 (and lsattr -d on any that will not change: an immutable or append-only flag, a read-only bind or a file system that refuses chown). Fix them, or set NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 on web-init to continue anyway" >&2
+        return 1
+      fi
+    fi
+  done
+}
+# The profile must match Code mode. Code on needs root (the reduced-root profile): the hand-over of worktrees to the
+# sandbox user, taking them back and sealing them need capabilities an unprivileged web does not have. The check reads
+# the environment and can only make the start stricter: it never lets anything through that the hardening check refused.
+#
+# What the supervisor can see is the environment; the app turns Code on from the environment flag OR, when the flag is
+# unset, from the saved admin setting, which is out of sight here (an explicit flag locks the setting out). So:
+#   - "on":      NOEVIA_FEATURE_CODE_HARNESS is true/1/yes/on, or (flag unset) CODE_HARNESS_ENDPOINT or CODE_HARNESS_USER is set
+#   - "off":     the flag is explicitly false/0/no/off (the app then ignores the saved setting)
+#   - "unknown": nothing says either way; the saved setting could still turn Code on
+# The flag is read the way the app reads it (trimmed, case-insensitive; ASCII spaces only here, so an exotic space leaves
+# the value unparsed, which lands on the stricter "unknown"). Unprivileged needs "off". Reduced root with anything but
+# "on" gets a warning only: Code can be switched on later, and refusing would take web down for a working configuration.
+trim_ws() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+code_mode_detect() { # prints "STATE SOURCE": on|off|unknown, and what it came from
+  local f e u
+  f=$(trim_ws "${NOEVIA_FEATURE_CODE_HARNESS:-}"); f="${f,,}"
+  e=$(trim_ws "${CODE_HARNESS_ENDPOINT:-}"); u=$(trim_ws "${CODE_HARNESS_USER:-}")
+  case "$f" in
+    true|1|yes|on) echo "on flag"; return ;;
+    false|0|no|off) echo "off flag"; return ;;
+  esac
+  if [ -n "$e" ]; then echo "on endpoint"; return; fi
+  if [ -n "$u" ]; then echo "on user"; return; fi
+  if [ -n "$f" ]; then echo "unknown flag-unparsed"; else echo "unknown unset"; fi
+}
+code_mode_state() { local st; st=$(code_mode_detect); echo "${st%% *}"; }
+profile_gate() { # ROOT(0|1) -> 0 ok, 1 refused; logs the profile
+  local root="$1" code why
+  read -r code why <<< "$(code_mode_detect)"
+  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code code_mode_source=$why" >&2
+  if [ "$root" != 1 ] && [ "$code" = on ]; then
+    case "$why" in
+      endpoint) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_ENDPOINT is set and NOEVIA_FEATURE_CODE_HARNESS is not. An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      user) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_USER is set and NOEVIA_FEATURE_CODE_HARNESS is not (detected from CODE_HARNESS_USER alone). An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      *) echo "web-supervisor: refusing: Code mode is on (NOEVIA_FEATURE_CODE_HARNESS), and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+    esac
+    return 1
+  fi
+  if [ "$root" != 1 ] && [ "$code" = unknown ]; then
+    echo "web-supervisor: refusing: the unprivileged profile needs NOEVIA_FEATURE_CODE_HARNESS=false set explicitly ($([ "$why" = flag-unparsed ] && echo "its value is not true/false" || echo "it is not set")). The saved admin setting can also turn Code on and is not visible from here; an explicit false locks it out. If Code is on, use deploy/examples/web-code-root.override.yml" >&2
+    return 1
+  fi
+  if [ "$root" = 1 ] && [ "$code" != on ]; then
+    echo "web-supervisor: WARNING: the reduced-root profile (uid 0 with CHOWN, DAC_OVERRIDE, FOWNER) is in use but Code mode is not on in the environment (code_mode=$code); if Code is off, switch to the unprivileged profile (remove web-code-root.override.yml). The saved admin setting is not visible from here" >&2
+  fi
+  return 0
+}
+# Sourced by a test: the functions above are all it wants.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+case "${1:-}" in
+  --check-hardened) shift; check_hardened "$@"; exit $? ;;
+  --chown-state) shift; chown_state "$@"; exit $? ;;
+  --require-hardened)
+    shift
+    _root=0; [ "${1:-}" = --root ] && _root=1
+    check_hardened "$@" || exit $?
+    profile_gate "$_root" || exit 1
+    unset _root; set -- ;;
+esac
+
+# sbstndalton/noevia#4205: opt-in cutover to the Rust pair supervisor (/usr/local/bin/noevia-web-supervisor).
+# Distinct from NOEVIA_RUST_SUPERVISOR (the shell-under-tini single-process/restart loop below).
+# Default OFF (unset, "" or 0 = shell supervisor); 1 = exec noevia-web-supervisor directly so the Rust
+# binary owns memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0), zeroized secret pipes, and the
+# owner-loop secret pipe. #4250 L1: any malformed value (true, " 1", 2, etc.) refuses to start (exit 2)
+# without echoing the value rather than falling back to OFF, so a typo never silently runs the shell supervisor.
+if ! web_sup_rust="$(strict_switch NOEVIA_WEB_SUPERVISOR_RUST)"; then
+  echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" >&2
+  exit 2
+fi
+if [ "$web_sup_rust" = 1 ]; then
+  if ! rust_sup_conflict="$(strict_switch NOEVIA_RUST_SUPERVISOR)"; then
+    echo "web-supervisor: NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+  fi
+  if [ "$rust_sup_conflict" = 1 ]; then
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST=1 cannot be combined with NOEVIA_RUST_SUPERVISOR=1; refusing to start" >&2
+    exit 2
+  fi
+  if ! web_sup_bin="$(resolve_rust_web_supervisor_bin)"; then
+    exit 2
+  fi
+  if [ ! -x "$web_sup_bin" ]; then
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST=1 but this image has no noevia-web-supervisor; update the image" >&2
+    exit 2
+  fi
+  exec "$web_sup_bin" "$@"
+fi
 
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)
 unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_PROJECT_STORE_TOKEN_FD NOEVIA_PROJECT_STORE_TOKEN_FILE NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
+# NOEVIA_FRONT_ONLY (noevia-rs#712) is the native supervisor's to set, for a front it starts without Node.
+unset NOEVIA_FRONT_ONLY
+# The owner loop's secret is the Rust supervisor's to hand out, through a pipe, and only there: the shell
+# supervisor never makes one, so an inherited value (any of the three spellings) is dropped, never passed on.
+unset NOEVIA_OWNER_LOOP_SECRET NOEVIA_OWNER_LOOP_SECRET_FILE NOEVIA_OWNER_LOOP_SECRET_FD
+
+# sbstndalton/noevia#4204 (F1/F2): hardening of what holds or can reach the per-start store secret.
+# Same checks and the same refusal text as the native supervisor (rs/bins/web-supervisor).
+#  - No core files: `ulimit -c 0` here, before the secret is made, is inherited by Core and the front.
+#    (A host that pipes core dumps to a helper ignores the limit, core(5); that host setting is the operator's
+#    to check, owner-loop spec AT-25.)
+#  - Core is started with --disable-sigusr1 (below): without it any same-uid process can `kill -USR1` Node
+#    and open the inspector on 127.0.0.1:9229, which runs code inside Core. None of the flags that open
+#    the inspector, write a heap snapshot or a diagnostic report may come in through NODE_OPTIONS or
+#    Core's argv either, nor a preload (-r, --require, --import, --loader, --experimental-loader: a preload
+#    can open the inspector itself; --snapshot-blob runs a snapshot's main function instead of Core's entry
+#    script; --openssl-config and OPENSSL_CONF can load a native library), and NODE_OPTIONS may hold no `"` or `\`: Node drops every `"` inside a
+#    flag and reads `\x` as `x`, so `--ins"pect"` is the inspector.
+# What a shell cannot do (tracked in sbstndalton/noevia#4205, the cutover to the Rust supervisor): bash
+# cannot make itself non-dumpable (no prctl, and execve resets it), so a same-uid process can still read
+# this supervisor's /proc/<pid>/mem and environ; and it cannot wipe the secret from memory (`unset` frees
+# the variable, it does not overwrite it). The secret is therefore made as late as possible, never
+# exported, and unset the moment both pipes are written; full protection waits for the Rust supervisor.
+if ! ulimit -c 0 2>/dev/null || [ "$(ulimit -c)" != 0 ]; then
+  echo "web-supervisor: cannot set the core file limit to 0; refusing to start" >&2
+  exit 2
+fi
+forbidden_node_flag() { # text -> prints the first forbidden Node flag (as Node reads it), returns 0; 1 if none
+  local -a words
+  local raw tok name
+  read -r -d '' -a words <<<"$1" || true
+  for raw in ${words[@]+"${words[@]}"}; do
+    tok="$raw"
+    while [[ "$tok" == [\"\']* ]]; do tok="${tok#?}"; done
+    while [[ "$tok" == *[\"\'] ]]; do tok="${tok%?}"; done
+    name="${tok%%=*}"
+    name="${name//_/-}"
+    case "$name" in
+      --inspect*|--debug-port*|--heapsnapshot*|--report-*|--diagnostic-dir*) printf '%s' "$name"; return 0 ;;
+      -r|--require|--import|--loader|--experimental-loader) printf '%s' "$name"; return 0 ;;
+      --snapshot-blob|--build-snapshot|--build-snapshot-config|--openssl-config|--openssl-shared-config) printf '%s' "$name"; return 0 ;;
+    esac
+  done
+  return 1
+}
+node_args=(--disable-sigusr1 server/index.cjs)
+case "${NODE_OPTIONS-}" in
+  *\"*|*\\*)
+    echo "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start" >&2
+    exit 2 ;;
+esac
+# An OpenSSL config can load a provider or engine shared object into Core: a set OPENSSL_CONF is refused like
+# the flag --openssl-config (set but empty is not a config). Only NODE_OPTIONS, Core's argv and OPENSSL_CONF are
+# checked; the rest of the environment (NODE_PATH, NODE_DEBUG, ...) is trusted operator input.
+if [ -n "${OPENSSL_CONF-}" ]; then
+  echo "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start" >&2
+  exit 2
+fi
+node_flag_what=""
+if node_flag="$(forbidden_node_flag "${NODE_OPTIONS-}")"; then
+  node_flag_what="NODE_OPTIONS"
+elif node_flag="$(forbidden_node_flag "${node_args[*]}")"; then
+  node_flag_what="Core's arguments"
+fi
+if [ -n "$node_flag_what" ]; then
+  echo "web-supervisor: $node_flag_what carries $node_flag: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core's memory; refusing to start" >&2
+  exit 2
+fi
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
 # Their old switches only earn a warning now (noevia-server says the same), and neither process
 # gets them (each would only warn again).
@@ -31,6 +365,30 @@ for retired in NOEVIA_RUST_AUTH NOEVIA_RUST_USAGE NOEVIA_RUST_SAMPLING_SETTINGS 
     unset "$retired"
   fi
 done
+if ! rust_supervisor="$(strict_switch NOEVIA_RUST_SUPERVISOR)"; then
+  echo "web-supervisor: NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1; refusing to start" >&2
+  exit 2
+fi
+if [ "$rust_supervisor" = 1 ]; then
+  if ! supervisor_node="$(strict_switch NOEVIA_RUST_SUPERVISOR_NODE)"; then
+    echo "web-supervisor: NOEVIA_RUST_SUPERVISOR_NODE must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+  fi
+  # The hard guard (nfboot2): until the Node-free boot is released, the switch alone never starts it.
+  if [ "${NOEVIA_RUST_SUPERVISOR_ACK-}" != 1 ]; then
+    echo "web-supervisor: NOEVIA_RUST_SUPERVISOR=1 needs NOEVIA_RUST_SUPERVISOR_ACK=1 (the native supervisor is not released); refusing to start" >&2
+    exit 2
+  fi
+  # As PID 1 (the container's first process) hand PID 1 to tini, which reaps every orphan and forwards
+  # signals here; outside PID 1 (tests, a shell) there is nothing to reap for.
+  if [ "$$" = 1 ]; then
+    tini_bin=/usr/bin/tini
+    [ -x "$tini_bin" ] || { echo "web-supervisor: NOEVIA_RUST_SUPERVISOR=1 needs tini as PID 1 and this image has none; update the image" >&2; exit 2; }
+    exec "$tini_bin" -- bash "$0" "$@"
+  fi
+else
+  supervisor_node=0
+fi
 # Rust is the only front (sbstndalton/noevia#1071, #2094): unset or empty means rust, matching the image
 # default; node and anything else are refused below.
 front="${NOEVIA_FRONT:-rust}"
@@ -93,6 +451,133 @@ fi
 if ! grep -qx 'store-token-fd' <<<"$rust_features"; then
   echo "web-supervisor: this noevia-server lacks store-token-fd (--features); update the paired image" >&2
   exit 2
+fi
+# The native supervisor's run (NOEVIA_RUST_SUPERVISOR=1, block above). The checks so far read only the
+# front's --features; the Core/front pairing checks below need Node and a Core tree, and they guard
+# one thing: that two processes never both own a job or a file. With no Node process there is no second
+# owner, so the front alone skips them; with NOEVIA_RUST_SUPERVISOR_NODE=1 the supervised child is this
+# script in pair mode, which runs every one of them before Node starts.
+if [ "$rust_supervisor" = 1 ]; then
+  if [ "$supervisor_node" = 1 ]; then
+    child_desc="the Core/front pair"
+    start_child() { NOEVIA_RUST_SUPERVISOR=0 NOEVIA_RUST_SUPERVISOR_NODE= bash "$0" </dev/null & child_pid=$!; }
+  else
+    child_desc="noevia-server"
+    port="${UI_PORT:-8021}"
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 64535 ]; then
+      echo "web-supervisor: UI_PORT '$port' leaves no room for the legacy port UI_PORT+1000" >&2
+      exit 2
+    fi
+    port=$((10#$port)) # decimal, as the check read it: a leading zero is not octal (#2690); 1 to 5 digits, so
+    # a long number never reaches the test or the arithmetic (#3512)
+    # The front still names a legacy upstream (its config requires one); nothing listens there, so a
+    # route it does not own answers 502 instead of reaching a Node.
+    legacy=$((port + 1000))
+    # Same lock as the pair: a pair on this data directory (an older container) and this front never overlap.
+    pair_data="${UI_DATA_DIR:-$PWD/server/ui-data}"
+    mkdir -p "$pair_data" || exit 2
+    exec 9>"$pair_data/embedding-pair.lock" || exit 2
+    if ! flock -n 9; then
+      echo "web-supervisor: previous Core/front pair is not quiescent" >&2
+      exit 2
+    fi
+    # The front and both steps read the same data directory (the front requires UI_DATA_DIR).
+    export UI_DATA_DIR="$pair_data"
+    # Node's start-up, without Node (noevia-rs track R12): cowork.db's boot, then the credential key.
+    # Once, under the pair lock, before the first front; each must succeed or nothing starts.
+    for step in --ensure-schema --ensure-secrets-key; do
+      "$bin" "$step" </dev/null; code=$?
+      if [ "$code" != 0 ]; then
+        echo "web-supervisor: noevia-server $step failed ($code); refusing to start" >&2
+        exit 1
+      fi
+    done
+    # The pair's shaping is Node's alone: no project store (UI_PORT+2000 and its secret are for Node's
+    # writes), no NOEVIA_LEGACY_CLAIM_BIN, no client-address flag; UI_HOST, UI_PORT and COWORK_DAV_PORT
+    # reach the front as given (it binds the network and DAV itself).
+    start_child() {
+      # One start id per front start: a reply cut off by a crash reads as cut off after the restart.
+      local sid
+      sid="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+      [[ "$sid" =~ ^[0-9a-f]{32}$ ]] || { echo "web-supervisor: could not make the start id" >&2; return 1; }
+      NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" </dev/null & child_pid=$!
+    }
+  fi
+  child_pid="" stopping=0 backoff=1 restarts=()
+  # crash-cap:begin (deploy/tools/test-web-supervisor-native.sh replays this block on synthetic clocks)
+  # Two caps over the restarts of the last 15 min. Fast: at most 5 restarts in any 60 s (an instant crash loop
+  # ends at its 6th start, ~31 s into the backoff). Slow (noevia#3199): at most 10 restarts in any 15 min; a loop
+  # that backs off 30 s, or crashes again within a few minutes of each start, stays under the fast cap forever
+  # but not under this one. A run of 15 min or more is a sustained healthy run: it clears the history, so the
+  # front's next crash is treated as a first one (a run of 60 s or more already resets the backoff to 1 s).
+  # crash_cap <now> <started>: returns 0 and records the restart, 1 at the fast cap, 2 at the slow cap.
+  crash_cap() {
+    local now=$1 started=$2 t fast=0 kept=()
+    [ $((now - started)) -ge 60 ] && backoff=1
+    [ $((now - started)) -ge 900 ] && restarts=()
+    for t in ${restarts[@]+"${restarts[@]}"}; do
+      [ $((now - t)) -lt 900 ] || continue
+      kept+=("$t")
+      [ $((now - t)) -lt 60 ] && fast=$((fast + 1))
+    done
+    restarts=(${kept[@]+"${kept[@]}"})
+    [ "$fast" -ge 5 ] && return 1
+    [ "${#restarts[@]}" -ge 10 ] && return 2
+    restarts+=("$now")
+    return 0
+  }
+  # crash-cap:end
+  # A signal can land between a check of $stopping and `child_pid=$!` (the trap then sees no child):
+  # every start is followed by stop_if_stopping, which stops what was just started.
+  native_stop() {
+    stopping=1
+    stop_child
+  }
+  stop_if_stopping() { [ "$stopping" = 1 ] && { stop_child; return 0; }; return 1; }
+  stop_child() {
+    [ -n "$child_pid" ] || return 0
+    kill -TERM "$child_pid" 2>/dev/null || { wait "$child_pid" 2>/dev/null; child_pid=""; return 0; }
+    # Inside Docker's default 10 s stop: a front that ignores SIGTERM is killed at 8 s.
+    local deadline=$((SECONDS + 8))
+    while kill -0 "$child_pid" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "web-supervisor: $child_desc stop deadline reached; killing it" >&2
+        kill -KILL "$child_pid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.05
+    done
+    wait "$child_pid" 2>/dev/null || true
+    child_pid=""
+  }
+  trap 'native_stop' TERM INT
+  echo "web-supervisor: native supervisor: running $child_desc$([ "$supervisor_node" = 1 ] || echo ' alone, no Node')" >&2
+  while [ "$stopping" = 0 ]; do
+    started=$SECONDS
+    start_child || exit 2
+    stop_if_stopping && break
+    wait "$child_pid"; code=$?
+    # A trapped signal interrupts the wait; native_stop has already joined the child.
+    [ "$stopping" = 1 ] && break
+    wait "$child_pid" 2>/dev/null; child_pid=""
+    # The crash caps (crash_cap): the 6th crash within 60 s, or the 11th within 15 min, ends the container.
+    crash_cap "$SECONDS" "$started"; cap=$?
+    if [ "$cap" = 1 ]; then
+      echo "web-supervisor: $child_desc exited ($code); 5 restarts within 60 s, giving up (crash loop)" >&2
+      exit 1
+    fi
+    if [ "$cap" = 2 ]; then
+      echo "web-supervisor: $child_desc exited ($code); 10 restarts within 15 min, giving up (slow crash loop)" >&2
+      exit 1
+    fi
+    echo "web-supervisor: $child_desc exited ($code); restarting in ${backoff}s" >&2
+    sleep "$backoff" & child_pid=$!
+    stop_if_stopping && break
+    wait "$child_pid" 2>/dev/null; child_pid=""
+    [ "$stopping" = 1 ] && break
+    backoff=$((backoff * 2)); [ "$backoff" -gt 30 ] && backoff=30
+  done
+  exit 0
 fi
 # Compare the baked Core entrypoint with the actual selected binary, independently of
 # environment switches. Old/old images remain usable for rollback; mixed owners do not.
@@ -158,19 +643,114 @@ fi
 # needs that Core (an older one would run the same sweeps). Old/old images remain usable for rollback.
 # Since noevia-core b6e2238 index.cjs loads the split through the outbox view it requires
 # (server/rust-index-outbox.cjs requires rust-project-storage.cjs), so either chain counts. Each require
-# must sit on a code line of the file that loads it; release assembly proves the links strictly.
+# must be a real require call in the file that loads it (core_requires, the same tokenizer release assembly uses: a comment
+# or a string that spells it is not one, #2436); an unscannable file refuses.
 project_storage_core_owner=""
 project_storage_front_owner=""
-storage_code_requires() {
-  local code
-  code="$(grep -vE '^[[:space:]]*(//|/\*|\*)' "$1" 2>/dev/null)" || return 1
-  grep -qF "require('./$2')" <<<"$code"
+# Whether a Core module really calls require('<module>'): prints yes, no or invalid. The file is
+# tokenized (line and block comments, '...' and "..." strings, template literals with nested ${...},
+# regex literals) and only the token run  require ( <module> )  counts, with `require` not a property
+# (x.require) and <module> a literal whose value (escapes decoded, as node reads it) is the module: a
+# quoted string or a template without substitutions. A comment, a string or a template that spells
+# the call is not one. An unterminated comment, string, template or regex, an undecodable literal, a
+# missing node or a timeout is invalid (callers refuse it); a missing file is no.
+core_requires() {
+  [ -f "$1" ] || { echo no; return; }
+  command -v node >/dev/null 2>&1 || { echo invalid; return; }
+  timeout -k 2 10 node -e '
+    const raw = require("node:fs").readFileSync(process.argv[1], "utf8"), want = process.argv[2];
+    const vm = require("node:vm");
+    const s = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw, n = s.length, toks = [], stack = [];
+    const bad = () => { process.stdout.write("invalid"); process.exit(0); };
+    let i = 0;
+    if (s.startsWith("#!")) while (i < n && s[i] !== "\n") i++;
+    const kw = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+    // A slash starts a regex after an operator, an opening bracket or a keyword; after a value it divides.
+    const regexOk = () => {
+      const t = toks[toks.length - 1];
+      if (!t) return true;
+      if (t.k === "p") return t.v !== ")" && t.v !== "]";
+      return t.k === "id" && kw.has(t.v);
+    };
+    // The value of one complete string or template literal (only a literal: the scanner delimited it).
+    const cooked = (lit) => {
+      if (!lit.includes("\\")) return lit.slice(1, -1);
+      try { const v = vm.runInNewContext(lit, {}, { timeout: 500 }); return typeof v === "string" ? v : bad(); } catch { bad(); }
+    };
+    // Template text from i (just past the backtick, or the closing brace of ${...} when first is false)
+    // to its end or the next ${. A whole template without substitutions is a string value.
+    const tmpl = (first) => {
+      const start = i - 1;
+      for (;;) {
+        if (i >= n) bad();
+        const c = s[i];
+        if (c === "\\") { i += 2; continue; }
+        if (c === "`") { i++; toks.push(first ? { k: "s", v: cooked(s.slice(start, i)) } : { k: "t" }); return; }
+        if (c === "$" && s[i + 1] === "{") { i += 2; stack.push("t"); toks.push({ k: "p", v: "(" }); return; }
+        i++;
+      }
+    };
+    while (i < n) {
+      const c = s[i];
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === "/" && s[i + 1] === "/") { while (i < n && s[i] !== "\n") i++; continue; }
+      if (c === "/" && s[i + 1] === "*") { const e = s.indexOf("*/", i + 2); if (e < 0) bad(); i = e + 2; continue; }
+      if (c === "\x27" || c === "\"") {
+        let j = i + 1;
+        for (;; j++) {
+          if (j >= n || s[j] === "\n") bad();
+          if (s[j] === "\\") { j++; continue; }
+          if (s[j] === c) break;
+        }
+        toks.push({ k: "s", v: cooked(s.slice(i, j + 1)) }); i = j + 1; continue;
+      }
+      if (c === "`") { i++; tmpl(true); continue; }
+      if (c === "{") { stack.push("{"); toks.push({ k: "p", v: c }); i++; continue; }
+      if (c === "}") {
+        if (stack[stack.length - 1] === "t") { stack.pop(); toks.push({ k: "p", v: ")" }); i++; tmpl(false); continue; }
+        stack.pop(); toks.push({ k: "p", v: c }); i++; continue;
+      }
+      if (c === "/" && regexOk()) {
+        let j = i + 1, cls = false;
+        for (;; j++) {
+          if (j >= n || s[j] === "\n") bad();
+          const d = s[j];
+          if (d === "\\") { j++; continue; }
+          if (cls) { if (d === "]") cls = false; continue; }
+          if (d === "[") cls = true; else if (d === "/") break;
+        }
+        j++; while (j < n && /[A-Za-z]/.test(s[j])) j++;
+        toks.push({ k: "r" }); i = j; continue;
+      }
+      if (/[A-Za-z_$\u0080-\uffff]/.test(c)) {
+        let j = i + 1; while (j < n && /[\w$\u0080-\uffff]/.test(s[j])) j++;
+        toks.push({ k: "id", v: s.slice(i, j) }); i = j; continue;
+      }
+      if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(s[i + 1] || ""))) {
+        let j = i + 1; while (j < n && /[\w.]/.test(s[j])) j++;
+        toks.push({ k: "n" }); i = j; continue;
+      }
+      toks.push({ k: "p", v: c }); i++;
+    }
+    let found = false;
+    for (let k = 0; k + 3 < toks.length; k++) {
+      const a = toks[k], b = toks[k + 1], m = toks[k + 2], e = toks[k + 3], before = toks[k - 1];
+      if (a.k === "id" && a.v === "require" && !(before && before.k === "p" && before.v === ".")
+        && b.k === "p" && b.v === "(" && m.k === "s" && m.v === want && e.k === "p" && e.v === ")") found = true;
+    }
+    process.stdout.write(found ? "yes" : "no");
+  ' "$1" "$2" 2>/dev/null || echo invalid
 }
-if storage_code_requires "$PWD/server/index.cjs" rust-project-storage.cjs \
-  || { storage_code_requires "$PWD/server/index.cjs" rust-index-outbox.cjs \
-    && storage_code_requires "$PWD/server/rust-index-outbox.cjs" rust-project-storage.cjs; }; then
-  project_storage_core_owner=rust
-fi
+ps_direct="$(core_requires "$PWD/server/index.cjs" ./rust-project-storage.cjs)"
+ps_outbox="$(core_requires "$PWD/server/index.cjs" ./rust-index-outbox.cjs)"
+ps_chain=no
+[ "$ps_outbox" = yes ] && ps_chain="$(core_requires "$PWD/server/rust-index-outbox.cjs" ./rust-project-storage.cjs)"
+case "$ps_direct $ps_outbox $ps_chain" in
+  *invalid*)
+    echo "web-supervisor: project storage write ownership cannot be read from noevia-core (an unscannable require); update the paired image" >&2
+    exit 2 ;;
+esac
+{ [ "$ps_direct" = yes ] || [ "$ps_chain" = yes ]; } && project_storage_core_owner=rust
 grep -qx 'rust-project-storage' <<<"$rust_features" && project_storage_front_owner=rust
 if [ "$project_storage_core_owner" != "$project_storage_front_owner" ]; then
   echo "web-supervisor: project storage write ownership mismatch between noevia-server and noevia-core; update the paired image" >&2
@@ -570,7 +1150,7 @@ if [ "$source_jobs_core_owner" != "$source_jobs_front_owner" ]; then
 fi
 # The project source operations (sbstndalton/noevia#2191 round 8): the upload, the folder sync and the folder
 # import's plan run in the front, with no worker call to Node. A Core that refuses them
-# (server/rust-project-source-work.cjs) and reads the front's storage latch and file-operation list needs a
+# (server/rust-project-source-work.cjs) and reads the front's file-operation list needs a
 # front that runs them (rust-project-source-work), and such a front needs that Core. Old/old stays usable.
 source_work_core_owner=""
 source_work_front_owner=""
@@ -616,10 +1196,12 @@ if grep -qx 'legacy-root-claim' <<<"$rust_features"; then
   esac
 fi
 port="${UI_PORT:-8021}"
-if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 64535 ]; then
+if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 64535 ]; then
   echo "web-supervisor: UI_PORT '$port' leaves no room for the legacy port UI_PORT+1000" >&2
   exit 2
 fi
+port=$((10#$port)) # decimal, as the check read it: a leading zero is not octal (#2690); 1 to 5 digits, so
+# a long number never reaches the test or the arithmetic (#3512)
 legacy=$((port + 1000))
 
 # The project store (sbstndalton/noevia#1264): permanent. Node writes projects.json and
@@ -631,11 +1213,7 @@ if [ "$store_port" -gt 65535 ]; then
   echo "web-supervisor: UI_PORT '$port' leaves no room for the project store port UI_PORT+2000" >&2
   exit 2
 fi
-store_token="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-if [ "${#store_token}" -ne 64 ]; then
-  echo "web-supervisor: could not make the project store secret" >&2
-  exit 2
-fi
+# (The secret itself is made just before the two pipes are opened, below.)
 
 # The start id (sbstndalton/noevia#1071): one random id per container start, made here and handed
 # to both processes (never taken from the environment). Node writes it into a running reply's
@@ -720,36 +1298,40 @@ trap 'signalled=1; stop' TERM INT
 
 # sbstndalton/noevia#4174: pass the per-start store secret over a private read-only kernel pipe fd
 # (here-string, zero temp files on bash >= 5.1 and unlinked 0600 fd on older bash) instead of an
-# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own fd 7 and
-# the supervisor closes its copy immediately after spawning each child.
-open_secret_fd() {
-  exec 7<<<"$store_token"
+# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own pipe as fd 7.
+# sbstndalton/noevia#4204: both pipes are written up front (fd 7 for Core, fd 8 for the front) and the
+# variable is unset straight after, so the supervisor holds the secret in a variable only for these few
+# lines and never exports it. Each child is started with the other child's pipe closed (`8<&-` for Core;
+# `7<&8 8<&-` for the front, which finds its own pipe as fd 7), and the supervisor closes both copies
+# once both children are running. (bash cannot zeroize or become non-dumpable: see the note above.)
+store_token="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+if [ "${#store_token}" -ne 64 ]; then
+  unset store_token
+  echo "web-supervisor: could not make the project store secret" >&2
+  exit 2
+fi
+open_secret_fds() {
+  exec 7<<<"$store_token" && exec 8<<<"$store_token"
 }
-
-if ! open_secret_fd; then
+if ! open_secret_fds; then
+  unset store_token
+  exec 7<&- 8<&-
   echo "web-supervisor: could not prepare the project store secret fd" >&2
   exit 2
 fi
+unset store_token
 UI_HOST="$node_host" UI_PORT="$legacy" \
   NOEVIA_FRONT_CLIENT_IP="$client_ip_confirmed" \
   NOEVIA_LEGACY_CLAIM_BIN="$legacy_claim_bin" \
   NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" \
-  node server/index.cjs &
+  node "${node_args[@]}" 8<&- &
 node_pid=$!
-exec 7<&-
 
-if ! open_secret_fd; then
-  echo "web-supervisor: could not prepare the project store secret fd" >&2
-  stop
-  wait "$node_pid" 2>/dev/null
-  exit 2
-fi
 NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
-  NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" &
+  NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" 7<&8 8<&- &
 front_pid=$!
-exec 7<&-
-unset store_token
+exec 7<&- 8<&-
 
 # Whichever exits first (or a signal) ends the wait.
 wait -n "$node_pid" "$front_pid"

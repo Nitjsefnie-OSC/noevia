@@ -131,7 +131,8 @@ test('the replaced Node code is gone and index.cjs is wired to the front\'s sche
   assert.match(index, /if \(await chatMirrorBridge\(req, res\)\) return;/);
   for (const dead of ['changeJournal', 'createChangeJournalReader', 'createBrainScheduler', 'chatVaultMirror.schedule', 'chatBrains', 'chatBrainLib', 'chat-brain.cjs', 'brainContext', 'brains:', 'createActivitySource', 'startNudges']) assert.ok(!index.includes(dead), dead);
   const first = index.indexOf('chatMirrorBridge(req, res)');
-  assert.ok(first > 0 && first < index.indexOf('const preAuth = requestAuth.authenticate(req);'), 'the executors answer the front before any authentication');
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(first > 0 && preAuthAt > 0 && first < preAuthAt, 'the executors answer the front before any authentication');
   const client = fs.readFileSync(path.join(__dirname, 'project-store-client.cjs'), 'utf8');
   assert.ok(!client.includes('changesRead'));
 });

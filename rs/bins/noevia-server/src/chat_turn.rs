@@ -407,21 +407,24 @@ async fn turn(
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
                 let res = not_kept(res, asked, detach.as_ref());
-                let Some((stream, completed)) =
-                    chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res))
-                        .await
+                let Some((stream, signals)) = chat_admission::until_lost(
+                    &lease,
+                    chat_wire::stream_with_signals(res, detach.is_none()),
+                )
+                .await
                 else {
                     return chat_admission::lost_answer(chat_admission::Gate::Chat);
                 };
-                let done = Arc::clone(&completed);
+                let done = Arc::clone(&signals.completed);
                 detached(
                     chat_admission::hold_until_end(
                         stream,
                         lease,
-                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
                     ),
                     detach,
                     done,
+                    signals.errored,
                 )
             } else {
                 chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
@@ -469,6 +472,13 @@ async fn turn(
     // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
     let relayed = crate::web_chip_turns::begin(&authn.user.id);
     // The account's saved Web search opt-out and its Diary add-on, which the mark's web rule reads (L38 F8).
+    let web_blocked = {
+        let web_tools = crate::web_chip_turns::web_search_tools();
+        !web_tools.is_empty()
+            && web_tools.iter().all(|tool| {
+                crate::connector_routes::mode_of(app, &authn.user.id, tool, false) == "block"
+            })
+    };
     let facts = crate::web_chip_turns::Facts {
         user_off: app
             .config
@@ -482,6 +492,7 @@ async fn turn(
                     .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
             }),
         diary_enabled: authn.user.diary_enabled && !authn.is_service(),
+        web_blocked,
     };
     let web_off = (target == TURN_PATH)
         .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))
@@ -492,7 +503,7 @@ async fn turn(
         Some(m) if !crate::web_chip_turns::enforced(app) => {
             eprintln!(
                 "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
-                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (automatic web off)" }
             );
             if m.chip_off() {
                 m.end();
@@ -579,26 +590,31 @@ async fn turn(
     if chat_wire::is_ndjson(res.headers()) {
         let res = not_kept(res, asked, detach.as_ref());
         // The headers wait for Core's first event; a loss before it is the gate's 503.
+        // #3627: detached turns keep the upstream wire alive until persistence finishes while
+        // `chat_detach::drain_with_error` closes the client body right after the error frame.
+        let close_on_error = detach.is_none();
         let first = crate::chat_detach::unless_stopped(
             detach.as_ref(),
-            chat_wire::stream_with_completion(res),
+            chat_wire::stream_with_signals(res, close_on_error),
         );
         let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
-        let Some((stream, completed)) = first else {
+        let Some((stream, signals)) = first else {
             return stopped();
         };
-        let done = Arc::clone(&completed);
+        let done = Arc::clone(&signals.completed);
+        let errored = Arc::clone(&signals.errored);
         // #2494: a loss after the turn's `done` ends the body cleanly, with no failure event.
         detached(
             chat_admission::hold_until_end(
                 stream,
                 lease,
-                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
             ),
             detach,
             done,
+            errored,
         )
     } else if chat_wire::is_event_stream(res.headers()) {
         unavailable()
@@ -618,9 +634,10 @@ fn detached(
     res: Response<Body>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
     completed: Arc<std::sync::atomic::AtomicBool>,
+    errored: Arc<std::sync::atomic::AtomicBool>,
 ) -> Response<Body> {
     match detach {
-        Some(d) => crate::chat_detach::drain(res, d, completed),
+        Some(d) => crate::chat_detach::drain_with_error(res, d, completed, errored),
         None => res,
     }
 }

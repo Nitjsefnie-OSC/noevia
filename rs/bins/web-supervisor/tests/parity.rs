@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SUITE_CHECKS: u32 = 370;
+const SUITE_CHECKS: u32 = 430;
 
 fn have(program: &str) -> bool {
     Command::new(program)
@@ -81,7 +81,35 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
     );
     let (passed, failed) = native_counts.unwrap_or_default();
     assert_eq!(failed, 0);
-    // The script's suite makes 364 checks: 363 at noevia 11bf2da7, plus the slow-front check of
-    // sbstndalton/noevia#2362.
+    // 370 baseline checks + 60 parity checks (#2690/#3512 UI_PORT, #2436 core_requires tokenizer,
+    // turn-fence, owner-loop/front-only scrubbing, #4204 NODE_OPTIONS/OPENSSL_CONF/--disable-sigusr1/RLIMIT_CORE,
+    // and --health without node/curl).
     assert_eq!(passed, SUITE_CHECKS, "the suite ran {passed} checks");
+}
+
+/// #4250 L5: the parity copy (`tests/parity/web-supervisor.sh`) must equal the live
+/// `build/web-supervisor.sh` byte-for-byte except for the single documented #2362 6 s stop-deadline hunk.
+#[test]
+fn parity_reference_script_equals_live_script_except_stop_deadline_4250() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let live_path = manifest.join("../../../build/web-supervisor.sh");
+    let copy_path = manifest.join("tests/parity/web-supervisor.sh");
+    let live = std::fs::read_to_string(&live_path)
+        .unwrap_or_else(|e| unreachable!("read {}: {e}", live_path.display()));
+    let copy = std::fs::read_to_string(&copy_path)
+        .unwrap_or_else(|e| unreachable!("read {}: {e}", copy_path.display()));
+
+    const LIVE_HUNK: &str = "    local front_deadline=$((SECONDS + 5))\n    while kill -0 \"$front_pid\" 2>/dev/null; do\n      if [ \"$SECONDS\" -ge \"$front_deadline\" ]; then";
+    const COPY_HUNK: &str = "    # sbstndalton/noevia#2362: the front drains for 5 s itself, so it gets 6 s of wall time\n    # (EPOCHREALTIME, microseconds; SECONDS counts whole seconds, so a +5 deadline could fire at 4 s).\n    # EPOCHREALTIME formats with LC_NUMERIC's decimal separator; pin LC_ALL=C so ${EPOCHREALTIME/./} stays an integer.\n    local LC_ALL=C\n    local front_deadline_us=$(( ${EPOCHREALTIME/./} + 6000000 ))\n    while kill -0 \"$front_pid\" 2>/dev/null; do\n      if [ \"${EPOCHREALTIME/./}\" -ge \"$front_deadline_us\" ]; then";
+
+    assert_eq!(
+        live.matches(LIVE_HUNK).count(),
+        1,
+        "live build/web-supervisor.sh must contain the documented stop-deadline hunk exactly once"
+    );
+    let expected_copy = live.replacen(LIVE_HUNK, COPY_HUNK, 1);
+    assert_eq!(
+        copy, expected_copy,
+        "tests/parity/web-supervisor.sh has drifted from build/web-supervisor.sh beyond the documented #2362 6 s stop deadline"
+    );
 }

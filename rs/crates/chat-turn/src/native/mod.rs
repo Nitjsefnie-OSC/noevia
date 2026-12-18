@@ -644,6 +644,7 @@ impl<H: Host> Turn<'_, H> {
                 narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -676,6 +677,7 @@ impl<H: Host> Turn<'_, H> {
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -901,8 +903,9 @@ impl<H: Host> Turn<'_, H> {
                 Err(e) => {
                     if !host.left() {
                         host.emit(&unreachable(&e));
+                        return Ended::Error;
                     }
-                    break;
+                    return Ended::Left;
                 }
             };
             // #1002: the engine refused the tools for the model's template: once more without them.
@@ -930,8 +933,9 @@ impl<H: Host> Turn<'_, H> {
                     Err(e) => {
                         if !host.left() {
                             host.emit(&unreachable(&e));
+                            return Ended::Error;
                         }
-                        break;
+                        return Ended::Left;
                     }
                 };
                 // #1015: remembered only when dropping the tools is what fixed it.
@@ -973,7 +977,7 @@ impl<H: Host> Turn<'_, H> {
                             .into_event(),
                     );
                 }
-                break;
+                return Ended::Error;
             };
             let mut current = Round::new(started);
             match self
@@ -1072,26 +1076,29 @@ impl<H: Host> Turn<'_, H> {
                         text
                     };
                     host.emit(&event("error", vec![("text", js::s(notice))]));
-                    s.last = current;
-                    break;
+                    return Ended::Error;
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
+                // #4031 r3: match chat.cjs:2686 — never re-attach tools on a final_pass fallback.
                 // #4108: if an empty forced answer armed self.markup on a round whose fallback
                 // re-offers tools, disarm it so fallback is not guarded while tools are active.
-                let fallback_tools = self.offers_tools(&s).then_some(s.tools.as_slice());
+                let fallback_tools =
+                    (!s.final_pass && self.offers_tools(&s)).then_some(s.tools.as_slice());
                 if fallback_tools.is_some() {
                     self.markup = None;
                 }
-                // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
-                // on the final pass too, as there).
-                let forced = self.forced(&s, round);
-                self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
-                    .await;
+                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
+                if self
+                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await
+                {
+                    return Ended::Error;
+                }
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
-            s.spent_chars += js::len(&current.reasoning) as u64;
+            s.spent_chars = s.spent_chars.saturating_add(current.budget_reasoning_chars);
             if let Some(first) = current.first_token_ms {
                 self.stages.add(&format!("round{round}.first"), first);
             }

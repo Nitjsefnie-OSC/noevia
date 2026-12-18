@@ -249,6 +249,7 @@ test('keep-alive comments reach the front at most 5.5 s apart, and the front lea
   assert.deepEqual(history[0], USER_MSG);
   assert.equal(history[1].role, 'assistant');
   assert.equal(history[1].content, 'Steam rises slowly, amber');
+  assert.equal(history[1].interrupted, true);
 });
 
 // --- Chat port S7: the front asks for NDJSON (rust-chat-wire.cjs) and writes the event stream itself. -------------

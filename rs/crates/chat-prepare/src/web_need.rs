@@ -67,6 +67,13 @@ pub fn web_choice(web_mode: Option<&str>, web_chip: Option<bool>, user_off: bool
     match web_mode {
         Some("on") => return WebChoice::On,
         Some("off") => return WebChoice::Off,
+        Some("auto") => {
+            return if user_off {
+                WebChoice::Off
+            } else {
+                WebChoice::Auto
+            };
+        }
         _ => {}
     }
     if web_chip == Some(true) {
@@ -195,7 +202,7 @@ pub fn node_open(
                         }
                     }
                     Earlier::Tool(name) => {
-                        if name.starts_with("diary_") {
+                        if policy_leaves::diary_scope::is_diary_tool(name) {
                             stop = true;
                             continue;
                         }

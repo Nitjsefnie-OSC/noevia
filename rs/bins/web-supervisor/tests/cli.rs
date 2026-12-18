@@ -21,7 +21,9 @@ fn write_exec(path: &Path, body: &str) {
 #[cfg(target_os = "linux")]
 fn running_as_root() -> bool {
     use std::os::unix::fs::MetadataExt;
-    fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false)
+    fs::metadata("/proc/self")
+        .map(|m| m.uid() == 0)
+        .unwrap_or(false)
 }
 
 fn work() -> tempfile::TempDir {
@@ -102,7 +104,10 @@ fn check_prints_the_plan_without_secrets_and_starts_nothing() {
         "node node --disable-sigusr1 server/index.cjs UI_HOST=127.0.0.1 UI_PORT=9021 NOEVIA_FRONT_CLIENT_IP=1"
     ));
     // The kernel's own answer, read back by --check, not an assumption.
-    assert!(stdout.contains("web-supervisor: memory: RLIMIT_CORE=0/0"), "{stdout}");
+    assert!(
+        stdout.contains("web-supervisor: memory: RLIMIT_CORE=0/0"),
+        "{stdout}"
+    );
     #[cfg(target_os = "linux")]
     assert!(stdout.contains("dumpable=0"), "{stdout}");
     assert!(stdout.contains("NOEVIA_LEGACY_UPSTREAM=http://127.0.0.1:9021"));
@@ -490,10 +495,19 @@ fn the_supervisor_is_not_dumpable_has_no_core_limit_and_core_inherits_the_limit(
             .lines()
             .find(|line| line.starts_with(&format!("{who} UI_HOST")))
             .unwrap_or_else(|| unreachable!("{who}: {l}"));
-        assert!(line.contains(" PCORE=0/0 "), "the supervisor's limit, read from /proc by {who}: {line}");
-        assert!(line.contains(" CCORE=0 "), "{who} inherits RLIMIT_CORE 0: {line}");
+        assert!(
+            line.contains(" PCORE=0/0 "),
+            "the supervisor's limit, read from /proc by {who}: {line}"
+        );
+        assert!(
+            line.contains(" CCORE=0 "),
+            "{who} inherits RLIMIT_CORE 0: {line}"
+        );
         if !running_as_root() {
-            assert!(line.contains(" PENV=denied "), "a same-uid {who} cannot read the supervisor's environ: {line}");
+            assert!(
+                line.contains(" PENV=denied "),
+                "a same-uid {who} cannot read the supervisor's environ: {line}"
+            );
         }
     }
     fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
@@ -512,11 +526,26 @@ fn a_hardening_that_fails_refuses_to_start_and_starts_nothing() {
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("hardening forced to fail; refusing to start"), "{err}");
-    assert!(log(w.path()).is_empty(), "nothing may have started: {}", log(w.path()));
+    assert!(
+        err.contains("hardening forced to fail; refusing to start"),
+        "{err}"
+    );
+    assert!(
+        log(w.path()).is_empty(),
+        "nothing may have started: {}",
+        log(w.path())
+    );
     // And without the variable the same binary starts (so the failure above is the hook's doing).
-    let ok = supervisor(w.path()).arg("--check").output().unwrap_or_else(|e| unreachable!("{e}"));
-    assert_eq!(ok.status.code(), Some(0), "{}", String::from_utf8_lossy(&ok.stderr));
+    let ok = supervisor(w.path())
+        .arg("--check")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
 }
 
 /// Core is started with --disable-sigusr1 first and its script last, and with nothing from the environment
@@ -538,7 +567,289 @@ fn core_is_started_with_sigusr1_disabled() {
         .lines()
         .find(|line| line.starts_with("node UI_HOST"))
         .unwrap_or_else(|| unreachable!("{l}"));
-    assert!(node.ends_with("NODEARGS=--disable-sigusr1 server/index.cjs"), "{node}");
+    assert!(
+        node.ends_with("NODEARGS=--disable-sigusr1 server/index.cjs"),
+        "{node}"
+    );
     fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
     let _ = child.wait_with_output();
+}
+
+/// `--health` probes loopback `GET /api/setup/status` with no `node` or `curl` on PATH:
+/// 0 on HTTP 2xx, 1 on non-2xx, connection refused, or invalid `UI_PORT`.
+#[test]
+fn health_probe_checks_loopback_setup_status_without_node_or_curl() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let w = work();
+    // Connection refused on an unbound ephemeral port (grab and drop a listener).
+    let closed_port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+        l.local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port()
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+        .arg("--health")
+        .env_clear()
+        .env("UI_PORT", closed_port.to_string())
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(out.status.code(), Some(1), "unbound port must fail health");
+
+    // Invalid UI_PORT fails closed (exit 1).
+    for bad in ["0", "70000", "abc", "00000008021"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+            .arg("--health")
+            .env_clear()
+            .env("UI_PORT", bad)
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(out.status.code(), Some(1), "UI_PORT={bad} must fail health");
+    }
+
+    // Minimal one-shot HTTP servers for 200 (pass) and 503 (fail), with empty PATH.
+    for (status_line, want_rc) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 0),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+            1,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port();
+        let reply = status_line.to_owned();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = conn.read(&mut req);
+                let text = String::from_utf8_lossy(&req);
+                let resp = if text.starts_with("GET /api/setup/status HTTP/1.") {
+                    reply
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned()
+                };
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+            .arg("--health")
+            .current_dir(w.path())
+            .env_clear()
+            .env("UI_PORT", port.to_string())
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let _ = handle.join();
+        assert_eq!(
+            out.status.code(),
+            Some(want_rc),
+            "status_line={status_line} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// An inherited `NOEVIA_FRONT_ONLY=1` is scrubbed so a front running beside Node never skips Core on `/api/ready`.
+#[test]
+fn inherited_front_only_is_scrubbed_before_children_start() {
+    let w = work();
+    write_exec(
+        &w.path().join("noevia-server"),
+        &format!(
+            r#"#!/usr/bin/env bash
+if [ "${{1:-}}" = --features ]; then printf '%s\n' {FEATURES}; exit 0; fi
+echo "front FONLY=${{NOEVIA_FRONT_ONLY-unset}}" >> "{log}"
+exit 3
+"#,
+            log = w.path().join("log").display(),
+        ),
+    );
+    let out = supervisor(w.path())
+        .env("NOEVIA_FRONT_ONLY", "1")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        log(w.path()).contains("front FONLY=unset"),
+        "{}",
+        log(w.path())
+    );
+}
+
+/// #4250 L3: health probe parity on HTTP redirects. If `/api/setup/status` redirects (302) to a
+/// 200 endpoint, BOTH the Rust binary (`--health`) and `build/web-supervisor.sh --health` (node
+/// fetch path) must reject the redirect (exit 1), matching `curl -fsS` and `/dev/tcp`.
+#[test]
+fn health_probe_redirect_parity_rejects_302_to_200_4250() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let live_script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build/web-supervisor.sh");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = std::sync::Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
+        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let _ = conn.set_nonblocking(false);
+                let mut req = [0u8; 512];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(req.get(..n).unwrap_or_default());
+                let resp = if text.starts_with("GET /api/setup/status ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if text.starts_with("GET /ok ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = conn.write_all(resp.as_bytes());
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+
+    // 1. Rust --health rejects 302->200 (exit 1)
+    let rust_out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+        .arg("--health")
+        .env_clear()
+        .env("UI_PORT", port.to_string())
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        rust_out.status.code(),
+        Some(1),
+        "Rust --health must reject 302 redirect to 200"
+    );
+
+    let have_bin = |name: &str| {
+        Command::new(name)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let in_ci = std::env::var_os("CI").is_some();
+
+    // 2. Shell --health (node fetch path) also rejects 302->200 (exit 1).
+    if have_bin("node") {
+        let sh_out = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", port.to_string())
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .env_remove("NOEVIA_RUST_SUPERVISOR")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            sh_out.status.code(),
+            Some(1),
+            "Shell --health (node) must reject 302 redirect to 200 (parity with Rust): stderr={}",
+            String::from_utf8_lossy(&sh_out.stderr)
+        );
+    } else {
+        assert!(
+            !in_ci,
+            "node is required under CI to verify shell --health redirect parity"
+        );
+    }
+
+    // 3. Shell --health (curl path, reached when NOEVIA_RUST_SUPERVISOR=1) also rejects 302->200 (exit 1).
+    if have_bin("curl") {
+        let sh_curl = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", port.to_string())
+            .env("NOEVIA_RUST_SUPERVISOR", "1")
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            sh_curl.status.code(),
+            Some(1),
+            "Shell --health (curl) must reject 302 redirect to 200 (parity with Rust): stderr={}",
+            String::from_utf8_lossy(&sh_curl.stderr)
+        );
+    } else {
+        assert!(
+            !in_ci,
+            "curl is required under CI to verify shell --health redirect parity"
+        );
+    }
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = handle.join();
+
+    // Positive 200 check for both shell paths (node and curl) so status parsing accepts 2xx.
+    let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+    let ok_port = ok_listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .port();
+    let ok_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ok_stop_srv = std::sync::Arc::clone(&ok_stop);
+    let ok_handle = std::thread::spawn(move || {
+        let _ = ok_listener.set_nonblocking(true);
+        while !ok_stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((mut conn, _)) = ok_listener.accept() {
+                let _ = conn.set_nonblocking(false);
+                let mut req = [0u8; 512];
+                let _ = conn.read(&mut req);
+                let _ = conn.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    if have_bin("node") {
+        let out = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", ok_port.to_string())
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .env_remove("NOEVIA_RUST_SUPERVISOR")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "Shell --health (node) must pass on 200"
+        );
+    }
+    if have_bin("curl") {
+        let out = Command::new("bash")
+            .arg(&live_script)
+            .arg("--health")
+            .env("UI_PORT", ok_port.to_string())
+            .env("NOEVIA_RUST_SUPERVISOR", "1")
+            .env_remove("NOEVIA_WEB_SUPERVISOR_RUST")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "Shell --health (curl) must pass on 200"
+        );
+    }
+    ok_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = ok_handle.join();
 }

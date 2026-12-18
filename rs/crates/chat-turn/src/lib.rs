@@ -36,6 +36,7 @@ pub mod guard;
 pub mod handoff;
 pub mod helpers;
 pub mod host;
+pub mod identity;
 pub mod js;
 pub mod native;
 pub mod parallel;

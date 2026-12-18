@@ -1007,7 +1007,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modellhantering",
   "engine.caps.yes": "Stöds",
   "engine.caps.no": "Inte tillgänglig",
-  "engine.drawer.title": "Motor",
+  "engine.drawer.title": "Modeller",
   "engine.drawer.desc": "Realtidstelemetri för motorn och snabba modellinställningar.",
   "engine.drawer.engineCpu": "Motor-CPU",
   "engine.drawer.modelsList": "Installerade modeller",

@@ -327,6 +327,15 @@ fn import_legacy(dir: &Path, store: &mut Store, now: i64) -> bool {
     changed
 }
 
+/// Whether `rule` can be represented losslessly by the legacy `BriefingSchedule` shape
+/// (one `(hour, minute)` time of day, every day of month `*`, every month `*`, any weekday subset).
+pub fn is_legacy_representable(rule: &str) -> bool {
+    let Ok(r) = Cron::parse(rule) else {
+        return false;
+    };
+    r.minutes().len() == 1 && r.hours().len() == 1 && r.day_of_month_any() && r.months().len() == 12
+}
+
 /// The brief as the old API shows it.
 fn to_legacy(s: &Schedule) -> BriefingSchedule {
     let rule = Cron::parse(&s.rule).ok();
@@ -459,6 +468,29 @@ pub fn legacy_put(
         Ok(n) => n,
         Err(e) => return Ok(Err(e)),
     };
+    // #3971: if a brief already exists, detect whether this PUT only changes `enabled`.
+    // When it only toggles `enabled`, preserve the stored cron rule verbatim (even if richer
+    // than the legacy form can express). When it tries to overwrite a richer rule that
+    // `to_legacy` cannot represent, refuse with 409 Conflict instead of silently flattening it.
+    let only_enabled_keys = patch.keys().all(|k| k == "enabled");
+    let mut next_days_sorted = next.days.clone();
+    next_days_sorted.sort_unstable();
+    let mut cur_days_sorted = current.days.clone();
+    cur_days_sorted.sort_unstable();
+    let schedule_fields_unchanged = next.hour == current.hour
+        && next.minute == current.minute
+        && next_days_sorted == cur_days_sorted
+        && next.timezone == current.timezone;
+    let enabled_only = existing.is_some()
+        && (only_enabled_keys || (schedule_fields_unchanged && next.enabled != current.enabled));
+    if let Some(ref existing_sched) = existing {
+        if !enabled_only && !is_legacy_representable(&existing_sched.rule) {
+            return Err(Problem::Conflict {
+                message: "This brief uses a richer schedule that the legacy briefing endpoint cannot represent; edit it under Schedules instead.".to_owned(),
+                code: "schedule_not_legacy",
+            });
+        }
+    }
     // No days at all is a rule that never runs: the brief is kept, paused.
     let no_days = next.days.is_empty();
     let rule = if no_days {
@@ -471,15 +503,21 @@ pub fn legacy_put(
             dow_field(&next.days)
         )
     };
-    let enabled = next.enabled && !no_days;
+    let enabled = if enabled_only {
+        next.enabled
+    } else {
+        next.enabled && !no_days
+    };
     let list = store.users.entry(user.to_owned()).or_default();
     match list.iter_mut().find(|s| s.id == BRIEF_ID) {
         Some(s) => {
-            s.rule = rule;
-            s.timezone = next.timezone.clone();
+            if !enabled_only {
+                s.rule = rule;
+                s.timezone = next.timezone.clone();
+                s.note = None;
+            }
             s.enabled = enabled;
             s.updated_at = now;
-            s.note = None;
         }
         None => list.insert(
             0,
@@ -850,6 +888,10 @@ pub struct Due {
     pub timezone: String,
     pub channel: Option<String>,
     pub channel_id: Option<String>,
+    /// UTC epoch ms of the scheduled slot instant (used for busy-retry catch-up expiry, #3970).
+    pub due_at_ms: i64,
+    /// Dedup key of the local slot (`YYYY-MM-DD:HH:MM`, #3970).
+    pub slot: String,
 }
 
 /// The scheduler's dedup key for one schedule: the brief keeps the key the old scheduler used (the user), so a
@@ -891,14 +933,14 @@ pub fn try_tick_since(
             let (Some(tz), Ok(rule)) = (sch::parse_zone(&s.timezone), Cron::parse(&s.rule)) else {
                 continue;
             };
-            let Some((_, slot)) = sch::due_slot(&rule, tz, since_ms, now_ms) else {
+            let Some((due_at_ms, slot)) = sch::due_slot(&rule, tz, since_ms, now_ms) else {
                 continue;
             };
             let key = fired_key(user, &s.id);
             if fired.get(&key).map(String::as_str) == Some(slot.as_str()) {
                 continue;
             }
-            fired.insert(key, slot);
+            fired.insert(key, slot.clone());
             due.push(Due {
                 user: user.clone(),
                 id: s.id.clone(),
@@ -908,6 +950,8 @@ pub fn try_tick_since(
                 timezone: s.timezone.clone(),
                 channel: s.channel.clone(),
                 channel_id: s.channel_id.clone(),
+                due_at_ms,
+                slot,
             });
         }
     }
@@ -923,6 +967,43 @@ pub fn tick_since(
     is_paused: impl Fn(&str) -> bool,
 ) -> Vec<Due> {
     try_tick_since(dir, since_ms, now_ms, fired, is_paused).unwrap_or_default()
+}
+
+/// Resolves still-enabled live schedules for due-but-busy pending retry slots (#3970).
+/// Any slot whose schedule was deleted or disabled since it came due is dropped.
+pub fn resolve_pending(
+    dir: &Path,
+    now_ms: i64,
+    pending: &[(String, String, i64, String)],
+) -> Result<Vec<Due>, Problem> {
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _g = locked();
+    let store = load(dir, now_ms)?;
+    let mut out = Vec::with_capacity(pending.len());
+    for (user, id, due_at_ms, slot) in pending {
+        let Some(s) = store
+            .users
+            .get(user)
+            .and_then(|l| l.iter().find(|s| s.id == *id && s.enabled))
+        else {
+            continue;
+        };
+        out.push(Due {
+            user: user.clone(),
+            id: s.id.clone(),
+            kind: s.kind.clone(),
+            title: s.title.clone(),
+            prompt: s.prompt.clone(),
+            timezone: s.timezone.clone(),
+            channel: s.channel.clone(),
+            channel_id: s.channel_id.clone(),
+            due_at_ms: *due_at_ms,
+            slot: slot.clone(),
+        });
+    }
+    Ok(out)
 }
 
 // ── what the API shows ───────────────────────────────────────────────────────────────────────────────────────

@@ -41,6 +41,9 @@ struct Patterns {
     numbers: Regex,
     length: Regex,
     effort: Regex,
+    explicit_thinking: Regex,
+    negation_lead: Regex,
+    think_of_tail: Regex,
     verdict: Regex,
     verdict_code: Regex,
 }
@@ -63,6 +66,22 @@ fn patterns() -> Option<&'static Patterns> {
             effort: re(format!(
                 "{b}(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive){b}"
             ))?,
+            explicit_thinking: re(format!(
+                "{b}(\
+                think{s}+(?:(?:it|this|that|things){s}+)?through|\
+                think{s}+(?:about{s}+(?:it|this|that){s}+)?(?:carefully|deeply|hard|critically)|\
+                think{s}+(?:out{s}+loud|step[- ]by[- ]step|before{s}+(?:you{s}+)?answer(?:ing)?)|\
+                let'?s{s}+think|\
+                reason{s}+(?:(?:it|this|that){s}+)?through|\
+                reason{s}+(?:about{s}+(?:it|this|that){s}+)?(?:carefully|deeply|critically)|\
+                reason{s}+(?:out{s}+loud|step[- ]by[- ]step)|\
+                (?:show|explain|walk{s}+(?:me{s}+)?through|use){s}+(?:your{s}+)?(?:thinking|reasoning)\
+                ){b}"
+            ))?,
+            negation_lead: re(format!(
+                "(?:^|{s})(?:(?:please{s}+)?(?:don't|do{s}+not|dont)(?:{s}+(?:need|have){s}+to)?|never|no{s}+need{s}+(?:to|for)|without|skip|stop|avoid|not{s}+to|no){s}+$"
+            ))?,
+            think_of_tail: re(format!("^{s}+of{b}"))?,
             verdict: re(format!("{b}(SMART|FAST){b}"))?,
             verdict_code: re(format!("{b}(SMART|FAST|CODE){b}"))?,
         })
@@ -70,8 +89,46 @@ fn patterns() -> Option<&'static Patterns> {
     .as_ref()
 }
 
+/// `heuristicWantsReasoning(message)` (#3635): explicit think/reason phrases for the Auto->Fast
+/// thinking-off override. Normalizes curly apostrophes, ignores clause-local negations ("don't
+/// think it through", "no need to think hard", "without thinking"), and ignores brainstorming
+/// "let's think of ...". Effort-only words ("in detail", "prove", "derive", "step by step") keep
+/// Smart routing via `wants_smart` without triggering the explicit-thinking override alone.
+pub fn wants_explicit_thinking(message: &str) -> bool {
+    let Some(p) = patterns() else {
+        return false;
+    };
+    let norm: String = message
+        .chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect();
+    for m in p.explicit_thinking.find_iter(&norm) {
+        let matched = m.as_str();
+        let start = m.start();
+        let end = m.end();
+        if matched.starts_with("let")
+            && norm.get(end..).is_some_and(|t| p.think_of_tail.is_match(t))
+        {
+            continue;
+        }
+        let before = norm.get(..start).unwrap_or("");
+        let clause_prefix = before
+            .rfind([',', ';', '.', '!', '?', '\n'])
+            .and_then(|idx| before.get(idx + 1..))
+            .unwrap_or(before);
+        if p.negation_lead.is_match(clause_prefix) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// `heuristicWantsSmart(message)`: long (over 600 UTF-16 units), a fence, a code word, three or more
-/// numbers, an explicit length (`600 words`) or an effort phrase.
+/// numbers, an explicit length (`600 words`), a Smart effort phrase, or an explicit think/reason phrase.
 pub fn wants_smart(message: &str) -> bool {
     if js::len(message) > 600 || message.contains("```") {
         return true;
@@ -84,6 +141,7 @@ pub fn wants_smart(message: &str) -> bool {
         || p.numbers.find_iter(message).nth(2).is_some()
         || p.length.is_match(&lower)
         || p.effort.is_match(&lower)
+        || wants_explicit_thinking(message)
 }
 
 /// `heuristicWantsCode(message)`: a fence, or a line that starts a diff (`/^(diff --git|@@ -|\+\+\+ b\/)/m`;

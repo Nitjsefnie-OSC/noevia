@@ -411,6 +411,7 @@ impl McpWorld {
             local_turn: None,
             stopped,
             diary_turn: false,
+            time_zone: None,
         }
     }
 
@@ -1618,6 +1619,7 @@ async fn rs425_inprocess_fence_child() {
         local_turn: None,
         stopped: Arc::new(|| false),
         diary_turn: false,
+        time_zone: None,
     })
     .await
     .unwrap();
@@ -1668,6 +1670,7 @@ async fn rs425_inprocess_fence_child() {
         local_turn: None,
         stopped: close_on_second_check(),
         diary_turn: false,
+        time_zone: None,
     })
     .await
     .unwrap();
@@ -1723,6 +1726,7 @@ async fn rs425_inprocess_fence_child() {
         local_turn: None,
         stopped: Arc::new(|| false),
         diary_turn: false,
+        time_zone: None,
     })
     .await
     .unwrap();
@@ -1772,6 +1776,7 @@ async fn rs425_inprocess_fence_child() {
         local_turn: None,
         stopped: close_on_second_check(),
         diary_turn: false,
+        time_zone: None,
     })
     .await
     .unwrap();
@@ -2161,6 +2166,7 @@ async fn mcp_secrets_stderr_probe_child() {
         )]),
         write_fence: Some("lease-debug-999".into()),
         local_turn: None,
+        time_zone: None,
     };
     eprintln!("debug-check: {req:?}");
     println!("{CHILD_OK_MARKER}:mcp_secrets_stderr_probe_child");

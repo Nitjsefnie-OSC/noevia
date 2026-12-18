@@ -264,6 +264,7 @@ fn admin_defaults_off_and_round_trips() {
         enabled: true,
         global_token_cap: 1000,
         allowed_users: vec![A.into()],
+        task_tools_enabled: false,
     })
     .unwrap();
     let a = s.admin().unwrap();
@@ -1073,4 +1074,153 @@ fn recovery_cancels_the_runs_of_a_channel_that_is_gone() {
     );
     assert_eq!(run_state(&s, A, "a-gone-done").0, "done");
     assert_eq!(run_state(&s, B, "b-kept").0, "queued");
+}
+
+
+#[test]
+fn admin_task_tools_enabled_defaults_on_toggles_off_and_migrates_legacy_table() {
+    let (_d, s) = store();
+    let a = s.admin().unwrap();
+    assert!(a.task_tools_enabled, "taskToolsEnabled defaults ON");
+    assert_eq!(a.json()["taskToolsEnabled"], json!(true));
+
+    let updated = s
+        .update_admin(|adm| {
+            adm.enabled = true;
+            adm.task_tools_enabled = false;
+            adm.allowed_users = vec![A.into()];
+        })
+        .unwrap();
+    assert!(!updated.task_tools_enabled);
+    assert_eq!(updated.json()["taskToolsEnabled"], json!(false));
+    assert!(!s.admin().unwrap().task_tools_enabled);
+
+    // Simulate a pre-4238 v4 database whose agent_admin table lacks task_tools_enabled.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let db_path = legacy_dir.path().join(FILE);
+    {
+        let c = rusqlite::Connection::open(&db_path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE agent_admin(id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL, allowed_users TEXT NOT NULL);
+             INSERT INTO agent_admin(id, enabled, global_token_cap, allowed_users) VALUES(1, 1, 300000, '[\"u1\"]');
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    }
+    let migrated = Store::open(legacy_dir.path()).unwrap();
+    let m = migrated.admin().unwrap();
+    assert!(m.enabled);
+    assert!(m.task_tools_enabled, "migrated legacy row defaults ON per owner decision");
+    assert_eq!(m.allowed_users, vec!["u1".to_owned()]);
+}
+
+#[test]
+fn restart_recovery_expires_open_approval_cards_for_ended_runs() {
+    let (_d, s) = store();
+    let run_id = s
+        .create_run(A, "task", "manual", "tasks", "Waiting task", 1)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(A, &run_id, "needs-input", Some("approval"), 2).unwrap());
+    let aid = new_id();
+    let body = json!({
+        "agent": AGENT_NAME,
+        "action": "tavily_search",
+        "detail": "query",
+        "approval": { "id": aid, "state": "open" },
+        "links": [{ "id": run_id, "title": "Waiting task" }],
+    });
+    let _ = s
+        .add_approval_feed(
+            A,
+            NewFeed {
+                run_id: Some(&run_id),
+                kind: "approval",
+                channel: "tasks",
+                title: "Approval needed",
+                body: &body,
+            },
+            &aid,
+            3,
+        )
+        .unwrap();
+
+    let (ended, kept) = s.recover_resuming(10).unwrap();
+    assert_eq!(ended, 1);
+    assert_eq!(kept, None);
+    assert_eq!(s.run(A, &run_id).unwrap().unwrap().state, "interrupted");
+    let feed = s.feed(A, None, None, 10).unwrap();
+    let card = feed.iter().find(|f| f.body["approval"]["id"] == aid).unwrap();
+    assert_eq!(
+        card.body["approval"]["state"], "expired",
+        "restart recovery must expire open approval cards of ended runs"
+    );
+}
+
+#[test]
+fn approval_feed_card_round_trip_owner_scoped_and_expires() {
+    let (_d, s) = store();
+    let run_id = s
+        .create_run(A, "task", "manual", "tasks", "t", 1)
+        .unwrap()
+        .unwrap();
+    let aid = new_id();
+    let body = json!({
+        "agent": AGENT_NAME,
+        "action": "tavily_search",
+        "detail": "query: rust",
+        "approval": { "id": aid, "state": "open" },
+        "links": [{ "id": run_id, "title": "t" }],
+    });
+    let _fid = s
+        .add_approval_feed(
+            A,
+            NewFeed {
+                run_id: Some(&run_id),
+                kind: "approval",
+                channel: "tasks",
+                title: "Approval needed: tavily_search",
+                body: &body,
+            },
+            &aid,
+            2,
+        )
+        .unwrap();
+
+    // Another user cannot mutate A's approval card.
+    assert!(!s.set_feed_approval_state(B, &aid, "approved").unwrap());
+    let feed_a = s.feed(A, None, None, 10).unwrap();
+    assert_eq!(feed_a[0].body["approval"]["state"], "open");
+
+    // Owner update persists.
+    assert!(s.set_feed_approval_state(A, &aid, "approved").unwrap());
+    let feed_a = s.feed(A, None, None, 10).unwrap();
+    assert_eq!(feed_a[0].body["approval"]["state"], "approved");
+
+    // Second open card expires on expire_run_approvals.
+    let aid2 = new_id();
+    let body2 = json!({
+        "approval": { "id": aid2, "state": "open" },
+    });
+    let _ = s
+        .add_approval_feed(
+            A,
+            NewFeed {
+                run_id: Some(&run_id),
+                kind: "approval",
+                channel: "tasks",
+                title: "Approval 2",
+                body: &body2,
+            },
+            &aid2,
+            3,
+        )
+        .unwrap();
+    assert_eq!(s.expire_run_approvals(A, &run_id).unwrap(), 1);
+    let feed_a = s.feed(A, None, None, 10).unwrap();
+    let card2 = feed_a
+        .iter()
+        .find(|f| f.body["approval"]["id"] == aid2)
+        .unwrap();
+    assert_eq!(card2.body["approval"]["state"], "expired");
 }

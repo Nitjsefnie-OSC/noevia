@@ -679,6 +679,22 @@ pub fn without_refused_turns(
     kept
 }
 
+/// #3627: whether the newest user message alone cannot fit `limit` (the exact check [`prepare`]
+/// makes before any compaction), so callers can skip pre-compaction work that would never run.
+pub fn newest_message_too_long(messages: &[JValue], tools: &JValue, limit: u64) -> bool {
+    let system: Vec<JValue> = messages
+        .iter()
+        .filter(|m| role(m) == Some("system"))
+        .cloned()
+        .collect();
+    let original = without_refused_turns(messages, tools, limit, false);
+    original
+        .iter()
+        .rev()
+        .find(|m| role(m) == Some("user"))
+        .is_some_and(|m| never_fits(&system, m, tools, limit))
+}
+
 /// core `prepareUnlocked`, without its file: fits a turn's messages, compacting older exchanges into the
 /// saved summary when they do not fit (or when `force`). `summarize` is the caller's model call. `now` is
 /// the compaction's time. On a refusal the previous state stands: nothing is saved.

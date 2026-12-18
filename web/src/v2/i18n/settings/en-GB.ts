@@ -203,6 +203,8 @@ export const EN_GB_SETTINGS = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Low",
   "settings.engine.effortHigh": "High",
+  "settings.engine.maxEffort": "Member maximum",
+  "settings.engine.maxEffortHint": "Highest thinking level members can choose for a chat.",
   "settings.engine.sampling": "Sampling",
   "settings.engine.samplingLabel": "Use each model's recommended sampling",
   "settings.engine.samplingHint": "Temperature and top-p from the model card.",

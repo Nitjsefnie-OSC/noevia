@@ -96,8 +96,11 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
       }
       if (!delta) continue;
       if (delta.content || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)) answered = true;
-      const thought = delta.reasoning_content || delta.reasoning;
-      if (typeof thought === 'string') reasoningChars += thought.length;
+      const rc = typeof delta.reasoning_content === 'string' && delta.reasoning_content.length ? delta.reasoning_content : '';
+      const r = typeof delta.reasoning === 'string' && delta.reasoning.length ? delta.reasoning : '';
+      if (rc && r) reasoningChars += rc === r ? rc.length : rc.length + r.length;
+      else if (rc) reasoningChars += rc.length;
+      else if (r) reasoningChars += r.length;
     }
     if (answered) return false;
     // A live count of 0 (some providers send it on every chunk) is not a measurement: the estimate decides then.

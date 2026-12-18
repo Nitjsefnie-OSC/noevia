@@ -423,6 +423,8 @@ fn a_task_schedule_fires_in_its_own_zone_with_its_text_and_only_once() {
             timezone: "America/New_York".into(),
             channel: None,
             channel_id: None,
+            due_at_ms: ms("2026-12-15T13:00:00Z"),
+            slot: "2026-12-15:08:00".into(),
         }]
     );
     assert!(
@@ -803,4 +805,156 @@ fn unicode_tag_characters_are_stripped_and_an_all_tag_task_gives_bad_prompt() {
     // An all-tag task passed to proposal_view collapses to null (no invisible task shown).
     let empty_view = proposal_view(&p, Some(tag_ignore), "UTC", NOW).unwrap();
     assert!(empty_view["task"].is_null(), "{empty_view}");
+}
+
+#[test]
+fn legacy_put_preserves_richer_brief_on_enabled_toggle_and_returns_conflict_on_flatten_3971() {
+    let d = tempfile::tempdir().unwrap();
+    // 1. Multi-hour brief rule: `0 8,18 * * *` cannot be represented by the legacy form.
+    let mut multi = input("0 8,18 * * *", "UTC", "");
+    multi.kind = Kind::Brief;
+    create(d.path(), "u-rich", &multi, NOW).unwrap();
+    assert!(!is_legacy_representable("0 8,18 * * *"));
+    assert!(!is_legacy_representable("0 8 1 * *"));
+    assert!(!is_legacy_representable("0 8 * 1 *"));
+    assert!(!is_legacy_representable("0,30 8 * * *"));
+    assert!(is_legacy_representable("0 8 * * *"));
+    assert!(is_legacy_representable("30 7 * * 1,3,5"));
+
+    // Toggle `enabled` only (minimal payload) -> keeps stored `0 8,18 * * *` verbatim.
+    let toggle_off: Map<String, Value> = serde_json::from_value(json!({"enabled": false})).unwrap();
+    let res = legacy_put(d.path(), "u-rich", &toggle_off, NOW + 1)
+        .unwrap()
+        .unwrap();
+    assert!(!res.enabled);
+    let saved = brief_of(d.path(), "u-rich").unwrap();
+    assert_eq!(saved.rule, "0 8,18 * * *");
+    assert!(!saved.enabled);
+
+    // Toggle `enabled` back ON via full legacy form submission (unchanged hour/minute/days + implicit browser tz) -> keeps `0 8,18 * * *`.
+    let full_toggle_on: Map<String, Value> = serde_json::from_value(json!({
+        "enabled": true,
+        "hour": 8,
+        "minute": 0,
+        "days": [0, 1, 2, 3, 4, 5, 6],
+        "timezone": "America/New_York"
+    }))
+    .unwrap();
+    let res = legacy_put(d.path(), "u-rich", &full_toggle_on, NOW + 2)
+        .unwrap()
+        .unwrap();
+    assert!(res.enabled);
+    let saved = brief_of(d.path(), "u-rich").unwrap();
+    assert_eq!(saved.rule, "0 8,18 * * *");
+    assert_eq!(saved.timezone, "UTC");
+    assert!(saved.enabled);
+
+    // Attempt to save time/days or re-submit unchanged legacy fields while enabled stays true -> 409 Conflict, rule untouched.
+    for payload in [
+        json!({"hour": 9}),
+        json!({"days": [1, 2, 3, 4, 5]}),
+        json!({"days": []}),
+        json!({"timezone": "Europe/Paris", "timezoneExplicit": true}),
+        json!({"enabled": true, "hour": 8, "minute": 0, "days": [0, 1, 2, 3, 4, 5, 6]}),
+    ] {
+        let patch: Map<String, Value> = serde_json::from_value(payload.clone()).unwrap();
+        let err = legacy_put(d.path(), "u-rich", &patch, NOW + 3);
+        assert!(
+            matches!(
+                err,
+                Err(Problem::Conflict {
+                    code: "schedule_not_legacy",
+                    ..
+                })
+            ),
+            "expected 409 Conflict for {payload}, got {err:?}"
+        );
+        assert_eq!(brief_of(d.path(), "u-rich").unwrap().rule, "0 8,18 * * *");
+    }
+
+    // 2. Day-of-month brief rule: `0 8 1 * *` also refuses flattening and preserves rule on enabled toggle.
+    let mut dom = input("0 8 1 * *", "Europe/London", "");
+    dom.kind = Kind::Brief;
+    create(d.path(), "u-dom", &dom, NOW).unwrap();
+    let off: Map<String, Value> = serde_json::from_value(json!({"enabled": false})).unwrap();
+    legacy_put(d.path(), "u-dom", &off, NOW + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(brief_of(d.path(), "u-dom").unwrap().rule, "0 8 1 * *");
+    assert!(!brief_of(d.path(), "u-dom").unwrap().enabled);
+
+    let flatten: Map<String, Value> =
+        serde_json::from_value(json!({"hour": 8, "minute": 30})).unwrap();
+    assert!(matches!(
+        legacy_put(d.path(), "u-dom", &flatten, NOW + 2),
+        Err(Problem::Conflict {
+            code: "schedule_not_legacy",
+            ..
+        })
+    ));
+    assert_eq!(brief_of(d.path(), "u-dom").unwrap().rule, "0 8 1 * *");
+}
+
+#[test]
+fn resolve_pending_drops_disabled_or_deleted_and_picks_up_edited_prompt_and_title_3970() {
+    let d = tempfile::tempdir().unwrap();
+    let mut keep_in = input("0 8 * * *", "UTC", "Original prompt");
+    keep_in.title = Some("Original title".to_owned());
+    let keep = create(d.path(), "qa-a", &keep_in, NOW).unwrap();
+
+    let mut pause_in = input("0 8 * * *", "UTC", "Paused task");
+    pause_in.title = Some("Paused title".to_owned());
+    let paused = create(d.path(), "qa-a", &pause_in, NOW + 1).unwrap();
+
+    let mut del_in = input("0 8 * * *", "UTC", "Deleted task");
+    del_in.title = Some("Deleted title".to_owned());
+    let deleted = create(d.path(), "qa-a", &del_in, NOW + 2).unwrap();
+
+    // Edit title + prompt on `keep`, disable `paused`, and delete `deleted`.
+    let edit = Patch {
+        title: Some("Edited title".to_owned()),
+        prompt: Some("Edited prompt".to_owned()),
+        ..Default::default()
+    };
+    update(d.path(), "qa-a", &keep.id, &edit, NOW + 3).unwrap();
+
+    let disable = Patch {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    update(d.path(), "qa-a", &paused.id, &disable, NOW + 4).unwrap();
+
+    delete(d.path(), "qa-a", &deleted.id, NOW + 5).unwrap();
+
+    let pending = vec![
+        (
+            "qa-a".to_owned(),
+            keep.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+        (
+            "qa-a".to_owned(),
+            paused.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+        (
+            "qa-a".to_owned(),
+            deleted.id.clone(),
+            NOW,
+            "2026-12-18:08:00".to_owned(),
+        ),
+    ];
+    let resolved = resolve_pending(d.path(), NOW + 60_000, &pending).unwrap();
+    assert_eq!(
+        resolved.len(),
+        1,
+        "disabled and deleted schedules must be dropped: {resolved:?}"
+    );
+    assert_eq!(resolved[0].id, keep.id);
+    assert_eq!(resolved[0].title, "Edited title");
+    assert_eq!(resolved[0].prompt, "Edited prompt");
+    assert_eq!(resolved[0].due_at_ms, NOW);
+    assert_eq!(resolved[0].slot, "2026-12-18:08:00");
 }

@@ -204,6 +204,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Lav",
   "settings.engine.effortHigh": "Høy",
+  "settings.engine.maxEffort": "Maksimum for medlemmer",
+  "settings.engine.maxEffortHint": "Høyeste tenkenivå medlemmer kan velge for en samtale.",
   "settings.engine.sampling": "Sampling",
   "settings.engine.samplingLabel": "Bruk hver modells anbefalte sampling",
   "settings.engine.samplingHint": "Temperatur og top-p fra modellkortet.",
