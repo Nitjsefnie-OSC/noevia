@@ -819,7 +819,10 @@ tool. Any other name of kind `other`, and any call with a missing or unrecognise
 and counts as all seven categories at once (reading in and outside the project, editing, commands, the
 network, connected tools, installs and computer use), so a Never on any of them stops it without a card
 (#4220; a false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
-here because they can change files or run commands).
+here because they can change files or run commands). ACP kind `think` (which `code-actions` maps to `Action::None`,
+"Read-only.") counts as `read_workspace`: allowed with no card under the default profile (`read_workspace` defaults
+to Always), and refused without a card — and stopped in the backstop — when reading project files or all categories
+are set to Never (#4227).
 A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
 A read is plain, in the pi and DeepSeek gates, only when the file the harness will open is inside the
 workspace, judged the way that harness spells a path. pi (0.87.0, `utils/paths.js`) turns unusual spaces into

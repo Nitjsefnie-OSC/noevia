@@ -1,9 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
+import {
+  computeScrollTargetForIndex,
+  computeVirtualWindow,
+  DEFAULT_OVERSCAN,
+  DESKTOP_ROW_HEIGHT,
+  findScrollParent,
+  MOBILE_ROW_HEIGHT,
+  nextVirtualFocusIndex,
+  VIRTUAL_CHAT_THRESHOLD,
+  type VirtualWindow,
+} from '../lib/virtual-chat-list';
 import { plainError } from '../lib/errors';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
@@ -192,6 +203,275 @@ function TagTree({ nodes, onPick, open, toggle }: { nodes: TagNode[]; onPick: (p
   );
 }
 
+let savedDesktopSidebarScrollTop: number | null = null;
+
+/**
+ * Windowed container for large sidebar chat histories (#4201). Mounts only the
+ * visible rows plus a small overscan inside the nearest scroll container
+ * (.side-scroll on desktop, .more-scroll in the mobile drawer), keeping DOM
+ * row counts bounded while preserving keyboard nav, scroll-to-active, and
+ * scroll position across navigation.
+ */
+function VirtualChatRows({
+  items,
+  activeId,
+  restoredId,
+  resetKey,
+  renderRow,
+}: {
+  items: ChatRow[];
+  activeId: string | null;
+  restoredId: string | null;
+  resetKey: string;
+  renderRow: (c: ChatRow) => ReactNode;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const rowHeightRef = useRef<number>(DESKTOP_ROW_HEIGHT);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const lastScrolledActiveRef = useRef<string | null>(null);
+  const lastScrolledRestoredRef = useRef<string | null>(null);
+  const restoredScrollOnMountRef = useRef(false);
+  const lastResetKeyRef = useRef(resetKey);
+
+  const [win, setWin] = useState<VirtualWindow>(() => computeVirtualWindow({
+    totalCount: items.length,
+    rowHeight: DESKTOP_ROW_HEIGHT,
+    scrollTop: 0,
+    listTop: 0,
+    viewportHeight: 600,
+    overscan: DEFAULT_OVERSCAN,
+  }));
+
+  const measureGeometry = useCallback((scroller: HTMLElement) => {
+    const box = boxRef.current;
+    if (!box) return { scrollTop: scroller.scrollTop, listTop: 0, viewportHeight: scroller.clientHeight || 600, rowHeight: rowHeightRef.current };
+    const isMobileSheet = scroller.classList.contains('more-scroll');
+    const firstItem = box.querySelector<HTMLElement>('[role="listitem"]');
+    const measuredH = firstItem ? Math.round(firstItem.getBoundingClientRect().height) : 0;
+    if (measuredH >= 16) {
+      rowHeightRef.current = measuredH;
+    } else if (isMobileSheet && rowHeightRef.current === DESKTOP_ROW_HEIGHT) {
+      rowHeightRef.current = MOBILE_ROW_HEIGHT;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    const listTop = scrollerRect.height > 0
+      ? Math.max(0, Math.round(boxRect.top - scrollerRect.top + scroller.scrollTop))
+      : 0;
+    const viewportHeight = scroller.clientHeight || 600;
+    return {
+      scrollTop: scroller.scrollTop,
+      listTop,
+      viewportHeight,
+      rowHeight: rowHeightRef.current,
+    };
+  }, []);
+
+  const syncWindow = useCallback((scroller: HTMLElement | null) => {
+    if (!scroller) return;
+    const g = measureGeometry(scroller);
+    const next = computeVirtualWindow({
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      overscan: DEFAULT_OVERSCAN,
+    });
+    setWin((prev) => (
+      prev.start === next.start
+      && prev.end === next.end
+      && prev.topPad === next.topPad
+      && prev.bottomPad === next.bottomPad
+      && prev.totalHeight === next.totalHeight
+        ? prev
+        : next
+    ));
+  }, [items.length, measureGeometry]);
+
+  // Attach passive scroll listener + ResizeObserver on the nearest scroll ancestor.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const scroller = findScrollParent(box);
+    if (!scroller) return undefined;
+
+    if (!restoredScrollOnMountRef.current) {
+      restoredScrollOnMountRef.current = true;
+      if (scroller.classList.contains('side-scroll') && savedDesktopSidebarScrollTop !== null && scroller.scrollTop === 0) {
+        scroller.scrollTop = savedDesktopSidebarScrollTop;
+      }
+    }
+
+    syncWindow(scroller);
+
+    const onScroll = () => {
+      if (scroller.classList.contains('side-scroll')) {
+        savedDesktopSidebarScrollTop = scroller.scrollTop;
+      }
+      syncWindow(scroller);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncWindow(scroller));
+      ro.observe(scroller);
+    }
+
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [syncWindow]);
+
+  // Reset scroll to top when the user switches archive/active filter or search query.
+  useLayoutEffect(() => {
+    if (lastResetKeyRef.current === resetKey) return;
+    lastResetKeyRef.current = resetKey;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    scroller.scrollTop = 0;
+    if (scroller.classList.contains('side-scroll')) {
+      savedDesktopSidebarScrollTop = 0;
+    }
+    syncWindow(scroller);
+  }, [resetKey, syncWindow]);
+
+  // Scroll an off-screen active chat (e.g., ⌘K jump or deep link) into view without disturbing
+  // scroll position when the user clicks an already-visible row.
+  useEffect(() => {
+    if (!activeId) {
+      lastScrolledActiveRef.current = null;
+      return;
+    }
+    if (lastScrolledActiveRef.current === activeId) return;
+    const idx = items.findIndex((c) => c.id === activeId);
+    if (idx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    lastScrolledActiveRef.current = activeId;
+    const g = measureGeometry(scroller);
+    const target = computeScrollTargetForIndex({
+      index: idx,
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      align: 'center',
+      stickyTopOffset: 44,
+    });
+    if (target !== null) {
+      scroller.scrollTop = target;
+      if (scroller.classList.contains('side-scroll')) {
+        savedDesktopSidebarScrollTop = scroller.scrollTop;
+      }
+      syncWindow(scroller);
+    }
+  }, [activeId, items, measureGeometry, syncWindow]);
+
+  // Scroll an unarchived/restored chat into view even when it lands deep in the list.
+  useEffect(() => {
+    if (!restoredId) {
+      lastScrolledRestoredRef.current = null;
+      return;
+    }
+    if (lastScrolledRestoredRef.current === restoredId) return;
+    const idx = items.findIndex((c) => c.id === restoredId);
+    if (idx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    lastScrolledRestoredRef.current = restoredId;
+    const g = measureGeometry(scroller);
+    const target = computeScrollTargetForIndex({
+      index: idx,
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      align: 'center',
+      stickyTopOffset: 44,
+    });
+    if (target !== null) {
+      scroller.scrollTop = target;
+      syncWindow(scroller);
+    }
+  }, [restoredId, items, measureGeometry, syncWindow]);
+
+  // Complete deferred focus move after React mounts the target row slice.
+  useLayoutEffect(() => {
+    const id = pendingFocusIdRef.current;
+    if (!id) return;
+    const link = boxRef.current?.querySelector<HTMLElement>(`[data-chat-row="${CSS.escape(id)}"] a`);
+    if (link) {
+      pendingFocusIdRef.current = null;
+      link.focus({ preventScroll: true });
+    }
+  }, [win.start, win.end, items]);
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('[role="menu"]')) return;
+    const rowEl = target.closest<HTMLElement>('[data-chat-row]');
+    const curId = rowEl?.dataset.chatRow;
+    if (!curId) return;
+    const curIdx = items.findIndex((c) => c.id === curId);
+    if (curIdx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    const g = scroller ? measureGeometry(scroller) : { scrollTop: 0, listTop: 0, viewportHeight: 600, rowHeight: rowHeightRef.current };
+    const pageSize = Math.max(1, Math.floor(g.viewportHeight / g.rowHeight) - 1);
+    const nextIdx = nextVirtualFocusIndex({ key: e.key, currentIndex: curIdx, totalCount: items.length, pageSize });
+    if (nextIdx === null || nextIdx === curIdx) return;
+    e.preventDefault();
+    const nextId = items[nextIdx].id;
+    pendingFocusIdRef.current = nextId;
+    if (scroller) {
+      const nextScroll = computeScrollTargetForIndex({
+        index: nextIdx,
+        totalCount: items.length,
+        rowHeight: g.rowHeight,
+        scrollTop: g.scrollTop,
+        listTop: g.listTop,
+        viewportHeight: g.viewportHeight,
+        align: 'nearest',
+        stickyTopOffset: 44,
+      });
+      if (nextScroll !== null) {
+        scroller.scrollTop = nextScroll;
+        if (scroller.classList.contains('side-scroll')) {
+          savedDesktopSidebarScrollTop = scroller.scrollTop;
+        }
+        syncWindow(scroller);
+      }
+    }
+    const mountedLink = boxRef.current?.querySelector<HTMLElement>(`[data-chat-row="${CSS.escape(nextId)}"] a`);
+    if (mountedLink) {
+      pendingFocusIdRef.current = null;
+      mountedLink.focus({ preventScroll: true });
+    }
+  };
+
+  const slice = items.slice(win.start, win.end);
+  return (
+    <div
+      ref={boxRef}
+      role="list"
+      data-virtual-chat-list=""
+      onKeyDown={handleKeyDown}
+      style={{ paddingTop: `${win.topPad}px`, paddingBottom: `${win.bottomPad}px` }}
+      className="flex flex-col"
+    >
+      {slice.map((c, offset) => (
+        <div key={c.id} role="listitem" aria-setsize={items.length} aria-posinset={win.start + offset + 1}>
+          {renderRow(c)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
@@ -371,7 +651,15 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {pinned.length > 0 && <div className="side-label"><span>{t('rail.pinned')}</span></div>}
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div>}
-      {rest.map(row)}
+      {rest.length >= VIRTUAL_CHAT_THRESHOLD ? (
+        <VirtualChatRows
+          items={rest}
+          activeId={surface === 'chat' ? openId : null}
+          restoredId={restoredShown ? restored : null}
+          resetKey={`${showArchived}:${activeOnly}:${q}`}
+          renderRow={row}
+        />
+      ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && !error && (

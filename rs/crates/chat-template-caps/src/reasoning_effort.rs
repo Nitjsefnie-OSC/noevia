@@ -40,10 +40,12 @@ pub fn encode_query_component(s: &str) -> String {
     out
 }
 
-/// Parsed `chat_template_caps` reasoning-effort metadata for one model.
+/// Parsed `chat_template_caps` reasoning-effort and `enable_thinking` metadata for one model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffortCaps {
     pub supports_reasoning_effort: bool,
+    /// True when the model's chat template supports `chat_template_kwargs.enable_thinking`.
+    pub supports_enable_thinking: bool,
     pub levels: Vec<String>,
     pub rejected: Vec<String>,
     /// True when derived from a 400 `"supported levels: ..."` error (only the failing level is
@@ -53,17 +55,30 @@ pub struct EffortCaps {
 }
 
 impl EffortCaps {
-    /// Parse `chat_template_caps` from a llama-server `GET /props?model=<id>&autoload=false` JSON body.
+    /// Parse `chat_template_caps` (and `chat_template`) from a llama-server
+    /// `GET /props?model=<id>&autoload=false` JSON body.
     pub fn from_props_json(v: &Value) -> Option<Self> {
-        let caps = v.get("chat_template_caps")?.as_object()?;
+        let caps = v.get("chat_template_caps").and_then(Value::as_object);
+        let template = v
+            .get("chat_template")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        if caps.is_none() && template.is_none() {
+            return None;
+        }
         let supports = caps
-            .get("supports_reasoning_effort")
+            .and_then(|c| c.get("supports_reasoning_effort"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let levels = str_array(caps.get("reasoning_effort_levels"));
-        let rejected = str_array(caps.get("reasoning_effort_rejected"));
+        let supports_enable_thinking = caps
+            .and_then(|c| c.get("supports_enable_thinking"))
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| template.is_some_and(crate::supports_enable_thinking));
+        let levels = str_array(caps.and_then(|c| c.get("reasoning_effort_levels")));
+        let rejected = str_array(caps.and_then(|c| c.get("reasoning_effort_rejected")));
         Some(Self {
             supports_reasoning_effort: supports,
+            supports_enable_thinking,
             levels,
             rejected,
             partial: false,
@@ -107,6 +122,7 @@ impl EffortCaps {
         let rejected = if rej.is_empty() { vec![] } else { vec![rej] };
         Some(Self {
             supports_reasoning_effort: !levels.is_empty(),
+            supports_enable_thinking: false,
             levels,
             rejected,
             partial: true,
@@ -127,6 +143,7 @@ impl EffortCaps {
             }
         }
         self.supports_reasoning_effort = !self.levels.is_empty();
+        self.supports_enable_thinking |= other.supports_enable_thinking;
     }
 }
 
@@ -153,6 +170,9 @@ pub enum MappedEffort {
     Keep(String),
     /// Remap to a different level supported by the model (or clamped to `<= high`).
     Remapped(String),
+    /// Disable thinking via `chat_template_kwargs.enable_thinking = false` and drop
+    /// `reasoning_effort` (for `"none"`/`"off"` on templates that support `enable_thinking`).
+    DisableThinking,
     /// Remove the `reasoning_effort` key (leaving `enable_thinking` and other fields intact).
     Drop,
 }
@@ -161,6 +181,7 @@ impl MappedEffort {
     pub fn header_value(&self) -> &str {
         match self {
             Self::Keep(s) | Self::Remapped(s) => s.as_str(),
+            Self::DisableThinking => "none",
             Self::Drop => "dropped",
         }
     }
@@ -168,7 +189,7 @@ impl MappedEffort {
     pub fn applied_str(&self) -> Option<&str> {
         match self {
             Self::Keep(s) | Self::Remapped(s) => Some(s.as_str()),
-            Self::Drop => None,
+            Self::DisableThinking | Self::Drop => None,
         }
     }
 
@@ -178,15 +199,24 @@ impl MappedEffort {
 }
 
 /// Map `requested` onto `caps` using [`LADDER`]:
+/// - If `requested` is `"none"` or `"off"` and `caps.supports_enable_thinking` is true ->
+///   `DisableThinking` (sets `chat_template_kwargs.enable_thinking = false` and drops
+///   `reasoning_effort`, because llama.cpp ignores `reasoning_effort=none` on Qwen-family templates).
 /// - If `!caps.supports_reasoning_effort` or `caps.levels` is empty -> `Drop`.
-/// - `"none"` is preserved when not rejected (engine turns thinking off), else `Drop`.
+/// - `"none"` is preserved when not rejected (for templates without `enable_thinking`), else `Drop`.
 /// - If `requested` is not in `caps.rejected` -> keep `requested` (preserving aliases like `high -> xhigh`).
 /// - If `requested` is in `caps.rejected` -> nearest level in `caps.levels` by ladder distance,
 ///   rounding **down** (lower index) on a tie.
 /// - Unless `allow_above_high` is true, clamp any result above `"high"` to at most `"high"`.
 pub fn map_effort(requested: &str, caps: &EffortCaps, allow_above_high: bool) -> MappedEffort {
     let req = requested.trim().to_ascii_lowercase();
-    if req.is_empty() || !caps.supports_reasoning_effort || caps.levels.is_empty() {
+    if req.is_empty() {
+        return MappedEffort::Drop;
+    }
+    if matches!(req.as_str(), "none" | "off") && caps.supports_enable_thinking {
+        return MappedEffort::DisableThinking;
+    }
+    if !caps.supports_reasoning_effort || caps.levels.is_empty() {
         return MappedEffort::Drop;
     }
 
@@ -297,6 +327,10 @@ pub fn rewrite_chat_template_kwargs_effort(
                 Value::String(new_lvl.clone()),
             );
         }
+        MappedEffort::DisableThinking => {
+            kwargs.remove("reasoning_effort");
+            kwargs.insert("enable_thinking".to_owned(), Value::Bool(false));
+        }
         MappedEffort::Drop => {
             kwargs.remove("reasoning_effort");
         }
@@ -307,8 +341,14 @@ pub fn rewrite_chat_template_kwargs_effort(
     Some(RewriteResult { requested, mapped })
 }
 
-/// Rewrite ONLY top-level `reasoning_effort` in `body`, leaving `chat_template_kwargs` untouched.
-/// Normalizes case whenever the normalized value differs from what was sent.
+/// Rewrite top-level `reasoning_effort` in `body`.
+///
+/// For `MappedEffort::DisableThinking` (`"none"`/`"off"` on a template that supports
+/// `enable_thinking`), removes top-level `reasoning_effort` and sets
+/// `chat_template_kwargs.enable_thinking = false` (preserving other keys in
+/// `chat_template_kwargs` and removing any conflicting `chat_template_kwargs.reasoning_effort`).
+/// For all other outcomes, leaves `chat_template_kwargs` untouched and normalizes case whenever
+/// the normalized value differs from what was sent.
 pub fn rewrite_top_level_effort(
     body: &mut Value,
     caps: &EffortCaps,
@@ -328,6 +368,21 @@ pub fn rewrite_top_level_effort(
                 "reasoning_effort".to_owned(),
                 Value::String(new_lvl.clone()),
             );
+        }
+        MappedEffort::DisableThinking => {
+            root.remove("reasoning_effort");
+            match root.get_mut("chat_template_kwargs") {
+                Some(Value::Object(kwargs)) => {
+                    kwargs.remove("reasoning_effort");
+                    kwargs.insert("enable_thinking".to_owned(), Value::Bool(false));
+                }
+                None | Some(Value::Null) => {
+                    let mut kwargs = Map::new();
+                    kwargs.insert("enable_thinking".to_owned(), Value::Bool(false));
+                    root.insert("chat_template_kwargs".to_owned(), Value::Object(kwargs));
+                }
+                Some(_) => {}
+            }
         }
         MappedEffort::Drop => {
             root.remove("reasoning_effort");
@@ -471,6 +526,7 @@ mod tests {
     fn caps(levels: &[&str], rejected: &[&str]) -> EffortCaps {
         EffortCaps {
             supports_reasoning_effort: !levels.is_empty(),
+            supports_enable_thinking: false,
             levels: levels.iter().map(|s| (*s).to_owned()).collect(),
             rejected: rejected.iter().map(|s| (*s).to_owned()).collect(),
             partial: false,
@@ -525,6 +581,7 @@ mod tests {
     fn empty_levels_drops_effort_and_keeps_enable_thinking() {
         let c = EffortCaps {
             supports_reasoning_effort: false,
+            supports_enable_thinking: false,
             levels: vec![],
             rejected: vec![],
             partial: false,
@@ -628,6 +685,7 @@ mod tests {
     fn rewrite_kwargs_normalizes_case_on_keep() {
         let caps = EffortCaps {
             supports_reasoning_effort: true,
+            supports_enable_thinking: false,
             levels: vec!["low".into(), "high".into(), "xhigh".into()],
             rejected: vec!["medium".into()],
             partial: false,
@@ -643,6 +701,119 @@ mod tests {
         assert_eq!(
             body["chat_template_kwargs"],
             json!({"enable_thinking": false, "reasoning_effort": "high"})
+        );
+    }
+
+    #[test]
+    fn none_and_off_disable_thinking_when_template_supports_enable_thinking() {
+        let props = json!({
+            "chat_template": "{%- set enable_thinking = enable_thinking | default(none) -%}",
+            "chat_template_caps": {
+                "supports_reasoning_effort": true,
+                "reasoning_effort_levels": ["low", "high", "xhigh"],
+                "reasoning_effort_rejected": ["minimal", "medium", "max"]
+            }
+        });
+        let c = EffortCaps::from_props_json(&props).unwrap();
+        assert!(c.supports_enable_thinking);
+        assert!(c.supports_reasoning_effort);
+
+        for req in ["none", "NONE", "off", " Off "] {
+            let mut body = json!({"model": "m", "reasoning_effort": req});
+            let rw = rewrite_top_level_effort(&mut body, &c, false).unwrap();
+            assert_eq!(rw.mapped, MappedEffort::DisableThinking);
+            assert_eq!(rw.mapped.header_value(), "none");
+            assert!(rw.mapped.was_changed());
+            assert!(body.get("reasoning_effort").is_none(), "req={req}: {body}");
+            assert_eq!(
+                body["chat_template_kwargs"],
+                json!({"enable_thinking": false}),
+                "req={req}: {body}"
+            );
+        }
+
+        // Preserves existing chat_template_kwargs keys and drops conflicting reasoning_effort.
+        let mut body = json!({
+            "model": "m",
+            "reasoning_effort": "none",
+            "chat_template_kwargs": {"preserve_thinking": true, "reasoning_effort": "high"}
+        });
+        let rw = rewrite_top_level_effort(&mut body, &c, false).unwrap();
+        assert_eq!(rw.mapped, MappedEffort::DisableThinking);
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"preserve_thinking": true, "enable_thinking": false})
+        );
+
+        // low / medium / high stay unchanged (no enable_thinking injected).
+        for (req, expected) in [("low", "low"), ("medium", "low"), ("high", "high")] {
+            let mut b = json!({"model": "m", "reasoning_effort": req});
+            let rw = rewrite_top_level_effort(&mut b, &c, false).unwrap();
+            assert_eq!(b["reasoning_effort"], expected);
+            assert!(b.get("chat_template_kwargs").is_none(), "req={req}: {b}");
+            assert_eq!(rw.mapped.header_value(), expected);
+        }
+    }
+
+    #[test]
+    fn enable_thinking_only_template_still_disables_on_none_and_off() {
+        let props = json!({
+            "chat_template": "{% if enable_thinking is defined and not enable_thinking %}{% endif %}"
+        });
+        let c = EffortCaps::from_props_json(&props).unwrap();
+        assert!(c.supports_enable_thinking);
+        assert!(!c.supports_reasoning_effort);
+
+        let mut body = json!({"model": "m", "reasoning_effort": "none"});
+        let rw = rewrite_top_level_effort(&mut body, &c, false).unwrap();
+        assert_eq!(rw.mapped, MappedEffort::DisableThinking);
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+
+        // Non-off effort still drops without adding chat_template_kwargs.
+        let mut body_low = json!({"model": "m", "reasoning_effort": "low"});
+        let rw_low = rewrite_top_level_effort(&mut body_low, &c, false).unwrap();
+        assert_eq!(rw_low.mapped, MappedEffort::Drop);
+        assert!(body_low.get("reasoning_effort").is_none());
+        assert!(body_low.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn template_without_enable_thinking_leaves_none_unchanged() {
+        let props = json!({
+            "chat_template": "{{ messages[0].content }}",
+            "chat_template_caps": {
+                "supports_reasoning_effort": true,
+                "reasoning_effort_levels": ["low", "medium", "high"],
+                "reasoning_effort_rejected": ["minimal"]
+            }
+        });
+        let c = EffortCaps::from_props_json(&props).unwrap();
+        assert!(!c.supports_enable_thinking);
+
+        let mut body = json!({"model": "m", "reasoning_effort": "none"});
+        let rw = rewrite_top_level_effort(&mut body, &c, false).unwrap();
+        assert_eq!(rw.mapped, MappedEffort::Keep("none".into()));
+        assert_eq!(body["reasoning_effort"], "none");
+        assert!(body.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn rewrite_kwargs_effort_disables_thinking_on_none_when_supported() {
+        let mut c = caps(&["low", "high", "xhigh"], &["minimal", "medium", "max"]);
+        c.supports_enable_thinking = true;
+        let mut body = json!({
+            "chat_template_kwargs": {"reasoning_effort": "none"}
+        });
+        let rw = rewrite_chat_template_kwargs_effort(&mut body, &c, false).unwrap();
+        assert_eq!(rw.mapped, MappedEffort::DisableThinking);
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"enable_thinking": false})
         );
     }
 }
