@@ -455,6 +455,38 @@ pub fn tool_prefs(dir: &Path) -> ToolPrefs {
     prefs_read(dir).tools
 }
 
+/// Fail-closed variant of [`tool_prefs`] for callers that must distinguish "no preferences saved
+/// yet" (`Some(ToolPrefs::default())`) from an unreadable or corrupt `account-preferences.json` (`None`).
+pub fn try_tool_prefs(dir: &Path) -> Option<ToolPrefs> {
+    let text = match std::fs::read_to_string(dir.join(PREFERENCES)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(ToolPrefs::default()),
+        Err(_) => return None,
+    };
+    let d = js_json::parse(&text).ok()?;
+    if !matches!(d, JValue::Obj(_)) {
+        return None;
+    }
+    let t = d.get("tools");
+    if t.is_nullish() {
+        return Some(ToolPrefs::default());
+    }
+    if !matches!(t, JValue::Obj(_)) {
+        return None;
+    }
+    let personal_val = t.get("personal");
+    let off_val = t.get("off");
+    if (!personal_val.is_nullish() && !matches!(personal_val, JValue::Arr(_)))
+        || (!off_val.is_nullish() && !matches!(off_val, JValue::Arr(_)))
+    {
+        return None;
+    }
+    Some(ToolPrefs {
+        personal: tool_ids_read(personal_val),
+        off: tool_ids_read(off_val),
+    })
+}
+
 struct Prefs {
     /// L38 F8: the saved tool choices; written to the file only when not the default.
     tools: ToolPrefs,
@@ -823,4 +855,38 @@ pub(crate) fn chat_parts(
         ));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod try_tool_prefs_tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_is_default_while_corrupt_or_unreadable_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), Some(ToolPrefs::default()));
+
+        std::fs::write(
+            dir.path().join(PREFERENCES),
+            r#"{"tools":{"personal":["storage-files"],"off":["web-search"]}}"#,
+        )
+        .unwrap();
+        let parsed = try_tool_prefs(dir.path()).unwrap();
+        assert_eq!(parsed.personal, vec!["storage-files"]);
+        assert_eq!(parsed.off, vec!["web-search"]);
+
+        // Corrupt JSON -> None (fail closed).
+        std::fs::write(dir.path().join(PREFERENCES), "{not valid json").unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+
+        // Non-object JSON -> None.
+        std::fs::write(dir.path().join(PREFERENCES), "[]").unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+
+        // Unreadable (directory at preferences path) -> None.
+        std::fs::remove_file(dir.path().join(PREFERENCES)).unwrap();
+        std::fs::create_dir(dir.path().join(PREFERENCES)).unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+    }
 }

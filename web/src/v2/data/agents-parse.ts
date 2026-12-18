@@ -34,6 +34,7 @@ export interface ParsedFeedItem {
   agent?: string;
   action?: string;
   detail?: string;
+  arguments?: string;
   browser?: boolean;
   approval?: { id: string; state: 'open' | 'approved' | 'rejected' | 'expired' };
   diff?: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] };
@@ -121,6 +122,7 @@ export function parseFeedItem(raw: unknown): ParsedFeedItem | null {
   if (typeof raw.agent === 'string') item.agent = raw.agent;
   if (typeof raw.action === 'string') item.action = raw.action;
   if (typeof raw.detail === 'string') item.detail = raw.detail;
+  if (typeof raw.arguments === 'string') item.arguments = raw.arguments;
   if (raw.browser === true) item.browser = true;
   if (isObj(raw.approval) && typeof raw.approval.id === 'string') {
     const s = raw.approval.state;

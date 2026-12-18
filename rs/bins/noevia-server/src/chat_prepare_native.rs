@@ -1044,7 +1044,7 @@ fn mcp_configured_in_env() -> bool {
 }
 
 #[cfg(feature = "rust-storage-reads")]
-async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
     let handle = crate::mcp_discovery_backend::handle(app);
     let facts = if crate::chat_facts_native::native() || app.config.chat_prepare_native {
         match crate::chat_facts_native::facts(app).await {
@@ -1158,7 +1158,7 @@ pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
     None
 }
 
