@@ -108,16 +108,7 @@ test('property: the port never accepts a value or micro-batch the JS refuses, an
     const raw = [];
     for (let i = 0; i < 100; i++) raw.push([randomText(rand, 3) + (rand() < 0.5 ? '-'.repeat(Math.floor(rand() * 3)) : '') + (rand() < 0.6 ? pick(rand, [...names, ...aliases]) : randomText(rand, 6)) + randomText(rand, 2), rand() < 0.1 ? null : randomText(rand, 8)]);
     const { options } = davParseWasm.llamacppPresetsCanonical(raw);
-    // 80a2991f2: Rust llamacpp-presets adds 5 placement levers not in the frozen JS oracle (lib.rs:225).
-    const RUST_ONLY_PLACEMENT = new Set(['n-cpu-moe', 'tensor-split', 'main-gpu', 'split-mode', 'threads']);
-    for (const [i, [k, v]] of raw.entries()) {
-      const js = presets.canonicalEntry(k, v);
-      if (js[0] === null && RUST_ONLY_PLACEMENT.has(options[i][0])) {
-        assert.equal(options[i][1], js[1], JSON.stringify(k));
-      } else {
-        assert.deepEqual(options[i], js, JSON.stringify(k));
-      }
-    }
+    for (const [i, [k, v]] of raw.entries()) assert.deepEqual(options[i], presets.canonicalEntry(k, v), JSON.stringify(k));
   }
 });
 function pick(rand, list) { return list[Math.floor(rand() * list.length)]; }

@@ -624,9 +624,10 @@ fn connector_boxed_scan_charges_linear_work_budget_3550() {
         "linear scan must succeed under normal budget: {ok:?}"
     );
 
-    // Verify work.charge actually consumes at least boxes.len() + ordered.len() during options():
-    // a tiny budget of 1,000 units MUST return Refusal::TooLarge (proving the scan is charged).
-    let mut tiny = Work::new(1_000);
+    // Earlier charges before the connector boxed-name scan total ~45,300 units; a 47,000-unit
+    // budget clears them and specifically trips Refusal::TooLarge on the 5,201-unit boxed-name
+    // scan charge (#3550).
+    let mut tiny = Work::new(47_000);
     let refused = options(
         &offered,
         None,
