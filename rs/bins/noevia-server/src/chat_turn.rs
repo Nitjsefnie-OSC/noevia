@@ -407,21 +407,24 @@ async fn turn(
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
                 let res = not_kept(res, asked, detach.as_ref());
-                let Some((stream, completed)) =
-                    chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res))
-                        .await
+                let Some((stream, signals)) = chat_admission::until_lost(
+                    &lease,
+                    chat_wire::stream_with_signals(res, detach.is_none()),
+                )
+                .await
                 else {
                     return chat_admission::lost_answer(chat_admission::Gate::Chat);
                 };
-                let done = Arc::clone(&completed);
+                let done = Arc::clone(&signals.completed);
                 detached(
                     chat_admission::hold_until_end(
                         stream,
                         lease,
-                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
                     ),
                     detach,
                     done,
+                    signals.errored,
                 )
             } else {
                 chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
@@ -587,26 +590,31 @@ async fn turn(
     if chat_wire::is_ndjson(res.headers()) {
         let res = not_kept(res, asked, detach.as_ref());
         // The headers wait for Core's first event; a loss before it is the gate's 503.
+        // #3627: detached turns keep the upstream wire alive until persistence finishes while
+        // `chat_detach::drain_with_error` closes the client body right after the error frame.
+        let close_on_error = detach.is_none();
         let first = crate::chat_detach::unless_stopped(
             detach.as_ref(),
-            chat_wire::stream_with_completion(res),
+            chat_wire::stream_with_signals(res, close_on_error),
         );
         let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
-        let Some((stream, completed)) = first else {
+        let Some((stream, signals)) = first else {
             return stopped();
         };
-        let done = Arc::clone(&completed);
+        let done = Arc::clone(&signals.completed);
+        let errored = Arc::clone(&signals.errored);
         // #2494: a loss after the turn's `done` ends the body cleanly, with no failure event.
         detached(
             chat_admission::hold_until_end(
                 stream,
                 lease,
-                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
             ),
             detach,
             done,
+            errored,
         )
     } else if chat_wire::is_event_stream(res.headers()) {
         unavailable()
@@ -626,9 +634,10 @@ fn detached(
     res: Response<Body>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
     completed: Arc<std::sync::atomic::AtomicBool>,
+    errored: Arc<std::sync::atomic::AtomicBool>,
 ) -> Response<Body> {
     match detach {
-        Some(d) => crate::chat_detach::drain(res, d, completed),
+        Some(d) => crate::chat_detach::drain_with_error(res, d, completed, errored),
         None => res,
     }
 }

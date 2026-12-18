@@ -469,10 +469,36 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     const fromPreset=presets?presets.files(model):{};
     return {model:flag(['--model','-m'])||fromPreset.model,mmproj:flag(['--mmproj','-mm'])||fromPreset.mmproj};
   }
+  // noevia#3595: for a split GGUF (<stem>-NNNNN-of-MMMMM.<ext>), sum every part 1..=total under the
+  // read-only mounts and read GGUF metadata from shard 1; refuse when any part is missing or invalid.
+  function localModelFile(containerPath) {
+    const primary = localFile(containerPath);
+    if (!primary) return { error: "The model file is not visible under noevia's read-only model mounts.", status: 404 };
+    const slash = containerPath.lastIndexOf("/") + 1;
+    const baseName = containerPath.slice(slash);
+    const m = /^(.*)-(\d{5})-of-(\d{5})(\.[^.]+)$/.exec(baseName);
+    if (!m) return { modelFile: primary };
+    const stem = containerPath.slice(0, slash) + m[1];
+    const idx = Number(m[2]), total = Number(m[3]), ext = m[4];
+    const missing = { error: "A split model part is missing under noevia's read-only model mounts.", status: 404 };
+    if (!(idx >= 1 && total >= 1 && idx <= total && total <= 256)) return missing;
+    if (total === 1) return { modelFile: primary };
+    let size = 0;
+    let firstFile = primary.file;
+    for (let part = 1; part <= total; part += 1) {
+      const hit = part === idx ? primary : localFile(`${stem}-${String(part).padStart(5, "0")}-of-${String(total).padStart(5, "0")}${ext}`);
+      if (!hit) return missing;
+      if (part === 1) firstFile = hit.file;
+      size += hit.size;
+      if (!Number.isSafeInteger(size)) return missing;
+    }
+    return { modelFile: { file: firstFile, size } };
+  }
   async function readModel(model) {
     const files=await modelFiles(model);
-    const modelFile=localFile(files.model);
-    if(!modelFile)return {error:'The model file is not visible under noevia\'s read-only model mounts.',status:404};
+    const resolved=localModelFile(files.model);
+    if(resolved.error)return resolved;
+    const modelFile=resolved.modelFile;
     const mmproj=files.mmproj?localFile(files.mmproj):null;
     if(files.mmproj&&!mmproj)return {error:'The vision projector is not visible under noevia\'s read-only model mounts.',status:404};
     const {readSummary}=require('./gguf-meta.cjs');

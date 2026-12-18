@@ -52,7 +52,7 @@ use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
-use stream::StreamEnd;
+use stream::{RepetitionSource, StreamEnd};
 pub use text::*;
 
 /// State the executor keeps per process, as Node keeps it per module (see rust-chat-native.cjs).
@@ -903,8 +903,9 @@ impl<H: Host> Turn<'_, H> {
                 Err(e) => {
                     if !host.left() {
                         host.emit(&unreachable(&e));
+                        return Ended::Error;
                     }
-                    break;
+                    return Ended::Left;
                 }
             };
             // #1002: the engine refused the tools for the model's template: once more without them.
@@ -932,8 +933,9 @@ impl<H: Host> Turn<'_, H> {
                     Err(e) => {
                         if !host.left() {
                             host.emit(&unreachable(&e));
+                            return Ended::Error;
                         }
-                        break;
+                        return Ended::Left;
                     }
                 };
                 // #1015: remembered only when dropping the tools is what fixed it.
@@ -975,7 +977,7 @@ impl<H: Host> Turn<'_, H> {
                             .into_event(),
                     );
                 }
-                break;
+                return Ended::Error;
             };
             let mut current = Round::new(started);
             match self
@@ -1011,10 +1013,17 @@ impl<H: Host> Turn<'_, H> {
                 // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
                 // error (so detached/Diary turns are not saved as complete and no title is generated),
                 // and return Ended::Error without running retries/needs_final or close().
-                StreamEnd::Repetition => {
+                StreamEnd::Repetition(source) => {
                     self.settle_markup(&mut current);
-                    current.content = crate::repetition::trim_repeated_tail(&current.content);
-                    current.has_content = js::has_text(&current.content);
+                    let source_tag = match source {
+                        RepetitionSource::Content => {
+                            current.content =
+                                crate::repetition::trim_repeated_content_tail(&current.content);
+                            current.has_content = js::has_text(&current.content);
+                            "content"
+                        }
+                        RepetitionSource::Reasoning => "reasoning",
+                    };
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -1031,13 +1040,15 @@ impl<H: Host> Turn<'_, H> {
                             ],
                         ));
                     }
-                    host.emit(&event(
-                        "error",
-                        vec![
-                            ("text", js::s(REPETITION_STOP_WARNING)),
-                            ("code", js::s("repetition_loop")),
-                        ],
-                    ));
+                    let mut fields = vec![
+                        ("text", js::s(REPETITION_STOP_WARNING)),
+                        ("code", js::s("repetition_loop")),
+                        ("repetitionSource", js::s(source_tag)),
+                    ];
+                    if source == RepetitionSource::Content {
+                        fields.push(("trimmedContent", js::s(current.content.clone())));
+                    }
+                    host.emit(&event("error", fields));
                     return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,
@@ -1065,8 +1076,7 @@ impl<H: Host> Turn<'_, H> {
                         text
                     };
                     host.emit(&event("error", vec![("text", js::s(notice))]));
-                    s.last = current;
-                    break;
+                    return Ended::Error;
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
@@ -1079,8 +1089,12 @@ impl<H: Host> Turn<'_, H> {
                     self.markup = None;
                 }
                 let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
-                self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
-                    .await;
+                if self
+                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await
+                {
+                    return Ended::Error;
+                }
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.

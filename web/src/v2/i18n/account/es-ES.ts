@@ -288,6 +288,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "Se cerrará la sesión de {name} (@{username}) y no podrá iniciar sesión hasta que la vuelvas a activar. No se elimina nada suyo.",
   "account.admin.typeToConfirm": "Escribe {username} para confirmar",
   "account.admin.removed": "Se eliminó a {name}.",
+  "account.admin.removedRevokeUnconfirmed": "Se eliminó a {name} en este dispositivo; el proveedor no confirmó la revocación ({providers}). Revoca el acceso en la configuración de esas cuentas de proveedor.",
   "account.admin.removeFailed": "No se pudo eliminar a esa persona. Inténtalo de nuevo.",
   "account.admin.isOff": "{name} está desactivado.",
   "account.admin.removeForGood": "Eliminar para siempre",

@@ -40,7 +40,15 @@ pub(crate) enum StreamEnd {
     Revoked,
     /// Runaway repetition loop detected (#4031): the stream was cancelled; any partial/streamed
     /// tool calls must be settled as notRun and no further rounds or retries may run.
-    Repetition,
+    Repetition(RepetitionSource),
+}
+
+/// Which repetition guard tripped (#4160): only content-guard cuts trim `current.content` and
+/// emit `trimmedContent`; reasoning-guard cuts leave streamed answer content intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepetitionSource {
+    Content,
+    Reasoning,
 }
 
 enum FeedOutcome {
@@ -335,7 +343,7 @@ impl<H: Host> Turn<'_, H> {
                     FeedOutcome::EndTurn => return StreamEnd::EndTurn,
                     FeedOutcome::RepetitionContent => {
                         drop(current.take());
-                        return StreamEnd::Repetition;
+                        return StreamEnd::Repetition(RepetitionSource::Content);
                     }
                     FeedOutcome::RepetitionReasoning => {
                         if !round.has_content && round.tool_calls.is_empty() && !forced_used {
@@ -343,7 +351,7 @@ impl<H: Host> Turn<'_, H> {
                             Some((REPETITION_REASONING_WARNING, None))
                         } else {
                             drop(current.take());
-                            return StreamEnd::Repetition;
+                            return StreamEnd::Repetition(RepetitionSource::Reasoning);
                         }
                     }
                 }
@@ -427,6 +435,8 @@ impl<H: Host> Turn<'_, H> {
     }
 
     /// The empty stream's one non-streaming retry (300 s): its events, and its calls into the round.
+    /// Returns `true` when an `error` event was emitted (the caller must end with `Ended::Error` and
+    /// skip `close()`/`title()`, #3627).
     pub(crate) async fn fallback(
         &mut self,
         body: &JValue,
@@ -434,7 +444,7 @@ impl<H: Host> Turn<'_, H> {
         tools: Option<&[JValue]>,
         forced: Option<&str>,
         round: &mut Round,
-    ) {
+    ) -> bool {
         let p = self.p;
         round.started_ms = self.host.now_ms();
         round.first_token_ms = None;
@@ -477,7 +487,7 @@ impl<H: Host> Turn<'_, H> {
                     None,
                     None,
                 ));
-                return;
+                return true;
             }
         };
         let Some(reply) = answer.body else {
@@ -485,7 +495,7 @@ impl<H: Host> Turn<'_, H> {
             self.host.emit(
                 &provider_failure(answer.status, &answer.headers, &detail, shown).into_event(),
             );
-            return;
+            return true;
         };
         let (text, capped) = self.host.text(reply, FALLBACK_REPLY_CAP).await;
         let full = if capped {
@@ -502,7 +512,7 @@ impl<H: Host> Turn<'_, H> {
                     None,
                     None,
                 ));
-                return;
+                return true;
             }
         };
         let choice = match full.get("choices") {
@@ -616,6 +626,7 @@ impl<H: Host> Turn<'_, H> {
             .report_usage(round, &usage, &timings, &mut out);
         self.effects(out);
         round.saw_anything = true;
+        false
     }
 }
 

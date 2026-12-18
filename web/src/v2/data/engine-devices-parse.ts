@@ -39,7 +39,7 @@ export interface DeviceMachine {
 }
 /** What a model is doing at the moment of the reading, as the server says it (never inferred here from speeds or counts). */
 /** `unknown`: the server could not tell what the model is doing (or said something this build does not know). */
-export type ActivityState = 'idle' | 'busy' | 'unknown';
+export type ActivityState = 'idle' | 'busy' | 'loading' | 'unknown';
 export interface ModelActivity { model: string; machineId: string | null; state: ActivityState; tokensPerSecond: number | null }
 export interface DevicesReading {
   measuredAt: string | null;
@@ -93,7 +93,7 @@ function parseActivity(raw: unknown): ModelActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const a = raw as Record<string, unknown>;
   const model = text(a.model);
-  const state: ActivityState = a.state === 'idle' || a.state === 'busy' ? a.state : 'unknown';
+  const state: ActivityState = a.state === 'idle' || a.state === 'busy' || a.state === 'loading' ? a.state : 'unknown';
   return model ? { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond) } : null;
 }
 
