@@ -542,3 +542,99 @@ fn core_is_started_with_sigusr1_disabled() {
     fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
     let _ = child.wait_with_output();
 }
+
+/// `--health` probes loopback `GET /api/setup/status` with no `node` or `curl` on PATH:
+/// 0 on HTTP 2xx, 1 on non-2xx, connection refused, or invalid `UI_PORT`.
+#[test]
+fn health_probe_checks_loopback_setup_status_without_node_or_curl() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let w = work();
+    // Connection refused on an unbound ephemeral port (grab and drop a listener).
+    let closed_port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+        l.local_addr().unwrap_or_else(|e| unreachable!("{e}")).port()
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+        .arg("--health")
+        .env_clear()
+        .env("UI_PORT", closed_port.to_string())
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(out.status.code(), Some(1), "unbound port must fail health");
+
+    // Invalid UI_PORT fails closed (exit 1).
+    for bad in ["0", "70000", "abc", "00000008021"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+            .arg("--health")
+            .env_clear()
+            .env("UI_PORT", bad)
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(out.status.code(), Some(1), "UI_PORT={bad} must fail health");
+    }
+
+    // Minimal one-shot HTTP servers for 200 (pass) and 503 (fail), with empty PATH.
+    for (status_line, want_rc) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 0),
+        ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n", 1),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port();
+        let reply = status_line.to_owned();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = conn.read(&mut req);
+                let text = String::from_utf8_lossy(&req);
+                let resp = if text.starts_with("GET /api/setup/status HTTP/1.") {
+                    reply
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned()
+                };
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-web-supervisor"))
+            .arg("--health")
+            .current_dir(w.path())
+            .env_clear()
+            .env("UI_PORT", port.to_string())
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let _ = handle.join();
+        assert_eq!(
+            out.status.code(),
+            Some(want_rc),
+            "status_line={status_line} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// An inherited `NOEVIA_FRONT_ONLY=1` is scrubbed so a front running beside Node never skips Core on `/api/ready`.
+#[test]
+fn inherited_front_only_is_scrubbed_before_children_start() {
+    let w = work();
+    write_exec(
+        &w.path().join("noevia-server"),
+        &format!(
+            r#"#!/usr/bin/env bash
+if [ "${{1:-}}" = --features ]; then printf '%s\n' {FEATURES}; exit 0; fi
+echo "front FONLY=${{NOEVIA_FRONT_ONLY-unset}}" >> "{log}"
+exit 3
+"#,
+            log = w.path().join("log").display(),
+        ),
+    );
+    let out = supervisor(w.path())
+        .env("NOEVIA_FRONT_ONLY", "1")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(log(w.path()).contains("front FONLY=unset"), "{}", log(w.path()));
+}

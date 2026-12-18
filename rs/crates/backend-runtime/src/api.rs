@@ -542,13 +542,19 @@ async fn handle(
         Ok(_) => return response(400, json!({"error":"request body must be a JSON object"})),
         Err(_) => return response(400, json!({"error":"invalid JSON"})),
     };
+    if body
+        .get("spaceId")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return response(400, json!({"error":"spaceId must be a string"}));
+    }
     // Explicitly refuse unsupported semantics instead of silently dropping a pinned skill,
     // a Diary request, an attachment, Cowork mode, or per-turn tool permission selections.
     if body.get("mode").is_some_and(|v| v != "chat")
         || body
             .get("spaceId")
             .and_then(Value::as_str)
-            .is_some_and(|v| v.starts_with("diary"))
+            .is_some_and(policy_leaves::diary_scope::is_diary_space)
         || body.get("skill").is_some_and(|v| !v.is_null())
         || body
             .get("compactOnly")

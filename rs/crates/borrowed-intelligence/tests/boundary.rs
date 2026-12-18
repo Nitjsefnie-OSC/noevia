@@ -184,6 +184,22 @@ fn diary_data_is_never_eligible_whatever_the_grant() {
     ));
     req.items.push(with_origin(
         item(
+            "d-padded",
+            Category::Attachment,
+            "SYNTH-DIARY-PADDED-1122aabb",
+        ),
+        origin(Source::Project, "  Diary-notes  ", "proj-1", None),
+    ));
+    req.items.push(with_origin(
+        item(
+            "d-unicode",
+            Category::Attachment,
+            "SYNTH-DIARY-UNICODE-3344ccdd",
+        ),
+        origin(Source::Project, "D\u{0130}ARY", "proj-1", None),
+    ));
+    req.items.push(with_origin(
+        item(
             "d-project",
             Category::Evidence,
             "SYNTH-DIARY-PROJECT-ee55ff66",
@@ -207,7 +223,14 @@ fn diary_data_is_never_eligible_whatever_the_grant() {
     let policy = Policy::new("diary-proj-9");
     let b = r.borrower_with(Flag::ON, policy, r.ledger.clone(), &[&e]);
     let prepared = b.prepare(&req, &a).unwrap();
-    for id in ["d-space", "d-upper", "d-tool", "d-source"] {
+    for id in [
+        "d-space",
+        "d-upper",
+        "d-padded",
+        "d-unicode",
+        "d-tool",
+        "d-source",
+    ] {
         assert!(
             prepared
                 .packet()

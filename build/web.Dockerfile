@@ -57,6 +57,21 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
     fi
 
+# The Rust web supervisor (sbstndalton/noevia#4205): rs/bins/web-supervisor, binary noevia-web-supervisor.
+# Built in its own stage with `cargo build --release --locked -p web-supervisor` and nothing else — never
+# `--all-features`, `--all-targets`, or `cargo test` here, so the test-only `tests` feature (and its
+# WEB_SUPERVISOR_TEST_FAIL_HARDENING hook) is never compiled into the shipped binary.
+FROM rust:1.99-slim-bookworm AS web-supervisor
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY rs/ /src/
+WORKDIR /src
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=noevia-web-supervisor-target,target=/src/target \
+    set -e; mkdir -p /out; \
+    find /src -path /src/target -prune -o -type f -exec touch {} +; \
+    cargo build --release --locked -p web-supervisor; \
+    cp target/release/noevia-web-supervisor /out/noevia-web-supervisor
+
 # The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
 # SHA256SUMS and built alone with its own lock). Installed under /opt/autoengine (binary + rules and the
 # production hardware document); the front's auto-tune runs it. An rs tree without it leaves the directory
@@ -151,6 +166,7 @@ COPY --from=build /app/tests/reference ./tests/reference
 # store with no switch; the supervisor refuses to start without it. The rs-less build leaves
 # /out empty and the image without the binary, which the supervisor refuses too.
 COPY --from=front /out/ /usr/local/bin/
+COPY --from=web-supervisor /out/noevia-web-supervisor /usr/local/bin/noevia-web-supervisor
 COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ARG OCI_REVISION=""
@@ -163,6 +179,6 @@ LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
       org.opencontainers.image.created="${OCI_CREATED}"
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
-# The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.
+# The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_WEB_SUPERVISOR_RUST=1, noevia-web-supervisor --health; with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.
 HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --retries=3 CMD ["bash", "/app/web-supervisor.sh", "--health"]
 CMD ["bash", "/app/web-supervisor.sh"]

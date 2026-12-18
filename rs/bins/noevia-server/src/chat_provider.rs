@@ -249,11 +249,12 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
 
 /// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
 fn diary_frame(p: &Prepared) -> bool {
-    let diary = |s: &str| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary"));
-    p.space_id.as_deref().is_some_and(diary)
+    p.space_id
+        .as_deref()
+        .is_some_and(policy_leaves::diary_scope::is_diary_space)
         || p.chat_id
             .as_deref()
-            .is_some_and(|c| diary(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_')))
+            .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
         || p.project_id.as_deref().is_some_and(|id| {
             chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
         })

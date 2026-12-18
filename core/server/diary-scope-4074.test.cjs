@@ -8,11 +8,32 @@ const { createToolboxes } = require('./toolboxes.cjs');
 
 const tmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-scope-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
+test('shared parity table (Node + Rust): space, chatId and tool vectors (#4222)', () => {
+  const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/diary-scope-parity.v1.vectors.json'), 'utf8'));
+  assert.ok(vectors.space.length >= 50, `expected full space table, got ${vectors.space.length}`);
+  for (const { input, want } of vectors.space) {
+    assert.equal(scope.isDiarySpace(input), want, `space ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: input }), want, `isDiaryScope(space) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.chatId) {
+    assert.equal(scope.isDiaryChatId(input), want, `chatId ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: 'free', chatId: input }), want, `isDiaryScope(chatId) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.tool) {
+    assert.equal(scope.isDiaryTool(input), want, `tool ${JSON.stringify(input)}`);
+  }
+  for (const bad of [null, undefined, 7, {}, []]) {
+    assert.equal(scope.isDiarySpace(bad), false, `non-string space ${JSON.stringify(bad)}`);
+    assert.equal(scope.isDiaryChatId(bad), false, `non-string chatId ${JSON.stringify(bad)}`);
+  }
+});
+
 test('isDiaryScope: the space, the Diary project by either name, or a diary chat id', () => {
   const { PROJECT_ID } = require('./diary-extras.cjs');
-  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
+  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { spaceId: 'DIARY' }, { spaceId: 'Diary-notes' },
+    { spaceId: '  Diary-notes  ' }, { spaceId: '\uFEFFDiary' }, { spaceId: 'D\u0130ARY' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
     { projectId: 'cowork-chat-context-DIARY_x' }, { spaceId: 'free', chatId: 'diary-abc' }, { chatId: 'Diary_abc' }]) assert.equal(scope.isDiaryScope(yes), true, JSON.stringify(yes));
-  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
+  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'work-notes', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
     { projectId: 'cowork-chat-context-chat-1' }, { projectId: 'p-diary' }, { spaceId: 7, chatId: null, projectId: 3 }]) assert.equal(scope.isDiaryScope(no), false, JSON.stringify(no));
 });
 
