@@ -2,6 +2,7 @@
 
 mod auto_think_override_3635;
 mod auto_web_tools_l38_f8;
+mod chat_grounding_4031;
 mod diary_follow_up_894;
 mod diary_grounding_920;
 mod nextcloud_ready;
