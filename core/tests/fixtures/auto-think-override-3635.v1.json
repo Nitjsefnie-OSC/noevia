@@ -373,6 +373,90 @@
       "wantsSmart": false,
       "clearlySimple": true,
       "fastThinkingOff": true
+    },
+    {
+      "message": "let's not think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "let’s not think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "should not think carefully",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "shouldn't think carefully",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don't bother to think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don’t bother to think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don't try to think hard",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "don't even think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "never bother to think carefully",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "no need to bother to think it through",
+      "wantsExplicitThinking": false,
+      "wantsSmart": false,
+      "clearlySimple": false,
+      "fastThinkingOff": true
+    },
+    {
+      "message": "think it through, don't rush",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
+    },
+    {
+      "message": "think carefully, do not rush",
+      "wantsExplicitThinking": true,
+      "wantsSmart": true,
+      "clearlySimple": false,
+      "fastThinkingOff": false
     }
   ]
 }

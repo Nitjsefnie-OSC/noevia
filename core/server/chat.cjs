@@ -807,7 +807,7 @@ function createChatHandler({
     if (partialId) execution.partials = require('./chat-partial.cjs').startPartialSaves({ dir: chatWorkspace.dir, chatId: partialId, record });
     // An error raised after the client left is the disconnect itself (an aborted compaction or
     // request), not a failed reply: the kept reply must not be dropped as failed (#679 review).
-    const send = (obj) => { preparation?.event(obj); if (!(obj?.type === 'error' && chatSignal.signal.aborted)) record?.observe(obj); if (!res.destroyed && !chatSignal.signal.aborted && !cardWait.left()) res.write(eventWire.frame(obj)); };
+    const send = (obj) => { preparation?.event(obj); if (!(obj?.type === 'error' && obj?.code !== 'repetition_loop' && chatSignal.signal.aborted)) record?.observe(obj); if (!res.destroyed && !chatSignal.signal.aborted && !cardWait.left()) res.write(eventWire.frame(obj)); };
 
     // One streamed journaled exchange; never retry implicitly after a disconnect.
     if (spaceId === 'diary') {

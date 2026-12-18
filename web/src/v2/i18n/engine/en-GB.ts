@@ -323,6 +323,7 @@ export const EN_GB_ENGINE = {
   "engine.get.setUpLater": "{name} finished downloading. It shows in the list after the loaded models are unloaded.",
   "engine.get.setUpNoReload": "{name} finished downloading and its settings were saved. It shows in the list after the engine next reloads.",
   "engine.get.setUpFailed": "{name} finished downloading, but its settings could not be written, so it is not in the list yet.",
+  "engine.get.setUpRemoved": "{name} was previously removed by an operator. Add its settings manually in Configure to enable it again.",
   "engine.conn.accounts": "API keys",
   "engine.conn.accountsHint": "Connect a provider with an API key you create on its own site. The key stays on this server and is never shown again.",
   "engine.acct.withKey": "Signed in with key {key}",

@@ -324,6 +324,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.get.setUpLater": "{name} è stato scaricato. Comparirà nell’elenco dopo che i modelli caricati saranno scaricati.",
   "engine.get.setUpNoReload": "{name} è stato scaricato e le sue impostazioni sono salvate. Comparirà nell’elenco al prossimo riavvio del motore.",
   "engine.get.setUpFailed": "{name} è stato scaricato, ma non è stato possibile scrivere le impostazioni, quindi non è ancora nell’elenco.",
+  "engine.get.setUpRemoved": "{name} è stato rimosso in precedenza da un operatore. Aggiungi manualmente le impostazioni in Configura per riattivarlo.",
   "engine.conn.accounts": "Chiavi API",
   "engine.conn.accountsHint": "Collega un fornitore con una chiave API creata sul suo sito. La chiave resta su questo server e non viene più mostrata.",
   "engine.acct.withKey": "Collegato con la chiave {key}",

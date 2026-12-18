@@ -417,15 +417,30 @@ fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
             .any(|e| e.get("type").as_str() == Some("done")),
         "a repetition-cut turn must not emit a terminal done event"
     );
-    // Feeding the emitted SSE stream into TurnRecord marks it failed so detached/Diary turns
-    // never save a cut loop as a complete or partial transcript entry.
+    // #4160: feeding the emitted SSE stream into TurnRecord keeps the trimmed reply alongside
+    // `error: true` and the "stopped repeating" `failure` note (matching Node assistantEntry()),
+    // while `partial_entry()` stays `None` so it is never saved as a normal interrupted partial.
     let mut rec = TurnRecord::at(1_794_571_200_000);
     for ev in &events {
         rec.observe(ev);
     }
+    let entry = rec
+        .assistant_entry()
+        .expect("repetition-cut turn must keep trimmed entry with error + failure note (#4160)");
+    let saved_content = entry.get("content").as_str().unwrap_or("");
     assert!(
-        rec.assistant_entry().is_none(),
-        "failed repetition-cut turn with no applied writes must not save an assistant entry"
+        saved_content.starts_with("CSV summary:\n"),
+        "saved trimmed entry must preserve prefix: {saved_content:?}"
+    );
+    assert!(
+        saved_content.len() < 160,
+        "saved entry must be trimmed, not full loop: len={}",
+        saved_content.len()
+    );
+    assert_eq!(entry.get("error"), &JValue::Bool(true));
+    assert_eq!(
+        entry.get("failure").as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING)
     );
     assert!(
         rec.partial_entry().is_none(),
