@@ -134,6 +134,32 @@ pub(crate) fn lane_of_request(gate: &Gate, headers: &HeaderMap) -> Lane {
     )
 }
 
+/// The explicit `x-noevia-class` priority the caller requested, if valid.
+pub(crate) fn explicit_class_of(headers: &HeaderMap) -> Option<Priority> {
+    single(headers, CLASS_HEADER).and_then(Priority::parse)
+}
+
+/// Whether a caller is restricted by `INFERENCE_GATE_AUTOMATED_NO_LOAD`.
+///
+/// - A live `Priority::User` lease (`lease_class == Some(Priority::User)`) is always interactive.
+/// - Explicitly sending `x-noevia-class: background` restricts the caller even with a user/Hermes
+///   token (so a user-token holder downgrading a background job cannot evict the active GPU model).
+/// - Authenticated `Lane::User` and `Lane::HermesAgent` are interactive; `Lane::Agent` and
+///   `Lane::Unproven` (without a live `User` lease) are restricted as automated.
+pub(crate) fn is_automated_no_load_caller(
+    lane: Lane,
+    explicit_class: Option<Priority>,
+    lease_class: Option<Priority>,
+) -> bool {
+    if lease_class == Some(Priority::User) {
+        return false;
+    }
+    if explicit_class == Some(Priority::Background) {
+        return true;
+    }
+    matches!(lane, Lane::Agent | Lane::Unproven)
+}
+
 /// The ticket a request carries, when it is a valid one (an invalid one is ignored).
 pub(crate) fn ticket_of(headers: &HeaderMap) -> Option<String> {
     single(headers, TICKET_HEADER)

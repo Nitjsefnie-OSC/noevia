@@ -506,8 +506,26 @@ pub fn not_loaded(loaded: &[String]) -> Response<Body> {
     res
 }
 
+fn gate_refusal_code(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    headers
+        .get("x-noevia-gate-refusal")
+        .and_then(|v| v.to_str().ok())
+}
+
+fn attach_rerouted_header(res: &mut Response<Body>, rerouted: bool) {
+    if rerouted {
+        res.headers_mut().insert(
+            header::HeaderName::from_static("x-noevia-rerouted"),
+            HeaderValue::from_static("true"),
+        );
+    }
+}
+
 /// What an engine refusal becomes for the caller: no engine text, no model name.
-fn refused(status: u16) -> Response<Body> {
+fn refused(status: u16, gate_code: Option<&str>) -> Response<Body> {
+    if gate_code == Some("automated_load_denied") {
+        return not_loaded(&[]);
+    }
     match status {
         429 | 503 => busy(30),
         401 | 403 => not_configured(),
@@ -797,22 +815,28 @@ pub async fn chat(
                         status = response.status().as_u16();
                     } else {
                         log_counts(false, lane, status, (None, None), started);
-                        return refused(status);
+                        return refused(status, None);
                     }
                 } else {
                     log_counts(false, lane, status, (None, None), started);
-                    return refused(status);
+                    return refused(status, None);
                 }
             } else {
                 log_counts(false, lane, status, (None, None), started);
-                return refused(status);
+                return refused(status, None);
             }
         }
     }
     if !(200..300).contains(&status) {
+        let code = gate_refusal_code(response.headers()).map(str::to_owned);
         log_counts(false, lane, status, (None, None), started);
-        return refused(status);
+        return refused(status, code.as_deref());
     }
+    let rerouted = response
+        .headers()
+        .get("x-noevia-rerouted")
+        .and_then(|v| v.to_str().ok())
+        == Some("true");
     let remaining = max_wait.saturating_sub(started.elapsed());
     let bytes = match tokio::time::timeout(remaining, read_all(response)).await {
         Ok(Some(b)) => b,
@@ -831,6 +855,7 @@ pub async fn chat(
     log_counts(false, lane, 200, usage, started);
     let mut reply = json_reply(StatusCode::OK, &answer);
     attach_effort_header(&mut reply, effort_header.as_deref());
+    attach_rerouted_header(&mut reply, rerouted);
     reply
 }
 
@@ -1018,7 +1043,18 @@ fn stream(
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 let status = r.status().as_u16();
+                let gate_code = gate_refusal_code(r.headers()).map(str::to_owned);
                 log_counts(true, lane, status, (None, None), started);
+                if gate_code.as_deref() == Some("automated_load_denied") {
+                    finish_with(
+                        &tx,
+                        "model_not_loaded",
+                        "That model is not loaded right now. Use a loaded model, or a role.",
+                        Some(30),
+                    )
+                    .await;
+                    return;
+                }
                 match status {
                     429 | 503 => {
                         finish_with(

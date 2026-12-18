@@ -991,7 +991,9 @@ impl Deps for FrontDeps {
                 // busy (wait again); any other gate refusal is thrown at once.
                 Err(super::HoldRefusal::Busy) => {}
                 Err(super::HoldRefusal::Gate { status, code, .. })
-                    if status == 409 || code == "engine_busy" || code == "maintenance_held" => {}
+                    if (status == 409 && code != "automated_load_denied")
+                        || code == "engine_busy"
+                        || code == "maintenance_held" => {}
                 Err(super::HoldRefusal::Gate {
                     status, message, ..
                 }) => {

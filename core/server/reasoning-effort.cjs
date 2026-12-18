@@ -77,8 +77,12 @@ function nativeThinking(provider, model) {
   // or a machine that has the switch.
   return (localEngine(provider) && /(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]/i.test(model)) || machineThinkingSwitch(provider);
 }
+function nativeReasoningEffort(provider, model) {
+  // Local Mistral 5 / NemoChonk templates accept top-level `reasoning_effort` natively.
+  return localEngine(provider) && /(?:^|[/_-])(?:nemochonk|mistral[-_]?5)/i.test(String(model || ''));
+}
 function modeFor(provider, model, effort) {
-  return effort === 'default' ? 'off' : (documented(provider, model) || nativeThinking(provider, model)) && !rejected.has(capabilityKey(provider, model)) ? 'real' : 'hint';
+  return effort === 'default' ? 'off' : (documented(provider, model) || nativeThinking(provider, model) || nativeReasoningEffort(provider, model)) && !rejected.has(capabilityKey(provider, model)) ? 'real' : 'hint';
 }
 function requestBody(body, effort, mode, provider) {
   if (mode === 'off') return body;

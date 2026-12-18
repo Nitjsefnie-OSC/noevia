@@ -111,7 +111,12 @@ fn client() -> Option<&'static crate::egress::Client> {
 }
 
 /// http.cjs `fetchJson`'s answer: `(ok, status, body)`, `None` when the fetch threw.
-async fn fetch_json(url: &str, body: String, bearer: Option<&str>) -> Option<(bool, u16, JValue)> {
+async fn fetch_json(
+    url: &str,
+    body: String,
+    bearer: Option<&str>,
+    extra_headers: &[(&'static str, reqwest::header::HeaderValue)],
+) -> Option<(bool, u16, JValue)> {
     let c = client()?;
     let call = async {
         let mut req = c
@@ -120,6 +125,9 @@ async fn fetch_json(url: &str, body: String, bearer: Option<&str>) -> Option<(bo
             .body(body);
         if let Some(key) = bearer {
             req = req.header(reqwest::header::AUTHORIZATION, crate::bearer::bearer(key)?);
+        }
+        for (name, val) in extra_headers {
+            req = req.header(*name, val.clone());
         }
         let mut res = req.send().await.ok()?;
         let status = res.status().as_u16();
@@ -152,10 +160,23 @@ pub async fn ask(
     with_code: bool,
     bearer: Option<&str>,
 ) -> (Role, u8) {
+    ask_with_headers(url, model, message, with_code, bearer, &[]).await
+}
+
+/// [`ask`] with optional local-gate lane headers (never attached to non-gate origins).
+pub async fn ask_with_headers(
+    url: &str,
+    model: &JValue,
+    message: &str,
+    with_code: bool,
+    bearer: Option<&str>,
+    extra_headers: &[(&'static str, reqwest::header::HeaderValue)],
+) -> (Role, u8) {
     let Some(first) = fetch_json(
         url,
         router::classifier_body(model, message, true, with_code),
         bearer,
+        extra_headers,
     )
     .await
     else {
@@ -174,6 +195,7 @@ pub async fn ask(
             url,
             router::classifier_body(model, message, false, with_code),
             bearer,
+            extra_headers,
         )
         .await
         {
@@ -230,13 +252,66 @@ pub async fn classify(
     );
     #[cfg(not(feature = "rust-storage-reads"))]
     let bearer: Option<zeroize::Zeroizing<String>> = None;
-    let (role, _) = ask(
+    // R2-H3: Authenticate local-gate auto-router calls on the user lane; never leak to other origins.
+    let gate_headers = local_gate_user_headers(app.config.maint.gate.as_deref(), &url);
+    let (role, _) = ask_with_headers(
         &url,
         fast,
         message,
         with_code,
         bearer.as_deref().map(String::as_str),
+        &gate_headers,
     )
     .await;
     Ok((role, None))
+}
+
+/// Build local-gate user lane headers iff `gate` is configured and `url` shares its exact origin.
+pub(crate) fn local_gate_user_headers(
+    gate: Option<&crate::model_maint::gate::Gate>,
+    url: &str,
+) -> Vec<(&'static str, reqwest::header::HeaderValue)> {
+    let Some(gate) = gate else {
+        return Vec::new();
+    };
+    if !gate.same_origin(url) {
+        return Vec::new();
+    }
+    let ticket = crate::inference_queue::new_ticket();
+    gate.user_lane_headers(&ticket)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_gate_user_headers_only_sent_to_matching_gate_origin() {
+        let gate = crate::model_maint::gate::Gate::new("http://127.0.0.1:18000", None)
+            .unwrap()
+            .with_lane_tokens(Some("synthetic-classifier-user-tok"), None);
+
+        let local =
+            local_gate_user_headers(Some(&gate), "http://127.0.0.1:18000/v1/chat/completions");
+        assert!(local
+            .iter()
+            .any(|(k, v)| *k == "x-noevia-class" && v == "user"));
+        assert!(local
+            .iter()
+            .any(|(k, v)| *k == "x-noevia-class-token" && v == "synthetic-classifier-user-tok"));
+
+        assert!(local_gate_user_headers(
+            Some(&gate),
+            "https://api.example.invalid/v1/chat/completions"
+        )
+        .is_empty());
+        assert!(
+            local_gate_user_headers(Some(&gate), "http://127.0.0.1:19999/v1/chat/completions")
+                .is_empty()
+        );
+        assert!(
+            local_gate_user_headers(None, "http://127.0.0.1:18000/v1/chat/completions").is_empty()
+        );
+    }
 }
