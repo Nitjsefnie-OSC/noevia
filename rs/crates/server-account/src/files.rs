@@ -858,6 +858,7 @@ pub(crate) fn chat_parts(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod try_tool_prefs_tests {
     use super::*;
 
