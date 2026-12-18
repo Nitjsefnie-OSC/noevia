@@ -462,7 +462,8 @@ fn hold_only_on_cloud_route() {
 #[test]
 fn fixture_parity_all_cases() {
     let f = fixture();
-    let (mut failed, mut total, mut differences) = (Vec::new(), 0usize, 0usize);
+    let (mut failed, mut total, mut differences, mut strict_diary_4249) =
+        (Vec::new(), 0usize, 0usize, 0usize);
     let p1 = items(f, "gate")
         .iter()
         .find(|c| {
@@ -496,6 +497,24 @@ fn fixture_parity_all_cases() {
                 Some(private_data_refusal(name))
             }
             Some(other) => panic!("unnamed difference {other}"),
+            None if node.is_none()
+                && policy_leaves::diary_scope::is_diary_tool(name)
+                && (e.external || e.cloud_route() || provider_egress::external_strict(Some(&p))) =>
+            {
+                // #4249: the frozen fixture was recorded when provider-egress.cjs matched only
+                // lowercase `/^diary_/`. Both Node (provider-egress.cjs) and Rust (check_call)
+                // now route through the shared Diary tool normaliser and strictly refuse mixed-case
+                // or hyphenated Diary names (e.g. `Diary-x`, `DIARY_search`) on external/cloud routes.
+                strict_diary_4249 += 1;
+                let label = if p.label.is_empty() {
+                    "an external provider".to_string()
+                } else {
+                    String::from_utf16_lossy(&p.label)
+                };
+                Some(format!(
+                    "ERROR: {name} is not available with {label}: Diary content is never sent to an external provider."
+                ))
+            }
             None => node.map(str::to_string),
         };
         let got_text = match &got {
@@ -513,6 +532,7 @@ fn fixture_parity_all_cases() {
         }
     }
     assert!(total > 2000 && differences > 50, "{total} {differences}");
+    assert_eq!(strict_diary_4249, 112, "expected exact 112 #4249 strict Diary refusals");
 
     for t in items(f, "hold") {
         total += 1;
