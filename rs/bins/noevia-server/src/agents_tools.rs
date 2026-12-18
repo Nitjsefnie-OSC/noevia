@@ -428,7 +428,11 @@ fn is_diary_query(query: &str) -> bool {
 /// Checks whether `route` is still currently permitted under the live policy snapshot (mirroring
 /// [`decide_tool_call`]'s fail-closed gates without executing or opening an approval card).
 fn route_is_live_discoverable(route: &ToolRoute, live: &LivePolicy) -> bool {
-    if is_diary_tool(&route.name) || route.name == FIND_TOOLS_NAME {
+    if is_diary_tool(&route.name)
+        || route.name == FIND_TOOLS_NAME
+        || !is_box_allowlisted(&route.box_id)
+        || !is_tool_allowlisted_in_box(&route.box_id, &route.name)
+    {
         return false;
     }
     let Some(tool_policies) = live.tool_policies.as_ref() else {
