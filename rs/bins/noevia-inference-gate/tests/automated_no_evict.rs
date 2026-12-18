@@ -231,7 +231,7 @@ async fn start_nemochonk_props_router() -> (String, Arc<Mutex<Capture>>) {
                             "supports_reasoning_effort": true,
                             "supports_enable_thinking": false,
                             "reasoning_effort_levels": ["low", "high", "max"],
-                            "reasoning_effort_rejected": ["none", "minimal", "medium", "xhigh"]
+                            "reasoning_effort_rejected": ["minimal", "medium", "xhigh"]
                         }
                     }),
                 )
@@ -333,7 +333,7 @@ async fn gate_maps_hermes_reasoning_object_for_nemochonk_none_low_high() {
     assert_eq!(bodies.len(), 3);
     // Compaction (none): reasoning stripped, reasoning_effort="low", reasoning_budget_tokens=0
     assert!(bodies[0].get("reasoning").is_none());
-    assert_eq!(bodies[0]["reasoning_effort"], "low");
+    assert_eq!(bodies[0]["reasoning_effort"], "none");
     assert_eq!(bodies[0]["reasoning_budget_tokens"], 0);
     // Normal low: reasoning stripped, reasoning_effort="low", reasoning_budget_tokens=192
     assert!(bodies[1].get("reasoning").is_none());

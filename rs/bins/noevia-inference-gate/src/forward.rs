@@ -600,6 +600,27 @@ async fn send_model_request(
         effort_header = Some(clamped.header_value().to_owned());
     }
 
+    // When the caller asks for reasoning_effort "none"/"off" on a template without
+    // `enable_thinking` (e.g. Mistral 5 / NemoChonk whose /props does not list "none" in
+    // rejected), enforce `reasoning_budget_tokens: 0` so llama-server skips hidden reasoning
+    // instead of falling back to the template default ("high").
+    let requested_is_off = matches!(
+        requested_effort.trim().to_ascii_lowercase().as_str(),
+        "none" | "off"
+    );
+    if !thinking_disabled && requested_is_off {
+        if let Some(obj) = body_val.as_object_mut() {
+            if !obj.contains_key("reasoning_budget_tokens")
+                && !obj.contains_key("thinking_budget_tokens")
+            {
+                obj.insert(
+                    "reasoning_budget_tokens".to_owned(),
+                    serde_json::Value::Number(0.into()),
+                );
+            }
+        }
+    }
+
     // Apply configured small reasoning token budget when effective effort is "low" and caller
     // did not explicitly supply a reasoning/thinking token budget.
     if !thinking_disabled && effective_requested == "low" {
