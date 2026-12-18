@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+policy-leaves = { path = "../policy-leaves" }
 # ABANDONED_TURN_NOTE, which the fit reads back (#3603).
 context-fit = { path = "../context-fit" }
 js-json = { path = "../js-json" }

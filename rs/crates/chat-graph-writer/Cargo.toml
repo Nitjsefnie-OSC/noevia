@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+policy-leaves = { path = "../policy-leaves" }
 # The folder suffix of a project is the SHA-256 of its id (already in the workspace lock file).
 sha2 = "=0.10.9"
 

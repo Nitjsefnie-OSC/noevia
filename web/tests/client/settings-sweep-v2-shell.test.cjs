@@ -21,7 +21,7 @@ test('failed Engine and Privacy loads show an error state, not false defaults or
   assert.match(panes, /function LoadFailed\(\)/);
   assert.match(panes, /\{modelsError \? <LoadFailed \/> : mtpModels\.length === 0/, 'No loaded model text only renders when the model list loaded');
   assert.match(panes, /\{routingError \? <LoadFailed \/> : \(?\s*<Choice/);
-  assert.match(panes, /\{reasoningError \? <LoadFailed \/> : \(?\s*<Choice/);
+  assert.match(panes, /\{reasoningError \? <LoadFailed \/> : \(?\s*(?:<>\s*)?<Choice/);
   assert.match(panes, /\{samplingError \? <LoadFailed \/> : \(?\s*<Row/);
   assert.match(panes, /\{framingError \|\| mirrorError/);
 });

@@ -66,8 +66,9 @@ impl<H: Host> Turn<'_, H> {
     }
 
     fn ended_by(&self, error: &JValue) -> Ended {
+        let was_left = self.host.left();
         self.host.emit(error);
-        if self.host.left() {
+        if was_left {
             Ended::Left
         } else {
             Ended::Error

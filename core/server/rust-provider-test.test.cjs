@@ -29,7 +29,8 @@ test('only POST on the exact path is refused, before the body is read', () => {
 test('index.cjs refuses the probe before authentication; the Node probe is gone', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const at = index.indexOf("require('./rust-provider-test.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
-  assert.ok(at > 0 && at < index.indexOf('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(at > 0 && preAuthAt > 0 && at < preAuthAt);
   // The provider routes mount is retired, so no Node probe remains anywhere on the path.
   assert.equal(fs.existsSync(path.join(__dirname, 'routes', 'providers.cjs')), false);
   assert.doesNotMatch(index, /routes\/providers\.cjs|probeKey|valid baseUrl required/);

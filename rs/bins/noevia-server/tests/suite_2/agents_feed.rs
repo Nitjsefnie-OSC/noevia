@@ -202,7 +202,7 @@ pub(crate) async fn allow_a(addr: std::net::SocketAddr) {
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v,
-        json!({"enabled": true, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
+        json!({"enabled": true, "taskToolsEnabled": true, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
     );
 }
 
@@ -1315,4 +1315,568 @@ async fn d6_run_outputs_and_steer_enforce_auth_csrf_ownership_and_traversal_thro
     assert_eq!(vs["steerable"], true);
 
     let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn admin_task_tools_switch_defaults_on_and_approvals_route_enforces_validation_and_ownership() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[("NOEVIA_AGENTS_FEED", "1")]).await;
+
+    // Default admin config has taskToolsEnabled = true (owner decision on #4245).
+    let (s, v) = call(addr, "GET", "/api/admin/agents", COOKIE_ADMIN, "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], true);
+
+    // Non-admin cannot read or flip taskToolsEnabled.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_A,
+        r#"{"taskToolsEnabled":false}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Invalid non-boolean value is rejected with 400.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        r#"{"taskToolsEnabled":"yes"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    // Admin can toggle taskToolsEnabled OFF and back ON.
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "taskToolsEnabled": false, "allowedUsers": [QA_A]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], false);
+
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        r#"{"taskToolsEnabled":true}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], true);
+
+    // POST /api/agents/approvals/:id validates id shape, body choice, and returns 404 when missing.
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"maybe"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve","extra":true}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+    // Disallowed user B gets 404 before body parsing.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_B,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn app_tool_host_enforces_workspace_scoping_live_policy_and_diary_refusal() {
+    use noevia_server::agents_tools::{AppToolHost, ToolDecision, ToolHost, decide_tool_call};
+
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+
+    // Seed QA_A's project with a synthetic text file, and QA_B's separate project.
+    let dir_a = d.path().join("users").join(QA_A);
+    let dir_b = d.path().join("users").join(QA_B);
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(
+        dir_a.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-a",
+                "name": "QA A Workspace",
+                "files": [
+                    { "name": "checklist.md", "content": "QA_A synthetic checklist line 1" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_b.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-b",
+                "name": "QA B Private Workspace",
+                "files": [
+                    { "name": "secret-b.md", "content": "QA_B private content" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Seed a Code policy row for QA_A (`code:read_workspace = ask`, `code:network = block`).
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));").unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:read_workspace', 'ask', 1)",
+            [QA_A],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:network', 'block', 1)",
+            [QA_A],
+        )
+        .unwrap();
+    }
+
+    let env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().to_string_lossy().into_owned()),
+        ("NOEVIA_AGENTS_FEED", "1".to_string()),
+    ]);
+    let cfg = Config::from_lookup(|k: &str| env.get(k).cloned()).unwrap();
+    let app = App::new(cfg);
+    let host = AppToolHost(Arc::downgrade(&app));
+
+    // 1. Resolve for QA_A in QA_A's own project -> lists >0 governed tools, never Diary.
+    let resolved = host.resolve(QA_A, "synth-model", Some("proj-qa-a")).await;
+    assert!(!resolved.is_empty());
+    assert_eq!(resolved.project_id.as_deref(), Some("proj-qa-a"));
+    assert!(resolved.routes.contains_key("get_current_time"));
+    assert!(resolved.routes.contains_key("read_project_file"));
+    assert!(resolved.routes.contains_key("project_list_files"));
+    assert!(resolved.routes.contains_key("project_read_file"));
+    assert!(!resolved.routes.keys().any(|k| k.contains("diary")));
+
+    // 2. Live policy snapshot reads QA_A's Code policy from SQLite (`read_workspace = ask`).
+    let live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    let dec = decide_tool_call(
+        "read_project_file",
+        &js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &live,
+        "ask",
+    );
+    assert!(
+        matches!(dec, ToolDecision::Ask { .. }),
+        "expected Ask when code:read_workspace=ask, got {dec:?}"
+    );
+
+    // 3. Real tool execution reads QA_A's own project file and server clock.
+    let stopped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let read_route = resolved.routes.get("read_project_file").unwrap();
+    let read_out = host
+        .execute(
+            QA_A,
+            read_route,
+            resolved.project_id.as_deref(),
+            js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!read_out.failed, "read failed: {}", read_out.text);
+    assert!(read_out.text.contains("QA_A synthetic checklist line 1"), "{}", read_out.text);
+
+    let list_route = resolved.routes.get("project_list_files").unwrap();
+    let list_out = host
+        .execute(
+            QA_A,
+            list_route,
+            resolved.project_id.as_deref(),
+            js_json::JValue::Obj(Vec::new()),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!list_out.failed, "list failed: {}", list_out.text);
+    assert!(list_out.text.contains("checklist.md"), "{}", list_out.text);
+
+    // 4. Cross-tenant isolation: QA_A cannot resolve or read QA_B's project.
+    let cross = host.resolve(QA_A, "synth-model", Some("proj-qa-b")).await;
+    assert_eq!(cross.project_id, None, "QA_A must not bind to QA_B's project");
+    let cross_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-b"),
+            js_json::wtf16::parse(r#"{"name":"secret-b.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(cross_out.failed, "cross-tenant read must fail: {}", cross_out.text);
+    assert!(!cross_out.text.contains("QA_B private content"));
+
+    // 5. Diary isolation at executor boundary: Diary project and Diary path are refused.
+    let diary_res = host
+        .resolve(QA_A, "synth-model", Some("cowork-diary-extras"))
+        .await;
+    assert_eq!(diary_res.project_id, None);
+    let diary_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-a"),
+            js_json::wtf16::parse(r#"{"name":"diary/2026-12.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(diary_out.failed, "diary path must fail: {}", diary_out.text);
+
+    // 5b. Review r2 finding 3 (LOW): corrupt account-preferences.json fails closed (prefs=None -> web/storage OFF).
+    let qa_a_dir = host.user_dir(QA_A).unwrap();
+    std::fs::write(qa_a_dir.join("account-preferences.json"), "{corrupt_json").unwrap();
+    let corrupt_live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    assert!(
+        corrupt_live.prefs.is_none(),
+        "corrupt account-preferences.json must surface as prefs=None"
+    );
+    std::fs::remove_file(qa_a_dir.join("account-preferences.json")).unwrap();
+
+    // 6. Finding 2 (MED): simulated SQLite store error (tool_policies table missing) fails CLOSED
+    //    at both resolve (offers zero tools) and policy_snapshot/decide (DENY, no card).
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch("DROP TABLE tool_policies;").unwrap();
+    }
+    let broken_resolved = host.resolve(QA_A, "synth-model", Some("proj-qa-a")).await;
+    assert!(
+        broken_resolved.is_empty(),
+        "store error on tool_policies must fail closed at resolve"
+    );
+    let broken_live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    assert!(broken_live.tool_policies.is_none());
+    let dec_time = decide_tool_call(
+        "get_current_time",
+        &js_json::JValue::Obj(Vec::new()),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &broken_live,
+        "ask",
+    );
+    assert!(
+        matches!(dec_time, ToolDecision::Deny { is_diary: false, .. }),
+        "store error must DENY get_current_time (no approval card), got {dec_time:?}"
+    );
+    let dec_read = decide_tool_call(
+        "read_project_file",
+        &js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &broken_live,
+        "ask",
+    );
+    assert!(
+        matches!(dec_read, ToolDecision::Deny { is_diary: false, .. }),
+        "store error must DENY read_project_file (no approval card), got {dec_read:?}"
+    );
+}
+
+#[tokio::test]
+async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
+    // Finding 9a: end-to-end HTTP POST /api/agents/approvals/{id} against a real pending
+    // approval opened by a task run through the real App + AppToolHost + RouterEngine stack.
+    use axum::{Router as AxumRouter, routing::{get, post}};
+
+    let router_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router_addr = router_listener.local_addr().unwrap();
+    let mock_router = AxumRouter::new()
+        .route(
+            "/models",
+            get(|| async {
+                axum::Json(json!({
+                    "data": [{
+                        "id": "qa-chat-model",
+                        "status": { "value": "loaded" }
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                let has_tool_result = body
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|msgs| {
+                        msgs.iter()
+                            .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                    });
+                if !has_tool_result {
+                    axum::Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_http_read_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_project_file",
+                                        "arguments": "{\"projectId\":\"proj-qa-a\",\"filename\":\"notes.md\"}"
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "Finished reading notes.md after approval."
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                    }))
+                }
+            }),
+        );
+    let (router_stop, router_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(router_listener, mock_router)
+            .with_graceful_shutdown(async move {
+                let _ = router_rx.await;
+            })
+            .await;
+    });
+
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    // Force `read_project_file` to `ask` in `tool_policies` so the task opens a real approval card.
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'read_project_file', 'ask', 1)",
+            [QA_A],
+        )
+        .unwrap();
+    }
+    let user_a_dir = d.path().join("users").join(QA_A);
+    std::fs::create_dir_all(&user_a_dir).unwrap();
+    std::fs::write(
+        user_a_dir.join("projects.json"),
+        serde_json::to_string(&json!({
+            "projects": [{
+                "id": "proj-qa-a",
+                "name": "QA Project A",
+                "files": [{
+                    "name": "notes.md",
+                    "content": "QA_A_HTTP_APPROVAL_BODY"
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let router_url = format!("http://{router_addr}");
+    let (addr, stop) = start(
+        d.path(),
+        &[
+            ("NOEVIA_AGENTS_FEED", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("MODEL_MANAGER_BASE_URL", &router_url),
+        ],
+    )
+    .await;
+
+    // Allow both QA_A and QA_B in the agents rollout with task tools ON.
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({
+            "enabled": true,
+            "taskToolsEnabled": true,
+            "allowedUsers": [QA_A, QA_B]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+
+    // Helper: poll QA_A's feed until an open approval card for `run_id` appears.
+    async fn wait_open_approval(addr: std::net::SocketAddr, run_id: &str) -> String {
+        for _ in 0..100 {
+            let (s, feed) = call(addr, "GET", "/api/agents/feed", COOKIE_A, "").await;
+            assert_eq!(s, 200, "{feed}");
+            if let Some(items) = feed.get("items").and_then(Value::as_array) {
+                for item in items {
+                    let is_for_run = item
+                        .get("links")
+                        .and_then(Value::as_array)
+                        .is_some_and(|links| {
+                            links
+                                .iter()
+                                .any(|l| l.get("id").and_then(Value::as_str) == Some(run_id))
+                        });
+                    if is_for_run
+                        && item.get("kind").and_then(Value::as_str) == Some("approval")
+                        && item.pointer("/approval/state").and_then(Value::as_str) == Some("open")
+                    {
+                        if let Some(aid) = item.pointer("/approval/id").and_then(Value::as_str) {
+                            return aid.to_owned();
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        String::new()
+    }
+
+    // Start run 1 as QA_A.
+    let (s, created) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","effort":"low","approval":"ask","prompt":"Read notes.md"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{created}");
+    let run1 = created["runId"].as_str().unwrap().to_owned();
+    let aid1 = wait_open_approval(addr, &run1).await;
+    assert!(!aid1.is_empty(), "timed out waiting for open approval card for run 1");
+
+    // 1. Another allowed user (QA_B) gets 404 and cannot resolve QA_A's pending approval.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_B,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "another allowed user must get 404 on QA_A's pending approval");
+
+    // 2. Owner (QA_A) approves -> 200 {"state":"approved"}.
+    let (s, v) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["state"], "approved");
+
+    // 3. Replay of the same approval id by owner -> 404.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "replay of decided approval must return 404");
+
+    // Wait for run 1 to complete so QA_A can start run 2.
+    let mut run1_done = false;
+    for _ in 0..100 {
+        let (s, r) = call(addr, "GET", &format!("/api/agents/runs/{run1}"), COOKIE_A, "").await;
+        assert_eq!(s, 200, "{r}");
+        if r.get("state").and_then(Value::as_str) == Some("done") {
+            run1_done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(run1_done, "run 1 should finish after approval");
+
+    // 4. Start run 2, cancel it while approval is open, then answer -> 404.
+    let (s, created2) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","effort":"low","approval":"ask","prompt":"Read notes.md again"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{created2}");
+    let run2 = created2["runId"].as_str().unwrap().to_owned();
+    let aid2 = wait_open_approval(addr, &run2).await;
+    assert!(!aid2.is_empty(), "timed out waiting for open approval card for run 2");
+
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/runs/{run2}/cancel"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid2}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "answer after cancel must return 404");
+
+    let _ = stop.send(());
+    let _ = router_stop.send(());
 }

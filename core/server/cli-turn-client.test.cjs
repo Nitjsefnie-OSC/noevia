@@ -234,6 +234,19 @@ test('a 409 provider_disabled from the front reads "turned off in Settings", not
   } finally { store.server.close(); }
 });
 
+test('#920: an oversized 409 body is capped by readCappedJson and falls back safely', async () => {
+  const store = await fakeStore((_req, _body, res) => {
+    res.writeHead(409, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'provider_disabled', pad: 'x'.repeat(32 * 1024) }));
+  });
+  try {
+    const r = await shim(store.env, { providerId: cliTurn.PROVIDER_ID })(`http://${cliTurn.PROVIDER_ID}.invalid/v1/chat/completions`, { method: 'POST', body: chatBody({ model: cliTurn.PROVIDER_ID, stream: false }) });
+    assert.equal(r.status, 409);
+    const message = (await r.json()).error.message;
+    assert.match(message, /^Claude Code is not installed/);
+  } finally { store.server.close(); }
+});
+
 test('each reserved id answers its own never-stored row; no other id is a subscription', () => {
   const registry = createProviderRegistry({ PROVIDERS: [{ id: 'codex-cli', baseUrl: 'https://stored.example/v1', apiKey: 'k' }], DEFAULT_PROVIDER_ID: 'local' });
   const row = registry.getProvider('codex-cli');

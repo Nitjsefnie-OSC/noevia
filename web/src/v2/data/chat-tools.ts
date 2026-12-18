@@ -129,17 +129,23 @@ export function useChatTools(chatId: string, home: string | null) {
     return () => { live = false; };
   }, [home]);
   const inProject = home !== null;
-  const listed = boxes && boxes !== 'failed' && boxes.scope === home ? sheetBoxes(boxes.list, inProject) : { standard: [], personal: [] };
+  const loadedBoxes = boxes && boxes !== 'failed' && boxes.scope === home ? boxes.list : null;
+  const listed = loadedBoxes ? sheetBoxes(loadedBoxes, inProject) : { standard: [], personal: [] };
+  const webBox = loadedBoxes ? loadedBoxes.find((b) => b && b.id === WEB_BOX) : null;
+  const webUnavailable: 'blocked' | 'unavailable' | null = webBox && webBox.state === 'unavailable'
+    ? (webBox.reasonCode === 'blocked' ? 'blocked' : 'unavailable')
+    : null;
+  const effectiveMode: WebMode = webUnavailable ? 'off' : mode;
   const [saveError, setSaveError] = useState(false);
   const save = useCallback((patch: Partial<ToolsPreferences>) => { setSaveError(false); saveTools(patch, () => setSaveError(true)); }, []);
   const setStandard = useCallback((id: string, on: boolean) => { const off = latestTools().off.filter((x) => x !== id); save({ off: on ? off : [...off, id] }); }, [save]);
   const setPersonal = useCallback((id: string, on: boolean) => { const personal = latestTools().personal.filter((x) => x !== id); save({ personal: on ? [...personal, id] : personal }); }, [save]);
   // Choosing On, Off or Auto only touches this chat. An older saved opt-out (web-search in tools.off) is cleared only by its own button.
-  const setWebMode = useCallback((m: WebMode) => chooseWebMode(chatId, m), [chatId]);
+  const setWebMode = useCallback((m: WebMode) => { if (!webUnavailable) chooseWebMode(chatId, m); }, [chatId, webUnavailable]);
   const webBackOn = useCallback(() => save({ off: latestTools().off.filter((x) => x !== WEB_BOX) }), [save]);
   return {
     loading: boxes === null, failed: boxes === 'failed', standard: listed.standard, personal: listed.personal, prefs: tools, saveError,
-    webMode: mode, setWebMode, savedWebOff: savedOff, webBackOn, setStandard, setPersonal,
+    webMode: effectiveMode, webUnavailable, setWebMode, savedWebOff: savedOff && !webUnavailable, webBackOn, setStandard, setPersonal,
     /** True when something differs from the defaults (a pin for this chat, a standard tool off, a personal tool on): the button then shows as on. An old saved web opt-out is shown as the Off choice, so it does not count twice. */
     customised: pinned !== null || tools.off.some((id) => id !== WEB_BOX && (inProject || id !== PROJECT_DOCS_BOX)) || tools.personal.length > 0,
   };

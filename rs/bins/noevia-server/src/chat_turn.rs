@@ -472,6 +472,13 @@ async fn turn(
     // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
     let relayed = crate::web_chip_turns::begin(&authn.user.id);
     // The account's saved Web search opt-out and its Diary add-on, which the mark's web rule reads (L38 F8).
+    let web_blocked = {
+        let web_tools = crate::web_chip_turns::web_search_tools();
+        !web_tools.is_empty()
+            && web_tools.iter().all(|tool| {
+                crate::connector_routes::mode_of(app, &authn.user.id, tool, false) == "block"
+            })
+    };
     let facts = crate::web_chip_turns::Facts {
         user_off: app
             .config
@@ -485,6 +492,7 @@ async fn turn(
                     .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
             }),
         diary_enabled: authn.user.diary_enabled && !authn.is_service(),
+        web_blocked,
     };
     let web_off = (target == TURN_PATH)
         .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))
@@ -495,7 +503,7 @@ async fn turn(
         Some(m) if !crate::web_chip_turns::enforced(app) => {
             eprintln!(
                 "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
-                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (automatic web off)" }
             );
             if m.chip_off() {
                 m.end();
