@@ -897,6 +897,14 @@ impl Service {
         let _ = self.tool_host.set(host);
     }
 
+    pub(crate) fn engine_arc(&self) -> Option<Arc<dyn Engine>> {
+        self.engine.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn tool_host_arc(&self) -> Option<Arc<dyn crate::agents_tools::ToolHost>> {
+        self.tool_host.get().map(Arc::clone)
+    }
+
     /// Gives the service the BrainHarnessState so `rhythm_tick` approval rejections and run
     /// completions automatically feed back into `TickEngine` and sync `MindHarness` fatigue.
     pub fn set_tick_harness(&self, harness: Arc<crate::brain_harness::BrainHarnessState>) {
@@ -2002,9 +2010,6 @@ impl Service {
         // Verify Tokio runtime exists BEFORE disarming `staged` so any panic still runs Drop cleanup.
         let _rt = tokio::runtime::Handle::current();
         self.save_task_spec(&staged.run_id, &staged.spec);
-        if let Ok(mut fam_map) = self.tick_families.lock() {
-            fam_map.insert(staged.run_id.clone(), staged.family.clone());
-        }
         let _ = self.store.audit(
             &staged.user,
             staged.created_at,
@@ -2029,6 +2034,11 @@ impl Service {
                 detail_code: Some("ask"),
             },
         );
+        // R91 LOW #2: insert into `tick_families` right before disarming so a panic in
+        // `save_task_spec` or `store.audit` never leaves an orphan entry in `tick_families`.
+        if let Ok(mut fam_map) = self.tick_families.lock() {
+            fam_map.insert(staged.run_id.clone(), staged.family.clone());
+        }
         staged.armed = false;
         let run_id = staged.run_id.clone();
         let user = staged.user.clone();
@@ -10475,6 +10485,652 @@ mod task_tests {
                 .check_run_admission("qa-member", now_i64 + 100, true, true)
                 .unwrap(),
             Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_speak_zero_unchanged_repeats_over_50_snapshots_and_tier1_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 24 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"One thread has waited two days.\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 20 },
+                "choices": [{
+                    "message": {
+                        "content": "One open thread has been waiting for two days."
+                    }
+                }]
+            }),
+        ]);
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "thread_followup".to_owned(),
+            target_id: "thread-1".to_owned(),
+            signature: String::new(),
+            world_state_hash: "a".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Thread needs followup".to_owned(),
+            summary_facts: "1 aging thread".to_owned(),
+        };
+
+        assert_eq!(
+            crate::agents_decide::run_decide_execute_speak(
+                &svc,
+                &harness,
+                false,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &cand,
+                &[],
+                true,
+                t0,
+            )
+            .await,
+            Err(crate::agents_decide::DecidePipelineError::Disabled)
+        );
+        assert!(captured.lock().unwrap().is_empty());
+
+        for i in 0..50_i64 {
+            let out = crate::agents_decide::run_decide_execute_speak(
+                &svc,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &cand,
+                &[],
+                true,
+                t0 + i * 60_000,
+            )
+            .await
+            .unwrap();
+            if i == 0 {
+                assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier1);
+                assert!(out.feed_item_id.is_some());
+            } else {
+                assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier0);
+                assert_eq!(out.envelope.decision, autorouter::decide_speak::DecisionKind::Silent);
+                assert_eq!(out.suppressed_by.as_deref(), Some("unchanged_state"));
+                assert!(out.feed_item_id.is_none());
+            }
+        }
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2, "must make zero LLM calls after tick 0");
+        assert_eq!(calls[0]["model"], "synth-model");
+        assert_eq!(calls[0]["max_tokens"], 128);
+        assert_eq!(calls[0]["temperature"], 0.0);
+        assert_eq!(calls[0]["enable_thinking"], false);
+        assert_eq!(calls[0]["reasoning_effort"], "none");
+        assert_eq!(calls[0]["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(calls[1]["max_tokens"], 256);
+        assert_eq!(calls[1]["enable_thinking"], false);
+
+        assert_eq!(store.feed("qa-member", Some("tasks"), None, 50).unwrap().len(), 1);
+        let ledger = store.decision_events("qa-member", Some("tasks"), 100).unwrap();
+        assert_eq!(ledger.len(), 50);
+        assert_eq!(
+            ledger
+                .iter()
+                .filter(|e| e.suppressed_by.as_deref() == Some("unchanged_state"))
+                .count(),
+            49
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_speak_owner_active_preemption_defers_under_50ms_with_zero_inference_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        struct CountingBusyEngine {
+            model_calls: Arc<std::sync::atomic::AtomicUsize>,
+            complete_calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Engine for CountingBusyEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                self.model_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async {
+                    Some(vec![json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+                self.complete_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Err(()) })
+            }
+        }
+        let model_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let complete_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eng: Arc<dyn Engine> = Arc::new(CountingBusyEngine {
+            model_calls: Arc::clone(&model_calls),
+            complete_calls: Arc::clone(&complete_calls),
+        });
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 1), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "passion_explore".to_owned(),
+            target_id: "topic-1".to_owned(),
+            signature: String::new(),
+            world_state_hash: "b".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Curiosity check".to_owned(),
+            summary_facts: "1 topic".to_owned(),
+        };
+
+        let start = std::time::Instant::now();
+        let out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "interactive preemption must defer in <50ms (took {elapsed:?})"
+        );
+        assert_eq!(
+            out.envelope.decision,
+            autorouter::decide_speak::DecisionKind::DeferToWaitingRoom
+        );
+        assert_eq!(
+            out.envelope.reason_code,
+            autorouter::decide_speak::DecisionReasonCode::OwnerActiveDeferred
+        );
+        assert_eq!(out.suppressed_by.as_deref(), Some("owner_active"));
+        assert_eq!(
+            model_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "must NOT even query engine.models() when owner chat is active"
+        );
+        assert_eq!(
+            complete_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "must submit ZERO inference calls when owner active"
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_speak_phase_b_truthfulness_policy_deny_diary_seal_and_3_strike_ring() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 25, "completion_tokens": 22 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"project_search\",\"args\":{\"q\":\"checklist\"}}],\"reason_code\":\"aging_thread\",\"rationale\":\"Check checklist thread\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 18 },
+                "choices": [{
+                    "message": {
+                        "content": "I searched your project files and found 3 matches for the checklist!"
+                    }
+                }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        svc.set_tool_host(host);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "thread_followup".to_owned(),
+            target_id: "chk-1".to_owned(),
+            signature: String::new(),
+            world_state_hash: "c".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Check checklist".to_owned(),
+            summary_facts: "checklist open".to_owned(),
+        };
+
+        let out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+
+        let receipt = out.receipt.expect("Phase B must produce ExecutionReceipt before Speak");
+        assert_eq!(receipt.move_results.len(), 1);
+        assert!(!receipt.move_results[0].ok);
+        assert_eq!(
+            receipt.move_results[0].error_code.as_deref(),
+            Some("policy_denied")
+        );
+
+        let spoken = out.spoken.expect("Phase C must produce fallback SpeakOutcome");
+        assert!(spoken.truthfulness_fallback, "hallucinated Speak MUST be rejected");
+        assert_eq!(
+            spoken.text,
+            "Could not run project search (`policy_denied`)."
+        );
+        let tick_st = harness.snapshot_tick_state().unwrap();
+        assert!(tick_st.feeling.mood < 0.0);
+
+        assert_eq!(
+            crate::agents_decide::run_decide_execute_speak(
+                &svc,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::DiaryPrivate,
+                &cand,
+                &[],
+                true,
+                t0 + 1_000,
+            )
+            .await,
+            Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
+        );
+        let mut diary_cand = cand.clone();
+        diary_cand.summary_facts = "Check /srv/Noevia Brain/private".to_owned();
+        assert_eq!(
+            crate::agents_decide::run_decide_execute_speak(
+                &svc,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &diary_cand,
+                &[],
+                true,
+                t0 + 2_000,
+            )
+            .await,
+            Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
+        );
+
+        let mut s = store.settings("qa-member").unwrap();
+        s.paused = true;
+        store.put_settings("qa-member", &s).unwrap();
+        assert_eq!(
+            crate::agents_decide::run_decide_execute_speak(
+                &svc,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &cand,
+                &[],
+                true,
+                t0 + 3_000,
+            )
+            .await,
+            Err(crate::agents_decide::DecidePipelineError::UserPaused)
+        );
+        s.paused = false;
+        store.put_settings("qa-member", &s).unwrap();
+
+        let (eng_zero, cap_zero) = ScriptedEngine::new(vec![]);
+        let svc_zero = Service::new(
+            Arc::clone(&store),
+            Some(eng_zero),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let mut fallback_hits = 0_u32;
+        for i in 0..5_u32 {
+            let alert_cand = autorouter::decide_speak::DecideCandidate {
+                family: "health_check".to_owned(),
+                target_id: format!("job-{i}"),
+                signature: format!("sig{i:04x}"),
+                world_state_hash: format!("{:064x}", 100 + i),
+                urgency: autorouter::decide_speak::DecisionUrgency::High,
+                is_brief: false,
+                is_routine_alert: true,
+                quiet_hours: false,
+                budget_cap_hit: false,
+                has_new_external_event: true,
+                proposed_rationale: format!("Routine build alert on 2026-12-{}!", 10 + i),
+                summary_facts: format!("exit code {}", i + 1),
+            };
+            let res = crate::agents_decide::run_decide_execute_speak(
+                &svc_zero,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &alert_cand,
+                &[],
+                true,
+                t0 + 10_000 + i64::from(i) * 100_000_000,
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.tier, autorouter::decide_speak::DecisionTier::Tier0);
+            let sp = res.spoken.unwrap();
+            assert!(!sp.used_llm, "routine alerts must use 0-LLM template (D5)");
+            if sp.repetition_fallback {
+                fallback_hits += 1;
+            }
+        }
+        assert!(
+            cap_zero.lock().unwrap().is_empty(),
+            "D5 routine alerts must make ZERO LLM calls"
+        );
+        assert_eq!(
+            fallback_hits, 3,
+            "emissions #3, #4, #5 must all hit 3-strike fallback (only #1 and #2 allowed)"
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_speak_malformed_json_fails_closed_to_silent_and_cas_drops_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, _) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 15, "completion_tokens": 8 },
+            "choices": [{
+                "message": { "content": "{not valid json at all" }
+            }]
+        })]);
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "wiki_garden".to_owned(),
+            target_id: "wiki-1".to_owned(),
+            signature: String::new(),
+            world_state_hash: "d".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Tidy wiki links".to_owned(),
+            summary_facts: "2 stale links".to_owned(),
+        };
+
+        let out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.envelope.decision, autorouter::decide_speak::DecisionKind::Silent);
+        assert_eq!(
+            out.envelope.reason_code,
+            autorouter::decide_speak::DecisionReasonCode::Tier1ParseFallback
+        );
+        assert_eq!(out.suppressed_by.as_deref(), Some("decide_parse_error"));
+        assert!(store.feed("qa-member", None, None, 10).unwrap().is_empty());
+
+        struct BumpGenEngine {
+            harness: Arc<crate::brain_harness::BrainHarnessState>,
+        }
+        impl Engine for BumpGenEngine {
+            fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+                Box::pin(async {
+                    Some(vec![json!({
+                        "id": "synth-model",
+                        "status": { "value": "loaded" }
+                    })])
+                })
+            }
+            fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+                let h = Arc::clone(&self.harness);
+                Box::pin(async move {
+                    h.bump_decide_gen();
+                    Ok(json!({
+                        "model": "synth-model",
+                        "usage": { "prompt_tokens": 15, "completion_tokens": 15 },
+                        "choices": [{
+                            "message": {
+                                "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"brief\",\"rationale\":\"Stale brief\",\"urgency\":\"normal\"}"
+                            }
+                        }]
+                    }))
+                })
+            }
+        }
+        let eng_cas: Arc<dyn Engine> = Arc::new(BumpGenEngine {
+            harness: Arc::clone(&harness),
+        });
+        let svc_cas = Service::new(
+            Arc::clone(&store),
+            Some(eng_cas),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let out_cas = crate::agents_decide::run_decide_execute_speak(
+            &svc_cas,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0 + 60_000,
+        )
+        .await
+        .unwrap();
+        assert!(out_cas.dropped_stale, "concurrent decide_gen bump MUST drop stale emission");
+        assert!(out_cas.feed_item_id.is_none());
+        assert!(store.feed("qa-member", None, None, 10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn decide_speak_phase_b_executes_allowlisted_read_holds_write_for_approval_and_blocks_diary_tool(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        // Move 1: sandbox_read (Allow -> executes!)
+        // Move 2: sandbox_write (Ask -> NEVER executes, sets pending_approval_id!)
+        let (eng, _) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 25, "completion_tokens": 28 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}},{\"tool\":\"tavily_search\",\"args\":{\"query\":\"rust\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify workspace notes before proposing edit.\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 30, "completion_tokens": 24 },
+                "choices": [{
+                    "message": {
+                        "content": "Could not write notes yet (`approval_required`); waiting for your approval."
+                    }
+                }]
+            }),
+        ]);
+        let host = Arc::new(FakeToolHost::new());
+        let executed = Arc::clone(&host.executed);
+        let svc = Service::new(Arc::clone(&store), Some(eng), Timing::default(), Arc::new(|| 0), None);
+        svc.set_tool_host(host);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_000_000_000_i64;
+        let cand = autorouter::decide_speak::DecideCandidate {
+            family: "wiki_garden".to_owned(),
+            target_id: "notes".to_owned(),
+            signature: String::new(),
+            world_state_hash: "e".repeat(64),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: "Check notes".to_owned(),
+            summary_facts: "notes.md exists".to_owned(),
+        };
+
+        let out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &cand,
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+
+        let receipt = out.receipt.expect("receipt present");
+        assert_eq!(receipt.move_results.len(), 2);
+        assert!(receipt.move_results[0].ok, "allowlisted read tool must succeed");
+        assert!(!receipt.move_results[1].ok, "write tool must require approval");
+        assert_eq!(
+            receipt.move_results[1].error_code.as_deref(),
+            Some("approval_required")
+        );
+        assert!(receipt.pending_approval_id.is_some());
+
+        // Only sandbox_read executed; sandbox_write NEVER executed without approval!
+        let execs = executed.lock().unwrap().clone();
+        assert_eq!(execs.len(), 1);
+        assert_eq!(execs[0].0, "read_project_file");
+
+        // Tier-1 requesting a Diary tool fails closed with DiaryForbidden!
+        let (eng_diary, _) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 15, "completion_tokens": 18 },
+            "choices": [{
+                "message": {
+                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"diary_read_today\",\"args\":{}}],\"reason_code\":\"curiosity\",\"rationale\":\"Check entries\",\"urgency\":\"low\"}"
+                }
+            }]
+        })]);
+        let svc_diary = Service::new(
+            Arc::clone(&store),
+            Some(eng_diary),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        svc_diary.set_tool_host(Arc::new(FakeToolHost::new()));
+        let mut cand2 = cand;
+        cand2.target_id = "diary-probe".to_owned();
+        cand2.world_state_hash = "f".repeat(64);
+        assert_eq!(
+            crate::agents_decide::run_decide_execute_speak(
+                &svc_diary,
+                &harness,
+                true,
+                "qa-member",
+                "tasks",
+                autorouter::handover::SessionPrivacy::StandardLocal,
+                &cand2,
+                &[],
+                true,
+                t0 + 60_000,
+            )
+            .await,
+            Err(crate::agents_decide::DecidePipelineError::DiaryForbidden)
         );
     }
 }

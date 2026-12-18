@@ -57,6 +57,8 @@ pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
 pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
 pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
 pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
+/// Wave 4 Mechanic 2 Decide-Then-Speak gate switch (strict, off by default).
+pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
 
 /// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,6 +387,9 @@ pub struct Config {
     /// `NOEVIA_AGENTS_FEED=1`, valid compiled tick constants, a non-system/non-Diary absolute
     /// workspace root, a digest-pinned container image, and a configured target user.
     pub rhythm_tick: Option<RhythmTickSettings>,
+    /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, strict, off by default): gates proactive
+    /// autonomous messages through the Decide -> Execute -> Speak pipeline and anti-repetition ring.
+    pub decide_speak_v1: bool,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -929,6 +934,19 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let decide_speak_v1 =
+            crate::node_presence::parse_strict(DECIDE_SPEAK_V1, get(DECIDE_SPEAK_V1).as_deref())?;
+        if decide_speak_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{DECIDE_SPEAK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::decide_speak::verify_compiled_constants().map_err(|_| {
+                format!("{DECIDE_SPEAK_V1}: decide-speak constants mismatch at startup")
+            })?;
+        }
         let rhythm_tick_on =
             crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
         let rhythm_tick = if rhythm_tick_on {
@@ -992,6 +1010,7 @@ impl Config {
             };
             let mut runner = crate::agents_tick::TickRunnerConfig::new(ws_path, image);
             runner.instance_scope = instance_scope;
+            runner.decide_speak_v1 = decide_speak_v1;
             Some(RhythmTickSettings {
                 runner,
                 user,
@@ -1429,6 +1448,7 @@ impl Config {
             project_text_search,
             agents_feed,
             rhythm_tick,
+            decide_speak_v1,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2701,6 +2721,24 @@ mod export_tests {
         assert_eq!(parsed.user, "qa-admin");
         assert_eq!(parsed.tz, chrono_tz::America::New_York);
         assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
+        assert!(!parsed.runner.decide_speak_v1);
+
+        // Wave 4 Mechanic 2: NOEVIA_DECIDE_SPEAK_V1 is strict, off by default, requires prereqs.
+        assert!(!lookup(&base).unwrap().decide_speak_v1);
+        let mut bad_ds = base.to_vec();
+        bad_ds.push((DECIDE_SPEAK_V1, "secret-ds-val"));
+        let ds_err = lookup(&bad_ds).unwrap_err();
+        assert!(ds_err.contains(DECIDE_SPEAK_V1));
+        assert!(!ds_err.contains("secret-ds-val"));
+
+        let mut ds_no_prereqs = base.to_vec();
+        ds_no_prereqs.push((DECIDE_SPEAK_V1, "1"));
+        assert!(lookup(&ds_no_prereqs).is_err());
+
+        valid_all.push((DECIDE_SPEAK_V1, "1"));
+        let parsed_ds = lookup(&valid_all).unwrap();
+        assert!(parsed_ds.decide_speak_v1);
+        assert!(parsed_ds.rhythm_tick.unwrap().runner.decide_speak_v1);
     }
 
     #[test]

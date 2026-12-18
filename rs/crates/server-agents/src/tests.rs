@@ -1256,3 +1256,114 @@ fn recover_resuming_cancels_rhythm_tick_rows_and_preserves_older_manual_waiting_
     let manual_row = s.run(A, &manual_id).unwrap().unwrap();
     assert_eq!(manual_row.state, "queued");
 }
+
+#[test]
+fn decide_speak_ledger_and_repetition_ring_enforce_isolation_caps_ttl_and_tiebreak() {
+    let (_d, s) = store();
+    let t0: i64 = 1_766_000_000_000;
+
+    // R91 LOW #1: tick_dispatch_family breaks equal `at` ties deterministically by id DESC.
+    let (run_id, _) = s
+        .create_run_with(A, "task", "rhythm_tick", "tasks", "t", t0, false, false)
+        .unwrap()
+        .unwrap();
+    s.audit(
+        A,
+        t0,
+        &Audit {
+            run_id: Some(&run_id),
+            actor: "rhythm_tick",
+            action: "tick.dispatch",
+            target: Some("health_check"),
+            outcome: "accepted",
+            detail_code: Some("ask"),
+        },
+    )
+    .unwrap();
+    s.audit(
+        A,
+        t0,
+        &Audit {
+            run_id: Some(&run_id),
+            actor: "rhythm_tick",
+            action: "tick.dispatch",
+            target: Some("passion_explore"),
+            outcome: "accepted",
+            detail_code: Some("ask"),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.tick_dispatch_family(A, &run_id).unwrap().as_deref(),
+        Some("passion_explore")
+    );
+
+    // Decision ledger: user A isolated from user B, 30-day TTL pruned on write.
+    s.record_decision_event(&NewDecisionEvent {
+        user_id: A,
+        channel: "tasks",
+        run_id: Some(&run_id),
+        at: t0 - 3_000_000_000, // older than 30d
+        tier: 0,
+        decision: "silent",
+        reason_code: "unchanged_state",
+        world_state_hash: &"a".repeat(64),
+        latency_ms: 1,
+        tokens_out: 0,
+        suppressed_by: Some("unchanged_state"),
+    })
+    .unwrap();
+    s.record_decision_event(&NewDecisionEvent {
+        user_id: A,
+        channel: "tasks",
+        run_id: Some(&run_id),
+        at: t0,
+        tier: 1,
+        decision: "notify_owner",
+        reason_code: "new_failure",
+        world_state_hash: &"b".repeat(64),
+        latency_ms: 42,
+        tokens_out: 64,
+        suppressed_by: None,
+    })
+    .unwrap();
+    let a_events = s.decision_events(A, Some("tasks"), 20).unwrap();
+    assert_eq!(a_events.len(), 1, "expired >30d event must be pruned");
+    assert_eq!(a_events[0].decision, "notify_owner");
+    assert!(
+        s.decision_events(B, None, 20).unwrap().is_empty(),
+        "user B must never see user A's decision events"
+    );
+
+    // Repetition ring: capped at 64 entries per (user, channel), 14-day TTL, user isolated.
+    for i in 0..70_i64 {
+        s.record_repetition_entry(&NewRepetitionRingEntry {
+            user_id: A,
+            channel: "tasks",
+            family: "wiki_garden",
+            target_id: "ws",
+            signature: "",
+            world_state_hash: &format!("{i:064x}"),
+            rationale_hash: &format!("{i:064x}"),
+            ngram_fp: &[i as u64 + 1, i as u64 + 2],
+            count: 1,
+            last_at: t0 + i * 1_000,
+        })
+        .unwrap();
+    }
+    let ring_a = s.load_repetition_ring(A, "tasks", t0 + 70_000).unwrap();
+    assert_eq!(ring_a.len(), 64, "ring must cap at 64 entries per channel");
+    assert_eq!(ring_a[0].last_at, t0 + 69_000);
+    assert!(
+        s.load_repetition_ring(B, "tasks", t0 + 70_000)
+            .unwrap()
+            .is_empty(),
+        "user B must never see user A's repetition ring"
+    );
+    // Past 14-day TTL returns empty
+    assert!(
+        s.load_repetition_ring(A, "tasks", t0 + 1_300_000_000)
+            .unwrap()
+            .is_empty()
+    );
+}

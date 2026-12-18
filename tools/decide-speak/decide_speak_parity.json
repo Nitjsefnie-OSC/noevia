@@ -1,0 +1,115 @@
+{
+  "v": 1,
+  "constants_digest": "e83e006ce3eaef529bc6ba1368f1f546089a8c0dd8958721450ffbb947aea282",
+  "constants": {
+    "schema_version": 1,
+    "tier1_max_tokens": 128,
+    "tier1_temperature_milli": 0,
+    "tier1_prompt_max_chars": 6000,
+    "tier1_max_moves": 3,
+    "tier1_rationale_max_chars": 140,
+    "tier1_move_args_max_bytes": 2048,
+    "speak_max_tokens": 256,
+    "speak_temperature_milli": 200,
+    "speak_nudge_max_chars": 2000,
+    "speak_brief_max_chars": 6000,
+    "ring_max_entries_per_channel": 64,
+    "ring_ttl_ms": 1209600000,
+    "ring_jaccard_window_ms": 86400000,
+    "ring_jaccard_threshold_milli": 700,
+    "rationale_max_emits": 2,
+    "decision_ledger_max_rows": 10000,
+    "decision_ledger_ttl_ms": 2592000000,
+    "forbidden_phrases_prompt_limit": 10,
+    "action_cooldown_ms": 1800000,
+    "ngram_max_fingerprints": 64
+  },
+  "normalization_vectors": [
+    {
+      "raw": "Build check failed on 2026-12-18T14:00:00Z with exit code 2!",
+      "normalized": "build check failed on with exit code",
+      "rationale_sha256": "d1c7b10353d1688cb2218aac2caae0bc1c53c91aa60e80d1018d55f36bee3b55",
+      "trigram_fps": [
+        1138882311365262152,
+        3443196870644843751,
+        9029757062383750736,
+        11453061987679262664,
+        14731938681217875077
+      ]
+    },
+    {
+      "raw": "Build check failed on 2026-12-19 with exit code 7.",
+      "normalized": "build check failed on with exit code",
+      "rationale_sha256": "d1c7b10353d1688cb2218aac2caae0bc1c53c91aa60e80d1018d55f36bee3b55",
+      "trigram_fps": [
+        1138882311365262152,
+        3443196870644843751,
+        9029757062383750736,
+        11453061987679262664,
+        14731938681217875077
+      ]
+    },
+    {
+      "raw": "Everything looks good, just checking in on 3 threads.",
+      "normalized": "everything looks good just checking in on threads",
+      "rationale_sha256": "8e0c9c8b7231b839efa621fca2035d77c0aa6dd60b0bc678c6680ca1ef5e779d",
+      "trigram_fps": [
+        712117307592130472,
+        7381594168778514886,
+        8208378381273127641,
+        8252097405384295446,
+        8702596847532573194,
+        17528946861862004469
+      ]
+    },
+    {
+      "raw": "Everything looks good, just checking in on 9 threads!",
+      "normalized": "everything looks good just checking in on threads",
+      "rationale_sha256": "8e0c9c8b7231b839efa621fca2035d77c0aa6dd60b0bc678c6680ca1ef5e779d",
+      "trigram_fps": [
+        712117307592130472,
+        7381594168778514886,
+        8208378381273127641,
+        8252097405384295446,
+        8702596847532573194,
+        17528946861862004469
+      ]
+    },
+    {
+      "raw": "Short ok",
+      "normalized": "short ok",
+      "rationale_sha256": "d8f609f3093f963ccf2d220e1129244b4b7ed1365b9106bd90b4b6016e3f1340",
+      "trigram_fps": [
+        1872258403322017136,
+        3701714910296001902,
+        6197466667699875330,
+        9387085029117168931,
+        9923259675443789609,
+        14025514462171047073
+      ]
+    },
+    {
+      "raw": "   ",
+      "normalized": "",
+      "rationale_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "trigram_fps": []
+    }
+  ],
+  "jaccard_vectors": [
+    {
+      "a": "Build check failed on 2026-12-18T14:00:00Z with exit code 2!",
+      "b": "Build check failed on 2026-12-19 with exit code 7.",
+      "expected_milli": 1000
+    },
+    {
+      "a": "Everything looks good, just checking in on 3 threads.",
+      "b": "Everything looks good, just checking in on 9 threads!",
+      "expected_milli": 1000
+    },
+    {
+      "a": "Build check failed on 2026-12-18T14:00:00Z with exit code 2!",
+      "b": "Everything looks good, just checking in on 3 threads.",
+      "expected_milli": 0
+    }
+  ]
+}

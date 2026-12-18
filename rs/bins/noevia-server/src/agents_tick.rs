@@ -103,6 +103,9 @@ pub struct TickRunnerConfig {
     pub timeout: Duration,
     /// Maximum STDOUT bytes accepted before killing the container (capped at 32 KiB).
     pub max_stdout_bytes: usize,
+    /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, default OFF): run Tier-0 Decide-Then-Speak
+    /// anti-repetition gate before staging a `Propose` tick task.
+    pub decide_speak_v1: bool,
 }
 
 impl TickRunnerConfig {
@@ -114,6 +117,7 @@ impl TickRunnerConfig {
             instance_scope: DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
             timeout: Duration::from_secs(DEFAULT_RUNNER_TIMEOUT_SECS),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: false,
         }
     }
 }
@@ -1403,7 +1407,52 @@ pub async fn run_sealed_tick_and_ingest(
     let svc_bg = Arc::clone(svc);
     let harness_bg = Arc::clone(harness);
     let user_bg = user.to_owned();
+    let decide_speak_on = cfg.decide_speak_v1;
     tokio::task::spawn_blocking(move || {
+        if decide_speak_on {
+            if let TickDecision::Propose { proposal, .. } = &bundle.decision {
+                let hash =
+                    bundle.state.last_world_state_hash.as_deref().unwrap_or(
+                        "0000000000000000000000000000000000000000000000000000000000000000",
+                    );
+                let sig = bundle.state.last_failure_signature.as_deref().unwrap_or("");
+                let urgency = match proposal.urgency {
+                    autorouter::tick::TickUrgency::Low => {
+                        autorouter::decide_speak::DecisionUrgency::Low
+                    }
+                    autorouter::tick::TickUrgency::Normal => {
+                        autorouter::decide_speak::DecisionUrgency::Normal
+                    }
+                    autorouter::tick::TickUrgency::High => {
+                        autorouter::decide_speak::DecisionUrgency::High
+                    }
+                };
+                let cand = autorouter::decide_speak::DecideCandidate {
+                    family: proposal.family.canonical_key(),
+                    target_id: "tasks".to_owned(),
+                    signature: sig.to_owned(),
+                    world_state_hash: hash.to_owned(),
+                    urgency,
+                    is_brief: matches!(
+                        proposal.family,
+                        autorouter::tick::TickActionFamily::BriefNudge
+                    ),
+                    is_routine_alert: false,
+                    quiet_hours: false,
+                    budget_cap_hit: false,
+                    has_new_external_event: !sig.is_empty(),
+                    proposed_rationale: proposal.title.clone(),
+                    summary_facts: proposal.prompt.clone(),
+                };
+                let allow = crate::agents_decide::gate_tick_proposal_tier0(
+                    &svc_bg, &user_bg, "tasks", privacy, &cand, now_ms,
+                )
+                .map_err(|_| TickDispatchError::DiaryForbidden)?;
+                if !allow {
+                    return Ok((bundle, None));
+                }
+            }
+        }
         commit_validated_bundle_with_admission(
             &svc_bg,
             &harness_bg,
@@ -1922,6 +1971,7 @@ pub(crate) mod tests {
             instance_scope: "test-overflow".to_owned(),
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: false,
         };
         let big_stdin = vec![b'x'; 96 * 1024];
         let res_overflow = execute_container_with_script(
@@ -1956,6 +2006,7 @@ pub(crate) mod tests {
             instance_scope: "test-timeout".to_owned(),
             timeout: Duration::from_secs(2),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: false,
         };
         let res_timeout = execute_container_with_script(
             &cfg_timeout,
@@ -1990,6 +2041,7 @@ pub(crate) mod tests {
             instance_scope: "test-cancel".to_owned(),
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
+            decide_speak_v1: false,
         };
         let cancel_name_bg = cancel_name.clone();
         let handle = tokio::spawn(async move {

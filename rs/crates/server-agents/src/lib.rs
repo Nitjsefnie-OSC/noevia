@@ -456,6 +456,7 @@ impl Store {
                 tx.pragma_update(None, "user_version", SCHEMA)?;
             }
             ensure_agent_admin_task_tools(&tx)?;
+            ensure_decide_speak_tables(&tx)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -604,12 +605,152 @@ impl Store {
     pub fn tick_dispatch_family(&self, user: &str, run_id: &str) -> Result<Option<String>> {
         self.with(|c| {
             c.query_row(
-                "SELECT target FROM audit WHERE user_id=?1 AND run_id=?2                  AND actor='rhythm_tick' AND action='tick.dispatch' AND outcome='accepted'                  ORDER BY at DESC LIMIT 1",
+                "SELECT target FROM audit WHERE user_id=?1 AND run_id=?2                  AND actor='rhythm_tick' AND action='tick.dispatch' AND outcome='accepted'                  ORDER BY at DESC, id DESC LIMIT 1",
                 params![user, run_id],
                 |r| r.get::<_, Option<String>>(0),
             )
             .optional()
             .map(|o| o.flatten())
+        })
+    }
+
+    // ---- Wave 4 Mechanic 2: Decide-Then-Speak ledger & hashes-only repetition ring ----
+
+    /// Records a structured Decide-Then-Speak audit event (codes & SHA-256 hashes ONLY; zero raw
+    /// prompts or Diary text) and enforces the 30-day / 10,000-row rolling retention bound.
+    pub fn record_decision_event(&self, ev: &NewDecisionEvent<'_>) -> Result<i64> {
+        const LEDGER_TTL_MS: i64 = 2_592_000_000;
+        const LEDGER_MAX_ROWS: i64 = 10_000;
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO agent_decision_events                  (user_id, channel, run_id, at, tier, decision, reason_code, world_state_hash,                   latency_ms, tokens_out, suppressed_by)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    ev.user_id,
+                    ev.channel,
+                    ev.run_id,
+                    ev.at,
+                    ev.tier,
+                    ev.decision,
+                    ev.reason_code,
+                    ev.world_state_hash,
+                    ev.latency_ms,
+                    ev.tokens_out,
+                    ev.suppressed_by,
+                ],
+            )?;
+            let row_id = tx.last_insert_rowid();
+            let cutoff = ev.at.saturating_sub(LEDGER_TTL_MS);
+            tx.execute("DELETE FROM agent_decision_events WHERE at < ?1", [cutoff])?;
+            tx.execute(
+                "DELETE FROM agent_decision_events WHERE id NOT IN                  (SELECT id FROM agent_decision_events ORDER BY at DESC, id DESC LIMIT ?1)",
+                [LEDGER_MAX_ROWS],
+            )?;
+            tx.commit()?;
+            Ok(row_id)
+        })
+    }
+
+    /// Reads per-user decision ledger rows newest first (strictly isolated by `user_id`).
+    pub fn decision_events(
+        &self,
+        user: &str,
+        channel: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<DecisionEventRecord>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, user_id, channel, run_id, at, tier, decision, reason_code,                  world_state_hash, latency_ms, tokens_out, suppressed_by                  FROM agent_decision_events                  WHERE user_id = ?1 AND (?2 IS NULL OR channel = ?2)                  ORDER BY at DESC, id DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![user, channel, limit.clamp(1, 500)], |r| {
+                Ok(DecisionEventRecord {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    channel: r.get(2)?,
+                    run_id: r.get(3)?,
+                    at: r.get(4)?,
+                    tier: r.get(5)?,
+                    decision: r.get(6)?,
+                    reason_code: r.get(7)?,
+                    world_state_hash: r.get(8)?,
+                    latency_ms: r.get(9)?,
+                    tokens_out: r.get(10)?,
+                    suppressed_by: r.get(11)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Records a hashes-only anti-repetition ring entry (zero raw prose) and enforces the
+    /// 14-day TTL and max 64 entries per `(user_id, channel)` retention bound.
+    pub fn record_repetition_entry(&self, entry: &NewRepetitionRingEntry<'_>) -> Result<i64> {
+        const RING_TTL_MS: i64 = 1_209_600_000;
+        const RING_MAX_ENTRIES: i64 = 64;
+        let ngram_json =
+            serde_json::to_string(entry.ngram_fp).unwrap_or_else(|_| "[]".to_owned());
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO agent_repetition_ring                  (user_id, channel, family, target_id, signature, world_state_hash,                   rationale_hash, ngram_fp_json, count, last_at)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    entry.user_id,
+                    entry.channel,
+                    entry.family,
+                    entry.target_id,
+                    entry.signature,
+                    entry.world_state_hash,
+                    entry.rationale_hash,
+                    ngram_json,
+                    entry.count,
+                    entry.last_at,
+                ],
+            )?;
+            let row_id = tx.last_insert_rowid();
+            let cutoff = entry.last_at.saturating_sub(RING_TTL_MS);
+            tx.execute(
+                "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND last_at < ?3",
+                params![entry.user_id, entry.channel, cutoff],
+            )?;
+            tx.execute(
+                "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND id NOT IN                  (SELECT id FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2                   ORDER BY last_at DESC, id DESC LIMIT ?3)",
+                params![entry.user_id, entry.channel, RING_MAX_ENTRIES],
+            )?;
+            tx.commit()?;
+            Ok(row_id)
+        })
+    }
+
+    /// Loads non-expired anti-repetition ring entries for `(user, channel)` (newest first, <= 64).
+    pub fn load_repetition_ring(
+        &self,
+        user: &str,
+        channel: &str,
+        now_ms: i64,
+    ) -> Result<Vec<RepetitionRingRow>> {
+        const RING_TTL_MS: i64 = 1_209_600_000;
+        const RING_MAX_ENTRIES: i64 = 64;
+        let cutoff = now_ms.saturating_sub(RING_TTL_MS);
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, family, target_id, signature, world_state_hash, rationale_hash,                  ngram_fp_json, count, last_at                  FROM agent_repetition_ring                  WHERE user_id = ?1 AND channel = ?2 AND last_at >= ?3                  ORDER BY last_at DESC, id DESC LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(params![user, channel, cutoff, RING_MAX_ENTRIES], |r| {
+                let fp_raw: String = r.get(6)?;
+                let ngram_fp: Vec<u64> = serde_json::from_str(&fp_raw).unwrap_or_default();
+                Ok(RepetitionRingRow {
+                    id: r.get(0)?,
+                    family: r.get(1)?,
+                    target_id: r.get(2)?,
+                    signature: r.get(3)?,
+                    world_state_hash: r.get(4)?,
+                    rationale_hash: r.get(5)?,
+                    ngram_fp,
+                    count: r.get(7)?,
+                    last_at: r.get(8)?,
+                })
+            })?;
+            rows.collect()
         })
     }
 
@@ -1596,6 +1737,107 @@ mod tests;
 
 /// Additive, rollback-safe migration: adds `task_tools_enabled` (default 1 / ON) to `agent_admin`
 /// without bumping `SCHEMA`, so older binaries that SELECT only the original 3 columns keep working.
+/// Structured Decide-Then-Speak ledger row (codes and hashes only; never raw prompts or Diary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionEventRecord {
+    pub id: i64,
+    pub user_id: String,
+    pub channel: String,
+    pub run_id: Option<String>,
+    pub at: i64,
+    pub tier: i64,
+    pub decision: String,
+    pub reason_code: String,
+    pub world_state_hash: String,
+    pub latency_ms: i64,
+    pub tokens_out: i64,
+    pub suppressed_by: Option<String>,
+}
+
+/// Insert payload for [`Store::record_decision_event`].
+#[derive(Debug, Clone)]
+pub struct NewDecisionEvent<'a> {
+    pub user_id: &'a str,
+    pub channel: &'a str,
+    pub run_id: Option<&'a str>,
+    pub at: i64,
+    pub tier: i64,
+    pub decision: &'a str,
+    pub reason_code: &'a str,
+    pub world_state_hash: &'a str,
+    pub latency_ms: i64,
+    pub tokens_out: i64,
+    pub suppressed_by: Option<&'a str>,
+}
+
+/// Hashes-only anti-repetition ring row (zero raw prose).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepetitionRingRow {
+    pub id: i64,
+    pub family: String,
+    pub target_id: String,
+    pub signature: String,
+    pub world_state_hash: String,
+    pub rationale_hash: String,
+    pub ngram_fp: Vec<u64>,
+    pub count: i64,
+    pub last_at: i64,
+}
+
+/// Insert payload for [`Store::record_repetition_entry`].
+#[derive(Debug, Clone)]
+pub struct NewRepetitionRingEntry<'a> {
+    pub user_id: &'a str,
+    pub channel: &'a str,
+    pub family: &'a str,
+    pub target_id: &'a str,
+    pub signature: &'a str,
+    pub world_state_hash: &'a str,
+    pub rationale_hash: &'a str,
+    pub ngram_fp: &'a [u64],
+    pub count: i64,
+    pub last_at: i64,
+}
+
+/// Additive, rollback-safe migration creating `agent_decision_events` and `agent_repetition_ring`
+/// without bumping `SCHEMA`, so older v4 binaries remain compatible on rollback.
+fn ensure_decide_speak_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_decision_events(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             user_id TEXT NOT NULL,
+             channel TEXT NOT NULL,
+             run_id TEXT,
+             at INTEGER NOT NULL,
+             tier INTEGER NOT NULL,
+             decision TEXT NOT NULL,
+             reason_code TEXT NOT NULL,
+             world_state_hash TEXT NOT NULL,
+             latency_ms INTEGER NOT NULL,
+             tokens_out INTEGER NOT NULL,
+             suppressed_by TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_decision_events_user_at
+             ON agent_decision_events(user_id, at DESC, id DESC);
+         CREATE TABLE IF NOT EXISTS agent_repetition_ring(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             user_id TEXT NOT NULL,
+             channel TEXT NOT NULL,
+             family TEXT NOT NULL,
+             target_id TEXT NOT NULL,
+             signature TEXT NOT NULL,
+             world_state_hash TEXT NOT NULL,
+             rationale_hash TEXT NOT NULL,
+             ngram_fp_json TEXT NOT NULL,
+             count INTEGER NOT NULL DEFAULT 1,
+             last_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_rep_ring_user_chan
+             ON agent_repetition_ring(user_id, channel, last_at DESC, id DESC);",
+    )?;
+    Ok(())
+}
+
 fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {
     let mut existing = std::collections::HashSet::new();
     {
