@@ -84,6 +84,57 @@ fn commas(number: &gguf::PyInt) -> String {
     }
     out
 }
+
+/// Returns true when a GGUF header identifies a standalone draft head, MTP head, adapter, or
+/// projector (by `general.type`, `general.architecture`, or draft-specific metadata keys).
+/// Unreadable or non-GGUF files return `false` so synthetic/broken headers follow their own path.
+#[cfg(feature = "native-safe-defaults")]
+pub(super) fn is_draft_or_mtp_gguf(file: std::fs::File, budget: &Budget) -> bool {
+    let mut header = Header {
+        file,
+        read: 0,
+        refused: false,
+        budget,
+    };
+    let Ok(raw) = gguf::read_raw_stream_with_limits(
+        &mut header,
+        gguf::ReadLimits {
+            header_bytes: 64 * 1024 * 1024,
+            retained_string_bytes: 4 * 1024 * 1024,
+            retained_values: 32768,
+            kv_count: 4096,
+            string_bytes: 65536,
+            key_bytes: 4096,
+        },
+    ) else {
+        return false;
+    };
+    if let Some(gguf::Value::Str(kind)) = raw.get("general.type") {
+        let low = kind.trim().to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "draft" | "mtp" | "adapter" | "projector" | "mmproj"
+        ) {
+            return true;
+        }
+    }
+    if let Some(gguf::Value::Str(arch)) = raw.get("general.architecture") {
+        let low = arch.trim().to_ascii_lowercase();
+        if [
+            "dflash", "eagle", "medusa", "mtp", "draft", "clip", "mmproj",
+        ]
+        .iter()
+        .any(|tok| low.contains(tok))
+        {
+            return true;
+        }
+    }
+    raw.keys().any(|k| {
+        let low = k.to_ascii_lowercase();
+        low.starts_with("dflash.") || low.starts_with("eagle.") || low.starts_with("medusa.")
+    })
+}
+
 pub fn suggest(
     summary: &gguf::Json,
     rope_text: &str,

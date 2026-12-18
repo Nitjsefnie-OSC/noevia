@@ -320,11 +320,152 @@ fn shard(filename: &str) -> Result<(String, Option<u32>, Option<u32>), Error> {
         caps.get(2).and_then(|m| m.as_str().parse().ok()),
     ))
 }
+/// INI keys whose GGUF path claims a file so it is never auto-sectioned (noevia#4265).
+pub(super) const CLAIM_KEYS: [&str; 6] = [
+    "model",
+    "m",
+    "model-draft",
+    "md",
+    "spec-draft-model",
+    "mmproj",
+];
+
+/// Returns true for filenames that always denote a standalone speculative draft/MTP head
+/// regardless of file size (e.g. DFlash `dflash`/`dflash2`, `tap0`/`tap1`, `eagle`, `medusa`,
+/// `draft-head`, `mtp-head`).
+pub(super) fn is_always_draft_head_name(filename: &str) -> bool {
+    let low = filename.to_ascii_lowercase();
+    let stem = low.strip_suffix(".gguf").unwrap_or(&low);
+    if stem.contains("draft-head")
+        || stem.contains("draft_head")
+        || stem.contains("mtp-head")
+        || stem.contains("mtp_head")
+    {
+        return true;
+    }
+    for tok in stem.split(['-', '_', '.', '/']) {
+        if tok.is_empty() {
+            continue;
+        }
+        if tok == "medusa" {
+            return true;
+        }
+        if let Some(rest) = tok.strip_prefix("dflash") {
+            if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+        if let Some(rest) = tok.strip_prefix("eagle") {
+            if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+        if let Some(rest) = tok.strip_prefix("tap") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn companion(filename: &str, size: u64) -> bool {
     let low = filename.to_lowercase();
     low.contains("mmproj")
         || low.contains("imatrix")
+        || is_always_draft_head_name(filename)
         || (model_autoconfig::files::looks_like_draft(filename) && size <= 2 * 1024 * 1024 * 1024)
+}
+
+/// Collect auto-registerable `stem -> relative` mappings from walked GGUFs.
+/// Split parts other than `00001-of-N` are never added; split sets missing part 1 are returned
+/// in the second map and logged when `log_orphans` is true (noevia#4265).
+pub(super) type StemMaps = (HashMap<String, String>, HashMap<String, String>);
+
+pub(super) fn collect_model_stems(models: &[Model], log_orphans: bool) -> Result<StemMaps, Error> {
+    let mut stems = HashMap::new();
+    stems
+        .try_reserve(models.len())
+        .map_err(|_| Error::Refused)?;
+    let mut non_primary: HashMap<String, String> = HashMap::new();
+    for model in models {
+        let filename = model.relative.rsplit('/').next().ok_or(Error::Refused)?;
+        if companion(filename, model.size) {
+            continue;
+        }
+        let (base, part, _total) = shard(filename)?;
+        let stem = if base.to_lowercase().ends_with(".gguf") {
+            base.get(..base.len().saturating_sub(5))
+                .ok_or(Error::Refused)?
+        } else {
+            &base
+        };
+        if part.is_some_and(|p| p != 1) {
+            non_primary
+                .entry(stem.to_owned())
+                .or_insert_with(|| model.relative.clone());
+            continue;
+        }
+        stems.insert(stem.to_owned(), model.relative.clone());
+    }
+    let mut orphans = HashMap::new();
+    for (stem, rel) in non_primary {
+        if !stems.contains_key(&stem) {
+            if log_orphans {
+                eprintln!(
+                    "model-manager: skipping split model '{stem}' because part 1 (00001-of-N) is missing (found {rel})"
+                );
+            }
+            orphans.insert(stem, rel);
+        }
+    }
+    Ok((stems, orphans))
+}
+
+/// Normalize an INI `/models/...` (or relative) path to a relative path inside the models dir.
+pub(super) fn normalize_models_rel(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if trimmed.split('/').any(|p| p == "..") {
+        return None;
+    }
+    let segs: Vec<&str> = trimmed
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if trimmed.starts_with('/') {
+        if segs.first().copied() == Some("models") {
+            let rel = segs.get(1..).unwrap_or_default().join("/");
+            (!rel.is_empty()).then_some(rel)
+        } else {
+            None
+        }
+    } else {
+        let rel = segs.join("/");
+        (!rel.is_empty()).then_some(rel)
+    }
+}
+
+/// Read `models.held.ini` beside `models.ini` if present (noevia#4265).
+#[cfg(feature = "native-safe-defaults")]
+pub(super) fn read_held_ini(
+    ini_path: &Path,
+    budget: &mut Budget,
+) -> Result<Option<ini::Ini>, Error> {
+    let Some(dir) = ini_path.parent() else {
+        return Ok(None);
+    };
+    let held_path = dir.join("models.held.ini");
+    let bytes = match std::fs::read(&held_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Refused),
+    };
+    let decoded = std::str::from_utf8(&bytes).map_err(|_| Error::Refused)?;
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(Some(ini::Ini::parse(&normalized, budget)?))
 }
 fn valid_name(name: &str) -> bool {
     let name = name.strip_suffix('\n').unwrap_or(name);
@@ -371,6 +512,7 @@ impl Read for Files {
             };
             stems.insert(stem.to_owned(), model.relative.clone());
         }
+        let (auto_stems, _orphans) = collect_model_stems(&models, true)?;
         budget.charge(include_str!("schema.json").len() + 128)?;
         let revision = format!("{:x}", Sha256::digest(&bytes));
         let response = if let Some(name) = name {
@@ -428,13 +570,43 @@ impl Read for Files {
                 if let Some(file) = &matched {
                     claimed.insert(file.clone());
                 }
+                for (k, v) in &items {
+                    if CLAIM_KEYS.iter().any(|ck| k.eq_ignore_ascii_case(ck)) {
+                        if let Some(rel) = normalize_models_rel(v) {
+                            claimed.insert(rel);
+                        }
+                    }
+                }
                 names.insert(name);
                 rows.try_reserve(1).map_err(|_| Error::Refused)?;
                 rows.push(json!({"name":name,"items":items,"hasFile":matched.is_some(),"file":matched,"cli":cli}));
             }
+            let mut held_names: HashSet<String> = HashSet::new();
+            if let Ok(held_bytes) = self.ini_root.ini("models.held.ini", &mut budget) {
+                if let Ok(held_str) = std::str::from_utf8(&held_bytes) {
+                    let held_norm = held_str.replace("\r\n", "\n").replace('\r', "\n");
+                    if let Ok(held_ini) = ini::Ini::parse(&held_norm, &mut budget) {
+                        for hname in held_ini.names() {
+                            held_names.insert(hname.to_owned());
+                            if let Ok(Some(hitems)) = held_ini.items(hname, &mut budget) {
+                                for (k, v) in &hitems {
+                                    if CLAIM_KEYS.iter().any(|ck| k.eq_ignore_ascii_case(ck)) {
+                                        if let Some(rel) = normalize_models_rel(v) {
+                                            claimed.insert(rel);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mut unregistered = Vec::new();
-            for (stem, relative) in stems {
-                if !names.contains(stem.as_str()) && !claimed.contains(&relative) {
+            for (stem, relative) in auto_stems {
+                if !names.contains(stem.as_str())
+                    && !held_names.contains(stem.as_str())
+                    && !claimed.contains(&relative)
+                {
                     budget.charge(stem.len() + 8)?;
                     unregistered.try_reserve(1).map_err(|_| Error::Refused)?;
                     unregistered.push(stem);

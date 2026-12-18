@@ -110,13 +110,20 @@ fn listing(root: &Path, prefix: &str, out: &mut Vec<String>) {
         }
     }
 }
-/// Project the intentional noevia#4021 divergence (`ngl = 999` -> `ngl = auto`)
-/// onto the historical Python oracle fixture without mutating the fixture bytes.
+/// Project intentional policy divergences onto the historical Python oracle fixture without
+/// mutating the fixture bytes:
+/// - noevia#4021: `ngl = 999` -> `ngl = auto`
+/// - noevia#4265: `cache-type-k/v = q8_0` -> `f16` (owner rule: KV stays f16 on auto-created configs)
 fn project_4021_json(mut value: V) -> V {
     for key in ["values", "section"] {
         if let Some(obj) = value.get_mut(key).and_then(V::as_object_mut) {
             if obj.get("ngl").and_then(V::as_str) == Some("999") {
                 obj.insert("ngl".to_owned(), V::String("auto".to_owned()));
+            }
+            for kv in ["cache-type-k", "cache-type-v"] {
+                if obj.get(kv).is_none() || obj.get(kv).and_then(V::as_str) == Some("q8_0") {
+                    obj.insert(kv.to_owned(), V::String("f16".to_owned()));
+                }
             }
         }
     }
@@ -126,19 +133,59 @@ fn project_4021_json(mut value: V) -> V {
 fn project_4021_ini(ini: &str, added_sections: &[String]) -> String {
     let mut out = String::with_capacity(ini.len());
     let mut in_added = false;
-    for chunk in ini.split_inclusive('\n') {
+    let mut saw_k = false;
+    let mut saw_v = false;
+    let mut lines: Vec<&str> = ini.split_inclusive('\n').collect();
+    let flush_kv = |out: &mut String, saw_k: &mut bool, saw_v: &mut bool| {
+        if !*saw_k {
+            out.push_str("cache-type-k = f16\n");
+        }
+        if !*saw_v {
+            out.push_str("cache-type-v = f16\n");
+        }
+        *saw_k = false;
+        *saw_v = false;
+    };
+    for chunk in lines.drain(..) {
         let trimmed = chunk.trim();
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_added {
+                flush_kv(&mut out, &mut saw_k, &mut saw_v);
+            }
             let name = &trimmed[1..trimmed.len() - 1];
             in_added = added_sections.iter().any(|s| s == name);
+            saw_k = false;
+            saw_v = false;
         }
+        let ending = if chunk.ends_with('\n') { "\n" } else { "" };
         if in_added && trimmed == "ngl = 999" {
-            let ending = if chunk.ends_with('\n') { "\n" } else { "" };
             out.push_str("ngl = auto");
             out.push_str(ending);
+        } else if in_added && trimmed == "cache-type-k = q8_0" {
+            saw_k = true;
+            out.push_str("cache-type-k = f16");
+            out.push_str(ending);
+        } else if in_added && trimmed == "cache-type-v = q8_0" {
+            saw_v = true;
+            out.push_str("cache-type-v = f16");
+            out.push_str(ending);
         } else {
+            if in_added && trimmed.starts_with("cache-ram =") {
+                flush_kv(&mut out, &mut saw_k, &mut saw_v);
+                saw_k = true;
+                saw_v = true;
+            }
+            if in_added && trimmed.starts_with("cache-type-k =") {
+                saw_k = true;
+            }
+            if in_added && trimmed.starts_with("cache-type-v =") {
+                saw_v = true;
+            }
             out.push_str(chunk);
         }
+    }
+    if in_added {
+        flush_kv(&mut out, &mut saw_k, &mut saw_v);
     }
     out
 }
@@ -702,4 +749,320 @@ async fn safe_defaults_malformed_ini_refuses_without_writing() {
     drop(guard);
     assert_ne!(status, 200);
     assert_eq!(std::fs::read_to_string(&ini).unwrap(), broken);
+}
+
+/// Build a minimal valid GGUF v3 header containing the given string and u32 metadata entries.
+fn synth_gguf(strings: &[(&str, &str)], u32s: &[(&str, u32)]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3u32.to_le_bytes()); // version 3
+    buf.extend_from_slice(&0u64.to_le_bytes()); // tensor_count
+    buf.extend_from_slice(&((strings.len() + u32s.len()) as u64).to_le_bytes()); // kv_count
+    for (k, v) in strings {
+        buf.extend_from_slice(&(k.len() as u64).to_le_bytes());
+        buf.extend_from_slice(k.as_bytes());
+        buf.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
+        buf.extend_from_slice(&(v.len() as u64).to_le_bytes());
+        buf.extend_from_slice(v.as_bytes());
+    }
+    for (k, v) in u32s {
+        buf.extend_from_slice(&(k.len() as u64).to_le_bytes());
+        buf.extend_from_slice(k.as_bytes());
+        buf.extend_from_slice(&4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    buf
+}
+
+fn unregistered_list(models: &Path, ini: &Path) -> Vec<String> {
+    let reader = Files::new(models, ini).unwrap();
+    let bytes = reader.response(None, false).unwrap();
+    let body: V = serde_json::from_slice(&bytes).unwrap();
+    body["unregistered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// noevia#4265 Rule 1: a GGUF referenced by another section as model-draft, spec-draft-model, or
+/// mmproj is never auto-sectioned and never appears in `unregistered`.
+#[tokio::test]
+async fn rule1_claimed_by_model_draft_spec_draft_or_mmproj_never_auto_sectioned() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    // Deliberately neutral filenames so ONLY Rule 1 (claim keys) blocks them.
+    for f in ["main.gguf", "aux-a.gguf", "aux-b.gguf", "aux-c.gguf"] {
+        std::fs::write(models.join(f), &llama).unwrap();
+    }
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[main]
+model = /models/main.gguf
+model-draft = /models/aux-a.gguf
+spec-draft-model = /models/aux-b.gguf
+mmproj = /models/aux-c.gguf
+",
+    )
+    .unwrap();
+
+    // All three auxiliary files must be absent from `unregistered` and refused with 409.
+    assert!(unregistered_list(&models, &ini).is_empty());
+    for aux in ["aux-a", "aux-b", "aux-c"] {
+        let p = plan(&models, &ini, aux).unwrap();
+        assert!(
+            matches!(p, Plan::Refused(409, _)),
+            "expected 409 for claimed aux {aux}, got {}",
+            shown(&p)
+        );
+    }
+
+    // Mutant check: once `model-draft` is removed from [main], `aux-a` becomes registerable.
+    std::fs::write(
+        &ini,
+        "[main]
+model = /models/main.gguf
+spec-draft-model = /models/aux-b.gguf
+mmproj = /models/aux-c.gguf
+",
+    )
+    .unwrap();
+    assert_eq!(unregistered_list(&models, &ini), vec!["aux-a"]);
+    assert!(matches!(
+        plan(&models, &ini, "aux-a").unwrap(),
+        Plan::Values(_, _)
+    ));
+}
+
+/// noevia#4265 Rule 2: a split part that is not 00001-of-N is never auto-sectioned, and a split
+/// set missing part 1 is skipped and refused until part 1 is present.
+#[tokio::test]
+async fn rule2_non_part1_split_and_orphan_split_set_never_auto_sectioned() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let sub = models.join("Unbound");
+    std::fs::create_dir_all(&sub).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    std::fs::write(sub.join("Qwen-Unbound-Q4_K_M-00002-of-00002.gguf"), &llama).unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+
+    // Part 1 is missing: omitted from `unregistered`, and both stem and explicit part-2 name refused.
+    assert!(unregistered_list(&models, &ini).is_empty());
+    assert!(matches!(
+        plan(&models, &ini, "Qwen-Unbound-Q4_K_M").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "Qwen-Unbound-Q4_K_M-00002-of-00002").unwrap(),
+        Plan::Refused(400, _)
+    ));
+
+    // Mutant check: once part 1 (00001-of-00002) arrives, stem IS registerable and points at part 1.
+    std::fs::write(sub.join("Qwen-Unbound-Q4_K_M-00001-of-00002.gguf"), &llama).unwrap();
+    assert_eq!(
+        unregistered_list(&models, &ini),
+        vec!["Qwen-Unbound-Q4_K_M"]
+    );
+    let Plan::Values(values, _) = plan(&models, &ini, "Qwen-Unbound-Q4_K_M").unwrap() else {
+        panic!("expected 200 once part 1 exists");
+    };
+    assert_eq!(
+        values.get("model"),
+        Some("/models/Unbound/Qwen-Unbound-Q4_K_M-00001-of-00002.gguf")
+    );
+    // Explicit part-2 name is STILL refused even when part 1 exists.
+    assert!(matches!(
+        plan(&models, &ini, "Qwen-Unbound-Q4_K_M-00002-of-00002").unwrap(),
+        Plan::Refused(400, _)
+    ));
+}
+
+/// noevia#4265 Rule 3: draft-head and MTP-head files (by name pattern OR GGUF metadata) are
+/// never auto-sectioned, regardless of size.
+#[tokio::test]
+async fn rule3_draft_and_mtp_heads_blocked_by_name_pattern_and_gguf_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let dflash_dir = models.join("DFlash");
+    std::fs::create_dir_all(&dflash_dir).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+
+    // Name patterns: DFlash tap0 / tap1 and mtp-head
+    for name in [
+        "Qwen4-35B-A3B-DFlash2-RadixArk-tap0-Q8_0.gguf",
+        "Qwen4-35B-A3B-DFlash2-RadixArk-tap1-Q8_0.gguf",
+        "Qwen4-35B-A3B-mtp-head-Q8_0.gguf",
+    ] {
+        std::fs::write(dflash_dir.join(name), &llama).unwrap();
+    }
+
+    // Neutral filenames with draft/dflash GGUF metadata vs normal llama GGUF metadata
+    let dflash_meta = synth_gguf(&[("general.architecture", "dflash")], &[]);
+    let draft_type = synth_gguf(
+        &[("general.architecture", "llama"), ("general.type", "draft")],
+        &[],
+    );
+    std::fs::write(models.join("neutral-arch-head.gguf"), &dflash_meta).unwrap();
+    std::fs::write(models.join("neutral-type-head.gguf"), &draft_type).unwrap();
+    std::fs::write(models.join("neutral-normal.gguf"), &llama).unwrap();
+
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+
+    // Name-pattern draft/MTP heads are omitted from `unregistered` and refused with 400.
+    let unreg = unregistered_list(&models, &ini);
+    assert!(!unreg
+        .iter()
+        .any(|s| s.contains("DFlash2") || s.contains("mtp-head")));
+    for name in [
+        "Qwen4-35B-A3B-DFlash2-RadixArk-tap0-Q8_0",
+        "Qwen4-35B-A3B-DFlash2-RadixArk-tap1-Q8_0",
+        "Qwen4-35B-A3B-mtp-head-Q8_0",
+    ] {
+        assert!(
+            matches!(plan(&models, &ini, name).unwrap(), Plan::Refused(400, _)),
+            "expected 400 for draft/mtp name {name}"
+        );
+    }
+
+    // Metadata-identified draft heads (neutral filenames) are refused with 400.
+    assert!(matches!(
+        plan(&models, &ini, "neutral-arch-head").unwrap(),
+        Plan::Refused(400, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "neutral-type-head").unwrap(),
+        Plan::Refused(400, _)
+    ));
+
+    // Mutant check: neutral filename with normal llama metadata succeeds.
+    assert!(matches!(
+        plan(&models, &ini, "neutral-normal").unwrap(),
+        Plan::Values(_, _)
+    ));
+}
+
+/// noevia#4265 Rule 4: sections held in `models.held.ini` or removed by an operator via
+/// `SectionWrites::delete` are never re-added by auto-sectioning.
+#[tokio::test]
+async fn rule4_operator_removed_and_held_sections_are_not_re_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 8192)],
+    );
+    for f in [
+        "parked-model.gguf",
+        "aliased-file.gguf",
+        "ephemeral-model.gguf",
+    ] {
+        std::fs::write(models.join(f), &llama).unwrap();
+    }
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+    let held = models.join("models.held.ini");
+    std::fs::write(
+        &held,
+        "[parked-model]
+model = /models/parked-model.gguf
+
+[aliased-held]
+model = /models/aliased-file.gguf
+",
+    )
+    .unwrap();
+
+    // Both held section name and held file alias are omitted from `unregistered` and refused (409).
+    assert_eq!(unregistered_list(&models, &ini), vec!["ephemeral-model"]);
+    assert!(matches!(
+        plan(&models, &ini, "parked-model").unwrap(),
+        Plan::Refused(409, _)
+    ));
+    assert!(matches!(
+        plan(&models, &ini, "aliased-file").unwrap(),
+        Plan::Refused(409, _)
+    ));
+
+    // Mutant check for models.held.ini: removing models.held.ini allows registration.
+    std::fs::remove_file(&held).unwrap();
+    assert!(matches!(
+        plan(&models, &ini, "parked-model").unwrap(),
+        Plan::Values(_, _)
+    ));
+
+    // Operator API delete: register ephemeral-model, then delete it -> safe-defaults refuses 409.
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let _guard = writes.lock().await;
+    let Outcome::Json(st_add, body_add) = writes.native_defaults("ephemeral-model") else {
+        panic!("expected json");
+    };
+    assert_eq!(st_add, 200);
+    let rev = serde_json::from_slice::<V>(&body_add).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let Outcome::Json(st_del, _) = writes.delete("ephemeral-model", &rev) else {
+        panic!("expected json");
+    };
+    assert_eq!(st_del, 200);
+
+    // Re-running auto-sectioning must refuse with 409 and NOT re-add [ephemeral-model].
+    let Outcome::Json(st_readd, _) = writes.native_defaults("ephemeral-model") else {
+        panic!("expected json");
+    };
+    assert_eq!(st_readd, 409);
+    assert!(!std::fs::read_to_string(&ini)
+        .unwrap()
+        .contains("[ephemeral-model]"));
+}
+
+/// noevia#4265 Rule 5: auto-created sections keep KV cache at f16 (never q8_0).
+#[tokio::test]
+async fn rule5_auto_created_sections_keep_kv_f16_never_q8_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let llama = synth_gguf(
+        &[("general.architecture", "llama")],
+        &[("llama.context_length", 32768)],
+    );
+    std::fs::write(models.join("kv-check.gguf"), &llama).unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let _guard = writes.lock().await;
+    let Outcome::Json(status, body) = writes.native_defaults("kv-check") else {
+        panic!("expected json");
+    };
+    assert_eq!(status, 200);
+    let parsed: V = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed["section"]["cache-type-k"].as_str(), Some("f16"));
+    assert_eq!(parsed["section"]["cache-type-v"].as_str(), Some("f16"));
+    let ini_text = std::fs::read_to_string(&ini).unwrap();
+    assert!(ini_text.contains("cache-type-k = f16"), "{ini_text}");
+    assert!(ini_text.contains("cache-type-v = f16"), "{ini_text}");
+    assert!(
+        !ini_text.contains("q8_0"),
+        "auto-created section must never write q8_0 KV:
+{ini_text}"
+    );
 }

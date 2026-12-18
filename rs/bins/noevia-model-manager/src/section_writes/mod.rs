@@ -70,6 +70,9 @@ pub struct SectionWrites {
     /// noevia-rs#862: the web front's write fence, `(epoch, generation)`: a models.ini write of that
     /// epoch fenced below it is refused. Raised and checked under `lock`.
     fence: std::sync::Mutex<Option<(String, u64)>>,
+    /// Sections removed by an operator via DELETE or PUT /models-ini (noevia#4265 Rule 4).
+    /// Auto-sectioning refuses to re-add them; an explicit operator save clears the entry.
+    removed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 fn json_string(s: &str) -> String {
@@ -442,6 +445,7 @@ impl SectionWrites {
             safe_models: std::sync::OnceLock::new(),
             lock: Arc::new(tokio::sync::Mutex::new(())),
             fence: std::sync::Mutex::new(None),
+            removed: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -496,7 +500,17 @@ impl SectionWrites {
 
     /// [`SectionWrites::native_defaults`] with more options laid over the safe ones (`lay`
     /// changes them and says what it did, answered as `placement`).
+    fn is_removed_by_operator(&self, name: &str) -> bool {
+        self.removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(name)
+    }
+
     pub fn native_defaults_with(&self, name: &str, lay: Option<Lay<'_>>) -> Outcome {
+        if self.is_removed_by_operator(name) {
+            return detail(409, "section was removed by an operator");
+        }
         #[cfg(feature = "native-safe-defaults")]
         if let Some(models) = self.safe_models.get() {
             return match crate::sections::safe_defaults::plan(models, &self.ini, name) {
@@ -822,6 +836,10 @@ impl SectionWrites {
         if self.replace_file(&cfg::render(&cp), None, true).is_err() {
             return Outcome::Failed;
         }
+        self.removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
         match after_write(&self.ini, Some(name)) {
             Ok((rev, section)) => {
                 Outcome::Json(200, ok_body(&rev, &format!(",\"section\":{section}")))
@@ -845,7 +863,7 @@ impl SectionWrites {
                 "this maintenance write was preempted; models.ini was not changed",
             );
         }
-        let Ok((_, revision)) = current(&self.ini) else {
+        let Ok((before_bytes, revision)) = current(&self.ini) else {
             return Outcome::Failed;
         };
         if let Err(o) = require_revision(base, &revision) {
@@ -860,6 +878,20 @@ impl SectionWrites {
                 500,
                 "models.ini could not be written safely; nothing was changed",
             );
+        }
+        if let (Ok(before_cp), Ok(after_cp)) = (
+            read_ini(before_bytes.as_deref(), true),
+            read_ini(Some(text.as_bytes()), true),
+        ) {
+            let mut removed = self.removed.lock().unwrap_or_else(|e| e.into_inner());
+            for sec in before_cp.names() {
+                if !after_cp.has_section(sec) {
+                    removed.insert(sec.to_owned());
+                }
+            }
+            for sec in after_cp.names() {
+                removed.remove(sec);
+            }
         }
         match after_write(&self.ini, None) {
             Ok((rev, _)) => Outcome::Json(200, ok_body(&rev, "")),
@@ -944,6 +976,10 @@ impl SectionWrites {
         if forget_role(&self.ini, name, None).is_err() {
             return Outcome::Failed;
         }
+        self.removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_owned());
         match after_write(&self.ini, None) {
             Ok((rev, _)) => Outcome::Json(200, ok_body(&rev, "")),
             Err(o) => o,
@@ -953,6 +989,9 @@ impl SectionWrites {
     /// `POST /api/v1/sections/{name}/safe-defaults`, given the child's plan (the caller holds
     /// the lock while asking for it).
     pub fn safe_defaults(&self, name: &str, plan: Plan) -> Outcome {
+        if self.is_removed_by_operator(name) {
+            return detail(409, "section was removed by an operator");
+        }
         self.write_defaults(name, plan, None)
     }
 
