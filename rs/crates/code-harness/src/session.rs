@@ -1518,7 +1518,12 @@ const ALL_CATEGORIES: [&str; 7] = [
 ///   too), one of the agent's own
 ///   network tools is `network`, its own file-reading tools are reads, its own file-changing tools
 ///   are `edit_workspace`, its own bookkeeping tools are nothing, and a call of kind `other` nobody
-///   can tell is all seven categories at once.
+///   can tell is all seven categories at once;
+/// - ACP kind `think` (#4227): `code-actions` maps `think` to `Action::None` (`approval: "never"`,
+///   "Read-only."), so `category_for` returns `None`; it is placed in `read_workspace` (the one
+///   category whose default is `Always`, so normal thinking stays allowed with no card, while
+///   setting reading or every category to `Never` refuses it with no card and stops it in the
+///   backstop).
 fn categories_of(
     harness: &str,
     tool_call: &JValue,
@@ -1559,6 +1564,11 @@ fn categories_of(
                 categories.push(category);
             }
         }
+    }
+    // #4227: `think` maps to `Action::None` (`category_for` -> `None`), leaving `categories` empty;
+    // put it under `read_workspace` so Never refuses it (and default Always allows it with no card).
+    if tool_call.get("kind").as_str() == Some("think") && !categories.contains(&"read_workspace") {
+        categories.push("read_workspace");
     }
     categories
 }
