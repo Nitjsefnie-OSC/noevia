@@ -347,15 +347,25 @@ jobs:
             ref=${pair#*:}
             [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::${pair%%:*} noevia-rs pin '$ref' is not a 40-char SHA"; exit 1; }
             git merge-base --is-ancestor "$ref" HEAD || { echo "::error::${pair%%:*} noevia-rs pin $ref is not in this repo's history"; exit 1; }
-            # The model manager alone may pin a subtree of this repo's own history (ARG NOEVIA_RS_SUBTREE=rs): the commit
-            # then carries rs/Cargo.toml instead of a root Cargo.toml. check-services-rs-pins.sh refuses it elsewhere.
-            if [ "${pair%%:*}" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
-              git cat-file -e "$ref:rs/Cargo.toml" || { echo "::error::model-manager subtree pin $ref has no rs/Cargo.toml"; exit 1; }
+            # model-manager (ARG NOEVIA_RS_SUBTREE=rs) and dav-parse (NOEVIA_RS_SUBTREE=rs in dav-parse.lock) may pin
+            # an rs/ subtree of this repo's own history: the commit then carries rs/Cargo.toml instead of a root
+            # Cargo.toml and must already be on origin/main. check-services-rs-pins.sh refuses it for other sidecars.
+            name=${pair%%:*}
+            subtree_pin=0
+            if [ "$name" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
+              subtree_pin=1
+            elif [ "$name" = dav-parse ] && grep -q '^NOEVIA_RS_SUBTREE=' core/server/dav-parse.lock; then
+              dav_sub=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
+              [ "$dav_sub" = rs ] || { echo "::error::dav-parse NOEVIA_RS_SUBTREE '$dav_sub' is unsupported"; exit 1; }
+              subtree_pin=1
+            fi
+            if [ "$subtree_pin" = 1 ]; then
+              git cat-file -e "$ref:rs/Cargo.toml" || { echo "::error::${name} subtree pin $ref has no rs/Cargo.toml"; exit 1; }
               # ...and a commit already on main: HEAD alone would let a PR pin its own branch commit, gone after the squash merge.
               git rev-parse --verify --quiet origin/main >/dev/null || { echo "::error::no origin/main to check the subtree pin against"; exit 1; }
-              git merge-base --is-ancestor "$ref" origin/main || { echo "::error::model-manager subtree pin $ref is not in origin/main's history"; exit 1; }
+              git merge-base --is-ancestor "$ref" origin/main || { echo "::error::${name} subtree pin $ref is not in origin/main's history"; exit 1; }
             else
-              git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+              git cat-file -e "$ref:Cargo.toml" || { echo "::error::${name} pin $ref is not a noevia-rs commit"; exit 1; }
             fi
             echo "ok: ${pair%%:*} -> $ref"
           done
@@ -502,6 +512,10 @@ jobs:
           sub=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' "$lock")
           [[ -z "$sub" || "$sub" == "rs" ]] || { echo "::error::dav-parse.lock NOEVIA_RS_SUBTREE '$sub' is unsupported"; exit 1; }
           git merge-base --is-ancestor "$ref" HEAD || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not in this repo's history"; exit 1; }
+          if [ -n "$sub" ]; then
+            git rev-parse --verify --quiet origin/main >/dev/null || { echo "::error::no origin/main to check the subtree pin against"; exit 1; }
+            git merge-base --is-ancestor "$ref" origin/main || { echo "::error::dav-parse.lock subtree pin $ref is not in origin/main's history"; exit 1; }
+          fi
           cargo_blob="${ref}:${sub:+${sub}/}Cargo.toml"
           git cat-file -e "$cargo_blob" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref has no $cargo_blob"; exit 1; }
           echo "dav-parse NOEVIA_RS_REF $ref: in this repo's history"

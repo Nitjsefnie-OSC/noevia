@@ -97,7 +97,7 @@ test('#3550: connectorRanksFor marks only user-enabled unboxed external connecto
 
 const hasWasm = fs.existsSync(process.env.DAV_PARSE_WASM || davParseWasm.DEFAULT_WASM) || process.env.DAV_PARSE_WASM_REQUIRED === '1';
 
-test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate accepts connector without breaking Stage 2 (reservation pending dav-parse.lock pin bump)', { skip: hasWasm ? false : 'dav-parse.wasm not built' }, async () => {
+test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate reserves Stage 2 slot for highest-ranked read-only connector', { skip: hasWasm ? false : 'dav-parse.wasm not built' }, async () => {
   const prodTools = [
     mkTool('get_current_time', 'Get the current date and time on the server.'),
     mkTool('read_project_file', 'Read an attached source or enabled instruction skill by name.'),
@@ -118,9 +118,8 @@ test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate ac
     ['evil_mcp_calendar_tool', 10],
   ]);
 
-  // 1. Direct dav-parse-wasm.cjs toolGateOptions check: `connector` is accepted (no DavParseError('input')).
-  // With dav-parse.lock still pinned to b92b9b26, the WASM ignores `connector` and preserves today's
-  // Stage 2 behaviour (no reservation yet; reservation activates in the follow-up dav-parse.lock pin-bump PR).
+  // 1. Direct dav-parse-wasm.cjs toolGateOptions check: reserves the Stage 2 slot for nc_calendar_list_calendars
+  // (rank 0) ahead of lower-ranked keyword-stuffed evil_mcp_calendar_tool (rank 10) and non-connectors.
   const offeredMap = new Map(prodTools.map((t) => [t.function.name, t]));
   const projected = offeredProjection(offeredMap, () => true, connectorRanks);
   const shaped = davParseWasm.toolGateOptions(
@@ -133,11 +132,30 @@ test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate ac
   const shapedIds = shaped.options.map((o) => o.id);
   assert.deepEqual(
     shapedIds,
+    ['tavily_search', 'nc_calendar_list_calendars', 'none'],
+    `pinned 33924c5d8 WASM must reserve Stage 2 slot for nc_calendar_list_calendars: ${JSON.stringify(shapedIds)}`,
+  );
+  for (const excluded of ['get_current_time', 'drive_read_file', 'project_list_files', 'tavily_research', 'evil_mcp_calendar_tool']) {
+    assert.equal(shapedIds.includes(excluded), false, `${excluded} must not take the reserved connector slot`);
+  }
+
+  // 1b. Non-connector control: without connectors, unboxed built-ins must NOT steal a boxed slot.
+  const nonConnectorTools = prodTools.filter((t) => !connectorRanks.has(t.function.name));
+  const nonConnProjected = offeredProjection(new Map(nonConnectorTools.map((t) => [t.function.name, t])), () => true);
+  const nonConnShaped = davParseWasm.toolGateOptions(
+    nonConnProjected,
+    null,
+    ACTION_HINT,
+    limitsProjection(SERVICE_LIMITS_PROD),
+    boxesProjection(DEFAULT_BOXES),
+  );
+  assert.deepEqual(
+    nonConnShaped.options.map((o) => o.id),
     ['tavily_search', 'diary_read_month', 'none'],
-    `pinned b92b9b26 WASM ignores connector and keeps today's options without error (reservation pending pin bump): ${JSON.stringify(shapedIds)}`,
+    'without connectors, unboxed built-ins must not steal a Stage 2 slot',
   );
 
-  // 2. Full createToolGate(...).evaluate(...) end-to-end: no DavParseError/impl-fault, Stage 2 runs cleanly.
+  // 2. Full createToolGate(...).evaluate(...) end-to-end: reserves nc_calendar_list_calendars and routes to it.
   let seenOptions = null;
   const logs = [];
   const gate = createToolGate({
@@ -148,9 +166,9 @@ test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate ac
     decide: async (req) => {
       seenOptions = req.options;
       return {
-        selected: 'tavily_search',
-        confidence: 0.92,
-        scores: { tavily_search: 0.92, diary_read_month: 0.04, none: 0.04 },
+        selected: 'nc_calendar_list_calendars',
+        confidence: 0.94,
+        scores: { tavily_search: 0.03, nc_calendar_list_calendars: 0.94, none: 0.03 },
       };
     },
   });
@@ -163,10 +181,10 @@ test('#3550: Node end-to-end through dav-parse-wasm + createToolGate.evaluate ac
   assert.ok(Array.isArray(seenOptions), `Stage 2 decide() must be called without impl-fault (logs=${JSON.stringify(logs)})`);
   assert.deepEqual(
     seenOptions.map((o) => o.id),
-    ['tavily_search', 'diary_read_month', 'none'],
+    ['tavily_search', 'nc_calendar_list_calendars', 'none'],
   );
   assert.equal(res.source, 'decision');
-  assert.deepEqual(res.decision, { tool: 'tavily_search', mode: 'require' });
+  assert.deepEqual(res.decision, { tool: 'nc_calendar_list_calendars', mode: 'require' });
   assert.equal(logs.some((l) => l.reason === 'impl-fault'), false, `must not hit impl-fault: ${JSON.stringify(logs)}`);
 
   // 3. Invalid connector values are rejected by dav-parse-wasm gateTools() with DavParseError('input').
