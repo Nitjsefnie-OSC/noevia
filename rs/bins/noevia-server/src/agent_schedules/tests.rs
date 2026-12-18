@@ -920,7 +920,7 @@ fn resolve_pending_drops_disabled_or_deleted_and_picks_up_edited_prompt_and_titl
     disable.enabled = Some(false);
     update(d.path(), "qa-a", &paused.id, &disable, NOW + 4).unwrap();
 
-    remove(d.path(), "qa-a", &deleted.id, NOW + 5).unwrap();
+    delete(d.path(), "qa-a", &deleted.id, NOW + 5).unwrap();
 
     let pending = vec![
         (
