@@ -751,9 +751,13 @@ pub async fn serve(app: &Arc<App>, peer_ip: IpAddr, req: Request<Body>) -> Respo
 async fn authenticate_owner_session(
     app: &Arc<App>,
     parts: &axum::http::request::Parts,
-) -> Result<server_auth::Identity, Response<Body>> {
-    let path = identity::whatwg_pathname(parts)
-        .ok_or_else(|| no_store_json(StatusCode::BAD_REQUEST, json!({ "error": "bad_request" })))?;
+) -> Result<server_auth::Identity, Box<Response<Body>>> {
+    let path = identity::whatwg_pathname(parts).ok_or_else(|| {
+        Box::new(no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "bad_request" }),
+        ))
+    })?;
     let creds = identity::creds_of(parts);
     let app_clone = Arc::clone(app);
     let now_ms = identity::now_ms();
@@ -763,29 +767,29 @@ async fn authenticate_owner_session(
     .await;
     let id = match res {
         Ok(Ok(id)) => id,
-        Ok(Err(rej)) => return Err(rej.into_response()),
-        Err(_) => return Err(identity::Rejection::Unavailable.into_response()),
+        Ok(Err(rej)) => return Err(Box::new(rej.into_response())),
+        Err(_) => return Err(Box::new(identity::Rejection::Unavailable.into_response())),
     };
     if !matches!(id.credential, Credential::Session { .. })
         || id.user.role != Role::Admin
         || !id.user.diary_enabled
     {
-        return Err(no_store_json(
+        return Err(Box::new(no_store_json(
             StatusCode::FORBIDDEN,
             json!({ "error": "owner_session_required" }),
-        ));
+        )));
     }
     Ok(id)
 }
 
-async fn read_bounded_body(body: Body) -> Result<Bytes, Response<Body>> {
+async fn read_bounded_body(body: Body) -> Result<Bytes, Box<Response<Body>>> {
     axum::body::to_bytes(body, MAX_BODY_BYTES)
         .await
         .map_err(|_| {
-            no_store_json(
+            Box::new(no_store_json(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({ "error": "body_too_large" }),
-            )
+            ))
         })
 }
 
@@ -820,7 +824,7 @@ async fn serve_owner(
     let (parts, body) = req.into_parts();
     let owner = match authenticate_owner_session(app, &parts).await {
         Ok(id) => id,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let sub = path.strip_prefix(OWNER_PREFIX).unwrap_or("");
     match (&parts.method, sub) {
@@ -855,7 +859,7 @@ async fn owner_unlock(
 ) -> Response<Body> {
     let bytes = match read_bounded_body(body).await {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let req: UnlockReq = match serde_json::from_slice(&bytes) {
         Ok(r) => r,
@@ -1017,7 +1021,7 @@ async fn owner_revoke(
 ) -> Response<Body> {
     let bytes = match read_bounded_body(body).await {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let req: RevokeReq = match serde_json::from_slice(&bytes) {
         Ok(r) => r,
@@ -1199,7 +1203,7 @@ async fn owner_decide_fact(
 ) -> Response<Body> {
     let bytes = match read_bounded_body(body).await {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let req: FactDecisionReq = match serde_json::from_slice(&bytes) {
         Ok(r) => r,
@@ -1940,7 +1944,7 @@ async fn serve_internal(
         Op::FactsPropose => {
             let bytes = match read_bounded_body(body).await {
                 Ok(b) => b,
-                Err(r) => return r,
+                Err(r) => return *r,
             };
             let req: ProposeFactReq = match serde_json::from_slice(&bytes) {
                 Ok(r) => r,
