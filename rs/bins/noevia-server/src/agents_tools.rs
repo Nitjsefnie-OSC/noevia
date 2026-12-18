@@ -1425,7 +1425,7 @@ mod tests {
     fn member_without_web_search_does_not_get_web_search_tools() {
         // Case 1: account opted web-search off in preferences.
         let mut inp = base_input();
-        inp.prefs.off.push("web-search".to_owned());
+        inp.prefs.as_mut().unwrap().off.push("web-search".to_owned());
         let r = resolve_task_tools(&inp);
         assert!(!r.routes.contains_key("tavily_search"));
         assert!(!r.routes.contains_key("tavily_extract"));
@@ -1813,7 +1813,7 @@ mod tests {
     #[test]
     fn opted_in_storage_files_offers_only_reads_never_writes() {
         let mut inp = base_input();
-        inp.prefs.personal.push("storage-files".to_owned());
+        inp.prefs.as_mut().unwrap().personal.push("storage-files".to_owned());
         let r = resolve_task_tools(&inp);
         assert!(r.routes.contains_key("storage_list_folder"));
         assert!(r.routes.contains_key("storage_read_file"));
