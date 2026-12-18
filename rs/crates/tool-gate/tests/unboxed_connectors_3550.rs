@@ -145,12 +145,14 @@ fn prod_offer_with(extra: Vec<Tool>) -> Vec<Tool> {
 }
 
 fn run_options(tools: &[Tool], prefer: &[&str], hint: Option<&str>, limits: Limits) -> Vec<Opt> {
-    let Ok(offered) = Offered::new(tools, &mut work()) else {
-        panic!("Offered::new failed for test fixture");
+    let offered = Offered::new(tools, &mut work());
+    assert!(offered.is_ok(), "Offered::new failed: {offered:?}");
+    let Ok(offered) = offered else {
+        return Vec::new();
     };
     let pref: Vec<Option<Vec<u16>>> = prefer.iter().map(|k| Some(u(k))).collect();
     let hint_u = hint.map(u);
-    let Ok((_, opts)) = options(
+    let res = options(
         &offered,
         if prefer.is_empty() {
             None
@@ -161,10 +163,9 @@ fn run_options(tools: &[Tool], prefer: &[&str], hint: Option<&str>, limits: Limi
         Some(limits),
         &boxes(),
         &mut work(),
-    ) else {
-        panic!("options() failed for test fixture");
-    };
-    opts
+    );
+    assert!(res.is_ok(), "options() failed: {res:?}");
+    res.map_or_else(|_| Vec::new(), |(_, opts)| opts)
 }
 
 fn stub_pick(opts: &[Opt], keywords: &[&str]) -> String {
@@ -203,14 +204,18 @@ fn core_builtins_never_steal_reserved_connector_slot_3550() {
                 && !ids.contains(&"read_project_file".to_string()),
             "core built-ins must not steal the reserved connector slot: {ids:?}"
         );
-        let Some(cal_opt) = opts.iter().find(|o| text(&o.id) == "calendar_list_events") else {
-            panic!("calendar_list_events missing from {ids:?}");
-        };
+        let cal_opt = opts.iter().find(|o| text(&o.id) == "calendar_list_events");
         assert!(
-            cal_opt.label.len() >= TARGET_LABEL_CHARS as usize,
-            "calendar label must stay readable (>= 40 chars): {:?}",
-            text(&cal_opt.label)
+            cal_opt.is_some(),
+            "calendar_list_events missing from {ids:?}"
         );
+        if let Some(cal_opt) = cal_opt {
+            assert!(
+                cal_opt.label.len() >= TARGET_LABEL_CHARS as usize,
+                "calendar label must stay readable (>= 40 chars): {:?}",
+                text(&cal_opt.label)
+            );
+        }
         assert_eq!(
             stub_pick(&opts, &["calendar", "meetings"]),
             "calendar_list_events"
