@@ -40,6 +40,10 @@ pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
 pub const HERMES_DIARY_ALLOWED_IPS: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
+/// Dedicated unpublished internal bind address for Hermes Diary bridge Surface B.
+pub const HERMES_DIARY_BIND: &str = "NOEVIA_HERMES_DIARY_BIND";
+/// Explicit opt-in (`^1$`) to allow loopback/Docker-bridge CIDRs or loopback bind.
+pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).

@@ -626,6 +626,14 @@ async fn server_main(
     // POST /v1/mcp/discovery nor the front's warm pass can race ahead of the loopback bind.
     #[cfg(feature = "rust-storage-reads")]
     let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
+    let _hermes_diary_internal =
+        match noevia_server::hermes_diary_bridge::start_internal(&app, stop_rx.clone()).await {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(1);
+            }
+        };
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (

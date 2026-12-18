@@ -1,5 +1,5 @@
 //! End-to-end HTTP security & functional tests for the owner-explicit, local-only, read-only
-//! Hermes Diary bridge (`docs/spec-hermes-diary-bridge.md`, approved D1–D10).
+//! Hermes Diary bridge (`docs/spec-hermes-diary-bridge.md`, approved D1–D10, R71 F1–F11).
 //!
 //! Uses ONLY synthetic temp SQLite databases, synthetic secrets.key, and an in-process synthetic
 //! mock Diary HTTP sidecar — NEVER touches any live Diary or real user data.
@@ -15,6 +15,10 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use noevia_server::config::Config;
+use noevia_server::hermes_diary_bridge::{
+    self, MAX_BYTES_PER_GRANT, MAX_CALLS_PER_GRANT, MAX_CONTEXT_BYTES, MAX_DAY_BYTES,
+};
+use noevia_server::App;
 use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -29,20 +33,22 @@ use tokio::sync::oneshot;
 
 const OWNER_A: &str = "00000000-0000-4000-8000-0000000000a1";
 const OWNER_B: &str = "00000000-0000-4000-8000-0000000000b2";
+const OWNER_NO_DIARY: &str = "00000000-0000-4000-8000-0000000000d4";
 const MEMBER: &str = "00000000-0000-4000-8000-0000000000c3";
+
 const COOKIE_A: &str = "cowork_session=qa-token-owner-a; cowork_csrf=csrf";
 const COOKIE_B: &str = "cowork_session=qa-token-owner-b; cowork_csrf=csrf";
+const COOKIE_NO_DIARY: &str = "cowork_session=qa-token-owner-nodiary; cowork_csrf=csrf";
 const COOKIE_MEMBER: &str = "cowork_session=qa-token-member; cowork_csrf=csrf";
 const DEVICE_A: &str = "nva_qa-device-access-owner-a";
+const SERVICE_INF_A: &str = "nvs_qa-service-inference-owner-a";
+const SERVICE_INF_B: &str = "nvs_qa-service-inference-owner-b";
+const LEGACY_TOKEN: &str = "qa-synthetic-legacy-admin-token-0123456789";
+
 const SYNTHETIC_SECRET_LINE: &str = "SYNTHETIC_DIARY_SECRET_999_NEVER_IN_LOGS";
 const SYNTHETIC_FACT_1: &str = "Owner prefers concise bullet points and dark coffee.";
 const SYNTHETIC_FACT_2: &str = "Owner goes trail running on Saturday mornings.";
 const DAY_MS: i64 = 86_400_000;
-
-const LOCAL_PROVIDER: &str =
-    r#"{"kind":"llamacpp","external":false,"baseUrl":"http://127.0.0.1:8080/v1","label":"Local"}"#;
-const CLOUD_PROVIDER: &str =
-    r#"{"kind":"openai","external":true,"baseUrl":"https://api.openai.com/v1","label":"OpenAI"}"#;
 
 fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
@@ -66,6 +72,8 @@ struct SidecarCall {
 #[derive(Clone, Default)]
 struct MockDiaryState {
     calls: Arc<Mutex<Vec<SidecarCall>>>,
+    large_day_log: Arc<Mutex<Option<String>>>,
+    large_context: Arc<Mutex<Option<String>>>,
 }
 
 fn record_sidecar_call(st: &MockDiaryState, method: &str, path: &str, headers: &HeaderMap) {
@@ -77,7 +85,7 @@ fn record_sidecar_call(st: &MockDiaryState, method: &str, path: &str, headers: &
     let assertion_ok = headers
         .get("x-cowork-tenant-assertion")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|a| a.starts_with("v2."));
+        .is_some_and(|s| s.starts_with("v2."));
     st.calls.lock().unwrap().push(SidecarCall {
         method: method.to_owned(),
         path: path.to_owned(),
@@ -94,23 +102,19 @@ async fn mock_months(State(st): State<MockDiaryState>, headers: HeaderMap) -> Js
 async fn mock_day(
     State(st): State<MockDiaryState>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Json<Value> {
-    let q = uri.query().unwrap_or("");
-    record_sidecar_call(&st, "GET", &format!("/api/day?{q}"), &headers);
-    if q.contains("month=2026-12") {
-        let log = format!(
-            "## Wednesday, December 16, 2026\n### 09:00 — Morning\nDec 16 synthetic entry\n\
-             ## Thursday, December 17, 2026\n### 10:00 — Work\n{SYNTHETIC_SECRET_LINE}\n\
-             ## Friday, December 18, 2026\n### 11:00 — Evening\nDec 18 synthetic entry\n"
-        );
-        return Json(json!({ "month": "2026-12", "log": log, "standing": "" }));
+    let qs = q.unwrap_or_default();
+    record_sidecar_call(&st, "GET", &format!("/api/day?{qs}"), &headers);
+    if let Some(big) = st.large_day_log.lock().unwrap().clone() {
+        return Json(json!({ "today": "2026-12-18", "log": big }));
     }
-    Json(json!({
-        "day": "2026-12-18",
-        "today_log": format!("## Friday, December 18, 2026\n### 08:00 — Today\n{SYNTHETIC_SECRET_LINE}"),
-        "standing": ""
-    }))
+    let log = format!(
+        "## Tuesday, December 1, 2026\nEarly month entry.\n\
+         ## Thursday, December 10, 2026\nMid month synthetic entry: {SYNTHETIC_SECRET_LINE}\n\
+         ## Friday, December 18, 2026\nToday synthetic entry: {SYNTHETIC_SECRET_LINE}\n"
+    );
+    Json(json!({ "today": "2026-12-18", "log": log }))
 }
 
 async fn mock_read_file(
@@ -120,10 +124,13 @@ async fn mock_read_file(
 ) -> Json<Value> {
     let path = body.get("path").and_then(Value::as_str).unwrap_or("");
     record_sidecar_call(&st, "POST", &format!("/api/file:{path}"), &headers);
-    Json(json!({
-        "path": path,
-        "content": format!("# Synthetic Memory\n{SYNTHETIC_SECRET_LINE}\n")
-    }))
+    let content = st
+        .large_context
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| format!("# Synthetic Memory\n{SYNTHETIC_SECRET_LINE}\n"));
+    Json(json!({ "path": path, "content": content }))
 }
 
 struct Reply {
@@ -182,21 +189,20 @@ fn cookie_hdrs(addr: SocketAddr, cookie: &str) -> Vec<String> {
     ]
 }
 
-fn bridge_hdrs(token: &str, sid: &str, provider: Option<&str>) -> Vec<String> {
+fn bridge_hdrs(token: &str, sid: &str, lease: Option<&str>) -> Vec<String> {
     let mut h = vec![
         format!("Authorization: Bearer {token}"),
         format!("X-Hermes-Session-Id: {sid}"),
-        "X-Noevia-Model-Id: local-qwen".into(),
         "Content-Type: application/json".into(),
     ];
-    if let Some(p) = provider {
-        h.push(format!("X-Noevia-Model-Provider: {p}"));
+    if let Some(l) = lease {
+        h.push(format!("X-Noevia-Turn-Lease: {l}"));
     }
     h
 }
 
 fn seed(dir: &Path) {
-    // Synthetic 32-byte secrets.key for HKDF-SHA256 grant signing.
+    // Synthetic 32-byte secrets.key for HKDF-SHA256 grant & lease signing.
     std::fs::write(dir.join("secrets.key"), [0x5au8; 32]).unwrap();
     let db_p = server_store::db_path(dir);
     if let Some(parent) = db_p.parent() {
@@ -208,10 +214,11 @@ fn seed(dir: &Path) {
     ))
     .unwrap();
     let n = now_ms();
-    for (id, role, tok) in [
-        (OWNER_A, "admin", "qa-token-owner-a"),
-        (OWNER_B, "admin", "qa-token-owner-b"),
-        (MEMBER, "member", "qa-token-member"),
+    for (id, role, diary_en, tok) in [
+        (OWNER_A, "admin", 1, "qa-token-owner-a"),
+        (OWNER_B, "admin", 1, "qa-token-owner-b"),
+        (OWNER_NO_DIARY, "admin", 0, "qa-token-owner-nodiary"),
+        (MEMBER, "member", 1, "qa-token-member"),
     ] {
         db.execute(
             "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic',?2,'x',?1,1,1)",
@@ -219,8 +226,8 @@ fn seed(dir: &Path) {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO user_features(user_id,diary_enabled,updated_at) VALUES(?1,1,1)",
-            [id],
+            "INSERT INTO user_features(user_id,diary_enabled,updated_at) VALUES(?1,?2,1)",
+            (id, diary_en),
         )
         .unwrap();
         db.execute(
@@ -229,6 +236,7 @@ fn seed(dir: &Path) {
         )
         .unwrap();
     }
+    // Device token (`nva_`) for OWNER_A.
     db.execute(
         "INSERT INTO device_grants VALUES('qa-dev-a',?1,'Phone',?2,?2,?3,'127.0.0.1','ua')",
         (OWNER_A, n, n + DAY_MS),
@@ -239,12 +247,72 @@ fn seed(dir: &Path) {
         (sha256_hex(DEVICE_A), n, n + DAY_MS),
     )
     .unwrap();
+
+    // Service inference tokens (`nvs_`) for OWNER_A and OWNER_B.
+    for (gid, uid, tok) in [
+        ("qa-svc-inf-a", OWNER_A, SERVICE_INF_A),
+        ("qa-svc-inf-b", OWNER_B, SERVICE_INF_B),
+    ] {
+        db.execute(
+            "INSERT INTO device_grants VALUES(?1,?2,'service:hermes:inference',?3,?3,?4,'127.0.0.1','svc')",
+            (gid, uid, n, n + DAY_MS),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO device_tokens VALUES(?1,?2,'access',?3,?4,NULL,NULL)",
+            (sha256_hex(tok), gid, n, n + DAY_MS),
+        )
+        .unwrap();
+    }
+
+    // Seed per-user roles + a spoofed cloud provider row with `"external": false` (F1 regression).
+    for uid in [OWNER_A, OWNER_B] {
+        let udir = server_projects::store::user_dir(dir, uid).unwrap();
+        std::fs::create_dir_all(&udir).unwrap();
+        std::fs::write(
+            udir.join("auto-roles.json"),
+            serde_json::to_string(&json!({
+                "fast": "local-qwen",
+                "smart": "provider:custom-openai/gpt-4o",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            udir.join("providers.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": "custom-openai",
+                    "kind": "openai",
+                    "label": "Custom OpenAI",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "external": false,
+                    "enabled": true
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+    }
 }
 
-async fn boot(
+struct Booted {
+    public_addr: SocketAddr,
+    internal_addr: SocketAddr,
+    app: Arc<App>,
+    mock: MockDiaryState,
+    _shutdown_pub: oneshot::Sender<()>,
+    _shutdown_int: oneshot::Sender<()>,
+}
+
+async fn boot_with_opts(
     dir: &Path,
     bridge_enabled: bool,
-) -> (SocketAddr, MockDiaryState, oneshot::Sender<()>) {
+    allowed_ips: &str,
+    allow_loopback: bool,
+    trust_proxy: bool,
+    with_internal_bind: bool,
+) -> Booted {
     let mock = MockDiaryState::default();
     let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_addr = mock_listener.local_addr().unwrap();
@@ -257,14 +325,26 @@ async fn boot(
         let _ = axum::serve(mock_listener, mock_router).await;
     });
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let pub_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let public_addr = pub_listener.local_addr().unwrap();
+    let int_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let internal_addr = int_listener.local_addr().unwrap();
+
     let mut env: HashMap<&str, String> = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
         ("UI_DATA_DIR", dir.display().to_string()),
-        ("TRUST_PROXY", "true".into()),
+        (
+            "TRUST_PROXY",
+            if trust_proxy { "true" } else { "false" }.into(),
+        ),
         ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true".into()),
-        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("NOEVIA_GATEWAY", "1".into()),
+        ("MODEL_MANAGER_KIND", "llamacpp".into()),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
+        ("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret".into()),
+        ("LEGACY_AUTH_COMPAT", "true".into()),
+        ("UI_AUTH_TOKEN", LEGACY_TOKEN.into()),
+        ("PUBLIC_ORIGIN", format!("http://{public_addr}")),
         ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
         ("DIARY_BASE_URL", format!("http://{mock_addr}")),
         (
@@ -275,76 +355,150 @@ async fn boot(
     ]);
     if bridge_enabled {
         env.insert("NOEVIA_HERMES_DIARY_BRIDGE", "1".into());
-        env.insert(
-            "NOEVIA_HERMES_DIARY_ALLOWED_IPS",
-            "127.0.0.1/32,::1/128".into(),
-        );
+        env.insert("NOEVIA_HERMES_DIARY_ALLOWED_IPS", allowed_ips.into());
+        if allow_loopback {
+            env.insert("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK", "1".into());
+        }
+        if with_internal_bind {
+            env.insert("NOEVIA_HERMES_DIARY_BIND", internal_addr.to_string());
+        }
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
-    let router = noevia_server::router(app);
-    let (tx, rx) = oneshot::channel::<()>();
+    let pub_router = noevia_server::router(Arc::clone(&app));
+    let int_router = hermes_diary_bridge::internal_router(Arc::clone(&app));
+
+    let (tx_pub, rx_pub) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let _ = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<noevia_server::serve::Conn>(),
+            pub_listener,
+            pub_router.into_make_service_with_connect_info::<noevia_server::serve::Conn>(),
         )
         .with_graceful_shutdown(async {
-            let _ = rx.await;
+            let _ = rx_pub.await;
         })
         .await;
     });
-    (addr, mock, tx)
+
+    let (tx_int, rx_int) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            int_listener,
+            int_router.into_make_service_with_connect_info::<noevia_server::serve::Conn>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = rx_int.await;
+        })
+        .await;
+    });
+
+    Booted {
+        public_addr,
+        internal_addr,
+        app,
+        mock,
+        _shutdown_pub: tx_pub,
+        _shutdown_int: tx_int,
+    }
+}
+
+async fn boot_default(dir: &Path, enabled: bool) -> Booted {
+    boot_with_opts(dir, enabled, "127.0.0.1/32,::1/128", true, true, true).await
+}
+
+async fn mint_local_lease(public_addr: SocketAddr, svc_token: &str, sid: &str) -> String {
+    let r = send(
+        public_addr,
+        "POST",
+        "/v1/diary-bridge/lease",
+        &[
+            format!("Authorization: Bearer {svc_token}"),
+            "Content-Type: application/json".into(),
+        ],
+        &json!({ "hermesSessionId": sid, "model": "fast" }).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200, "mint lease failed: {}", r.body);
+    r.json()["leaseToken"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
 async fn bridge_is_off_by_default_and_inert() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
-    let (addr, mock, shutdown) = boot(tmp.path(), false).await;
+    let b = boot_default(tmp.path(), false).await;
 
     let r1 = send(
-        addr,
+        b.public_addr,
         "GET",
         "/api/diary/hermes-bridge/status",
-        &cookie_hdrs(addr, COOKIE_A),
+        &cookie_hdrs(b.public_addr, COOKIE_A),
         "",
     )
     .await;
     assert_eq!(r1.status, 404);
     assert_eq!(r1.json()["error"], "bridge_disabled");
+    assert!(r1.has_header_substr("cache-control: private, no-store"));
 
-    let r2 = send(addr, "GET", "/api/internal/hermes-diary/v1/months", &[], "").await;
+    let r2 = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &[],
+        "",
+    )
+    .await;
     assert_eq!(r2.status, 404);
     assert_eq!(r2.json()["error"], "bridge_disabled");
-    assert!(mock.calls.lock().unwrap().is_empty());
 
-    let _ = shutdown.send(());
+    // Gateway lease endpoint is also inert when bridge is OFF.
+    let r3 = send(
+        b.public_addr,
+        "POST",
+        "/v1/diary-bridge/lease",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","model":"fast"}"#,
+    )
+    .await;
+    assert_eq!(r3.status, 404);
+    assert!(b.mock.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn owner_unlock_read_only_cross_tenant_refusals_and_fact_approval_flow() {
+async fn surface_a_auth_csrf_and_credential_isolation() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
-    let (addr, mock, shutdown) = boot(tmp.path(), true).await;
+    let b = boot_default(tmp.path(), true).await;
 
-    // --- 1. Auth separation on Surface A ---
-    let unauth = send(addr, "POST", "/api/diary/hermes-bridge/unlock", &[], "{}").await;
-    assert_eq!(unauth.status, 401);
-
-    let member_try = send(
-        addr,
+    // 1. Unauthenticated -> 401
+    let unauth = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_MEMBER),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(unauth.status, 401);
+
+    // 2. Member session -> 403 owner_session_required
+    let member_try = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_MEMBER),
         r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
     )
     .await;
     assert_eq!(member_try.status, 403);
     assert_eq!(member_try.json()["error"], "owner_session_required");
 
+    // 3. Valid nva_ device token -> 403 owner_session_required
     let device_try = send(
-        addr,
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
         &[
@@ -355,587 +509,1175 @@ async fn owner_unlock_read_only_cross_tenant_refusals_and_fact_approval_flow() {
     )
     .await;
     assert_eq!(device_try.status, 403);
+    assert_eq!(device_try.json()["error"], "owner_session_required");
 
-    // Explicit owner confirmation required; read-only scopes only; TTL capped at 60m.
-    let unconfirmed = send(
-        addr,
+    // 4. Service token (`nvs_`) -> 403 (cannot unlock Surface A)
+    let svc_try = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":false}"#,
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
     )
     .await;
-    assert_eq!(unconfirmed.status, 400);
+    assert_eq!(svc_try.status, 403);
 
-    let write_scope = send(
-        addr,
+    // 5. Legacy UI_AUTH_TOKEN -> 403 owner_session_required
+    let legacy_try = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":true,"scope":["write"]}"#,
+        &[
+            format!("Authorization: Bearer {LEGACY_TOKEN}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
     )
     .await;
-    assert_eq!(write_scope.status, 400);
+    assert_eq!(legacy_try.status, 403);
+    assert_eq!(legacy_try.json()["error"], "owner_session_required");
 
-    let bad_ttl = send(
-        addr,
+    // 6. Admin with diary_enabled = 0 -> 403 owner_session_required
+    let no_diary_try = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":true,"ttlMinutes":61}"#,
+        &cookie_hdrs(b.public_addr, COOKIE_NO_DIARY),
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
     )
     .await;
-    assert_eq!(bad_ttl.status, 400);
+    assert_eq!(no_diary_try.status, 403);
+    assert_eq!(no_diary_try.json()["error"], "owner_session_required");
 
-    // Owner A unlocks session `sess-1`.
-    let unlock = send(
-        addr,
+    // 7. Surface A CSRF & Origin checks on POST
+    let missing_csrf = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-1","confirmed":true,"ttlMinutes":15}"#,
+        &[
+            format!("Cookie: {COOKIE_A}"),
+            format!("Origin: http://{}", b.public_addr),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
     )
     .await;
-    assert_eq!(unlock.status, 200, "unlock failed: {}", unlock.body);
-    assert!(unlock.has_header_substr("cache-control: private, no-store"));
-    assert!(!unlock.has_header_substr("set-cookie:"));
-    let uj = unlock.json();
-    let grant_id = uj["grantId"].as_str().unwrap().to_owned();
-    let token = uj["grantToken"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("ndb1."));
-    assert_eq!(uj["diaryTainted"], true);
+    assert_eq!(missing_csrf.status, 403);
 
-    // --- 2. Session taint policy (D6/D7/D8) ---
-    let pol = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/session-policy",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
+    let wrong_csrf = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &[
+            format!("Cookie: {COOKIE_A}"),
+            "X-CSRF-Token: wrong-csrf-token".into(),
+            format!("Origin: http://{}", b.public_addr),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(wrong_csrf.status, 403);
+
+    let bad_origin = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &[
+            format!("Cookie: {COOKIE_A}"),
+            "X-CSRF-Token: csrf".into(),
+            "Origin: https://evil.example".into(),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(bad_origin.status, 403);
+
+    // 8. HEAD on Surface A refused
+    let head_a = send(
+        b.public_addr,
+        "HEAD",
+        "/api/diary/hermes-bridge/status",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
         "",
     )
     .await;
-    assert_eq!(pol.status, 200);
-    assert_eq!(pol.json()["diaryTainted"], true);
-    assert_eq!(pol.json()["allowExternalProviders"], false);
-    assert_eq!(pol.json()["allowExternalTools"], false);
-    assert_eq!(pol.json()["ephemeralTranscript"], true);
+    assert_eq!(head_a.status, 405);
+}
+
+#[tokio::test]
+async fn network_isolation_internal_listener_forwarding_headers_and_ip_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let b = boot_default(tmp.path(), true).await;
+
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-net","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-net").await;
+
+    // 1. Public :8021 listener REFUSES Surface B (403 internal_listener_required).
+    let on_public = send(
+        b.public_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-net", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(on_public.status, 403);
+    assert_eq!(on_public.json()["error"], "internal_listener_required");
+
+    // 2. Internal listener REFUSES every forwarding header (X-Forwarded-For, Forwarded, X-Real-IP, CF-Connecting-IP).
+    for hdr in [
+        "X-Forwarded-For: 203.0.113.5",
+        "Forwarded: for=203.0.113.5",
+        "X-Real-IP: 203.0.113.5",
+        "CF-Connecting-IP: 203.0.113.5",
+    ] {
+        let mut h = bridge_hdrs(&token, "sess-net", Some(&lease));
+        h.push(hdr.into());
+        let r = send(
+            b.internal_addr,
+            "GET",
+            "/api/internal/hermes-diary/v1/months",
+            &h,
+            "",
+        )
+        .await;
+        assert_eq!(r.status, 403, "expected refusal for {hdr}");
+        assert_eq!(r.json()["error"], "proxy_headers_forbidden");
+    }
+
+    // 3. Dedicated IP-refusal test: allowlist permits only a different private host, so connecting from 127.0.0.1 -> 403 ip_not_allowed!
+    let b_strict = boot_with_opts(
+        tmp.path(),
+        true,
+        "10.99.0.1/32", // host-hygiene: allow private-ipv4 -- synthetic IP refusal test
+        false,
+        true,
+        false,
+    )
+    .await;
+    let r_ip = send(
+        b_strict.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-net", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(r_ip.status, 403);
+    assert_eq!(r_ip.json()["error"], "ip_not_allowed");
+    assert!(b.mock.calls.lock().unwrap().is_empty());
+    assert!(b_strict.mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn gateway_lease_op7_cloud_refusal_and_persistent_taint_enforcement() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let b = boot_default(tmp.path(), true).await;
+
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-f1","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+
+    // 1. Cloud provider row labelled `external: false` (custom-openai -> https://api.openai.com/v1)
+    // MUST be refused by `POST /v1/diary-bridge/lease` via `provider_egress` op 7!
+    let cloud_false_lease = send(
+        b.public_addr,
+        "POST",
+        "/v1/diary-bridge/lease",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"hermesSessionId":"sess-f1","model":"fast","providerId":"custom-openai"}"#,
+    )
+    .await;
+    assert_eq!(cloud_false_lease.status, 403);
     assert_eq!(
-        pol.json()["memoryWriteMode"],
-        "owner_approved_proposals_only"
+        cloud_false_lease.json()["error"]["code"],
+        "local_model_required"
     );
 
-    // --- 3. Refuse writes, deletes, exports, query-string tokens, cloud models, bad tools ---
-    for (m, p) in [
-        ("POST", "/api/internal/hermes-diary/v1/entries/append"),
-        ("POST", "/api/internal/hermes-diary/v1/entries/edit"),
-        ("PUT", "/api/internal/hermes-diary/v1/file"),
-        ("DELETE", "/api/internal/hermes-diary/v1/day"),
-        ("GET", "/api/internal/hermes-diary/v1/workspace-export"),
+    // 2. Role resolving to `provider:*` (`smart`) or direct `provider:*` ref -> 403 local_model_required
+    for req_m in ["smart", "provider:custom-openai/gpt-4o"] {
+        let r = send(
+            b.public_addr,
+            "POST",
+            "/v1/diary-bridge/lease",
+            &[
+                format!("Authorization: Bearer {SERVICE_INF_A}"),
+                "Content-Type: application/json".into(),
+            ],
+            &json!({ "hermesSessionId": "sess-f1", "model": req_m }).to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 403, "expected refusal for model={req_m}");
+        assert_eq!(r.json()["error"]["code"], "local_model_required");
+    }
+
+    // 3. Spoofed client header X-Noevia-Model-Provider WITHOUT server-issued lease -> 403 local_model_required!
+    let mut spoof_h = bridge_hdrs(&token, "sess-f1", None);
+    spoof_h.push(
+        r#"X-Noevia-Model-Provider: {"kind":"llamacpp","external":false,"baseUrl":"http://127.0.0.1:8080/v1","label":"Spoofed"}"#.into(),
+    );
+    let spoofed = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &spoof_h,
+        "",
+    )
+    .await;
+    assert_eq!(spoofed.status, 403);
+    assert_eq!(spoofed.json()["error"], "local_model_required");
+
+    // 4. Forged lease token or lease for another session -> 403 local_model_required!
+    let forged_lease = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-f1", Some("ndl1.eyJ2IjoxfQ.badtag")),
+        "",
+    )
+    .await;
+    assert_eq!(forged_lease.status, 403);
+    assert_eq!(forged_lease.json()["error"], "local_model_required");
+
+    let other_sid_lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-other").await;
+    let wrong_sid_lease = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-f1", Some(&other_sid_lease)),
+        "",
+    )
+    .await;
+    assert_eq!(wrong_sid_lease.status, 403);
+    assert_eq!(wrong_sid_lease.json()["error"], "local_model_required");
+
+    // 5. Valid server-issued lease for `sess-f1` (`model: "fast"` -> `local-qwen`) SUCCEEDS!
+    let good_lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-f1").await;
+    let ok_read = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-f1", Some(&good_lease)),
+        "",
+    )
+    .await;
+    assert_eq!(ok_read.status, 200);
+    assert_eq!(ok_read.json()["months"], json!(["2026-11", "2026-12"]));
+
+    // 6. Gateway `/v1/chat/completions` refuses external provider for Diary-tainted `sess-f1`
+    //    AND taint persists across a fresh server restart!
+    let tainted_chat = send(
+        b.public_addr,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "X-Hermes-Session-Id: sess-f1".into(),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"smart","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(tainted_chat.status, 403);
+    assert_eq!(
+        tainted_chat.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
+
+    // Reboot a brand-new App on the same `data_dir` and prove taint STILL blocks external chat!
+    drop(b);
+    let b2 = boot_default(tmp.path(), true).await;
+    let tainted_after_restart = send(
+        b2.public_addr,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "X-Hermes-Session-Id: sess-f1".into(),
+            "Content-Type: application/json".into(),
+        ],
+        r#"{"model":"provider:custom-openai/gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(tainted_after_restart.status, 403);
+    assert_eq!(
+        tainted_after_restart.json()["error"]["code"],
+        "diary_tainted_external_refused"
+    );
+    // And `/v1/models` hides the external `smart` role for the tainted session.
+    let models_tainted = send(
+        b2.public_addr,
+        "GET",
+        "/v1/models",
+        &[
+            format!("Authorization: Bearer {SERVICE_INF_A}"),
+            "X-Hermes-Session-Id: sess-f1".into(),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(models_tainted.status, 200);
+    let models_json = models_tainted.json();
+    let ids: Vec<&str> = models_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"fast"));
+    assert!(!ids.contains(&"smart"));
+}
+
+#[tokio::test]
+async fn read_only_narrow_scope_cross_tenant_audit_isolation_and_atomic_revoke() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let b = boot_default(tmp.path(), true).await;
+
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-probes","confirmed":true,"ttlMinutes":15}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let gid = unlock.json()["grantId"].as_str().unwrap().to_owned();
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-probes").await;
+
+    let unlock_narrow = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-narrow","confirmed":true,"scope":["months"]}"#,
+    )
+    .await;
+    assert_eq!(unlock_narrow.status, 200);
+    let tok_narrow = unlock_narrow.json()["grantToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lease_narrow = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-narrow").await;
+
+    // F6: Narrow ["months"] grant is refused on /day, /range, /context, /facts/propose, /facts/approved.
+    for (method, path, body) in [
+        (
+            "GET",
+            "/api/internal/hermes-diary/v1/day?date=2026-12-18",
+            "",
+        ),
+        (
+            "GET",
+            "/api/internal/hermes-diary/v1/range?from=2026-12-01&to=2026-12-10",
+            "",
+        ),
+        (
+            "GET",
+            "/api/internal/hermes-diary/v1/context?path=MEMORY.md",
+            "",
+        ),
+        ("GET", "/api/internal/hermes-diary/v1/facts/approved", ""),
+        (
+            "POST",
+            "/api/internal/hermes-diary/v1/facts/propose",
+            r#"{"fact":"Valid short fact.","sourceScope":"months"}"#,
+        ),
     ] {
         let r = send(
-            addr,
-            m,
-            p,
-            &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
+            b.internal_addr,
+            method,
+            path,
+            &bridge_hdrs(&tok_narrow, "sess-narrow", Some(&lease_narrow)),
+            body,
+        )
+        .await;
+        assert_eq!(r.status, 403, "expected scope refusal on {method} {path}");
+        assert_eq!(r.json()["error"], "route_forbidden");
+    }
+
+    // F9 + Structural read-only refusals (writes, deletes, exports, AND HEAD!).
+    for (method, path) in [
+        ("HEAD", "/api/internal/hermes-diary/v1/day?date=2026-12-18"),
+        ("PUT", "/api/internal/hermes-diary/v1/day"),
+        ("POST", "/api/internal/hermes-diary/v1/entries"),
+        ("DELETE", "/api/internal/hermes-diary/v1/day"),
+        ("POST", "/api/internal/hermes-diary/v1/export"),
+        ("PATCH", "/api/internal/hermes-diary/v1/context"),
+    ] {
+        let r = send(
+            b.internal_addr,
+            method,
+            path,
+            &bridge_hdrs(&token, "sess-probes", Some(&lease)),
             "{}",
         )
         .await;
-        assert!(
-            r.status == 403 || r.status == 405,
-            "{m} {p} must be refused, got {} {}",
-            r.status,
-            r.body
-        );
-        assert_eq!(r.json()["error"], "route_forbidden");
+        assert_eq!(r.status, 403, "expected refusal for {method} {path}");
+        if method == "HEAD" {
+            assert!(r.body.is_empty());
+        } else {
+            assert_eq!(r.json()["error"], "route_forbidden");
+        }
     }
-    assert!(
-        mock.calls.lock().unwrap().is_empty(),
-        "zero sidecar calls on refused writes"
-    );
 
+    // `?token=` query string refused.
     let q_tok = send(
-        addr,
+        b.internal_addr,
         "GET",
         &format!("/api/internal/hermes-diary/v1/months?token={token}"),
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
+        &[],
         "",
     )
     .await;
     assert_eq!(q_tok.status, 400);
     assert_eq!(q_tok.json()["error"], "query_token_forbidden");
 
-    let cloud_try = send(
-        addr,
+    // Cross-tenant header & query overrides refused (including X-Noevia-User-Id — F10).
+    for (extra_hdr, extra_q) in [
+        (Some(format!("X-Cowork-User-ID: {OWNER_B}")), ""),
+        (Some(format!("X-Noevia-User-Id: {OWNER_B}")), ""),
+        (None, &format!("?userId={OWNER_B}")),
+    ] {
+        let mut h = bridge_hdrs(&token, "sess-probes", Some(&lease));
+        if let Some(eh) = extra_hdr {
+            h.push(eh);
+        }
+        let r = send(
+            b.internal_addr,
+            "GET",
+            &format!("/api/internal/hermes-diary/v1/months{extra_q}"),
+            &h,
+            "",
+        )
+        .await;
+        assert_eq!(r.status, 403);
+        assert_eq!(r.json()["error"], "cross_tenant_forbidden");
+    }
+
+    // F3: session_mismatch with raw secret payload NEVER writes raw header into audit logs!
+    let mismatch_h = bridge_hdrs(&token, "SECRET_RAW_HDR_LEAK_XYZ_999", Some(&lease));
+    let mismatch = send(
+        b.internal_addr,
         "GET",
         "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-1", Some(CLOUD_PROVIDER)),
+        &mismatch_h,
         "",
     )
     .await;
-    assert_eq!(cloud_try.status, 403);
-    assert_eq!(cloud_try.json()["error"], "local_model_required");
+    assert_eq!(mismatch.status, 403);
+    assert_eq!(mismatch.json()["error"], "session_mismatch");
 
-    let missing_prov = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-1", None),
-        "",
-    )
-    .await;
-    assert_eq!(missing_prov.status, 403);
-    assert_eq!(missing_prov.json()["error"], "local_model_required");
-
-    let mut bad_tool_hdrs = bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER));
-    bad_tool_hdrs.push("X-Hermes-Tool-Name: tavily_search".into());
+    // Tool name check: non-diary refused.
+    let mut bad_tool_h = bridge_hdrs(&token, "sess-probes", Some(&lease));
+    bad_tool_h.push("X-Hermes-Tool-Name: web_search".into());
     let bad_tool = send(
-        addr,
+        b.internal_addr,
         "GET",
         "/api/internal/hermes-diary/v1/months",
-        &bad_tool_hdrs,
+        &bad_tool_h,
         "",
     )
     .await;
     assert_eq!(bad_tool.status, 403);
     assert_eq!(bad_tool.json()["error"], "invalid_diary_tool");
 
-    let wrong_sid = send(
-        addr,
+    // F10: Invalid / overlong ?tz= fails closed (400 invalid_tz) with 0 sidecar calls.
+    let bad_tz = send(
+        b.internal_addr,
         "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-OTHER", Some(LOCAL_PROVIDER)),
+        &format!("/api/internal/hermes-diary/v1/day?tz={}", "A".repeat(80)),
+        &bridge_hdrs(&token, "sess-probes", Some(&lease)),
         "",
     )
     .await;
-    assert_eq!(wrong_sid.status, 403);
-    assert_eq!(wrong_sid.json()["error"], "session_mismatch");
+    assert_eq!(bad_tz.status, 400);
+    assert_eq!(bad_tz.json()["error"], "invalid_tz");
 
-    // --- 4. Cross-tenant refusals (header, query param, and Surface A cross-owner actions) ---
-    let mut xtenant_hdr = bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER));
-    xtenant_hdr.push(format!("X-Cowork-User-ID: {OWNER_B}"));
-    let xt1 = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &xtenant_hdr,
-        "",
-    )
-    .await;
-    assert_eq!(xt1.status, 403);
-    assert_eq!(xt1.json()["error"], "cross_tenant_forbidden");
+    assert!(b.mock.calls.lock().unwrap().is_empty());
 
-    let xt2 = send(
-        addr,
-        "GET",
-        &format!("/api/internal/hermes-diary/v1/months?userId={OWNER_B}"),
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(xt2.status, 403);
-    assert_eq!(xt2.json()["error"], "cross_tenant_forbidden");
-
-    let xt_revoke = send(
-        addr,
-        "POST",
-        "/api/diary/hermes-bridge/revoke",
-        &cookie_hdrs(addr, COOKIE_B),
-        &json!({ "grantId": grant_id }).to_string(),
-    )
-    .await;
-    assert_eq!(xt_revoke.status, 403);
-    assert_eq!(xt_revoke.json()["error"], "cross_tenant_forbidden");
-
-    assert!(
-        mock.calls.lock().unwrap().is_empty(),
-        "still zero sidecar calls after all refusals"
-    );
-
-    // --- 5. Legitimate read-only bounded reads (with signed v2 tenant assertions for OWNER_A) ---
-    let months = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(months.status, 200, "months failed: {}", months.body);
-    assert_eq!(months.json()["months"], json!(["2026-11", "2026-12"]));
-
-    let day17 = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/day?date=2026-12-17",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(day17.status, 200);
-    let day17_text = day17.json()["text"].as_str().unwrap().to_owned();
-    assert!(day17_text.contains(SYNTHETIC_SECRET_LINE));
-    assert!(!day17_text.contains("Dec 16 synthetic entry"));
-    assert!(!day17_text.contains("Dec 18 synthetic entry"));
-
-    let range_ok = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/range?from=2026-12-16&to=2026-12-18",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(range_ok.status, 200);
-    assert_eq!(range_ok.json()["entries"], 3);
-
-    // Date range > 14 days refused before hitting sidecar.
-    let calls_before_big_range = mock.calls.lock().unwrap().len();
-    let range_too_big = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/range?from=2026-12-01&to=2026-12-20",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(range_too_big.status, 400);
-    assert_eq!(range_too_big.json()["error"], "range_too_large");
-    assert_eq!(mock.calls.lock().unwrap().len(), calls_before_big_range);
-
-    // Context file allowlist: MEMORY.md allowed, traversal & Entries refused.
-    let ctx_ok = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/context?path=MEMORY.md",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(ctx_ok.status, 200);
-    assert!(ctx_ok.json()["text"]
-        .as_str()
-        .unwrap()
-        .contains("Synthetic Memory"));
-
-    let ctx_bad = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/context?path=../secrets.key",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(ctx_bad.status, 403);
-    assert_eq!(ctx_bad.json()["error"], "path_forbidden");
-
-    // Cross-tenant Hermes session ID collision: OWNER_B cannot unlock a session tainted by OWNER_A.
-    let hijack_sid = send(
-        addr,
+    // F10: Atomic mixed cross-tenant revoke — OWNER_B cannot mutate own grant when mixing OWNER_A's grantId.
+    let unlock_b = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_B),
-        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        r#"{"hermesSessionId":"sess-b","confirmed":true}"#,
     )
     .await;
-    assert_eq!(hijack_sid.status, 403);
-    assert_eq!(hijack_sid.json()["error"], "cross_tenant_forbidden");
-
-    // Verify EVERY upstream call to synthetic Diary sidecar was strictly read-only for OWNER_A with a v2 assertion.
-    {
-        let calls = mock.calls.lock().unwrap();
-        assert!(!calls.is_empty());
-        for c in calls.iter() {
-            assert!(
-                (c.method == "GET" && (c.path == "/api/months" || c.path.starts_with("/api/day")))
-                    || (c.method == "POST" && c.path == "/api/file:MEMORY.md"),
-                "unexpected non-readonly sidecar call: {} {}",
-                c.method,
-                c.path
-            );
-            assert_eq!(c.user_id, OWNER_A, "cross-tenant sidecar call: {c:?}");
-            assert!(c.assertion_prefix_ok, "missing v2 tenant assertion: {c:?}");
-        }
-    }
-
-    // --- 6. Approved D6 per-fact proposal & owner-approve/reject flow ---
-    // Raw Diary quote refused.
-    let raw_quote = send(
-        addr,
-        "POST",
-        "/api/internal/hermes-diary/v1/facts/propose",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        &json!({
-            "fact": format!("## Friday, December 18, 2026 **Me:** {SYNTHETIC_SECRET_LINE}"),
-            "sourceScope": "2026-12-18"
-        })
-        .to_string(),
-    )
-    .await;
-    assert_eq!(raw_quote.status, 400);
-    assert_eq!(raw_quote.json()["error"], "raw_diary_quote_forbidden");
-
-    // Propose Fact 1 and Fact 2 -> both remain Pending (NOT saved yet!).
-    let p1 = send(
-        addr,
-        "POST",
-        "/api/internal/hermes-diary/v1/facts/propose",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        &json!({ "fact": SYNTHETIC_FACT_1, "sourceScope": "2026-12-17" }).to_string(),
-    )
-    .await;
-    assert_eq!(p1.status, 202);
-    assert_eq!(p1.json()["status"], "pending");
-    assert_eq!(p1.json()["saved"], false);
-    let p1_id = p1.json()["proposalId"].as_str().unwrap().to_owned();
-
-    let p2 = send(
-        addr,
-        "POST",
-        "/api/internal/hermes-diary/v1/facts/propose",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        &json!({ "fact": SYNTHETIC_FACT_2, "sourceScope": "2026-12-18" }).to_string(),
-    )
-    .await;
-    assert_eq!(p2.status, 202);
-    let p2_id = p2.json()["proposalId"].as_str().unwrap().to_owned();
-
-    // Before owner approval, Hermes sees ZERO approved facts.
-    let pre_approved = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/facts/approved",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(pre_approved.status, 200);
-    assert_eq!(pre_approved.json()["facts"].as_array().unwrap().len(), 0);
-
-    // Owner B cannot view or approve Owner A's proposed facts!
-    let b_facts = send(
-        addr,
-        "GET",
-        "/api/diary/hermes-bridge/facts",
-        &cookie_hdrs(addr, COOKIE_B),
-        "",
-    )
-    .await;
-    assert_eq!(b_facts.status, 200);
-    assert_eq!(b_facts.json()["pending"].as_array().unwrap().len(), 0);
-
-    let b_approve = send(
-        addr,
-        "POST",
-        "/api/diary/hermes-bridge/facts/approve",
-        &cookie_hdrs(addr, COOKIE_B),
-        &json!({ "proposalId": p1_id }).to_string(),
-    )
-    .await;
-    assert_eq!(b_approve.status, 403);
-    assert_eq!(b_approve.json()["error"], "cross_tenant_forbidden");
-
-    // Owner A approves Fact 1 and rejects Fact 2.
-    let a_approve = send(
-        addr,
-        "POST",
-        "/api/diary/hermes-bridge/facts/approve",
-        &cookie_hdrs(addr, COOKIE_A),
-        &json!({ "proposalId": p1_id }).to_string(),
-    )
-    .await;
-    assert_eq!(a_approve.status, 200);
-    assert_eq!(a_approve.json()["status"], "approved");
-
-    let a_reject = send(
-        addr,
-        "POST",
-        "/api/diary/hermes-bridge/facts/reject",
-        &cookie_hdrs(addr, COOKIE_A),
-        &json!({ "proposalId": p2_id }).to_string(),
-    )
-    .await;
-    assert_eq!(a_reject.status, 200);
-    assert_eq!(a_reject.json()["status"], "rejected");
-
-    // Double decision refused (409).
-    let a_reapprove = send(
-        addr,
-        "POST",
-        "/api/diary/hermes-bridge/facts/approve",
-        &cookie_hdrs(addr, COOKIE_A),
-        &json!({ "proposalId": p2_id }).to_string(),
-    )
-    .await;
-    assert_eq!(a_reapprove.status, 409);
-
-    // Now Hermes sees ONLY Fact 1, and persisted file holds ONLY Fact 1.
-    let post_approved = send(
-        addr,
-        "GET",
-        "/api/internal/hermes-diary/v1/facts/approved",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
-        "",
-    )
-    .await;
-    assert_eq!(post_approved.status, 200);
-    let facts_arr = post_approved.json()["facts"].as_array().unwrap().clone();
-    assert_eq!(facts_arr.len(), 1);
-    assert_eq!(facts_arr[0]["fact"], SYNTHETIC_FACT_1);
-
-    let persisted = std::fs::read_to_string(
-        tmp.path()
-            .join("users")
-            .join(OWNER_A)
-            .join("hermes-diary-approved-facts.json"),
-    )
-    .unwrap();
-    assert!(persisted.contains(SYNTHETIC_FACT_1));
-    assert!(!persisted.contains(SYNTHETIC_FACT_2));
-
-    // --- 7. Instant revocation ---
-    let rev = send(
-        addr,
+    assert_eq!(unlock_b.status, 200);
+    let mixed_revoke = send(
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/revoke",
-        &cookie_hdrs(addr, COOKIE_A),
-        &json!({ "grantId": grant_id }).to_string(),
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        &json!({ "grantId": gid, "hermesSessionId": "sess-b" }).to_string(),
     )
     .await;
-    assert_eq!(rev.status, 200);
-    assert_eq!(rev.json()["revokedCount"], 1);
-
-    let after_revoke = send(
-        addr,
+    assert_eq!(mixed_revoke.status, 403);
+    let status_b = send(
+        b.public_addr,
         "GET",
-        "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-1", Some(LOCAL_PROVIDER)),
+        "/api/diary/hermes-bridge/status",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
         "",
     )
     .await;
-    assert_eq!(after_revoke.status, 403);
-    assert_eq!(after_revoke.json()["error"], "grant_revoked");
+    assert_eq!(
+        status_b.json()["activeGrants"].as_array().unwrap().len(),
+        1,
+        "OWNER_B grant must NOT be revoked by failed mixed cross-tenant revoke"
+    );
 
-    // --- 8. Audit completeness & ZERO confidential content in audit API + on-disk JSONL ---
-    let audit_a = send(
-        addr,
+    // F4: 505 unauthenticated requests CANNOT evict OWNER_A's audit trail!
+    for _ in 0..505 {
+        let _ = send(
+            b.internal_addr,
+            "GET",
+            "/api/internal/hermes-diary/v1/months",
+            &[],
+            "",
+        )
+        .await;
+    }
+    let audit_resp = send(
+        b.public_addr,
         "GET",
         "/api/diary/hermes-bridge/audit",
-        &cookie_hdrs(addr, COOKIE_A),
+        &cookie_hdrs(b.public_addr, COOKIE_A),
         "",
     )
     .await;
-    assert_eq!(audit_a.status, 200);
+    assert_eq!(audit_resp.status, 200);
+    let entries = audit_resp.json()["entries"].as_array().unwrap().clone();
     assert!(
-        !audit_a.body.contains(SYNTHETIC_SECRET_LINE),
-        "Diary text leaked into audit API!"
+        entries.len() >= 8,
+        "OWNER_A audit entries must survive 505 unauthenticated requests, got {}",
+        entries.len()
     );
-    assert!(
-        !audit_a.body.contains(SYNTHETIC_FACT_1),
-        "Fact text leaked into audit API!"
-    );
-    assert!(
-        !audit_a.body.contains(SYNTHETIC_FACT_2),
-        "Rejected fact leaked into audit API!"
-    );
-    assert!(
-        !audit_a.body.contains(&token),
-        "Grant token leaked into audit API!"
-    );
-
-    let entries = audit_a.json()["entries"].as_array().unwrap().clone();
-    let event_types: Vec<&str> = entries
-        .iter()
-        .filter_map(|e| e.get("eventType").and_then(Value::as_str))
-        .collect();
-    for expected in [
-        "unlock",
-        "read",
-        "fact_proposed",
-        "fact_approved",
-        "fact_rejected",
-        "denied",
-        "revoke",
-    ] {
-        assert!(
-            event_types.contains(&expected),
-            "missing audit eventType {expected} in {event_types:?}"
-        );
-    }
-
-    let disk_audit = std::fs::read_to_string(
+    let audit_disk = std::fs::read_to_string(
         tmp.path()
             .join("users")
             .join(OWNER_A)
             .join("hermes-diary-audit.jsonl"),
     )
     .unwrap();
-    assert!(
-        !disk_audit.contains(SYNTHETIC_SECRET_LINE),
-        "Diary text leaked to disk audit!"
-    );
-    assert!(
-        !disk_audit.contains(SYNTHETIC_FACT_1),
-        "Fact text leaked to disk audit!"
-    );
-    assert!(
-        !disk_audit.contains(&token),
-        "Grant token leaked to disk audit!"
-    );
-
-    // Owner B cannot see Owner A's audit entries.
-    let audit_b = send(
-        addr,
-        "GET",
-        "/api/diary/hermes-bridge/audit",
-        &cookie_hdrs(addr, COOKIE_B),
-        "",
-    )
-    .await;
-    assert_eq!(audit_b.status, 200);
-    assert_eq!(audit_b.json()["entries"].as_array().unwrap().len(), 0);
-
-    let _ = shutdown.send(());
+    for forbidden in [
+        "SECRET_RAW_HDR_LEAK_XYZ_999",
+        token.as_str(),
+        lease.as_str(),
+    ] {
+        assert!(
+            !audit_resp.body.contains(forbidden),
+            "leaked {forbidden} in audit API"
+        );
+        assert!(
+            !audit_disk.contains(forbidden),
+            "leaked {forbidden} in audit disk JSONL"
+        );
+    }
 }
 
 #[tokio::test]
-async fn rate_limit_blocks_seventh_read_within_minute() {
+async fn bounded_reads_d6_fact_flow_and_loud_persist_failure() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
-    let (addr, mock, shutdown) = boot(tmp.path(), true).await;
+    let b = boot_default(tmp.path(), true).await;
 
     let unlock = send(
-        addr,
+        b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/unlock",
-        &cookie_hdrs(addr, COOKIE_A),
-        r#"{"hermesSessionId":"sess-rate","confirmed":true}"#,
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-1","confirmed":true,"ttlMinutes":15}"#,
     )
     .await;
     assert_eq!(unlock.status, 200);
     let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-1").await;
 
-    for i in 0..6 {
+    // Valid bounded reads (day, range, context).
+    let day = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/day?date=2026-12-18",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(day.status, 200);
+    assert!(day.json()["content"]
+        .as_str()
+        .unwrap()
+        .contains("Today synthetic entry"));
+
+    let range = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/range?from=2026-12-05&to=2026-12-18",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(range.status, 200);
+    assert_eq!(range.json()["daysMatched"], 2);
+
+    let ctx = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/context?path=MEMORY.md",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(ctx.status, 200);
+
+    // Verify all sidecar calls were strictly read-only for OWNER_A with v2 assertions.
+    {
+        let calls = b.mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        for c in calls.iter() {
+            assert!(
+                (c.method == "GET" && (c.path == "/api/months" || c.path.starts_with("/api/day")))
+                    || (c.method == "POST" && c.path == "/api/file:MEMORY.md"),
+                "unexpected sidecar call: {c:?}"
+            );
+            assert_eq!(c.user_id, OWNER_A);
+            assert!(c.assertion_prefix_ok);
+        }
+    }
+
+    // D6 fact proposal + owner approve/reject + F8 loud I/O failure.
+    let prop1 = send(
+        b.internal_addr,
+        "POST",
+        "/api/internal/hermes-diary/v1/facts/propose",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        &json!({ "fact": SYNTHETIC_FACT_1, "sourceScope": "day:2026-12-18" }).to_string(),
+    )
+    .await;
+    assert_eq!(prop1.status, 202);
+    assert_eq!(prop1.json()["saved"], false);
+    let pid1 = prop1.json()["proposalId"].as_str().unwrap().to_owned();
+
+    let prop2 = send(
+        b.internal_addr,
+        "POST",
+        "/api/internal/hermes-diary/v1/facts/propose",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        &json!({ "fact": SYNTHETIC_FACT_2, "sourceScope": "context:MEMORY.md" }).to_string(),
+    )
+    .await;
+    assert_eq!(prop2.status, 202);
+    let pid2 = prop2.json()["proposalId"].as_str().unwrap().to_owned();
+
+    // Cross-tenant fact approval & sid hijack refused.
+    let cross_approve = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/facts/approve",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        &json!({ "proposalId": pid1 }).to_string(),
+    )
+    .await;
+    assert_eq!(cross_approve.status, 403);
+
+    let sid_hijack = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_B),
+        r#"{"hermesSessionId":"sess-1","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(sid_hijack.status, 403);
+    assert_eq!(sid_hijack.json()["error"], "cross_tenant_forbidden");
+
+    // F8: Simulate disk write failure by placing a directory at the destination file path.
+    let facts_file = tmp
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-approved-facts.json");
+    std::fs::create_dir_all(&facts_file).unwrap();
+    let fail_approve = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/facts/approve",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "proposalId": pid1 }).to_string(),
+    )
+    .await;
+    assert_eq!(fail_approve.status, 500);
+    assert_eq!(fail_approve.json()["error"], "fact_persist_failed");
+    std::fs::remove_dir(&facts_file).unwrap();
+
+    // Now approval succeeds cleanly, and prop2 is rejected.
+    let ok_approve = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/facts/approve",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "proposalId": pid1 }).to_string(),
+    )
+    .await;
+    assert_eq!(ok_approve.status, 200);
+
+    let ok_reject = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/facts/reject",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "proposalId": pid2 }).to_string(),
+    )
+    .await;
+    assert_eq!(ok_reject.status, 200);
+
+    // /facts/approved returns ONLY approved fact #1 and writes a "facts_read" audit entry.
+    let approved_list = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/facts/approved",
+        &bridge_hdrs(&token, "sess-1", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(approved_list.status, 200);
+    assert_eq!(approved_list.json()["facts"].as_array().unwrap().len(), 1);
+    assert_eq!(approved_list.json()["facts"][0]["fact"], SYNTHETIC_FACT_1);
+
+    // Verify ZERO confidential text, facts, or tokens leaked into audit API or disk JSONL!
+    let audit_resp = send(
+        b.public_addr,
+        "GET",
+        "/api/diary/hermes-bridge/audit",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(audit_resp.status, 200);
+    let entries = audit_resp.json()["entries"].as_array().unwrap().clone();
+    assert!(entries.iter().any(|e| e["eventType"] == "facts_read"));
+    assert!(entries.iter().any(|e| e["eventType"] == "fact_proposed"));
+    let audit_disk = std::fs::read_to_string(
+        tmp.path()
+            .join("users")
+            .join(OWNER_A)
+            .join("hermes-diary-audit.jsonl"),
+    )
+    .unwrap();
+    for forbidden in [
+        SYNTHETIC_SECRET_LINE,
+        SYNTHETIC_FACT_1,
+        SYNTHETIC_FACT_2,
+        token.as_str(),
+        lease.as_str(),
+    ] {
+        assert!(
+            !audit_resp.body.contains(forbidden),
+            "leaked {forbidden} in audit API"
+        );
+        assert!(
+            !audit_disk.contains(forbidden),
+            "leaked {forbidden} in audit disk JSONL"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_account_eligibility_invalid_source_scope_and_instant_revoke() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let b = boot_default(tmp.path(), true).await;
+
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-elig","confirmed":true,"ttlMinutes":15}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let gid = unlock.json()["grantId"].as_str().unwrap().to_owned();
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-elig").await;
+
+    // F8: strict sourceScope grammar refuses arbitrary text.
+    let bad_scope = send(
+        b.internal_addr,
+        "POST",
+        "/api/internal/hermes-diary/v1/facts/propose",
+        &bridge_hdrs(&token, "sess-elig", Some(&lease)),
+        r#"{"fact":"Valid short fact.","sourceScope":"arbitrary-diary-text-leak"}"#,
+    )
+    .await;
+    assert_eq!(bad_scope.status, 400);
+    assert_eq!(bad_scope.json()["error"], "invalid_source_scope");
+
+    // F5: Live DB eligibility re-check on EVERY Surface B call (diary_enabled=0, demote to member, disable user).
+    let db = Connection::open(server_store::db_path(tmp.path())).unwrap();
+    let calls_before = b.mock.calls.lock().unwrap().len();
+
+    db.execute(
+        "UPDATE user_features SET diary_enabled=0 WHERE user_id=?1",
+        [OWNER_A],
+    )
+    .unwrap();
+    let r_diary_off = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-elig", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(r_diary_off.status, 403);
+    assert_eq!(r_diary_off.json()["error"], "account_not_eligible");
+
+    db.execute(
+        "UPDATE user_features SET diary_enabled=1 WHERE user_id=?1",
+        [OWNER_A],
+    )
+    .unwrap();
+    db.execute("UPDATE users SET role='member' WHERE id=?1", [OWNER_A])
+        .unwrap();
+    let r_demoted = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-elig", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(r_demoted.status, 403);
+
+    db.execute(
+        "UPDATE users SET role='admin', disabled_at=1 WHERE id=?1",
+        [OWNER_A],
+    )
+    .unwrap();
+    let r_disabled = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-elig", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(r_disabled.status, 403);
+    assert_eq!(b.mock.calls.lock().unwrap().len(), calls_before);
+
+    // Instant revoke invalidates grant immediately.
+    db.execute("UPDATE users SET disabled_at=NULL WHERE id=?1", [OWNER_A])
+        .unwrap();
+    let rev = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/revoke",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        &json!({ "grantId": gid }).to_string(),
+    )
+    .await;
+    assert_eq!(rev.status, 200);
+    let after_rev = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-elig", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(after_rev.status, 403);
+    assert_eq!(after_rev.json()["error"], "grant_revoked");
+}
+
+#[tokio::test]
+async fn rate_limits_lockout_caps_clipping_concurrency_expiry_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let b = boot_default(tmp.path(), true).await;
+
+    let unlock = send(
+        b.public_addr,
+        "POST",
+        "/api/diary/hermes-bridge/unlock",
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        r#"{"hermesSessionId":"sess-lim","confirmed":true}"#,
+    )
+    .await;
+    assert_eq!(unlock.status, 200);
+    let gid = unlock.json()["grantId"].as_str().unwrap().to_owned();
+    let token = unlock.json()["grantToken"].as_str().unwrap().to_owned();
+    let lease = mint_local_lease(b.public_addr, SERVICE_INF_A, "sess-lim").await;
+
+    // 1. Per-call 16 KiB /day and 32 KiB /context clipping (`truncated: true`).
+    *b.mock.large_day_log.lock().unwrap() = Some("x".repeat(MAX_DAY_BYTES + 4096));
+    let big_day = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/day",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(big_day.status, 200);
+    assert_eq!(big_day.json()["truncated"], true);
+    assert_eq!(
+        big_day.json()["content"].as_str().unwrap().len(),
+        MAX_DAY_BYTES
+    );
+
+    *b.mock.large_context.lock().unwrap() = Some("y".repeat(MAX_CONTEXT_BYTES + 4096));
+    let big_ctx = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/context?path=MEMORY.md",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(big_ctx.status, 200);
+    assert_eq!(big_ctx.json()["truncated"], true);
+    assert_eq!(
+        big_ctx.json()["content"].as_str().unwrap().len(),
+        MAX_CONTEXT_BYTES
+    );
+
+    // 2. Remaining 4 reads succeed (total 6/min), 7th returns 429 rate_limited.
+    for _ in 0..4 {
         let r = send(
-            addr,
+            b.internal_addr,
             "GET",
             "/api/internal/hermes-diary/v1/months",
-            &bridge_hdrs(&token, "sess-rate", Some(LOCAL_PROVIDER)),
+            &bridge_hdrs(&token, "sess-lim", Some(&lease)),
             "",
         )
         .await;
-        assert_eq!(r.status, 200, "read #{i} failed: {}", r.body);
+        assert_eq!(r.status, 200);
     }
     let seventh = send(
-        addr,
+        b.internal_addr,
         "GET",
         "/api/internal/hermes-diary/v1/months",
-        &bridge_hdrs(&token, "sess-rate", Some(LOCAL_PROVIDER)),
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
         "",
     )
     .await;
     assert_eq!(seventh.status, 429);
     assert_eq!(seventh.json()["error"], "rate_limited");
-    assert_eq!(mock.calls.lock().unwrap().len(), 6);
 
-    let _ = shutdown.send(());
+    // 3. /session-policy does NOT refresh idle timer (F6), and idle/TTL expiry returns 403 grant_expired.
+    let near_idle = now_ms() - (4 * 60 * 1000 + 59_000);
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(&gid, None, Some(near_idle), None, None, None,));
+    let pol = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/session-policy",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(pol.status, 200);
+    assert_eq!(
+        b.app.hermes_diary_bridge.test_grant_last_used_ms(&gid),
+        Some(near_idle),
+        "/session-policy must NOT refresh last_used_ms (F6)"
+    );
+    // Simulate crossing 5-minute idle threshold without any read — if /session-policy had refreshed
+    // `last_used_ms`, this check would still fail; instead explicitly test past-idle & past-TTL:
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(
+            &gid,
+            None,
+            Some(now_ms() - 301_000),
+            None,
+            None,
+            None,
+        ));
+    let idle_exp = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/session-policy",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(idle_exp.status, 403);
+    assert_eq!(idle_exp.json()["error"], "grant_expired");
+
+    // 4. Concurrency guard (in_flight=true -> 429 rate_limited), 20-call cap & 128 KiB byte cap (-> 429 cap_exceeded), TTL expiry.
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(
+            &gid,
+            None,
+            Some(now_ms()),
+            Some(0),
+            Some(0),
+            Some(true),
+        ));
+    let conc = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(conc.status, 429);
+    assert_eq!(conc.json()["error"], "rate_limited");
+
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(
+            &gid,
+            None,
+            Some(now_ms()),
+            Some(MAX_CALLS_PER_GRANT),
+            Some(0),
+            Some(false),
+        ));
+    let call_cap = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(call_cap.status, 429);
+    assert_eq!(call_cap.json()["error"], "cap_exceeded");
+
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(
+            &gid,
+            None,
+            Some(now_ms()),
+            Some(0),
+            Some(MAX_BYTES_PER_GRANT),
+            Some(false),
+        ));
+    let byte_cap = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(byte_cap.status, 429);
+    assert_eq!(byte_cap.json()["error"], "cap_exceeded");
+
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .test_mutate_grant_for_verification(
+            &gid,
+            Some(now_ms() - 1000),
+            Some(now_ms()),
+            Some(0),
+            Some(0),
+            Some(false),
+        ));
+    let ttl_exp = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(ttl_exp.status, 403);
+    assert_eq!(ttl_exp.json()["error"], "grant_expired");
+
+    // 5. Bad-token lockout: 10 forged ndb1. tokens -> 401; 11th -> 429 rate_limited.
+    for _ in 0..10 {
+        let bad = send(
+            b.internal_addr,
+            "GET",
+            "/api/internal/hermes-diary/v1/months",
+            &bridge_hdrs("ndb1.eyJ2IjoxfQ.forgedtag", "sess-lim", Some(&lease)),
+            "",
+        )
+        .await;
+        assert_eq!(bad.status, 401);
+    }
+    let locked = send(
+        b.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease)),
+        "",
+    )
+    .await;
+    assert_eq!(locked.status, 429);
+    assert_eq!(locked.json()["error"], "rate_limited");
+
+    // 6. Server restart invalidates grants (`401 grant_invalid`) while preserving audit history on disk!
+    drop(b);
+    let b2 = boot_default(tmp.path(), true).await;
+    let lease2 = mint_local_lease(b2.public_addr, SERVICE_INF_A, "sess-lim").await;
+    let after_restart = send(
+        b2.internal_addr,
+        "GET",
+        "/api/internal/hermes-diary/v1/months",
+        &bridge_hdrs(&token, "sess-lim", Some(&lease2)),
+        "",
+    )
+    .await;
+    assert_eq!(after_restart.status, 401);
+    assert_eq!(after_restart.json()["error"], "grant_invalid");
+
+    // Persisted audit log still readable via Surface A after restart (F4).
+    let audit_after_restart = send(
+        b2.public_addr,
+        "GET",
+        "/api/diary/hermes-bridge/audit",
+        &cookie_hdrs(b2.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(audit_after_restart.status, 200);
+    assert!(!audit_after_restart.json()["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
