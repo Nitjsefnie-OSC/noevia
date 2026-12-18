@@ -166,12 +166,15 @@ def eval_option_b(
     cases: list[dict[str, Any]],
     *,
     api_key: str | None = None,
+    lane: str | None = None,
     use_grammar: bool = True,
     max_tokens: int = 4,
     limit: int | None = None,
 ) -> dict[str, Any]:
     run_cases = cases[:limit] if limit else cases
     headers = {"Content-Type": "application/json", "X-Noevia-Client": "l62-eval"}
+    if lane:
+        headers["X-Noevia-Class"] = lane
     if api_key:
         headers["X-Noevia-Class-Token"] = api_key
 
@@ -284,6 +287,7 @@ def main() -> int:
     ap.add_argument("--url", default="http://127.0.0.1:18096")
     ap.add_argument("--model", default="")
     ap.add_argument("--api-key-env", default="")
+    ap.add_argument("--lane", default=None, help="Optional X-Noevia-Class header (e.g. user)")
     ap.add_argument("--max-tokens", type=int, default=4)
     ap.add_argument("--no-grammar", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
@@ -303,6 +307,7 @@ def main() -> int:
             args.model,
             cases,
             api_key=api_key,
+            lane=args.lane,
             use_grammar=not args.no_grammar,
             max_tokens=args.max_tokens,
             limit=args.limit or None,
