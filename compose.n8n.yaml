@@ -29,8 +29,10 @@ services:
     security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs:
-      - /tmp
-      - /home/node/.cache  # host-hygiene: allow home-path -- container-internal path of the n8n image
+      - /tmp:mode=1777
+      # Docker 29+ copies the overlay2 mountpoint owner/mode (0755 root:root) onto bare tmpfs mounts,
+      # causing EACCES on mkdir inside the n8n cache dir for uid 1000 (node) under read_only + cap_drop ALL.
+      - /home/node/.cache:uid=1000,gid=1000,mode=0700  # host-hygiene: allow home-path -- container-internal path of the n8n image
     mem_limit: ${N8N_MEM_LIMIT:-2g}
     cpus: ${N8N_CPUS:-2.0}
     pids_limit: 512

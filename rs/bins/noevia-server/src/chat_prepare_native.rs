@@ -2084,6 +2084,9 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return Outcome::Response(refused);
+    }
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
@@ -3152,19 +3155,29 @@ async fn serve(
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
         // noevia-rs#920: the Diary grounding line, kept unless the gate runs a Diary tool on this turn.
         let grounding = offered.diary_grounding(&tool_turn);
+        // #3550: deterministic provenance ranks for user-enabled external connectors (no text scoring).
+        let boxed_names = crate::chat_decision_native::boxed_tool_names();
+        let connector_ranks = offer::connector_ranks(&tool_turn, &sel, &boxed_names);
         Ok::<_, &'static str>((
             offered,
             route_note_none,
             route_note_some,
             write_turn,
             grounding,
+            connector_ranks,
         ))
     };
-    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn, mut grounding) =
-        match offer_for(&model) {
-            Ok(o) => o,
-            Err(r) => return Outcome::Defer(r),
-        };
+    let (
+        mut offered,
+        mut route_note_none,
+        mut route_note_some,
+        mut write_turn,
+        mut grounding,
+        connector_ranks,
+    ) = match offer_for(&model) {
+        Ok(o) => o,
+        Err(r) => return Outcome::Defer(r),
+    };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
@@ -3189,12 +3202,14 @@ async fn serve(
                 return Outcome::Defer("decision-read");
             };
             let read_only = |n: &str| !is_write(n) && !offered.writes.iter().any(|w| w == n);
+
             let cfg = crate::chat_decision_native::GateConfig {
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
                 // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
                 web_chip: offer::web_chip_on(web_chip, body.get("turnToolboxes")),
+                connector_ranks: (!connector_ranks.is_empty()).then_some(&connector_ranks),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -3279,6 +3294,7 @@ async fn serve(
                                 route_note_some,
                                 write_turn,
                                 grounding,
+                                _,
                             ) = match offer_for(&model) {
                                 Ok(o) => o,
                                 Err(r) => return Outcome::Defer(r),

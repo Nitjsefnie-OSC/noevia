@@ -16,6 +16,20 @@
  * @param {object[]} deps.PROVIDERS   request-scoped view of the workspace's providers
  * @param {string} deps.DEFAULT_PROVIDER_ID
  */
+
+function matchesLocalGateOrigin(providerBaseUrl, inferenceBaseUrl) {
+  if (typeof providerBaseUrl !== 'string' || typeof inferenceBaseUrl !== 'string') return false;
+  if (!providerBaseUrl.trim() || !inferenceBaseUrl.trim()) return false;
+  try {
+    const a = new URL(providerBaseUrl);
+    const b = new URL(inferenceBaseUrl);
+    if ((a.protocol !== 'http:' && a.protocol !== 'https:') || a.origin !== b.origin) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
   function getProvider(id) {
     // Sign-in slice 3c: the account's subscription rows are never stored (cli-turn-client.cjs); a stored row
@@ -31,6 +45,27 @@ function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
   function providerHeaders(provider, extra) {
     const h = { 'Content-Type': 'application/json', ...(extra || {}) };
     if (provider.apiKey && provider.apiKey !== 'local') h.Authorization = `Bearer ${provider.apiKey}`;
+    // H2 / R2-M1: authenticate local default-engine user-facing calls (Node chat, vision,
+    // auto-router, framing-reasoner) on the user lane ONLY when the default provider is a local
+    // llama.cpp gate matching INFERENCE_BASE_URL's exact origin; never leak to external hosts.
+    const userToken = typeof process.env.INFERENCE_GATE_USER_TOKEN === 'string'
+      ? process.env.INFERENCE_GATE_USER_TOKEN.trim()
+      : '';
+    if (
+      userToken &&
+      provider &&
+      provider.id === DEFAULT_PROVIDER_ID &&
+      !provider.machine &&
+      !provider.external &&
+      process.env.MODEL_MANAGER_KIND === 'llamacpp' &&
+      matchesLocalGateOrigin(provider.baseUrl, process.env.INFERENCE_BASE_URL) &&
+      !Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class-token')
+    ) {
+      if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class')) {
+        h['X-Noevia-Class'] = 'user';
+      }
+      h['X-Noevia-Class-Token'] = userToken;
+    }
     return h;
   }
 

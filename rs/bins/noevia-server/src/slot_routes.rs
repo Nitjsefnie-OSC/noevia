@@ -256,7 +256,7 @@ async fn read(app: &Arc<App>, data_dir: PathBuf, who: Who, status: bool) -> Resp
 /// validate, stage and rename. Runs to completion even if the client leaves.
 async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> Response<Body> {
     let app2 = Arc::clone(app);
-    let work = tokio::spawn(async move {
+    let work = crate::egress::spawn_in_context(async move {
         tokio::task::spawn_blocking(move || {
             let _held = app2
                 .provider_slots

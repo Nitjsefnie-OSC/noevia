@@ -165,12 +165,16 @@ jobs:
           mkdir -p "$t/rs-pins"
           if [ -f "$CORE/server/dav-parse.lock" ]; then
             ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$CORE/server/dav-parse.lock" | tail -n 1)"
+            sub="$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' "$CORE/server/dav-parse.lock" | tail -n 1)"
             [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "core/server/dav-parse.lock pins '$ref', not a 40-char sha" >&2; exit 1; }
+            [ -z "$sub" ] || [ "$sub" = rs ] || { echo "core/server/dav-parse.lock pins unsupported NOEVIA_RS_SUBTREE '$sub'" >&2; exit 1; }
             [ "$(git -C ws cat-file -t "$ref^{commit}" 2>/dev/null)" = commit ] || { echo "noevia has no commit $ref" >&2; exit 1; }
             git -C ws merge-base --is-ancestor "$ref" HEAD || { echo "$ref is not in the history of noevia main" >&2; exit 1; }
-            [ "$(git -C ws cat-file -t "$ref:Cargo.toml" 2>/dev/null)" = blob ] || { echo "$ref is not a noevia-rs commit (no Cargo.toml at its root)" >&2; exit 1; }
+            cargo_blob="${ref}:${sub:+${sub}/}Cargo.toml"
+            archive_spec="${ref}${sub:+:${sub}}"
+            [ "$(git -C ws cat-file -t "$cargo_blob" 2>/dev/null)" = blob ] || { echo "$ref is not a noevia-rs commit (no $cargo_blob)" >&2; exit 1; }
             mkdir -p "$t/rs-pins/$ref"
-            git -C ws archive --format=tar "$ref" | tar -x -C "$t/rs-pins/$ref"
+            git -C ws archive --format=tar "$archive_spec" | tar -x -C "$t/rs-pins/$ref"
           fi
           git -C "$WEB" archive HEAD | tar -x -C "$t/web"
           git -C "$CORE" archive HEAD | tar -x -C "$t/core"

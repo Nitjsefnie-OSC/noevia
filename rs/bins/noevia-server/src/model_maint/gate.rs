@@ -59,7 +59,9 @@ impl GateFault {
     /// 409 `engine_busy` and 503 `maintenance_held`: work is running or another client holds it.
     pub fn busy(&self) -> bool {
         matches!(self, GateFault::Refused { status, code, .. }
-            if *status == 409 || code == "engine_busy" || code == "maintenance_held")
+            if (*status == 409 && code != "automated_load_denied")
+                || code == "engine_busy"
+                || code == "maintenance_held")
     }
     pub fn status(&self) -> u16 {
         match self {
@@ -95,7 +97,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 pub struct Gate {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     token: Option<String>,
     /// `INFERENCE_GATE_USER_TOKEN` and `INFERENCE_GATE_AGENT_TOKEN`: the secrets the gate wants
@@ -138,8 +140,8 @@ pub(super) async fn read_capped(res: &mut reqwest::Response, cap: usize) -> Opti
 
 impl Gate {
     pub fn new(base: &str, admin_token: Option<&str>) -> Result<Gate, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("inference gate client: {e}"))?;
@@ -174,6 +176,21 @@ impl Gate {
     /// The inference gate's base URL.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// True iff `url` parses as HTTP(S) and has the exact same origin (scheme, host, port) as this
+    /// gate's `base` URL. Used to guarantee `INFERENCE_GATE_USER_TOKEN` is never sent externally.
+    pub fn same_origin(&self, url: &str) -> bool {
+        let (Ok(a), Ok(b)) = (reqwest::Url::parse(&self.base), reqwest::Url::parse(url)) else {
+            return false;
+        };
+        matches!(b.scheme(), "http" | "https") && a.origin() == b.origin()
+    }
+
+    /// User-lane headers (`x-noevia-class: user`, `x-noevia-class-token`, `x-noevia-ticket`) for
+    /// local-gate calls that authenticate on the interactive user lane (e.g. native auto-router).
+    pub fn user_lane_headers(&self, ticket: &str) -> Vec<(&'static str, HeaderValue)> {
+        self.lane_headers(crate::inference_queue::Lane::User, ticket)
     }
 
     /// Whether the user lane's own secret is set and valid as an HTTP header value.
@@ -2832,5 +2849,22 @@ newline",
         // Nobody there: nothing, not an error.
         let gate = Gate::new("http://127.0.0.1:1", None).unwrap();
         assert!(gate.queue_global().await.is_none());
+    }
+
+    #[test]
+    fn automated_load_denied_409_is_not_treated_as_busy() {
+        let denied = GateFault::Refused {
+            status: 409,
+            code: "automated_load_denied".into(),
+            message: "idle".into(),
+        };
+        assert!(!denied.busy());
+
+        let busy_409 = GateFault::Refused {
+            status: 409,
+            code: "engine_busy".into(),
+            message: "busy".into(),
+        };
+        assert!(busy_409.busy());
     }
 }

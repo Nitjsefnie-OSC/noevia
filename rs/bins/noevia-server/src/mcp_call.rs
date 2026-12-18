@@ -1189,7 +1189,7 @@ pub fn op<'a>(
             stop: StopSignal::Watch(stop),
             fence: fence.clone(),
         };
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let answer = execute(&backend, &backend.calls.limits, &request).await;
             drop(backend);
             answer

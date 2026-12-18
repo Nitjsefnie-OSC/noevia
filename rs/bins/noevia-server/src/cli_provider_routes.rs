@@ -590,6 +590,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
+    if matches!(
+        target,
+        Target::Turn(_) | Target::Login(_) | Target::Input(..) | Target::Refresh(_)
+    ) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
     // A subscription sign-in needs a person at a browser: a session, never a device token or the legacy shared
     // token (which skips CSRF; T2 #4006 M1).
     if !crate::provider_routes::is_browser(&id.credential) {
@@ -767,6 +775,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
         }
         Target::Turn(cli) => {
+            // R3-1: Refuse frontier cloud CLI turns while this tenant is Diary-tainted.
+            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
             let v = match json_body_within(body, TURN_BODY_LIMIT).await {
                 Ok(v) => v,
                 Err(res) => return *res,
@@ -833,7 +845,7 @@ async fn turn_stream(
     let turn_id = conn.answer.turn_id;
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
     let (paths, user) = (paths.clone(), user.to_owned());
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let how = relay(&mut lines, &tx, TURN_LIMITS).await;
         drop(lines);
@@ -1017,7 +1029,7 @@ async fn events(
         Err(e) => return call_failed(e),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let mut ping = tokio::time::interval(PING);
         ping.tick().await;
@@ -1077,9 +1089,6 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
     }
-    let Some(paths) = app.config.cli_runner.clone() else {
-        return unavailable();
-    };
     if raw.len() > TURN_BODY_LIMIT {
         return too_large();
     }
@@ -1089,6 +1098,17 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
         return refused(Refusal::BadRequest);
     }
+    // R5-2: Refuse CLI subscription turns for Diary-tainted tenants before touching the runner.
+    if app
+        .egress_source
+        .is_tainted_async(Some(b.user_id.clone()))
+        .await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
     // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
     // only when that is a browser session of exactly this account. A device or service token's turn carries none.
     let Some(role) = browser_session_of(app, headers, &b.user_id).await else {

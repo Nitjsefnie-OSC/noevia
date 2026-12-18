@@ -1224,3 +1224,903 @@ fn approval_feed_card_round_trip_owner_scoped_and_expires() {
         .unwrap();
     assert_eq!(card2.body["approval"]["state"], "expired");
 }
+
+#[test]
+fn recover_resuming_cancels_rhythm_tick_rows_and_preserves_older_manual_waiting_run() {
+    let (_d, s) = store();
+    let (manual_id, _) = s
+        .create_run_with(A, "task", "manual", "tasks", "waiting manual", 100, false, false)
+        .unwrap()
+        .unwrap();
+    // Insert a NEWER queued rhythm_tick row alongside the older manual waiting run.
+    let tick_id = new_id();
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)              VALUES(?1,?2,'default','rhythm_tick','task','queued','tasks','staged tick',200)",
+            params![tick_id, A],
+        )
+    })
+    .unwrap();
+
+    let (count, kept) = s.recover_resuming(300).unwrap();
+    assert_eq!(count, 1, "only the rhythm_tick row should be ended");
+    assert_eq!(
+        kept,
+        Some((A.to_owned(), manual_id.clone())),
+        "older waiting manual run must be kept and NOT evicted by newer rhythm_tick row"
+    );
+    let tick_row = s.run(A, &tick_id).unwrap().unwrap();
+    assert_eq!(tick_row.state, "cancelled");
+    assert_eq!(tick_row.error_code.as_deref(), Some("restart"));
+
+    let manual_row = s.run(A, &manual_id).unwrap().unwrap();
+    assert_eq!(manual_row.state, "queued");
+}
+
+#[test]
+fn decide_speak_ledger_and_repetition_ring_enforce_isolation_caps_ttl_and_tiebreak() {
+    let (d, s) = store();
+    let limits = DecideSpeakRetentionLimits::default();
+    let t0: i64 = 1_766_000_000_000;
+
+    // L3: Opening Store executes ZERO Decide-Then-Speak DDL until the first write.
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        let tables: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'                  AND name IN ('agent_decision_events', 'agent_repetition_ring')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "L3: Store::open must not create Decide-Then-Speak tables eagerly");
+    }
+    // Reads before first write return empty with zero DDL.
+    assert!(s.decision_events(A, None, t0, limits, 20).unwrap().is_empty());
+    assert!(s.load_repetition_ring(A, "tasks", t0, limits).unwrap().is_empty());
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        let tables: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'                  AND name IN ('agent_decision_events', 'agent_repetition_ring')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "L3: reads must not execute DDL");
+    }
+
+    // R91 LOW #1: tick_dispatch_family breaks equal `at` ties deterministically by id DESC.
+    let (run_id, _) = s
+        .create_run_with(A, "task", "rhythm_tick", "tasks", "t", t0, false, false)
+        .unwrap()
+        .unwrap();
+    s.audit(
+        A,
+        t0,
+        &Audit {
+            run_id: Some(&run_id),
+            actor: "rhythm_tick",
+            action: "tick.dispatch",
+            target: Some("health_check"),
+            outcome: "accepted",
+            detail_code: Some("ask"),
+        },
+    )
+    .unwrap();
+    s.audit(
+        A,
+        t0,
+        &Audit {
+            run_id: Some(&run_id),
+            actor: "rhythm_tick",
+            action: "tick.dispatch",
+            target: Some("passion_explore"),
+            outcome: "accepted",
+            detail_code: Some("ask"),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.tick_dispatch_family(A, &run_id).unwrap().as_deref(),
+        Some("passion_explore")
+    );
+
+    // Decision ledger: user A isolated from user B, 30-day TTL pruned on write AND filtered on read (L4).
+    s.record_decision_event(
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: Some(&run_id),
+            at: t0 - 3_000_000_000, // older than 30d
+            tier: 0,
+            decision: "silent",
+            reason_code: "unchanged_state",
+            world_state_hash: &"a".repeat(64),
+            latency_ms: 1,
+            tokens_out: 0,
+            suppressed_by: Some("unchanged_state"),
+        },
+        limits,
+    )
+    .unwrap();
+    s.record_decision_event(
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: Some(&run_id),
+            at: t0,
+            tier: 1,
+            decision: "notify_owner",
+            reason_code: "new_failure",
+            world_state_hash: &"b".repeat(64),
+            latency_ms: 42,
+            tokens_out: 64,
+            suppressed_by: None,
+        },
+        limits,
+    )
+    .unwrap();
+    let a_events = s.decision_events(A, Some("tasks"), t0, limits, 20).unwrap();
+    assert_eq!(a_events.len(), 1, "expired >30d event must be pruned");
+    assert_eq!(a_events[0].decision, "notify_owner");
+    assert!(
+        s.decision_events(B, None, t0, limits, 20).unwrap().is_empty(),
+        "user B must never see user A's decision events"
+    );
+    // L4: Reading past 30-day TTL returns empty even without a subsequent write.
+    assert!(
+        s.decision_events(A, Some("tasks"), t0 + limits.ledger_ttl_ms + 1, limits, 20)
+            .unwrap()
+            .is_empty(),
+        "L4: decision_events must enforce 30-day TTL on read"
+    );
+
+    // M3: User B writing beyond ledger_max_rows (or with a newer timestamp) must NEVER prune User A!
+    let small_limits = DecideSpeakRetentionLimits {
+        ledger_max_rows: 3,
+        ..limits
+    };
+    for i in 0..5_i64 {
+        s.record_decision_event(
+            &NewDecisionEvent {
+                user_id: B,
+                channel: "tasks",
+                run_id: None,
+                at: t0 + 10_000_000_000 + i * 1_000, // far in the future relative to A!
+                tier: 0,
+                decision: "silent",
+                reason_code: "unchanged_state",
+                world_state_hash: &"c".repeat(64),
+                latency_ms: 1,
+                tokens_out: 0,
+                suppressed_by: Some("unchanged_state"),
+            },
+            small_limits,
+        )
+        .unwrap();
+    }
+    let a_after_b = s.decision_events(A, Some("tasks"), t0, small_limits, 20).unwrap();
+    assert_eq!(
+        a_after_b.len(),
+        1,
+        "M3: user B writes/pruning must never delete user A's decision events"
+    );
+    let b_after = s
+        .decision_events(B, Some("tasks"), t0 + 10_000_005_000, small_limits, 20)
+        .unwrap();
+    assert_eq!(b_after.len(), 3, "M3: per-user ledger_max_rows cap must hold for user B");
+
+    // Repetition ring: capped at 64 entries per (user, channel), 14-day TTL, user AND channel isolated (M7).
+    for i in 0..70_i64 {
+        s.record_repetition_entry(
+            &NewRepetitionRingEntry {
+                user_id: A,
+                channel: "tasks",
+                family: "wiki_garden",
+                target_id: "ws",
+                signature: "",
+                world_state_hash: &format!("{i:064x}"),
+                rationale_hash: &format!("{i:064x}"),
+                ngram_fp: &[i as u64 + 1, i as u64 + 2],
+                count: 1,
+                last_at: t0 + i * 1_000,
+            },
+            limits,
+        )
+        .unwrap();
+    }
+    s.record_repetition_entry(
+        &NewRepetitionRingEntry {
+            user_id: A,
+            channel: "owner_dm",
+            family: "health_check",
+            target_id: "host",
+            signature: "sig-1",
+            world_state_hash: &"d".repeat(64),
+            rationale_hash: &"e".repeat(64),
+            ngram_fp: &[99],
+            count: 1,
+            last_at: t0 + 70_000,
+        },
+        limits,
+    )
+    .unwrap();
+    let ring_a = s.load_repetition_ring(A, "tasks", t0 + 70_000, limits).unwrap();
+    assert_eq!(ring_a.len(), 64, "ring must cap at 64 entries per channel");
+    assert_eq!(ring_a[0].last_at, t0 + 69_000);
+    let ring_dm = s.load_repetition_ring(A, "owner_dm", t0 + 70_000, limits).unwrap();
+    assert_eq!(ring_dm.len(), 1, "M7: channel isolation in repetition ring");
+    assert_eq!(ring_dm[0].family, "health_check");
+    assert!(
+        s.load_repetition_ring(B, "tasks", t0 + 70_000, limits)
+            .unwrap()
+            .is_empty(),
+        "user B must never see user A's repetition ring"
+    );
+    // Past 14-day TTL returns empty
+    assert!(
+        s.load_repetition_ring(A, "tasks", t0 + 1_300_000_000, limits)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn commit_decide_speak_emission_is_atomic_and_rolls_back_all_tables_on_failure() {
+    let (d, s) = store();
+    let limits = DecideSpeakRetentionLimits::default();
+    let t0: i64 = 1_766_100_000_000;
+
+    // Happy path: commits ring + feed + decision_event in ONE transaction.
+    let res = s
+        .commit_decide_speak_emission(
+            &NewRepetitionRingEntry {
+                user_id: A,
+                channel: "tasks",
+                family: "health_check",
+                target_id: "ws",
+                signature: "sig-ok",
+                world_state_hash: &"a".repeat(64),
+                rationale_hash: &"b".repeat(64),
+                ngram_fp: &[1, 2, 3],
+                count: 1,
+                last_at: t0,
+            },
+            Some((
+                A,
+                NewFeed {
+                    run_id: None,
+                    kind: "decide.speak",
+                    channel: "tasks",
+                    title: "health_check",
+                    body: &serde_json::json!({"text": "checked"}),
+                },
+                t0,
+            )),
+            &NewDecisionEvent {
+                user_id: A,
+                channel: "tasks",
+                run_id: None,
+                at: t0,
+                tier: 1,
+                decision: "notify_owner",
+                reason_code: "ok",
+                world_state_hash: &"a".repeat(64),
+                latency_ms: 5,
+                tokens_out: 10,
+                suppressed_by: None,
+            },
+            limits,
+        )
+        .unwrap();
+    assert!(res.feed_id.is_some());
+    assert_eq!(s.load_repetition_ring(A, "tasks", t0, limits).unwrap().len(), 1);
+    assert_eq!(s.feed(A, None, None, 10).unwrap().len(), 1);
+    assert_eq!(s.decision_events(A, Some("tasks"), t0, limits, 10).unwrap().len(), 1);
+
+    // Fault injection: abort any subsequent INSERT into agent_decision_events.
+    // Neither agent_repetition_ring nor feed_items may gain a partial row!
+    {
+        let raw = rusqlite::Connection::open(d.path().join("agents.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER fail_decision_event_insert              BEFORE INSERT ON agent_decision_events              BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+    }
+    let err = s.commit_decide_speak_emission(
+        &NewRepetitionRingEntry {
+            user_id: A,
+            channel: "tasks",
+            family: "health_check",
+            target_id: "ws2",
+            signature: "sig-fail",
+            world_state_hash: &"c".repeat(64),
+            rationale_hash: &"d".repeat(64),
+            ngram_fp: &[4, 5],
+            count: 1,
+            last_at: t0 + 1_000,
+        },
+        Some((
+            A,
+            NewFeed {
+                run_id: None,
+                kind: "decide.speak",
+                channel: "tasks",
+                title: "should_rollback",
+                body: &serde_json::json!({"text": "rollback"}),
+            },
+            t0 + 1_000,
+        )),
+        &NewDecisionEvent {
+            user_id: A,
+            channel: "tasks",
+            run_id: None,
+            at: t0 + 1_000,
+            tier: 1,
+            decision: "notify_owner",
+            reason_code: "fail",
+            world_state_hash: &"c".repeat(64),
+            latency_ms: 5,
+            tokens_out: 10,
+            suppressed_by: None,
+        },
+        limits,
+    );
+    assert!(err.is_err(), "H5: failed ledger insert must fail atomic commit");
+    assert_eq!(
+        s.load_repetition_ring(A, "tasks", t0 + 1_000, limits).unwrap().len(),
+        1,
+        "H5: repetition ring write must roll back with failed ledger insert"
+    );
+    assert_eq!(
+        s.feed(A, None, None, 10).unwrap().len(),
+        1,
+        "H5: feed_items write must roll back with failed ledger insert"
+    );
+}
+
+
+#[test]
+fn needs_input_busy_is_user_scoped_and_owner_quiet_hours_persist_lazily() {
+    let (_d, s) = store();
+    s.update_admin(|a| {
+        a.enabled = true;
+        a.task_tools_enabled = true;
+        a.allowed_users = vec![A.to_owned(), B.to_owned()];
+    })
+    .unwrap();
+    let t0 = 1_766_200_000_000_i64;
+
+    // r2-HIGH-1: User A opens a needs-input approval run -> User A gets Busy, User B IS admitted!
+    let r_a = s
+        .create_decide_approval_run(A, "rhythm_tick", "tasks", "Approval A", t0)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(A, &r_a, "needs-input", Some("approval"), t0).unwrap());
+    assert_eq!(
+        s.create_decide_approval_run(A, "rhythm_tick", "tasks", "Second A", t0 + 1)
+            .unwrap(),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(
+        s.check_run_admission(A, t0 + 1, true, true).unwrap(),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(
+        s.check_run_admission(B, t0 + 1, true, true).unwrap(),
+        Ok(()),
+        "r2-HIGH-1: User A's needs-input approval run must NEVER block User B"
+    );
+    let r_b = s
+        .create_decide_approval_run(B, "rhythm_tick", "tasks", "Approval B", t0 + 2)
+        .unwrap()
+        .unwrap();
+    assert!(s.finish(A, &r_a, "done", None, t0 + 3).unwrap());
+    assert!(s.finish(B, &r_b, "cancelled", Some("approval_rejected"), t0 + 4).unwrap());
+    assert_eq!(s.check_run_admission(A, t0 + 5, true, true).unwrap(), Ok(()));
+
+    // r2-LOW-4: Owner quiet-hours settings default to [22, 7), persist cleanly, and honor custom windows.
+    let def = s.settings(A).unwrap();
+    assert_eq!(def.quiet_start_hour, 22);
+    assert_eq!(def.quiet_end_hour, 7);
+    assert!(def.is_quiet_hour(22));
+    assert!(def.is_quiet_hour(6));
+    assert!(!def.is_quiet_hour(7));
+
+    let mut custom = def;
+    custom.quiet_start_hour = 23;
+    custom.quiet_end_hour = 6;
+    s.put_settings(A, &custom).unwrap();
+    let loaded = s.settings(A).unwrap();
+    assert_eq!(loaded.quiet_start_hour, 23);
+    assert_eq!(loaded.quiet_end_hour, 6);
+    assert!(!loaded.is_quiet_hour(6), "06:30 must NOT be quiet when owner sets 23..6");
+    assert!(loaded.is_quiet_hour(23));
+
+    // Equal start/end disables quiet hours completely.
+    let mut disabled = loaded;
+    disabled.quiet_start_hour = 0;
+    disabled.quiet_end_hour = 0;
+    s.put_settings(A, &disabled).unwrap();
+    assert!(!s.settings(A).unwrap().is_quiet_hour(23));
+    assert!(!s.settings(A).unwrap().is_quiet_hour(3));
+}
+
+#[test]
+fn put_settings_performs_zero_ddl_when_flag_off_or_default_quiet_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "fresh store must not have quiet-hours columns before flag-ON write"
+    );
+
+    // Default quiet hours (22..7) with paused/cap change: ZERO ALTER TABLE DDL!
+    let mut base = s.settings(A).unwrap();
+    base.paused = true;
+    base.daily_token_cap = 5_000;
+    s.put_settings(A, &base).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "r3-MED-2: put_settings with default quiet hours must run ZERO ALTER TABLE DDL"
+    );
+    let after_base = s.settings(A).unwrap();
+    assert!(after_base.paused);
+    assert_eq!(after_base.daily_token_cap, 5_000);
+    assert_eq!(after_base.quiet_start_hour, DEFAULT_QUIET_START_HOUR);
+    assert_eq!(after_base.quiet_end_hour, DEFAULT_QUIET_END_HOUR);
+
+    // Flag OFF (`allow_quiet_ddl = false`) even if quiet hours differ: ZERO ALTER TABLE DDL!
+    let mut flag_off_custom = after_base;
+    flag_off_custom.paused = false;
+    flag_off_custom.quiet_start_hour = 23;
+    flag_off_custom.quiet_end_hour = 6;
+    s.put_settings_with_quiet(A, &flag_off_custom, false).unwrap();
+    assert!(
+        !s.has_quiet_hour_columns().unwrap(),
+        "r3-MED-2: put_settings_with_quiet(false) must run ZERO ALTER TABLE DDL when flag is OFF"
+    );
+    let after_off = s.settings(A).unwrap();
+    assert!(!after_off.paused);
+    assert_eq!(after_off.quiet_start_hour, DEFAULT_QUIET_START_HOUR);
+    assert_eq!(after_off.quiet_end_hour, DEFAULT_QUIET_END_HOUR);
+
+    // Flag ON (`allow_quiet_ddl = true`) with custom quiet hours: runs additive DDL and persists!
+    s.put_settings_with_quiet(A, &flag_off_custom, true).unwrap();
+    assert!(
+        s.has_quiet_hour_columns().unwrap(),
+        "flag-ON custom quiet-hours save must add and persist quiet columns"
+    );
+    let after_on = s.settings(A).unwrap();
+    assert_eq!(after_on.quiet_start_hour, 23);
+    assert_eq!(after_on.quiet_end_hour, 6);
+}
+
+#[test]
+fn waiting_room_zero_ddl_when_flag_off_cap64_atomic_transitions_and_72h_fade() {
+    use crate::waiting_room::{NewWaitingRoomItem, WaitingRoomTransition, DAY_MS, HOUR_MS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+
+    // Flag OFF: ZERO DDL on open, read, or settings save with allow_attention_ddl = false!
+    assert!(!s.has_waiting_room_tables().unwrap());
+    assert!(!s.has_attention_budget_columns().unwrap());
+    assert_eq!(s.proactive_budget_snapshot(A, 1_000).unwrap().used_in_last_24h, 0);
+    assert!(s.list_waiting_room(A, "waiting", 64).unwrap().is_empty());
+    assert_eq!(s.active_mind_summary(A).unwrap().waiting_count, 0);
+    assert_eq!(s.fade_expired_waiting_room(Some(A), 1_000).unwrap().faded_count, 0);
+
+    let mut cfg = s.settings(A).unwrap();
+    cfg.max_proactive_per_day = 5;
+    cfg.quiet_start_min = 1_320;
+    s.put_settings_with_flags(A, &cfg, false, false).unwrap();
+    assert!(
+        !s.has_attention_budget_columns().unwrap(),
+        "flag OFF must perform ZERO attention-budget ALTER TABLE DDL"
+    );
+    assert!(!s.has_waiting_room_tables().unwrap());
+
+    // Flag ON: attention-budget columns persist cleanly.
+    s.put_settings_with_flags(A, &cfg, false, true).unwrap();
+    assert!(s.has_attention_budget_columns().unwrap());
+    let loaded = s.settings(A).unwrap();
+    assert_eq!(loaded.max_proactive_per_day, 5);
+    assert_eq!(loaded.quiet_start_min, 1_320);
+
+    // Waiting Room 64-item cap: insert 65 items -> lowest-priority oldest evicted, 64 remain!
+    let t0 = 1_766_500_000_000_i64;
+    let first_id = s
+        .insert_waiting_room_item(&NewWaitingRoomItem {
+            user_id: A,
+            channel: "tasks",
+            kind: "want",
+            family: "wiki_garden",
+            target_id: "low-oldest",
+            signature: "sig-0",
+            title: "Lowest priority oldest",
+            summary: "Should be evicted at 65th insert.",
+            load_weight_milli: 400,
+            priority: 1,
+            status: "waiting",
+            deferred_reason: Some("interruption_budget"),
+            source_run_id: None,
+            approval_id: None,
+            action_payload_json: None,
+            created_at: t0,
+            expires_at: t0 + 72 * HOUR_MS,
+        })
+        .unwrap();
+    for i in 1..65_u8 {
+        s.insert_waiting_room_item(&NewWaitingRoomItem {
+            user_id: A,
+            channel: "tasks",
+            kind: "want",
+            family: "wiki_garden",
+            target_id: &format!("item-{i}"),
+            signature: &format!("sig-{i}"),
+            title: &format!("Synthetic item {i}"),
+            summary: "Queued synthetic item.",
+            load_weight_milli: 400,
+            priority: 50,
+            status: "waiting",
+            deferred_reason: Some("quiet_hours"),
+            source_run_id: None,
+            approval_id: None,
+            action_payload_json: None,
+            created_at: t0 + i64::from(i) * 1_000,
+            expires_at: t0 + 72 * HOUR_MS + i64::from(i) * 1_000,
+        })
+        .unwrap();
+    }
+    let waiting = s.list_waiting_room(A, "waiting", 128).unwrap();
+    assert_eq!(waiting.len(), 64, "Waiting Room must cap at 64 items per user");
+    assert!(
+        !waiting.iter().any(|w| w.id == first_id),
+        "lowest-priority oldest waiting item must be evicted on 65th insert"
+    );
+    // Waiting items contribute 0 to active_load_milli!
+    let summary = s.active_mind_summary(A).unwrap();
+    assert_eq!(summary.active_load_milli, 0);
+    assert_eq!(summary.waiting_count, 64);
+
+    // Cross-user isolation: B cannot see or transition A's item!
+    let target_id = waiting[0].id.clone();
+    assert!(s.list_waiting_room(B, "waiting", 64).unwrap().is_empty());
+    assert_eq!(
+        s.transition_waiting_room_item(B, &target_id, "promoted", t0 + 100_000).unwrap(),
+        WaitingRoomTransition::NotFound
+    );
+    assert_eq!(
+        s.defer_waiting_room_item(B, &target_id, 72, t0 + 100_000).unwrap(),
+        WaitingRoomTransition::NotFound
+    );
+
+    // Single-winner atomic CAS on promote: first wins, second returns AlreadyDecided("promoted")!
+    assert!(matches!(
+        s.transition_waiting_room_item(A, &target_id, "promoted", t0 + 100_000).unwrap(),
+        WaitingRoomTransition::Transitioned(_)
+    ));
+    assert_eq!(
+        s.transition_waiting_room_item(A, &target_id, "promoted", t0 + 100_001).unwrap(),
+        WaitingRoomTransition::AlreadyDecided("promoted".to_owned())
+    );
+
+    // MED-1: list_waiting_room_at filters out expired items EVEN BEFORE fade pass runs!
+    assert_eq!(
+        s.list_waiting_room_at(A, "waiting", 128, Some(t0 + 71 * HOUR_MS + 59 * 60_000))
+            .unwrap()
+            .len(),
+        63
+    );
+    assert!(
+        s.list_waiting_room_at(A, "waiting", 128, Some(t0 + 72 * HOUR_MS + 120_000))
+            .unwrap()
+            .is_empty(),
+        "MED-1: list_waiting_room_at must hide expired items even before fade pass runs"
+    );
+
+    // 72h natural fading: at 71h59m -> 0 faded; at 72h02m -> all remaining 63 waiting items fade!
+    assert_eq!(
+        s.fade_expired_waiting_room(Some(A), t0 + 71 * HOUR_MS + 59 * 60_000)
+            .unwrap()
+            .faded_count,
+        0
+    );
+    let faded = s
+        .fade_expired_waiting_room(Some(A), t0 + 72 * HOUR_MS + 120_000)
+        .unwrap();
+    assert_eq!(faded.faded_count, 63);
+    assert!(s.list_waiting_room(A, "waiting", 64).unwrap().is_empty());
+
+    // 30-day archive prune cleans old faded/promoted rows.
+    let pruned = s
+        .fade_expired_waiting_room(Some(A), t0 + 35 * DAY_MS)
+        .unwrap();
+    assert!(pruned.pruned_count >= 64);
+}
+
+
+#[test]
+fn memory_identity_zero_ddl_immutability_cross_user_and_trait_cas() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    // 1. Zero DDL when untouched (flag OFF): reads succeed with empty defaults and 0 tables.
+    assert!(!store.has_memory_identity_tables().unwrap());
+    let empty_snap = store.load_memory_identity_snapshot("alice").unwrap();
+    assert!(empty_snap.short.is_empty());
+    assert!(empty_snap.liminal.is_empty());
+    assert!(!store.has_memory_identity_tables().unwrap());
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", "missing", true, "alice", 16, 1_000)
+            .unwrap(),
+        TraitDecisionOutcome::NotFound
+    );
+    assert!(!store.has_memory_identity_tables().unwrap());
+
+    // 2. Atomic night consolidation commit writes short, long, liminal, belief, and 1 pending trait.
+    let t0 = 1_766_500_000_000_i64;
+    let commit1 = NightConsolidationCommit {
+        short: vec![StoredMemoryTierRow {
+            tier: "short".to_owned(),
+            id: "s-1".to_owned(),
+            text: "Synthetic short note".to_owned(),
+            kind: "fact".to_owned(),
+            strength: 3.0,
+            recalled: 1,
+            distinct_recall_days: 1,
+            recall_days: vec!["2026-12-17".to_owned()],
+            since_ms: t0,
+            last_recalled_ms: t0,
+            provenance: "local".to_owned(),
+        }],
+        long: vec![],
+        liminal: vec![StoredLiminalRow {
+            id: "lim-1".to_owned(),
+            sentence: "Calm morning briefs keep focus steady.".to_owned(),
+            sentence_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_owned(),
+            kind: "moment".to_owned(),
+            origin_since_ms: t0 - 86_400_000,
+            distilled_at_ms: t0,
+            resurfaced_count: 0,
+            last_resurfaced_ms: None,
+            provenance: "local".to_owned(),
+        }],
+        beliefs: vec![StoredSelfBeliefRow {
+            id: "b-1".to_owned(),
+            text: "Checking build queue early avoids stalls.".to_owned(),
+            success_evidence: 10,
+            failure_evidence: 0,
+            wilson_lower: 0.72,
+            distinct_nights: 4,
+            provenance: "local".to_owned(),
+            updated_at_ms: t0,
+        }],
+        new_trait_proposal: Some(StoredLearnedTraitRow {
+            id: "tr-1".to_owned(),
+            text: "Keep morning summaries brief.".to_owned(),
+            evidence_nights: 4,
+            source_dates: vec![
+                "2026-12-15".to_owned(),
+                "2026-12-16".to_owned(),
+                "2026-12-17".to_owned(),
+            ],
+            provenance: "local".to_owned(),
+            status: "pending".to_owned(),
+            added_at_ms: t0,
+            decided_at_ms: None,
+            approved_by: None,
+        }),
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 1,
+        tos_provenance_blocked: 0,
+        diff_md: "## Night Consolidation\n".to_owned(),
+        locked_core_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            .to_owned(),
+        now_ms: t0,
+    };
+    store.commit_night_consolidation_tx("alice", &commit1).unwrap();
+    assert!(store.has_memory_identity_tables().unwrap());
+
+    // 3. Cross-user isolation: bob sees ZERO of alice's rows and cannot approve alice's trait!
+    let bob_snap = store.load_memory_identity_snapshot("bob").unwrap();
+    assert!(bob_snap.short.is_empty());
+    assert!(bob_snap.liminal.is_empty());
+    assert!(bob_snap.traits.is_empty());
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("bob", "tr-1", true, "bob", 16, t0 + 1_000)
+            .unwrap(),
+        TraitDecisionOutcome::NotFound
+    );
+
+    // 4. DB-level Liminal write-once immutability: mutating sentence rolls back the ENTIRE tx!
+    let mut commit_bad = commit1.clone();
+    commit_bad.short[0].text = "Should be rolled back".to_owned();
+    commit_bad.liminal[0].sentence = "Tampered sentence.".to_owned();
+    assert!(matches!(
+        store.commit_night_consolidation_tx("alice", &commit_bad),
+        Err(MemoryStoreError::LiminalImmutableViolation)
+    ));
+    let after_bad = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(after_bad.short[0].text, "Synthetic short note");
+    assert_eq!(
+        after_bad.liminal[0].sentence,
+        "Calm morning briefs keep focus steady."
+    );
+
+    // 5. Resurface increments counter without changing sentence or sha256!
+    assert_eq!(
+        store
+            .record_liminal_resurface("alice", &["lim-1".to_owned()], t0 + 5_000)
+            .unwrap(),
+        1
+    );
+    let after_resurf = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(after_resurf.liminal[0].resurfaced_count, 1);
+    assert_eq!(
+        after_resurf.liminal[0].sentence_sha256,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+
+    // 6. Single-winner CAS trait approval + duplicate approval refused!
+    let approved = store
+        .decide_learned_trait_proposal("alice", "tr-1", true, "alice", 16, t0 + 6_000)
+        .unwrap();
+    assert!(matches!(approved, TraitDecisionOutcome::Updated(ref r) if r.status == "approved"));
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", "tr-1", true, "alice", 16, t0 + 7_000)
+            .unwrap(),
+        TraitDecisionOutcome::AlreadyDecided("approved".to_owned())
+    );
+
+    // 7. Integrity alert records alert ONLY without altering memory tiers or traits!
+    store
+        .record_locked_core_integrity_alert("alice", "Locked core SHA-256 mismatch", t0 + 8_000)
+        .unwrap();
+    let after_alert = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(
+        after_alert.meta.integrity_alert_text.as_deref(),
+        Some("Locked core SHA-256 mismatch")
+    );
+    assert_eq!(after_alert.short.len(), 1);
+    assert_eq!(after_alert.traits.len(), 1);
+}
+
+#[test]
+fn memory_identity_r2_provenance_check_pending_hardcode_cap16_reject_and_alert_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let t0 = 1_766_500_000_000_i64;
+
+    // 1. MED-1: SQLite CHECK constraint MUST reject cloud_diagnostic on commit!
+    let bad_prov = NightConsolidationCommit {
+        short: vec![StoredMemoryTierRow {
+            tier: "short".to_owned(),
+            id: "s-cloud".to_owned(),
+            text: "Cloud row".to_owned(),
+            kind: "fact".to_owned(),
+            strength: 5.0,
+            recalled: 1,
+            distinct_recall_days: 1,
+            recall_days: vec!["2026-12-18".to_owned()],
+            since_ms: t0,
+            last_recalled_ms: t0,
+            provenance: "cloud_diagnostic".to_owned(),
+        }],
+        long: vec![],
+        liminal: vec![],
+        beliefs: vec![],
+        new_trait_proposal: None,
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 0,
+        tos_provenance_blocked: 0,
+        diff_md: String::new(),
+        locked_core_sha256: "a".repeat(64),
+        now_ms: t0,
+    };
+    assert!(matches!(
+        store.commit_night_consolidation_tx("alice", &bad_prov),
+        Err(MemoryStoreError::Store(_))
+    ));
+
+    // 2. MED-1: Even if caller passes status="approved" + approved_by=Some("bot"), SQLite MUST
+    //    hardcode 'pending' and NULL so consolidation can NEVER self-approve!
+    let spoofed_trait = NightConsolidationCommit {
+        short: vec![],
+        long: vec![],
+        liminal: vec![],
+        beliefs: vec![],
+        new_trait_proposal: Some(StoredLearnedTraitRow {
+            id: "11111111111111111111111111111111".to_owned(),
+            text: "Keep summaries concise.".to_owned(),
+            evidence_nights: 4,
+            source_dates: vec!["2026-12-18".to_owned()],
+            provenance: "local".to_owned(),
+            status: "approved".to_owned(),
+            added_at_ms: t0,
+            decided_at_ms: Some(t0),
+            approved_by: Some("bot".to_owned()),
+        }),
+        cursor_journal_date: Some("2026-12-18".to_owned()),
+        evicted_total: 0,
+        tos_provenance_blocked: 0,
+        diff_md: String::new(),
+        locked_core_sha256: "a".repeat(64),
+        now_ms: t0,
+    };
+    store.commit_night_consolidation_tx("alice", &spoofed_trait).unwrap();
+    let snap = store.load_memory_identity_snapshot("alice").unwrap();
+    assert_eq!(snap.traits[0].status, "pending");
+    assert!(snap.traits[0].decided_at_ms.is_none());
+    assert!(snap.traits[0].approved_by.is_none());
+
+    // 3. MED-4: Trait reject (approve=false) sets status="rejected", approved_by=None, duplicate fails!
+    let rej = store
+        .decide_learned_trait_proposal(
+            "alice",
+            "11111111111111111111111111111111",
+            false,
+            "alice",
+            16,
+            t0 + 1_000,
+        )
+        .unwrap();
+    assert!(matches!(rej, TraitDecisionOutcome::Updated(ref r) if r.status == "rejected" && r.approved_by.is_none()));
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal(
+                "alice",
+                "11111111111111111111111111111111",
+                true,
+                "alice",
+                16,
+                t0 + 2_000,
+            )
+            .unwrap(),
+        TraitDecisionOutcome::AlreadyDecided("rejected".to_owned())
+    );
+
+    // 4. MED-4: Trait cap of 16 -> 16 approvals succeed, 17th returns CapReached!
+    for i in 0..17_usize {
+        let tid = format!("{i:032x}");
+        let mut c = spoofed_trait.clone();
+        c.new_trait_proposal = Some(StoredLearnedTraitRow {
+            id: tid.clone(),
+            text: format!("Approved behavioral trait number {i}."),
+            evidence_nights: 4,
+            source_dates: vec!["2026-12-18".to_owned()],
+            provenance: "local".to_owned(),
+            status: "pending".to_owned(),
+            added_at_ms: t0 + (i as i64) * 10,
+            decided_at_ms: None,
+            approved_by: None,
+        });
+        store.commit_night_consolidation_tx("alice", &c).unwrap();
+        let dec = store
+            .decide_learned_trait_proposal("alice", &tid, true, "alice", 16, t0 + 10_000 + (i as i64))
+            .unwrap();
+        if i < 16 {
+            assert!(matches!(dec, TraitDecisionOutcome::Updated(_)), "trait {i} must approve");
+        } else {
+            assert_eq!(dec, TraitDecisionOutcome::CapReached, "17th trait must hit cap 16");
+        }
+    }
+
+    // 5. HIGH-2: Active integrity_alert_text fails closed on trait decisions with LockedCoreTampered!
+    let tid17 = format!("{:032x}", 16_usize);
+    store
+        .record_locked_core_integrity_alert("alice", "Tamper detected", t0 + 20_000)
+        .unwrap();
+    assert_eq!(
+        store
+            .decide_learned_trait_proposal("alice", &tid17, false, "alice", 16, t0 + 21_000)
+            .unwrap(),
+        TraitDecisionOutcome::LockedCoreTampered
+    );
+}

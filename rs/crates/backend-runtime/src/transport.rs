@@ -1,8 +1,18 @@
 //! Bounded native HTTP exchanges. Destinations come from operator-owned configurations.
 use crate::{Control, Fault, Result};
+#[cfg(all(not(target_os = "linux"), not(test)))]
+compile_error!(
+    "backend-runtime production builds require Linux so outbound HTTP routes through \
+     noevia_server::egress::Client (Diary egress chokepoint, R7-3). Non-Linux builds are \
+     permitted only under #[cfg(test)]."
+);
+#[cfg(target_os = "linux")]
+use noevia_server::egress::Client;
+#[cfg(all(not(target_os = "linux"), test))]
+use reqwest::Client;
 use reqwest::{
     header::{HeaderMap, HeaderValue, CONTENT_TYPE},
-    Client, Method,
+    Method,
 };
 use std::time::Duration;
 use url::Url;
@@ -48,14 +58,21 @@ pub struct Response {
 }
 impl Transport {
     pub fn new() -> Result<Self> {
-        Ok(Self {
-            client: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|_| Fault::Transport)?,
-        })
+        #[cfg(target_os = "linux")]
+        let client = Client::builder()
+            .no_redirects()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| Fault::Transport)?;
+        #[cfg(all(not(target_os = "linux"), test))]
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| Fault::Transport)?;
+        Ok(Self { client })
     }
     /// Incremental bounded provider SSE. The caller's callback can stop disclosure and
     /// cancel the underlying response immediately; no body task outlives this future.

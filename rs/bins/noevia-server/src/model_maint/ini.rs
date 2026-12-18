@@ -128,15 +128,15 @@ pub struct LoaderWriter {
     endpoint: String,
     fence_endpoint: String,
     token: Option<String>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     fence: std::sync::Arc<WriteFence>,
 }
 
 impl LoaderWriter {
     /// `MODEL_LOADER_URL` and `MODEL_LOADER_TOKEN` (never printed).
     pub fn new(url: &str, token: Option<&str>) -> Result<LoaderWriter, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model-loader client: {e}"))?;
@@ -166,7 +166,7 @@ impl LoaderWriter {
         url: &str,
         body: &Value,
         timeout: Duration,
-    ) -> reqwest::RequestBuilder {
+    ) -> crate::egress::RequestBuilder {
         let mut req = self
             .client
             .request(method, url)
@@ -1067,6 +1067,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn prepare_deduplicates_placement_lever_aliases_without_guard_conflict() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("models.ini");
+        let ini = concat!(
+            "version = 1\n",
+            "[placed]\n",
+            "model = /models/placed.gguf\n",
+            "c = 8192\n",
+            "threads = 16\n",
+            "ncmoe = 4\n",
+            "ts = 1,1\n",
+            "mg = 0\n",
+            "sm = none\n",
+        );
+        std::fs::write(&file, ini).unwrap();
+        let rev = sha(ini);
+        let options = vec![
+            ("threads".into(), Some("32".into())),
+            ("n-cpu-moe".into(), Some("13".into())),
+            ("tensor-split".into(), Some("49,33".into())),
+            ("main-gpu".into(), Some("1".into())),
+            ("split-mode".into(), Some("layer".into())),
+        ];
+        let cand = prepare(&file, "placed", &rev, &options, (1024.0, 2048.0)).unwrap();
+        assert_eq!(
+            llamacpp_presets::guard::summary(&cand.text),
+            None,
+            "prepare must strip prior placement aliases so the guard sees no duplicates: {}",
+            cand.text
+        );
+        for old in ["threads = 16", "ncmoe =", "ts =", "mg =", "sm ="] {
+            assert!(
+                !cand.text.contains(old),
+                "stale {old} remained in {}",
+                cand.text
+            );
+        }
+        std::fs::write(&file, &cand.text).unwrap();
+        let parsed = crate::model_sizing::read_presets(&file).unwrap();
+        let cur = parsed.current("placed");
+        let get = |k: &str| cur.iter().find(|(ck, _)| *ck == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("threads"), Some("32"));
+        assert_eq!(get("n-cpu-moe"), Some("13"));
+        assert_eq!(get("tensor-split"), Some("49,33"));
+        assert_eq!(get("main-gpu"), Some("1"));
+        assert_eq!(get("split-mode"), Some("layer"));
     }
 
     /// A synthetic model-loader with the fence protocol: a fence raises the floor of its epoch, a

@@ -26,6 +26,7 @@ const GATE_FAILURES: Record<string, MessageKey> = {
   engine_unavailable: 'chat.failure.engineUnavailable',
   engine_busy: 'chat.failure.engineBusy',
   gate_busy: 'chat.failure.engineBusy',
+  automated_load_denied: 'chat.failure.engineBusy',
   // #223: the chat's own model choice was refused (noevia-rs chat_model.rs / chat_prepare_native.rs): worded here in the interface language.
   chat_model_deferred: 'chat.failure.modelDeferred',
   chat_model_invalid: 'chat.failure.modelInvalid',

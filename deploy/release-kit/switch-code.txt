@@ -41,3 +41,4 @@ NOEVIA_FEATURE_CLI_TURNS rs/bins/noevia-server/src/config.rs pub const CLI_TURNS
 NOEVIA_FEATURE_AI_PANE rs/bins/noevia-server/src/config.rs pub const AI_PANE: &str = "NOEVIA_FEATURE_AI_PANE";
 NOEVIA_FEATURE_MEMORY_SETTINGS rs/bins/noevia-server/src/config.rs pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 NOEVIA_GATEWAY rs/bins/noevia-server/src/gateway.rs pub const SWITCH: &str = "NOEVIA_GATEWAY";
+NOEVIA_HERMES_DIARY_BRIDGE rs/bins/noevia-server/src/config.rs pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";

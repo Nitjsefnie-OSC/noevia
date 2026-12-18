@@ -232,6 +232,15 @@ function withoutSystemNote(messages, note) {
 // limited before the first output (a long prefill is not a stall), and `ms` of 0 limits nothing.
 const { isCutMark } = require('./thinking-budget.cjs');
 const announcedAction = require('./announced-action.cjs');
+const promptEcho = require('./prompt-echo.cjs');
+function withUserNote(messages, note) {
+  const last = messages.at(-1);
+  if (last?.role === 'user') {
+    if (typeof last.content === 'string') return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }];
+    if (Array.isArray(last.content)) return [...messages.slice(0, -1), { ...last, content: [...last.content, { type: 'text', text: note }] }];
+  }
+  return [...messages, { role: 'user', content: note }];
+}
 const finalAnswer = require('./final-answer.cjs');
 class StreamIdleError extends Error {
   constructor(ms) { super(`no output for ${ms} ms`); this.name = 'StreamIdleError'; this.ms = ms; }
@@ -1416,7 +1425,11 @@ function createChatHandler({
       }
       if (!wanted.length && toolGate && carriedIds.some(toolModes.isPrivateDataBox)) {
         const everything = resolveTools({ ...project, toolsMode: 'manual', toolboxes: carriedIds }, model, (name) => policyMode(chatUser?.id, name) === 'block');
-        const wouldUse = await toolGate.evaluate(message, everything.tools, ...(chatFrame ? [steering.gateBias(chatFrame)] : []));
+        const wouldRanks = require('./tool-gate.cjs').connectorRanksFor({
+          boxes: allToolboxes(), selectedIds: carriedIds, turnToolboxes: body.turnToolboxes,
+          project, manualProject: tm.toolsModeOf(project) === 'manual', personalOn: toolPrefs.personal, isPersonalBox: tm.isPersonalBox,
+        });
+        const wouldUse = await toolGate.evaluate(message, everything.tools, ...(wouldRanks.size ? [chatFrame ? steering.gateBias(chatFrame) : null, { connectorRanks: wouldRanks }] : (chatFrame ? [steering.gateBias(chatFrame)] : [])));
         if (wouldUse && wouldUse.decision !== 'none' && isPrivateTool(wouldUse.decision.tool)) wanted = [wouldUse.decision.tool];
       }
       if (wanted.length) rerouteLocalForPrivateTools();
@@ -1534,7 +1547,11 @@ function createChatHandler({
     // Tool gate (features.toolGate, tool-gate.cjs): runs on the tools this request really offers
     // (after policy blocks and tool routing). Off, it returns 'none' without doing anything, and
     // the request below is exactly what it was without the gate. It never picks a write.
-    const gate = toolGate && !body.compactOnly ? await toolGate.evaluate(message, resolved.tools, ...(chatFrame ? [steering.gateBias(chatFrame)] : [])) : null;
+    const gateRanks = toolGate && !body.compactOnly ? require('./tool-gate.cjs').connectorRanksFor({
+      boxes: allToolboxes(), selectedIds: routing.routed ? routing.ids : selectedBoxes, turnToolboxes: body.turnToolboxes,
+      project, manualProject: tm.toolsModeOf(project) === 'manual', personalOn: toolPrefs.personal, isPersonalBox: tm.isPersonalBox,
+    }) : null;
+    const gate = toolGate && !body.compactOnly ? await toolGate.evaluate(message, resolved.tools, ...(gateRanks?.size ? [chatFrame ? steering.gateBias(chatFrame) : null, { connectorRanks: gateRanks }] : (chatFrame ? [steering.gateBias(chatFrame)] : []))) : null;
     // #1550: only a turn the gate says needs a tool moves. Chit-chat, a gate that says no tool, and an unavailable
     // gate (off, timed out, errored) keep the routed model; the template gate below then says the tools are off.
     // #1854: the routed role may be on an Inference machine, and the candidates may be: each is checked where it runs.
@@ -2459,8 +2476,9 @@ function createChatHandler({
       if (routeNoteText) roundMessages = withSystemNote(roundMessages, routeNoteText);
     }
     const requestTools = () => (!templateToolsOff && activeTools.length ? { tools: activeTools } : {});
+    let echoRetried = false; // #3567: one retry per reply when the model echoes the user's message verbatim
     // tool_choice for the gate's required tool: the first model turn (and its one retry) only.
-    const forceChoice = (round) => (!templateToolsOff && forcedTool && round === 0 && activeTools.some((t) => t.function?.name === forcedTool)
+    const forceChoice = (round) => (!templateToolsOff && !echoRetried && forcedTool && round === 0 && activeTools.some((t) => t.function?.name === forcedTool)
       ? { tool_choice: { type: 'function', function: { name: forcedTool } } } : {});
     // The gate's enforcement. prefetch: run the read now and hand the model its result as an
     // ordinary tool exchange; if it cannot run, fall through to require. require: force that
@@ -2764,18 +2782,27 @@ function createChatHandler({
         }
       }
 
-      // The gate required a tool and the model answered without one: one forced retry of this
-      // turn (what it streamed becomes narration), then accept whatever the second try gives.
-      if (forceChoice(round).tool_choice && toolCalls.size === 0 && sawAnything && !chatSignal.signal.aborted) {
-        if (!gateRetried) {
-          gateRetried = true;
-          toolGate.record('gate.retry', { tool: forcedTool });
-          if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
-          roundHasContent = false; roundContent = '';
-          round--;
-          continue;
+      // The gate required a tool and the model did not call it (no calls, or only other tools):
+      // settle streamed wrong-tool chips as notRun so wrong tools never execute, retry round 0
+      // once (what it streamed becomes narration), and log gate.miss if the retry misses too (#3567).
+      if (forceChoice(round).tool_choice && sawAnything && !chatSignal.signal.aborted) {
+        const calledRequired = [...toolCalls.values()].some((tc) => tc.name === forcedTool && !tc.tooLarge);
+        if (!calledRequired) {
+          if (toolCalls.size > 0) {
+            for (const [toolIndex, tc] of toolCalls) send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: `Not run: ${forcedTool} must be called first.`, notRun: true });
+            toolOffset += Math.max(...toolCalls.keys()) + 1;
+            toolCalls.clear();
+          }
+          if (!gateRetried) {
+            gateRetried = true;
+            toolGate.record('gate.retry', { tool: forcedTool });
+            if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
+            roundHasContent = false; roundContent = '';
+            round--;
+            continue;
+          }
+          toolGate.record('gate.miss', { tool: forcedTool });
         }
-        toolGate.record('gate.miss', { tool: forcedTool });
       }
 
       // #1552: tools were offered and the reply ended on a promise ("I will read the full file...") with no
@@ -2795,6 +2822,24 @@ function createChatHandler({
         for (const [toolIndex, tc] of toolCalls) send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: 'Not run: this step only writes the final answer.', notRun: true });
         toolOffset += Math.max(...toolCalls.keys()) + 1;
         toolCalls.clear();
+      }
+
+      // #3567: never deliver a reply that repeats the user's message word for word (seen on Auto
+      // after a decision-model timeout). Clear the echoed stream into narration, ask once to answer
+      // directly, and if the retry echoes too, replace the reply with a plain retry notice.
+      if (toolCalls.size === 0 && sawAnything && !chatSignal.signal.aborted && promptEcho.isUserMessageEcho(roundContent, message)) {
+        send({ type: 'preamble', text: roundContent });
+        if (!echoRetried) {
+          echoRetried = true;
+          roundMessages = withUserNote(roundMessages, promptEcho.ECHO_RETRY_NOTE);
+          roundHasContent = false; roundContent = ''; roundReasoning = '';
+          round--;
+          continue;
+        }
+        roundContent = promptEcho.ECHO_FALLBACK_NOTE;
+        roundHasContent = true;
+        send({ type: 'delta', text: promptEcho.ECHO_FALLBACK_NOTE });
+        break;
       }
 
       // Execute each requested tool and append assistant tool_calls + results.
@@ -3287,7 +3332,19 @@ function createChatHandler({
       if (chatSignal.signal.aborted) return;
       if (title) {
         send({ type: 'title', chatId: titleChatId, title });
-        try { chatTitles.save(titleListId, titleChatId, title, firstMessage); } catch { /* the client saves it too */ }
+        // #3546: await async title persistence (bounded to 2 s, matching Rust TITLE_SAVE_WAIT)
+        // before res.end() so a reload right after stream EOF sees the persisted title.
+        try {
+          const saveFn = typeof chatTitles.saveAsync === 'function' ? chatTitles.saveAsync : chatTitles.save;
+          const pending = saveFn(titleListId, titleChatId, title, firstMessage);
+          if (pending && typeof pending.then === 'function') {
+            let timer;
+            await Promise.race([
+              pending.catch(() => undefined),
+              new Promise((resolve) => { timer = setTimeout(resolve, 2000); timer.unref?.(); }),
+            ]).finally(() => clearTimeout(timer));
+          }
+        } catch { /* the client saves it too */ }
       }
     }
     res.end();

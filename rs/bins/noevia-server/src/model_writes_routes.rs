@@ -252,7 +252,7 @@ pub async fn serve(
             }
             // Only logs: the answer does not wait for it.
             let app = Arc::clone(app);
-            tokio::spawn(async move { core_sees(&app, n).await });
+            crate::egress::spawn_in_context(async move { core_sees(&app, n).await });
         }
         // With Auto at shadow or on, the answer says what is enforced and what Auto holds, as GET does.
         if auto_reader.is_some() && put.status == 200 {
@@ -372,7 +372,7 @@ async fn preset(
         }
     };
     let app = Arc::clone(app);
-    let work = tokio::spawn(async move {
+    let work = crate::egress::spawn_in_context(async move {
         let maint = Arc::clone(&app.config.maint);
         maint
             .apply_preset(&request, || async {
@@ -452,8 +452,8 @@ fn refusal_of(outcome: &crate::model_maint::reload::Outcome) -> idle::HoldRefusa
 
 impl FrontIdle {
     async fn call(&self, method: &str, body: Option<String>) -> Option<idle::Reply> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .timeout(Duration::from_millis(idle::MANAGER_TIMEOUT_MS))
             .build()

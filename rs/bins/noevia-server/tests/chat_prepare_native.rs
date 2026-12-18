@@ -4529,7 +4529,11 @@ async fn a_provider_pick_goes_to_node_and_never_falls_back_to_auto() {
     for project in [None, Some("pb")] {
         for fields in PICKS {
             let r = deferred_turn(&on, project, "{}", fields).await;
-            assert_eq!(r.choice_header.as_deref(), Some("1"), "{project:?} {fields}");
+            assert_eq!(
+                r.choice_header.as_deref(),
+                Some("1"),
+                "{project:?} {fields}"
+            );
             let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
             assert_eq!(r.body["model"], sent["model"], "{project:?} {fields}");
             assert_eq!(r.body["source"], sent["source"], "{project:?} {fields}");
@@ -5495,7 +5499,11 @@ async fn auto_fast_only_workspace_explicit_think_and_negations_3635() {
         let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
         assert_eq!(st, 200, "{msg}: {sse}");
         let req = streamed_request(&f);
-        assert_eq!(req["model"].as_str(), Some("qwen3.5-9b-fast"), "{msg}: {req}");
+        assert_eq!(
+            req["model"].as_str(),
+            Some("qwen3.5-9b-fast"),
+            "{msg}: {req}"
+        );
         assert_ne!(
             req["chat_template_kwargs"]["enable_thinking"].as_bool(),
             Some(false),
@@ -5528,7 +5536,11 @@ async fn auto_fast_only_workspace_explicit_think_and_negations_3635() {
         let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
         assert_eq!(st, 200, "{msg}: {sse}");
         let req = streamed_request(&f);
-        assert_eq!(req["model"].as_str(), Some("qwen3.5-9b-fast"), "{msg}: {req}");
+        assert_eq!(
+            req["model"].as_str(),
+            Some("qwen3.5-9b-fast"),
+            "{msg}: {req}"
+        );
         assert_eq!(
             req["chat_template_kwargs"]["enable_thinking"].as_bool(),
             Some(false),
@@ -5595,5 +5607,110 @@ async fn regular_chat_grounding_manifest_derived_from_bound_tools_4031() {
     assert!(
         !sse.contains("Thinking reached its budget"),
         "short reply must not trigger thinking-budget exhaustion: {sse}"
+    );
+}
+
+/// #3546: native QA chat title saves (both server-created project chats with "New task" and
+/// free chats with derived titles) must land on disk BEFORE the `POST /api/chat` stream ends,
+/// with zero post-stream polling required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qa_chat_titles_persist_before_stream_close_3546() {
+    let f = spawn_front(true, true, true, &[("NOEVIA_RUST_CHAT_SAVES", "1")]).await;
+    // Warm-up so the loaded model is adopted.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"message":"QA warm up","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+
+    // 1. Server-created project chat (starts as "New task") — title must be on disk at stream EOF.
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        r#"{"projects":[{"id":"p-3546","name":"QA 3546","instructions":"","chats":[{"id":"qa-pre","title":"New task","updatedAt":1,"preview":""}]}]}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"p-3546","message":"QA 3546 new project chat prompt","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let projects_now =
+        js_json::wtf16::parse(&std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap())
+            .unwrap();
+    let js_json::JValue::Arr(projs) = projects_now.get("projects") else {
+        panic!("projects");
+    };
+    let js_json::JValue::Arr(p_chats) = projs[0].get("chats") else {
+        panic!("chats");
+    };
+    assert_eq!(
+        p_chats[0].get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "server-created project chat must already be titled at stream EOF without polling"
+    );
+
+    // 2. Pre-created project chat carrying "New task" placeholder — replaced by stream EOF.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"p-3546","chatId":"qa-pre","message":"QA 3546 pre-created project chat","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let projects_now =
+        js_json::wtf16::parse(&std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap())
+            .unwrap();
+    let js_json::JValue::Arr(projs) = projects_now.get("projects") else {
+        panic!("projects");
+    };
+    let js_json::JValue::Arr(p_chats) = projs[0].get("chats") else {
+        panic!("chats");
+    };
+    let pre = p_chats
+        .iter()
+        .find(|c| c.get("id").as_str() == Some("qa-pre"))
+        .expect("qa-pre present");
+    assert_eq!(
+        pre.get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "pre-created New task project chat must be titled at stream EOF without polling"
+    );
+
+    // 3. Free chat starting with its derived title — replaced by stream EOF.
+    let free_prompt = "QA 3546 free chat prompt";
+    std::fs::write(
+        f.user_dir.join(server_projects::chats::FREE_CHATS_FILE),
+        format!(r#"[{{"id":"qa-free-3546","title":"{free_prompt}","updatedAt":1}}]"#),
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        &format!(r#"{{"chatId":"qa-free-3546","message":"{free_prompt}","history":[]}}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let free_now = js_json::wtf16::parse(
+        &std::fs::read_to_string(f.user_dir.join(server_projects::chats::FREE_CHATS_FILE)).unwrap(),
+    )
+    .unwrap();
+    let js_json::JValue::Arr(free_list) = free_now else {
+        panic!("free list");
+    };
+    assert_eq!(
+        free_list[0].get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "free chat must already be titled at stream EOF without polling"
     );
 }

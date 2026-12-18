@@ -29,6 +29,8 @@ const LEASE_HEADER = 'X-Noevia-Lease';
 const HOLD_HEADER = 'X-Noevia-Maintenance';
 const ADMIN_HEADER = 'X-Noevia-Gate-Admin';
 const CLIENT_HEADER = 'X-Noevia-Client';
+const CLASS_HEADER = 'X-Noevia-Class';
+const CLASS_TOKEN_HEADER = 'X-Noevia-Class-Token';
 const REFUSAL_HEADER = 'x-noevia-gate-refusal';
 const LEASE_TOKEN = /^[0-9a-f]{32}$/;
 // The largest single event the gate sends is well under 1 KiB; a stream that grows past this is
@@ -86,7 +88,7 @@ async function* sseEvents(body) {
 /**
  * @param {{ baseUrl: string, fetch?: typeof fetch, adminToken?: string|null, holder?: string, log?: (line: string) => void }} options
  */
-function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url, init), adminToken = null, holder = 'web', log = (line) => console.log(line), now = () => Date.now(), holdReprobeMs = 5 * 60 * 1000 }) {
+function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url, init), adminToken = null, userToken = null, holder = 'web', log = (line) => console.log(line), now = () => Date.now(), holdReprobeMs = 5 * 60 * 1000 }) {
   const base = String(baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
   const origin = (() => { try { return new URL(base).origin; } catch { return null; } })();
   const token = typeof adminToken === 'string' && adminToken.trim() ? adminToken.trim() : null;
@@ -117,11 +119,14 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
     } finally { waiting--; }
   }
 
+  const cleanUserToken = typeof userToken === 'string' && userToken.trim() ? userToken.trim() : null;
+  const userLaneHeaders = () => (cleanUserToken ? { [CLASS_HEADER]: 'user', [CLASS_TOKEN_HEADER]: cleanUserToken } : {});
+
   async function take(model, { signal, maxWaitMs, onQueued }) {
     const body = { model, holder, ...(Number.isSafeInteger(maxWaitMs) && maxWaitMs > 0 ? { max_wait_ms: maxWaitMs } : {}) };
     let response;
     try {
-      response = await fetch(`${base}/gate/v1/leases`, { method: 'POST', headers: { 'Content-Type': 'application/json', [CLIENT_HEADER]: holder },
+      response = await fetch(`${base}/gate/v1/leases`, { method: 'POST', headers: { 'Content-Type': 'application/json', [CLIENT_HEADER]: holder, ...userLaneHeaders() },
         body: JSON.stringify(body), signal, redirect: 'error' });
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -207,7 +212,13 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
       fetch: (baseFetch) => async (url, init = {}) => {
         if (!sameOrigin(url)) { noteDetached(url); return baseFetch(url, init); }
         const sentWith = current;
-        const send = () => baseFetch(url, { ...init, headers: withHeader(init.headers, LEASE_HEADER, current) });
+        const send = () => {
+          let h = withHeader(init.headers, LEASE_HEADER, current);
+          if (cleanUserToken) {
+            h = withHeader(withHeader(h, CLASS_HEADER, 'user'), CLASS_TOKEN_HEADER, cleanUserToken);
+          }
+          return baseFetch(url, { ...init, headers: h });
+        };
         const response = await send();
         if (response.status !== 409 || response.headers?.get?.(REFUSAL_HEADER) !== 'lease_unknown' || released || !replayable(init.body)) return response;
         await response.body?.cancel?.().catch(() => {});

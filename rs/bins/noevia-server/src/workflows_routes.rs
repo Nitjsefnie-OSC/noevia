@@ -104,9 +104,9 @@ async fn call_n8n(
         )));
     }
     let url = format!("http://{}:{}{}", target.host, target.port, upstream_path);
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .timeout(UPSTREAM_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .build()
         .map_err(|_| berr(StatusCode::BAD_GATEWAY, "n8n is unreachable"))?;
 
@@ -244,6 +244,11 @@ pub async fn serve(
         Ok(Err(rej)) => return rej.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    if parts.method == Method::POST {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
     if !matches!(id.user.role, server_auth::Role::Admin) {
         return err(StatusCode::FORBIDDEN, "Administrator access required.");
     }

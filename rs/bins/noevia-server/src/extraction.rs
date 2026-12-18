@@ -15,7 +15,7 @@
 use js_json::{wtf16, JValue};
 use server_projects::extract::{Engine, EngineError, Limits, OcrCaps};
 use server_projects::Ctx;
-use std::net::{IpAddr, ToSocketAddrs};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ type Ranges = Option<(bool, Option<usize>)>;
 /// The HTTP engine. Blocking: every call runs on the blocking pool, through `rt`.
 pub struct HttpEngine {
     rt: tokio::runtime::Handle,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     data_dir: Option<PathBuf>,
     ranges: Mutex<Option<Cached<Ranges>>>,
     caps: Mutex<Option<Cached<Option<OcrCaps>>>>,
@@ -109,10 +109,41 @@ fn stalled(health: &[u8], stall: Duration) -> bool {
             .is_some_and(|ms| ms >= stall.as_millis() as f64)
 }
 
+std::thread_local! {
+    static BLOCKING_EGRESS_CTX: std::cell::RefCell<Option<crate::egress::EgressContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct BlockingEgressGuard(Option<crate::egress::EgressContext>);
+
+impl Drop for BlockingEgressGuard {
+    fn drop(&mut self) {
+        BLOCKING_EGRESS_CTX.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Propagates an [`crate::egress::EgressContext`] across `tokio::task::spawn_blocking` into
+/// [`HttpEngine`]'s `rt.block_on(...)` calls so untainted members keep per-tenant egress context
+/// while another tenant is Diary-tainted (R7-3).
+pub fn with_blocking_egress_context<R>(
+    ctx: Option<crate::egress::EgressContext>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let prev = BLOCKING_EGRESS_CTX.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), ctx));
+    let _guard = BlockingEgressGuard(prev);
+    f()
+}
+
+fn current_blocking_egress_context() -> Option<crate::egress::EgressContext> {
+    BLOCKING_EGRESS_CTX.with(|cell| cell.borrow().clone())
+}
+
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .ok()?;
@@ -202,21 +233,31 @@ impl HttpEngine {
         !matches!(self.route(kind), Ok(None))
     }
 
+    fn run_in_egress_context<F: std::future::Future>(&self, fut: F) -> F::Output {
+        let ctx = crate::egress::current_context().or_else(current_blocking_egress_context);
+        self.rt.block_on(async move {
+            match ctx {
+                Some(c) => crate::egress::scope_context(c, fut).await,
+                None => fut.await,
+            }
+        })
+    }
+
     fn send(
         &self,
         url: &str,
         machine: bool,
-        req: reqwest::RequestBuilder,
+        req: crate::egress::RequestBuilder,
         cap: usize,
         body: Option<&[u8]>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !on_this_network(url) {
+        if machine && !self.run_in_egress_context(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         if self.cancelled() {
             return Err(EngineError::new("background extraction cancelled"));
         }
-        self.rt.block_on(async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}})
+        self.run_in_egress_context(async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}})
     }
 
     /// [`Self::send`] for a request that may legitimately wait for minutes: while it waits, the
@@ -241,12 +282,12 @@ impl HttpEngine {
         &self,
         url: &str,
         machine: bool,
-        req: reqwest::RequestBuilder,
+        req: crate::egress::RequestBuilder,
         cap: usize,
         body: Option<&[u8]>,
         health_auth: Option<String>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
-        if machine && !on_this_network(url) {
+        if machine && !self.run_in_egress_context(on_this_network_async(url)) {
             return Err(EngineError::new("fetch failed"));
         }
         let (every, limit) = self.liveness;
@@ -256,7 +297,7 @@ impl HttpEngine {
         if self.cancelled() {
             return Err(EngineError::new("background extraction cancelled"));
         }
-        self.rt.block_on(async move {
+        self.run_in_egress_context(async move {
             let work = async {tokio::select! {r=fetch_with(req,cap,body)=>r,_=self.cancellation()=>Err(EngineError::new("background extraction cancelled"))}};
             tokio::pin!(work);
             let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
@@ -328,7 +369,7 @@ const BODY_SLICE: usize = 1024 * 1024;
 /// most a couple of slices are alive at once. A request that ends early (an answer, an error, a
 /// cancellation) drops the stream and the rest is never copied.
 async fn fetch_with(
-    req: reqwest::RequestBuilder,
+    req: crate::egress::RequestBuilder,
     cap: usize,
     body: Option<&[u8]>,
 ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
@@ -378,7 +419,7 @@ impl http_body::Body for Slices {
 
 /// The request, its status and its body up to `cap` bytes (`None` past it or for a non-2xx status).
 async fn fetch(
-    req: reqwest::RequestBuilder,
+    req: crate::egress::RequestBuilder,
     cap: usize,
 ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
     let mut resp = req.send().await.map_err(transport)?;
@@ -467,36 +508,26 @@ fn assigned_url(raw: &str, kind: &str) -> Option<String> {
     Some(format!("{address}:{}", js_json::number_to_string(port)))
 }
 
-fn private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-        }
-        IpAddr::V6(v) => {
-            let s = v.segments();
-            v.is_loopback() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// service-endpoint.cjs: every answer for the host is on this network.
-fn on_this_network(url: &str) -> bool {
+/// R6-4: Check destination via `egress::lookup_host` (enforcing pre-DNS Diary taint before any
+/// OS DNS query) and shared [`crate::provider_deployment::ip_is_local`] (excluding IMDS/CGNAT).
+async fn on_this_network_async(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return false;
     };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
     let Some(host) = u.host_str() else {
         return false;
     };
     let port = u.port_or_known_default().unwrap_or(80);
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => {
-            let all: Vec<_> = addrs.collect();
-            !all.is_empty() && all.iter().all(|a| private(a.ip()))
+    match crate::egress::lookup_host(host, port).await {
+        Ok(all) => {
+            !all.is_empty()
+                && all
+                    .iter()
+                    .all(|a| crate::provider_deployment::ip_is_local(a.ip()))
         }
         Err(_) => false,
     }
@@ -897,7 +928,7 @@ pub fn spawn(app: &Arc<crate::App>) {
         return;
     };
     let switch = app.config.rust_projects;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let dir = data_dir.clone();
         let recovered = tokio::task::spawn_blocking(move || recover(&dir))
             .await
@@ -999,13 +1030,149 @@ mod tests {
         assert_eq!(header_safe_name("a\nb.pdf").to_str().unwrap(), "a%0Ab.pdf");
     }
 
-    #[test]
-    fn only_this_network_is_reached_for_a_machine() {
-        assert!(on_this_network("http://127.0.0.1:5001"));
-        // IP literal on purpose: on_this_network does a real DNS lookup; hostnames make this test environment-dependent.
-        assert!(on_this_network("http://10.0.0.5:5001")); // host-hygiene: allow private-ipv4 -- synthetic fixture address, not a real host
-        assert!(on_this_network("http://100.100.1.1:5001"));
-        assert!(!on_this_network("http://8.8.8.8:5001"));
-        assert!(!on_this_network("not a url"));
+    #[tokio::test]
+    async fn only_this_network_is_reached_for_a_machine() {
+        assert!(on_this_network_async("http://127.0.0.1:5001").await);
+        assert!(on_this_network_async("http://10.0.0.5:5001").await); // host-hygiene: allow private-ipv4 -- synthetic fixture address, not a real host
+                                                                      // R6-4: CGNAT, link-local IMDS, IPv6 IMDS, and public IPs are NOT local under shared ip_is_local.
+        assert!(!on_this_network_async("http://100.100.1.1:5001").await); // host-hygiene: allow cgnat-tailnet -- R6-4 CGNAT refusal test vector
+        assert!(!on_this_network_async("http://169.254.169.254:5001").await); // host-hygiene: allow link-local-ula -- R6-4 IMDS refusal test vector
+        assert!(!on_this_network_async("http://[fd00:ec2::254]:5001").await); // host-hygiene: allow link-local-ula -- R6-4 IPv6 IMDS refusal test vector
+        assert!(!on_this_network_async("http://8.8.8.8:5001").await);
+        assert!(!on_this_network_async("not a url").await);
+    }
+
+    #[tokio::test]
+    async fn on_this_network_async_refuses_hostnames_pre_dns_when_tainted() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = std::sync::Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            dir.path(),
+            "owner-tainted",
+            now_ms,
+            now_ms + 3_600_000,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            bridge,
+            Some(dir.path().to_path_buf()),
+            "local".to_owned(),
+            None,
+            Vec::new(),
+        );
+        let ctx = crate::egress::EgressContext::for_source(src, Some("owner-tainted".to_owned()));
+        crate::egress::scope_context(ctx.clone(), async {
+            assert!(
+                !on_this_network_async("http://secret.local:5001").await, // host-hygiene: allow local-hostname -- R6-4 tainted pre-DNS negative vector
+                "tainted on_this_network_async must refuse .local pre-DNS"
+            );
+            assert!(
+                !on_this_network_async("http://diary-leak.attacker.example:5001").await,
+                "tainted on_this_network_async must refuse external hostname pre-DNS"
+            );
+            // Loopback literal remains allowed even while tainted.
+            assert!(on_this_network_async("http://127.0.0.1:5001").await);
+        })
+        .await;
+        assert!(
+            ctx.was_taint_refused(),
+            "tainted hostname probe must record taint refusal in EgressContext"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used)]
+    async fn r8_untainted_member_machine_extraction_succeeds_across_spawn_blocking_while_owner_a_tainted(
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_s = std::sync::Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = std::sync::Arc::clone(&hits_s);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = std::sync::Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            dir.path(),
+            "owner-a-tainted",
+            now_ms,
+            now_ms + 3_600_000,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            bridge,
+            Some(dir.path().to_path_buf()),
+            "local".to_owned(),
+            None,
+            Vec::new(),
+        );
+        let url = format!("http://ip6-localhost:{port}/v1/convert");
+        let engine = HttpEngine::new(tokio::runtime::Handle::current(), None).unwrap();
+
+        // Tainted owner-a across spawn_blocking MUST be refused (0 hits).
+        let owner_ctx = crate::egress::EgressContext::for_source(
+            std::sync::Arc::clone(&src),
+            Some("owner-a-tainted".to_owned()),
+        );
+        let eng1 = std::sync::Arc::clone(&engine);
+        let url1 = url.clone();
+        let owner_ctx_clone = owner_ctx.clone();
+        let res_a = tokio::task::spawn_blocking(move || {
+            with_blocking_egress_context(Some(owner_ctx_clone), || {
+                eng1.send(&url1, true, eng1.client.get(&url1), 1024, None)
+            })
+        })
+        .await
+        .unwrap();
+        assert!(
+            res_a.is_err(),
+            "tainted owner-a machine extraction must be refused"
+        );
+        assert!(owner_ctx.was_taint_refused());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Untainted member across spawn_blocking MUST succeed even while owner-a is tainted!
+        let member_ctx =
+            crate::egress::EgressContext::for_source(src, Some("member-untainted".to_owned()));
+        let eng2 = std::sync::Arc::clone(&engine);
+        let url2 = url.clone();
+        let res_m = tokio::task::spawn_blocking(move || {
+            with_blocking_egress_context(Some(member_ctx), || {
+                eng2.send(&url2, true, eng2.client.get(&url2), 1024, None)
+            })
+        })
+        .await
+        .unwrap();
+        let (status, body) =
+            res_m.expect("untainted member machine extraction must succeed across spawn_blocking");
+        assert_eq!(status, 200);
+        assert_eq!(body.as_deref(), Some(b"ok".as_slice()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        srv.abort();
     }
 }

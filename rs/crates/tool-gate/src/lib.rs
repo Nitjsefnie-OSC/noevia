@@ -38,7 +38,7 @@ pub mod re;
 use prompt_framing::js::{is_js_space, trim, units};
 use prompt_framing::json::{self, Value};
 use re::{bounded, digit, group, rep, space, words, ws0, ws1, Re, P};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The largest request [`call`] accepts (the op byte and the JSON).
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024 + 1;
@@ -729,6 +729,11 @@ pub struct Tool {
     pub truthy: u8,
     pub any_props: bool,
     pub required: Vec<Option<Vec<u16>>>,
+    /// Provenance (#3550): deterministic enable rank (`Some(0)` = highest priority, e.g. user's
+    /// enable order) when this tool comes from a user-enabled connector box; `None` for built-in,
+    /// in-app, public web, or unflagged tools. Defaults to `None` when omitted in JSON so
+    /// `tool-gate.v1.json` and older callers remain byte-identical.
+    pub connector_rank: Option<u32>,
 }
 
 impl Tool {
@@ -1155,6 +1160,37 @@ pub fn options(
         };
         keys.push(key);
     }
+    // #3550: reserve ONLY for unboxed read-only tools whose provenance (`connector_rank`) marks
+    // them as coming from a user-enabled connector box, ranked strictly by deterministic enable
+    // order (lowest `connector_rank`, then earliest offered index) — never by tool name or
+    // description text.
+    // Search across ALL `ordered` read-only tools (not just `all`, which is capped at
+    // `maxOptions - 1 = 7` under production `SERVICE_LIMITS`), so built-in/in-app/web tools ahead
+    // in `ordered` cannot slice off a user-enabled connector before reservation runs.
+    let has_hint = hint.is_some_and(|h| !h.is_empty());
+    work.charge(
+        boxes
+            .len()
+            .saturating_add(known.len())
+            .saturating_add(ordered.len()),
+    )?;
+    let boxed_names: HashSet<&[u16]> = boxes
+        .iter()
+        .flat_map(|(_, names)| names.iter().flatten().map(Vec::as_slice))
+        .collect();
+    let mut best_unboxed: Option<(u32, usize)> = None; // (connector_rank, index in `ordered`)
+    for (i, t) in ordered.iter().enumerate() {
+        let Some(rank) = t.connector_rank else {
+            continue;
+        };
+        if boxed_names.contains(t.name.as_slice()) {
+            continue;
+        }
+        if best_unboxed.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best_unboxed = Some((rank, i));
+        }
+    }
+    let best_unboxed = best_unboxed.map(|(_, i)| i);
     let mut by_priority: Vec<usize> = (0..all.len()).collect();
     by_priority.sort_by_key(|&i| keys.get(i).copied().unwrap_or((2, 0, i)));
     // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
@@ -1162,32 +1198,65 @@ pub fn options(
     let target = TARGET_LABEL_CHARS
         .min(limits.max_label)
         .max(MIN_LABEL_CHARS);
-    for floor in [target, MIN_LABEL_CHARS] {
+    for (pass, floor) in [target, MIN_LABEL_CHARS].into_iter().enumerate() {
         for k in (1..=all.len()).rev() {
             work.charge(k)?;
-            let mut kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
-            kept.sort_unstable();
-            let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
-            let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
-            let per = limits
-                .max_label
-                .min(((budget - id_chars) / tools.len() as f64).floor());
-            if per >= floor {
-                let trimmed = read.len() - tools.len();
-                let mut opts = Vec::with_capacity(tools.len() + 1);
-                for t in &tools {
-                    let d = describe(t, work)?;
-                    let base = if d.is_empty() { &t.name } else { &d };
+            let base_kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
+            // On the 40-char target pass (#3550), try reserving the last slot for the best
+            // user-enabled connector when at least 2 tools fit, subject to two guards:
+            //   1. Never displace a frame-preferred (`key.0 == 0`) tool.
+            //   2. On unframed chats (no hint), only displace a duplicate (`key.1 >= 1`) so
+            //      every core box (search, diary, drive) keeps its first representative.
+            // Always fall back to the plain top-k at the SAME `k` if the reservation pushes `per`
+            // below `floor`, so a long-named connector can never shrink Stage 2 to fewer tools.
+            // Indices in `kept` refer to `ordered` (`all` is a prefix of `ordered`).
+            let reserved_kept = if pass == 0 && k >= 2 {
+                best_unboxed.and_then(|unboxed| {
+                    if base_kept.contains(&unboxed) {
+                        return None;
+                    }
+                    let &victim = base_kept.last()?;
+                    let victim_key = keys.get(victim).copied().unwrap_or((2, 0, victim));
+                    if victim_key.0 > 0 && (victim_key.1 >= 1 || has_hint) {
+                        let mut reserved = base_kept.clone();
+                        if let Some(last) = reserved.last_mut() {
+                            *last = unboxed;
+                        }
+                        Some(reserved)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            for mut kept in [reserved_kept, Some(base_kept)].into_iter().flatten() {
+                kept.sort_unstable();
+                let tools: Vec<&Tool> = kept
+                    .iter()
+                    .filter_map(|&i| ordered.get(i).copied())
+                    .collect();
+                let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
+                let per = limits
+                    .max_label
+                    .min(((budget - id_chars) / tools.len() as f64).floor());
+                if per >= floor {
+                    let trimmed = read.len() - tools.len();
+                    let mut opts = Vec::with_capacity(tools.len() + 1);
+                    for t in &tools {
+                        let d = describe(t, work)?;
+                        let base = if d.is_empty() { &t.name } else { &d };
+                        opts.push(Opt {
+                            id: t.name.clone(),
+                            label: slice_to(base, per).to_vec(),
+                        });
+                    }
                     opts.push(Opt {
-                        id: t.name.clone(),
-                        label: slice_to(base, per).to_vec(),
+                        id: units(NONE_ID),
+                        label: units(NONE_LABEL_LIMITED),
                     });
+                    return Ok((trimmed, opts));
                 }
-                opts.push(Opt {
-                    id: units(NONE_ID),
-                    label: units(NONE_LABEL_LIMITED),
-                });
-                return Ok((trimmed, opts));
             }
         }
     }
@@ -1330,6 +1399,19 @@ fn keys_of(v: Option<&Value>) -> R<u8> {
     Ok(bits)
 }
 
+fn connector_rank_of(v: Option<&Value>) -> R<Option<u32>> {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(u32::MAX)),
+        Some(Value::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= f64::from(u32::MAX) =>
+        {
+            Ok(Some(*n as u32))
+        }
+        _ => Err(Refusal::Input),
+    }
+}
+
 fn tool_of(v: &Value, work: &mut Work) -> R<Tool> {
     work.charge(0)?;
     Ok(Tool {
@@ -1340,6 +1422,7 @@ fn tool_of(v: &Value, work: &mut Work) -> R<Tool> {
         truthy: keys_of(v.get("truthy"))?,
         any_props: boolean(v.get("anyProps"))?,
         required: v.get("required").map(opt_strings).ok_or(Refusal::Input)??,
+        connector_rank: connector_rank_of(v.get("connector"))?,
     })
 }
 

@@ -479,7 +479,7 @@ impl<B: Backend> Actor<B> {
                 return Err(Unavailable);
             };
             let me = Arc::clone(self);
-            tokio::spawn(async move {
+            crate::egress::spawn_in_context(async move {
                 let finish = Finish {
                     actor: Arc::clone(&me),
                     tx,
