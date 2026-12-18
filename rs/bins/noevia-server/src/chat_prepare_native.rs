@@ -3002,13 +3002,25 @@ async fn serve(
     );
     // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
     let tool_prefs = server_account::tool_prefs(&user_dir);
+    let has_web_box = cat.boxes.iter().any(|b| {
+        b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX
+            && b.tools.iter().any(|tool| {
+                tool.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(|name| {
+                        let write = chat_prepare::toolboxes::never_standing(name)
+                            || cat.writes.contains(name);
+                        crate::connector_routes::mode_of(app, &authn.user.id, name, write)
+                            != "block"
+                    })
+            })
+    });
     let wiring = TurnToolWiring::new(
         &body,
         project_for_prep,
         &tool_prefs,
-        cat.boxes
-            .iter()
-            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        has_web_box,
         compact,
         // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
         wants_auto || template_allows_tools(&model),

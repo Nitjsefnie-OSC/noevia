@@ -581,6 +581,39 @@
         "web-search"
       ],
       "open": true
+    },
+    {
+      "name": "webMode auto ignores a stray legacy chip ON on a neutral message",
+      "webMode": "auto",
+      "webChip": true,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "webMode auto with a stray chip ON still honours the saved opt-out",
+      "webMode": "auto",
+      "webChip": true,
+      "userOff": true,
+      "message": "what's the weather in Osaka",
+      "earlier": [],
+      "diary": false,
+      "choice": "off",
+      "open": false
+    },
+    {
+      "name": "webMode on with no legacy webChip opens the web on a neutral message",
+      "webMode": "on",
+      "webChip": null,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "on",
+      "open": true
     }
   ],
   "toolKinds": {
