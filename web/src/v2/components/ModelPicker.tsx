@@ -237,8 +237,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const canToggleScope = !!project && !!chatModel;
   const readOnlyFree = !project && !chatModel;
   const [scope, setScope] = useState<'chat' | 'project'>(chatModel ? 'chat' : 'project');
-  // Expanded by default so changing Thinking level on phone takes <=2 taps from the composer (#4202).
-  const [mobileEffortOpen, setMobileEffortOpen] = useState(true);
+  // Expanded by default when editable so changing Thinking level on phone takes <=2 taps from the composer (#4202).
+  const [mobileEffortExpanded, setMobileEffortExpanded] = useState(true);
   const effectiveScope: 'chat' | 'project' = canToggleScope ? scope : chatModel ? 'chat' : 'project';
   const useMenuRoles = effectiveScope === 'chat' && !!chatModel;
 
@@ -437,6 +437,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   );
 
   const canEffort = project ? !busy : Boolean(effort?.admin || memberPlainPerChat);
+  const mobileEffortOpen = canEffort && mobileEffortExpanded;
   const effortOptionDisabled = (id: Effort) => !canEffort || Boolean(effort && !effort.admin && !effortAllowed(id, memberMaxEffort));
   const showCapNote = Boolean(effort && !effort.admin && canEffort && memberMaxEffort !== 'high');
   const capLabel = t((EFFORTS.find((e) => e.id === memberMaxEffort) ?? EFFORTS[0]).label);
@@ -1394,7 +1395,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                         data-mobile-effort-trigger
                         aria-expanded={mobileEffortOpen}
                         disabled={!canEffort}
-                        onClick={() => setMobileEffortOpen((v) => !v)}
+                        onClick={() => setMobileEffortExpanded((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
                         <span className="inline-flex min-w-0 items-center gap-1.5">

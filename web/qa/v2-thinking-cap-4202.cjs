@@ -174,6 +174,43 @@ const VIEWPORTS = [
       await ctx.close();
     }
 
+    // Phone 390x844 disabled state (!canEffort when perChatModel flag is off): starts collapsed with current value visible
+    {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' });
+      const p = await ctx.newPage();
+      await p.route('**/api/features*', async (route) => {
+        const res = await route.fetch();
+        const data = await res.json();
+        data.flags = { ...(data.flags || {}), perChatModel: false };
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+      });
+      await p.route('**/api/reasoning-settings*', async (route) => {
+        if (route.request().method() === 'GET') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }) });
+          return;
+        }
+        await route.continue();
+      });
+      await p.goto(`${base}/#/chat`);
+      await signIn(p, 'qa-member');
+      await p.goto(`${base}/#/chat`);
+      await p.locator('.composer [data-control="model"]').click();
+      const effortCol = p.locator('[data-effort-column]');
+      await effortCol.waitFor({ state: 'visible', timeout: 10000 });
+      await p.waitForTimeout(200);
+      const trig = effortCol.locator('[data-mobile-effort-trigger]');
+      const isDisabled = await trig.isDisabled();
+      const ariaExpanded = await trig.getAttribute('aria-expanded');
+      const trigText = await trig.innerText();
+      const optCount = await effortCol.locator('[data-effort-option]').count();
+      const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      check(isDisabled && ariaExpanded === 'false' && optCount === 0, `390x844-disabled: starts collapsed when disabled (disabled=${isDisabled}, expanded=${ariaExpanded}, opts=${optCount})`);
+      check(/Auto/.test(trigText), `390x844-disabled: current value visible in collapsed trigger (got: ${trigText.replace(/\s+/g, ' ')})`);
+      check(overflow <= 1, `390x844-disabled: overflow=${overflow}px`);
+      await shot(p, 'member-disabled-390x844-dark');
+      await ctx.close();
+    }
+
     // Admin Settings > Models check: Default effort + Member maximum both visible and enabled
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark' });

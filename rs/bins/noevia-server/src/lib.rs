@@ -1162,7 +1162,10 @@ impl App {
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);
             agents.set_effort_cap(Arc::new(move |user_id: &str| {
-                let app = cap_app.upgrade()?;
+                // Fail closed if App is shutting down or already dropped (#4202).
+                let Some(app) = cap_app.upgrade() else {
+                    return Some("low".to_owned());
+                };
                 let is_admin = app
                     .identity
                     .store_blocking()
@@ -1185,7 +1188,10 @@ impl App {
                     Some(crate::reasoning_settings_routes::read_member_max_effort(&app))
                 }
             }));
-            // After the loader: a run kept over the restart may need one.
+            // Start schedules and resume waiting runs only after loader + cap lookup are wired.
+            if let Some(dir) = app.config.data_dir.clone() {
+                agents.start_schedules(dir);
+            }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
             }

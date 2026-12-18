@@ -13,26 +13,26 @@ use axum::{
 use http_body_util::BodyExt;
 use std::{sync::Arc, time::Duration};
 /// Reads `reasoning_effort_max` from SQLite for non-admin enforcement (#4202).
-/// By design, a missing, non-text, or invalid row defaults to `"high"` (no cap) for backwards
-/// compatibility with older databases; only validated admin `PUT /api/reasoning-settings` writes
-/// the row.
+/// Fails closed to `"low"` when the store cannot be opened or queried so store errors never
+/// silently lift a member cap. Returns `"high"` (no cap) only when the store read succeeds and
+/// the row is genuinely missing, non-text, or invalid (backwards compatibility with older DBs).
 pub(crate) fn read_member_max_effort(app: &App) -> String {
-    app.identity
-        .store_blocking()
-        .ok()
-        .and_then(|st| {
-            st.read(|r| {
-                r.row(
-                    "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
-                    [server_reasoning_settings::MAX_KEY],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-            })
-            .ok()
-        })
-        .flatten()
-        .flatten()
-        .unwrap_or_else(|| "high".into())
+    let Ok(st) = app.identity.store_blocking() else {
+        return "low".into();
+    };
+    let Ok(row) = st.read(|r| {
+        r.row(
+            "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
+            [server_reasoning_settings::MAX_KEY],
+            |row| row.get::<_, Option<String>>(0),
+        )
+    }) else {
+        return "low".into();
+    };
+    match row.flatten() {
+        Some(v) if server_reasoning_settings::Effort::from_value(&v).is_some() => v,
+        _ => "high".into(),
+    }
 }
 
 fn error(status: StatusCode, msg: &str) -> Response<Body> {

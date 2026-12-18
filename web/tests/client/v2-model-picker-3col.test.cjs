@@ -1565,6 +1565,18 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.equal(wCapAuto.puts.length, 0, 'phone member pick never calls PUT /api/reasoning-settings');
   });
 
+  // Phone disabled state (!canEffort): starts collapsed with current value visible and 0 option buttons
+  await withDom(server, { role: 'member', hash: '#/chat', handler: wCapAuto.handler }, async (d) => {
+    await openPicker(d, { choice: null, onChoose: null, mobile: true });
+    const col = d.q('[data-mobile-options] [data-effort-column]');
+    const trig = col.querySelector('[data-mobile-effort-trigger]');
+    assert.ok(trig, 'phone disabled effort trigger renders');
+    assert.equal(trig.disabled, true, 'phone disabled effort trigger is disabled');
+    assert.equal(trig.getAttribute('aria-expanded'), 'false', 'phone disabled effort starts collapsed');
+    assert.match(trig.textContent ?? '', /Auto/, 'phone collapsed disabled effort shows current value');
+    assert.equal(col.querySelectorAll('[data-effort-option]').length, 0, 'phone collapsed disabled effort hides option buttons');
+  });
+
   const wCapLow = world({ reasoning: { default: 'high', maxEffort: 'low', effort: 'low', mode: 'real', admin: false } });
   await withDom(server, { role: 'member', hash: '#/chat', handler: wCapLow.handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });

@@ -732,16 +732,22 @@ impl Service {
             Arc::new(|| engine_admission::authority::global().held()),
             Some(dir.join(LOCK_FILE)),
         );
+        Some(svc)
+    }
+
+    /// Starts the background schedule loop. Must be called only after `set_loader` and
+    /// `set_effort_cap` are registered (#4202) so no scheduled run fires before the cap lookup
+    /// is wired.
+    pub fn start_schedules(self: &Arc<Self>, dir: PathBuf) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let svc_bg = Arc::clone(&svc);
-            let dir_bg = dir.clone();
+            let svc_bg = Arc::clone(self);
             handle.spawn(async move {
-                let mut state = crate::agents_routes::load_scheduler_state(&dir_bg);
+                let mut state = crate::agents_routes::load_scheduler_state(&dir);
                 let mut failing = false;
                 let mut interval = tokio::time::interval(Duration::from_secs(30));
                 loop {
                     interval.tick().await;
-                    let dir_tick = dir_bg.clone();
+                    let dir_tick = dir.clone();
                     let svc_tick = Arc::clone(&svc_bg);
                     let now = crate::identity::now_ms();
                     let store_check = Arc::clone(&svc_tick.store);
@@ -762,7 +768,6 @@ impl Service {
                 }
             });
         }
-        Some(svc)
     }
 
     pub fn new(
@@ -833,20 +838,26 @@ impl Service {
     /// Called both when creating scheduled tasks and right before dispatching any run so
     /// queued or restart-resumed runs reflect a lowered admin cap.
     fn effective_task_effort(&self, user: &str, requested: &str) -> String {
-        let Some(resolver) = self.effort_cap.get() else {
-            return requested.to_owned();
-        };
-        let Some(max_effort) = resolver(user) else {
-            return requested.to_owned();
+        let max_effort = match self.effort_cap.get() {
+            Some(resolver) => match resolver(user) {
+                Some(max) => max,
+                None => return requested.to_owned(),
+            },
+            // Fail closed when no cap resolver is registered (#4202).
+            None => "low".to_owned(),
         };
         crate::agents_routes::cap_agent_effort(server_auth::Role::Member, requested.to_owned(), &max_effort)
     }
 
     /// Returns an explicit `reasoning_effort` for a member briefing when the admin cap is
     /// stricter than `"high"` (#4202 NIT-A), so scheduled/manual briefings do not fall back
-    /// to an uncapped engine default. Admins and uncapped accounts keep the default (`None`).
+    /// to an uncapped engine default. Fails closed to `"low"` when no cap resolver is registered;
+    /// admins and uncapped accounts keep the default (`None`).
     fn effective_briefing_effort(&self, user: &str) -> Option<String> {
-        let max_effort = self.effort_cap.get()?(user)?;
+        let max_effort = match self.effort_cap.get() {
+            Some(resolver) => resolver(user)?,
+            None => "low".to_owned(),
+        };
         match server_reasoning_settings::Effort::from_value(&max_effort) {
             Some(server_reasoning_settings::Effort::Low) => Some("low".to_owned()),
             Some(server_reasoning_settings::Effort::Default) => Some("medium".to_owned()),
@@ -2898,6 +2909,7 @@ mod task_tests {
             Arc::new(|| 0),
             Some(dir.path().join("agents.lock")),
         );
+        svc.set_effort_cap(Arc::new(|_| None));
         let spec = TaskSpec {
             reply_scope: None,
             prompt: "Audit release notes".to_owned(),
@@ -3875,8 +3887,18 @@ mod task_tests {
             channel_id: None,
         };
         assert_eq!(start_scheduled(&svc, &due_task), "started");
+        let saved_runs = store.runs("member_u", None, None, 10).unwrap();
+        let scheduled_run = saved_runs
+            .iter()
+            .find(|r| r.title == "Nightly check")
+            .expect("scheduled run saved");
+        assert_eq!(
+            svc.load_task_spec(&scheduled_run.id).expect("saved spec").effort,
+            "low",
+            "MED-A: start_scheduled must persist capped effort in TaskSpec"
+        );
         for _ in 0..100 {
-            if eng.calls.lock().unwrap().len() >= 1 {
+            if !eng.calls.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3984,6 +4006,68 @@ mod task_tests {
             eng.calls.lock().unwrap()[3]["reasoning_effort"],
             "low",
             "NIT-C: queued run must be re-capped at dispatch when admin lowers the cap"
+        );
+    }
+
+    /// #4202 fail-closed: an agents Service whose effort-cap resolver was never registered must
+    /// cap queued high tasks and briefings at `"low"` rather than running uncapped.
+    #[tokio::test]
+    async fn unregistered_effort_cap_fails_closed_to_low_4202() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let eng = Arc::new(CaptureEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        // Deliberately do NOT call svc.set_effort_cap(...).
+        let _run = svc
+            .create_task_triggered(
+                "member_u",
+                "Unregistered high task",
+                TaskSpec {
+                    reply_scope: None,
+                    prompt: "High request without cap resolver".to_owned(),
+                    harness: "auto".to_owned(),
+                    effort: "high".to_owned(),
+                    approval: "ask".to_owned(),
+                    client_sent_at: None,
+                    time_zone: None,
+                    channel: None,
+                    channel_context: None,
+                },
+                "manual",
+            )
+            .unwrap()
+            .unwrap();
+        for _ in 0..100 {
+            if !eng.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            eng.calls.lock().unwrap()[0]["reasoning_effort"],
+            "low",
+            "unregistered effort_cap must fail closed to low on task dispatch"
+        );
+        assert_eq!(
+            svc.effective_briefing_effort("member_u").as_deref(),
+            Some("low"),
+            "unregistered effort_cap must fail closed to low on briefings"
         );
     }
 }

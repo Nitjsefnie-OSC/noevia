@@ -1209,7 +1209,7 @@ async fn agents_briefing_respects_member_effort_cap_e2e_4202() {
     let (st, raw) = http_json(addr, "POST", "/api/agents/runs", member_cookie, r#"{"kind":"brief"}"#).await;
     assert_eq!(st, 202, "member brief: {raw}");
     for _ in 0..100 {
-        if seen_efforts.lock().unwrap().len() >= 1 {
+        if !seen_efforts.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1234,4 +1234,134 @@ async fn agents_briefing_respects_member_effort_cap_e2e_4202() {
 
     eng_task.abort();
     let _ = stop.send(());
+}
+
+/// #4202 fail-closed: when the SQLite store errors after a member queues a `"high"` task (e.g.,
+/// `settings` table missing/unreadable) or `App` is dropped, dispatch fails closed to `"low"`.
+#[tokio::test]
+async fn agents_store_error_queued_high_fails_closed_to_low_4202() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::{Request as HReq, Response as HRes};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    let d = tempfile::tempdir().unwrap();
+    let (admin_id, member_id) = seed_admin_and_member(d.path(), "default", Some("high"));
+
+    let eng_ready = Arc::new(AtomicBool::new(false));
+    let seen_efforts: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let eng_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let eng_addr = eng_listener.local_addr().unwrap();
+    let ready_bg = Arc::clone(&eng_ready);
+    let seen_bg = Arc::clone(&seen_efforts);
+    let eng_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = eng_listener.accept().await {
+            let ready_c = Arc::clone(&ready_bg);
+            let seen_c = Arc::clone(&seen_bg);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: HReq<Incoming>| {
+                    let ready_c = Arc::clone(&ready_c);
+                    let seen_c = Arc::clone(&seen_c);
+                    async move {
+                        let path = req.uri().path().to_owned();
+                        let bytes = req
+                            .into_body()
+                            .collect()
+                            .await
+                            .map(|b| b.to_bytes())
+                            .unwrap_or_default();
+                        let body = if path == "/models" || path == "/v1/models" {
+                            if ready_c.load(Ordering::SeqCst) {
+                                r#"{"data":[{"id":"good","status":{"value":"loaded","args":["llama-server","-c","16384"]}}]}"#.to_owned()
+                            } else {
+                                r#"{"data":[]}"#.to_owned()
+                            }
+                        } else if path == "/v1/chat/completions" {
+                            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                                let eff = v
+                                    .get("reasoning_effort")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                seen_c.lock().unwrap().push(eff);
+                            }
+                            r#"{"id":"cmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_owned()
+                        } else {
+                            "{}".to_owned()
+                        };
+                        Ok::<_, std::io::Error>(
+                            HRes::builder()
+                                .status(200)
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(body)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let eng_url = format!("http://{eng_addr}");
+    let (addr, stop) = start(
+        d.path(),
+        &[
+            ("NOEVIA_AGENTS_FEED", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("INFERENCE_BASE_URL", &eng_url),
+        ],
+    )
+    .await
+    .unwrap();
+    let admin_cookie = "cowork_session=admin-tok; cowork_csrf=csrf";
+    let member_cookie = "cowork_session=member-tok; cowork_csrf=csrf";
+
+    let enable_body = serde_json::json!({
+        "enabled": true,
+        "allowedUsers": [admin_id, member_id],
+    })
+    .to_string();
+    let (st, raw) = http_json(addr, "PUT", "/api/admin/agents", admin_cookie, &enable_body).await;
+    assert_eq!(st, 200, "enable agents: {raw}");
+
+    // Member queues a "high" task while cap is "high" and engine is not yet ready.
+    let (st, raw) = http_json(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        member_cookie,
+        r#"{"kind":"task","prompt":"Run high task under later store error","effort":"high"}"#,
+    )
+    .await;
+    assert_eq!(st, 202, "queue member high task: {raw}");
+
+    // Break the settings table in SQLite so read_member_max_effort hits a real store error.
+    let conn = rusqlite::Connection::open(d.path().join("cowork.db")).unwrap();
+    conn.execute("DROP TABLE settings", []).unwrap();
+    drop(conn);
+
+    // Release the engine; dispatch must fail closed and clamp the queued "high" task to "low".
+    eng_ready.store(true, Ordering::SeqCst);
+    for _ in 0..200 {
+        if !seen_efforts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let got = seen_efforts.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![Some("low".to_owned())],
+        "store error on queued high member task must fail closed to low"
+    );
+
+    let _ = stop.send(());
+    eng_task.abort();
 }
