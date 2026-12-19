@@ -276,11 +276,236 @@ fn is_allowed_private_v6(ip: Ipv6Addr, allow_loopback: bool) -> bool {
     (ip.segments()[0] & 0xfe00) == 0xfc00
 }
 
+const AUTO_DEFAULT_ROUTE_PREFIX: &str = "auto:default-route:";
+const RTF_UP: u32 = 0x0001;
+const RTF_GATEWAY: u32 = 0x0002;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcRouteEntry {
+    iface: String,
+    dest: Ipv4Addr,
+    gateway: Ipv4Addr,
+    flags: u32,
+    mask: Ipv4Addr,
+}
+
+fn parse_proc_route_hex_v4(hex: &str) -> Result<Ipv4Addr, String> {
+    if hex.len() != 8 {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route encountered invalid IPv4 hex field in /proc/net/route"
+        ));
+    }
+    let raw = u32::from_str_radix(hex, 16).map_err(|_| {
+        format!("{BIND_ENV} auto:default-route encountered non-hex IPv4 field in /proc/net/route")
+    })?;
+    Ok(Ipv4Addr::from(raw.to_ne_bytes()))
+}
+
+fn parse_proc_net_route(contents: &str) -> Result<Vec<ProcRouteEntry>, String> {
+    let mut lines = contents.lines();
+    let Some(header) = lines.next() else {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: /proc/net/route is empty"
+        ));
+    };
+    if !header.trim_start().starts_with("Iface") {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: unexpected /proc/net/route header"
+        ));
+    }
+    let mut entries = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let (
+            Some(iface),
+            Some(dest_hex),
+            Some(gw_hex),
+            Some(flags_hex),
+            Some(_refcnt),
+            Some(_use),
+            Some(_metric),
+            Some(mask_hex),
+        ) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            return Err(format!(
+                "{BIND_ENV} auto:default-route: malformed row in /proc/net/route"
+            ));
+        };
+        let flags = u32::from_str_radix(flags_hex, 16).map_err(|_| {
+            format!("{BIND_ENV} auto:default-route: invalid route flags in /proc/net/route")
+        })?;
+        entries.push(ProcRouteEntry {
+            iface: iface.to_string(),
+            dest: parse_proc_route_hex_v4(dest_hex)?,
+            gateway: parse_proc_route_hex_v4(gw_hex)?,
+            flags,
+            mask: parse_proc_route_hex_v4(mask_hex)?,
+        });
+    }
+    Ok(entries)
+}
+
+fn ipv4_in_subnet(ip: Ipv4Addr, dest: Ipv4Addr, mask: Ipv4Addr) -> bool {
+    let m = u32::from(mask);
+    (u32::from(ip) & m) == (u32::from(dest) & m)
+}
+
+fn resolve_default_route_v4_with(
+    proc_route: &str,
+    allow_loopback: bool,
+    probe_local_ip: impl FnOnce(Ipv4Addr) -> Result<Ipv4Addr, String>,
+) -> Result<Ipv4Addr, String> {
+    let entries = parse_proc_net_route(proc_route)?;
+    let defaults: Vec<&ProcRouteEntry> = entries
+        .iter()
+        .filter(|e| {
+            (e.flags & RTF_UP) != 0
+                && e.dest == Ipv4Addr::UNSPECIFIED
+                && e.mask == Ipv4Addr::UNSPECIFIED
+        })
+        .collect();
+    if defaults.is_empty() {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: no active default route in /proc/net/route"
+        ));
+    }
+    if defaults.len() > 1 {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: multiple active default routes in /proc/net/route"
+        ));
+    }
+    let Some(default_route) = defaults.first().copied() else {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: no active default route in /proc/net/route"
+        ));
+    };
+    if (default_route.flags & RTF_GATEWAY) == 0 || default_route.gateway.is_unspecified() {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: default route has no IPv4 gateway"
+        ));
+    }
+
+    // Confirm the longest-prefix non-default route matching the gateway belongs to default_route.iface.
+    let best_gw_prefix = entries
+        .iter()
+        .filter(|e| {
+            (e.flags & RTF_UP) != 0
+                && !(e.dest == Ipv4Addr::UNSPECIFIED && e.mask == Ipv4Addr::UNSPECIFIED)
+                && ipv4_in_subnet(default_route.gateway, e.dest, e.mask)
+        })
+        .map(|e| u32::from(e.mask).count_ones())
+        .max();
+    if let Some(max_bits) = best_gw_prefix {
+        let matches_default_iface = entries.iter().any(|e| {
+            (e.flags & RTF_UP) != 0
+                && !(e.dest == Ipv4Addr::UNSPECIFIED && e.mask == Ipv4Addr::UNSPECIFIED)
+                && u32::from(e.mask).count_ones() == max_bits
+                && ipv4_in_subnet(default_route.gateway, e.dest, e.mask)
+                && e.iface == default_route.iface
+        });
+        if !matches_default_iface {
+            return Err(format!(
+                "{BIND_ENV} auto:default-route: default gateway resolves to unexpected interface"
+            ));
+        }
+    }
+
+    let local_ip = probe_local_ip(default_route.gateway)?;
+    if local_ip.is_unspecified() {
+        return Err(format!("{BIND_ENV} must not bind a wildcard address"));
+    }
+    if !is_allowed_private_v4(local_ip, allow_loopback) {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route resolved non-private IPv4 (loopback requires {ALLOW_LOOPBACK_ENV}=1)"
+        ));
+    }
+    let on_default_iface = entries.iter().any(|e| {
+        e.iface == default_route.iface
+            && (e.flags & RTF_UP) != 0
+            && (e.flags & RTF_GATEWAY) == 0
+            && !(e.dest == Ipv4Addr::UNSPECIFIED && e.mask == Ipv4Addr::UNSPECIFIED)
+            && ipv4_in_subnet(local_ip, e.dest, e.mask)
+    });
+    if !on_default_iface {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route: resolved IPv4 is not on the default-route interface subnet"
+        ));
+    }
+    Ok(local_ip)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_udp_local_v4(gateway: Ipv4Addr) -> Result<Ipv4Addr, String> {
+    let sock = std::net::UdpSocket::bind(std::net::SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .map_err(|e| format!("{BIND_ENV} auto:default-route probe socket bind failed: {e}"))?;
+    sock.connect(std::net::SocketAddrV4::new(gateway, 9))
+        .map_err(|e| format!("{BIND_ENV} auto:default-route probe connect failed: {e}"))?;
+    match sock
+        .local_addr()
+        .map_err(|e| format!("{BIND_ENV} auto:default-route probe local_addr failed: {e}"))?
+    {
+        SocketAddr::V4(v4) => Ok(*v4.ip()),
+        SocketAddr::V6(_) => Err(format!(
+            "{BIND_ENV} auto:default-route expected IPv4 local address"
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, String> {
+    let proc_route = std::fs::read_to_string("/proc/net/route").map_err(|e| {
+        format!("{BIND_ENV} auto:default-route failed to read /proc/net/route: {e}")
+    })?;
+    resolve_default_route_v4_with(&proc_route, allow_loopback, probe_udp_local_v4)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve_default_route_v4_live(_allow_loopback: bool) -> Result<Ipv4Addr, String> {
+    Err(format!(
+        "{BIND_ENV} auto:default-route:<port> is only supported on Linux (/proc/net/route)"
+    ))
+}
+
+fn parse_auto_default_route_port(port_str: &str) -> Result<u16, String> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route:<port> requires a numeric port 1..=65535"
+        ));
+    }
+    let port: u16 = port_str.parse().map_err(|_| {
+        format!("{BIND_ENV} auto:default-route:<port> requires a valid port 1..=65535")
+    })?;
+    if port == 0 {
+        return Err(format!(
+            "{BIND_ENV} auto:default-route:<port> requires a non-zero port"
+        ));
+    }
+    Ok(port)
+}
+
 fn parse_bind_addr(raw: &str, allow_loopback: bool) -> Result<SocketAddr, String> {
-    let addr: SocketAddr = raw
-        .trim()
-        .parse()
-        .map_err(|_| format!("{BIND_ENV} must be <private-ip>:<port>"))?;
+    let trimmed = raw.trim();
+    if let Some(port_str) = trimmed.strip_prefix(AUTO_DEFAULT_ROUTE_PREFIX) {
+        let port = parse_auto_default_route_port(port_str)?;
+        let ip = resolve_default_route_v4_live(allow_loopback)?;
+        return Ok(SocketAddr::new(IpAddr::V4(ip), port));
+    }
+    let addr: SocketAddr = trimmed.parse().map_err(|_| {
+        format!("{BIND_ENV} must be <private-ip>:<port> or auto:default-route:<port>")
+    })?;
     let ip = addr.ip();
     if ip.is_unspecified() {
         return Err(format!("{BIND_ENV} must not bind a wildcard address"));
@@ -4263,6 +4488,185 @@ mod tests {
             });
             assert!(err.is_err(), "expected bind refusal for {bad_bind}");
         }
+        for bad_auto in [
+            "auto:default-route:",
+            "auto:default-route:0",
+            "auto:default-route:65536",
+            "auto:default-route:abc",
+            "auto:default-route: 8097",
+            "auto:default-route:+8097",
+            "auto:other:8097",
+        ] {
+            let err = BridgeConfig::from_lookup(&|k| match k {
+                SWITCH_ENV => Some("1".into()),
+                ALLOWED_IPS_ENV => Some("10.0.0.5/32".into()), // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 test IP
+                BIND_ENV => Some(bad_auto.into()),
+                _ => None,
+            });
+            assert!(err.is_err(), "expected auto bind refusal for {bad_auto}");
+        }
+    }
+
+    fn v4_proc_hex(ip: Ipv4Addr) -> String {
+        format!("{:08X}", u32::from_ne_bytes(ip.octets()))
+    }
+
+    fn proc_route_table(rows: &[(&str, Ipv4Addr, Ipv4Addr, u32, Ipv4Addr)]) -> String {
+        let mut out = String::from(
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n",
+        );
+        for (iface, dest, gw, flags, mask) in rows {
+            out.push_str(&format!(
+                "{iface}\t{}\t{}\t{flags:04X}\t0\t0\t0\t{}\t0\t0\t0\n",
+                v4_proc_hex(*dest),
+                v4_proc_hex(*gw),
+                v4_proc_hex(*mask),
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn auto_default_route_bind_resolves_unique_private_ipv4_and_fails_closed() {
+        let gw = Ipv4Addr::new(172, 22, 0, 1); // host-hygiene: allow private-ipv4 -- synthetic Docker bridge gateway test IP
+        let local = Ipv4Addr::new(172, 22, 0, 6); // host-hygiene: allow private-ipv4 -- synthetic container test IP
+        let net = Ipv4Addr::new(172, 22, 0, 0); // host-hygiene: allow private-ipv4 -- synthetic Docker bridge subnet test IP
+        let mask16 = Ipv4Addr::new(255, 255, 0, 0);
+        let code_net = Ipv4Addr::new(172, 28, 0, 0); // host-hygiene: allow private-ipv4 -- synthetic secondary internal subnet test IP
+        let code_ip = Ipv4Addr::new(172, 28, 0, 5); // host-hygiene: allow private-ipv4 -- synthetic secondary interface test IP
+
+        let single_default = proc_route_table(&[
+            (
+                "eth4",
+                Ipv4Addr::UNSPECIFIED,
+                gw,
+                RTF_UP | RTF_GATEWAY,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            ("eth4", net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16),
+            ("eth5", code_net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16),
+        ]);
+
+        // Happy path: unique default route on eth4 resolves to eth4 RFC 1918 IP.
+        let resolved = resolve_default_route_v4_with(&single_default, false, |probed_gw| {
+            assert_eq!(probed_gw, gw);
+            Ok(local)
+        });
+        assert_eq!(resolved, Ok(local));
+
+        // Happy path with a /32 host route to the gateway (as seen on Linux hosts).
+        let with_gw_host_route = proc_route_table(&[
+            (
+                "eth4",
+                Ipv4Addr::UNSPECIFIED,
+                gw,
+                RTF_UP | RTF_GATEWAY,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            ("eth4", net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16),
+            (
+                "eth4",
+                gw,
+                Ipv4Addr::UNSPECIFIED,
+                RTF_UP | 0x0004,
+                Ipv4Addr::BROADCAST,
+            ),
+        ]);
+        assert_eq!(
+            resolve_default_route_v4_with(&with_gw_host_route, false, |_| Ok(local)),
+            Ok(local)
+        );
+
+        // Fail closed: 0 default routes.
+        let no_default = proc_route_table(&[("eth4", net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16)]);
+        assert!(resolve_default_route_v4_with(&no_default, false, |_| Ok(local)).is_err());
+
+        // Fail closed: 2 active default routes (ambiguous).
+        let two_defaults = proc_route_table(&[
+            (
+                "eth4",
+                Ipv4Addr::UNSPECIFIED,
+                gw,
+                RTF_UP | RTF_GATEWAY,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            (
+                "eth5",
+                Ipv4Addr::UNSPECIFIED,
+                Ipv4Addr::new(172, 28, 0, 1), // host-hygiene: allow private-ipv4 -- synthetic second gateway test IP
+                RTF_UP | RTF_GATEWAY,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            ("eth4", net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16),
+        ]);
+        assert!(resolve_default_route_v4_with(&two_defaults, false, |_| Ok(local)).is_err());
+
+        // Fail closed: default route without RTF_GATEWAY / unspecified gateway.
+        let no_gw = proc_route_table(&[
+            (
+                "eth4",
+                Ipv4Addr::UNSPECIFIED,
+                Ipv4Addr::UNSPECIFIED,
+                RTF_UP,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            ("eth4", net, Ipv4Addr::UNSPECIFIED, RTF_UP, mask16),
+        ]);
+        assert!(resolve_default_route_v4_with(&no_gw, false, |_| Ok(local)).is_err());
+
+        // Fail closed: wildcard 0.0.0.0 returned by probe.
+        assert!(resolve_default_route_v4_with(&single_default, true, |_| Ok(
+            Ipv4Addr::UNSPECIFIED
+        ))
+        .is_err());
+
+        // Fail closed: public, link-local/IMDS, or CGNAT IPv4 returned by probe.
+        for bad_ip in [
+            Ipv4Addr::new(8, 8, 8, 8),
+            Ipv4Addr::new(169, 254, 169, 254), // host-hygiene: allow link-local-ula -- synthetic IMDS test IP
+            Ipv4Addr::new(100, 64, 0, 5),
+            Ipv4Addr::LOCALHOST,
+        ] {
+            let table_with_bad = proc_route_table(&[
+                (
+                    "eth4",
+                    Ipv4Addr::UNSPECIFIED,
+                    gw,
+                    RTF_UP | RTF_GATEWAY,
+                    Ipv4Addr::UNSPECIFIED,
+                ),
+                (
+                    "eth4",
+                    bad_ip,
+                    Ipv4Addr::UNSPECIFIED,
+                    RTF_UP,
+                    Ipv4Addr::BROADCAST,
+                ),
+            ]);
+            assert!(
+                resolve_default_route_v4_with(&table_with_bad, false, |_| Ok(bad_ip)).is_err(),
+                "expected refusal for {bad_ip}"
+            );
+        }
+
+        // Fail closed: probe returns IP belonging to a different interface (e.g. cowork_code eth5).
+        assert!(resolve_default_route_v4_with(&single_default, false, |_| Ok(code_ip)).is_err());
+
+        // Fail closed: probe error propagates.
+        assert!(
+            resolve_default_route_v4_with(&single_default, false, |_| Err("probe failed".into()))
+                .is_err()
+        );
+
+        // Fail closed: empty or malformed /proc/net/route.
+        assert!(resolve_default_route_v4_with("", false, |_| Ok(local)).is_err());
+        assert!(resolve_default_route_v4_with("NotAHeader\n", false, |_| Ok(local)).is_err());
+        assert!(resolve_default_route_v4_with(
+            "Iface\tDestination\neth4\t00000000\n",
+            false,
+            |_| Ok(local)
+        )
+        .is_err());
     }
 
     #[test]
