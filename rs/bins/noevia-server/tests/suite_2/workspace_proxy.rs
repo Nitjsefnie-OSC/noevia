@@ -2287,17 +2287,19 @@ async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
     const RELAY_CAP: usize = 32;
     const BURST: usize = 48;
 
-    let active = Arc::new(AtomicUsize::new(0));
-    let peak = Arc::new(AtomicUsize::new(0));
+    let active_conn = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
     let rejected = Arc::new(AtomicUsize::new(0));
     let saw_conn_close = Arc::new(AtomicUsize::new(0));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = listener.local_addr().unwrap();
 
-    let (active_s, peak_s, rejected_s, close_s) = (
-        Arc::clone(&active),
-        Arc::clone(&peak),
+    let (active_s, in_flight_s, peak_s, rejected_s, close_s) = (
+        Arc::clone(&active_conn),
+        Arc::clone(&in_flight),
+        Arc::clone(&peak_in_flight),
         Arc::clone(&rejected),
         Arc::clone(&saw_conn_close),
     );
@@ -2313,8 +2315,9 @@ async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
                 drop(stream);
                 continue;
             }
-            peak_s.fetch_max(now_active, Ordering::SeqCst);
             let active_c = Arc::clone(&active_s);
+            let in_flight_c = Arc::clone(&in_flight_s);
+            let peak_c = Arc::clone(&peak_s);
             let close_c = Arc::clone(&close_s);
             tokio::spawn(async move {
                 struct Dec(Arc<AtomicUsize>);
@@ -2323,8 +2326,10 @@ async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
                         self.0.fetch_sub(1, Ordering::SeqCst);
                     }
                 }
-                let _dec = Dec(active_c);
+                let _conn_dec = Dec(active_c);
                 let svc = hyper::service::service_fn(move |r: Request<Incoming>| {
+                    let in_flight_c = Arc::clone(&in_flight_c);
+                    let peak_c = Arc::clone(&peak_c);
                     let close_c = Arc::clone(&close_c);
                     async move {
                         let path = r.uri().path().to_string();
@@ -2336,7 +2341,13 @@ async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
                             close_c.fetch_add(1, Ordering::SeqCst);
                         }
                         let _ = r.into_body().collect().await;
+                        // Decrement `in_flight` BEFORE returning the response so the proxy cannot
+                        // release its HTTP slot before the stub decrements its active count.
+                        let now_in_flight = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak_c.fetch_max(now_in_flight, Ordering::SeqCst);
+                        let req_dec = Dec(in_flight_c);
                         tokio::time::sleep(Duration::from_millis(25)).await;
+                        drop(req_dec);
                         Ok::<_, std::convert::Infallible>(
                             Response::builder()
                                 .status(200)
@@ -2393,13 +2404,288 @@ async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
         "stub relay must never reject a connection"
     );
     assert!(
-        peak.load(Ordering::SeqCst) <= 12,
-        "peak concurrent upstream connections exceeded bound: {}",
-        peak.load(Ordering::SeqCst)
+        peak_in_flight.load(Ordering::SeqCst) <= 8,
+        "peak concurrent in-flight upstream requests exceeded bound: {}",
+        peak_in_flight.load(Ordering::SeqCst)
     );
     assert_eq!(
         saw_conn_close.load(Ordering::SeqCst),
         BURST,
         "non-WS Hermes HTTP requests must send Connection: close"
     );
+}
+
+#[tokio::test]
+async fn hermes_saturated_slots_do_not_block_auth_or_ws_and_free_on_idle_timeout() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Notify;
+
+    const SLOTS: usize = 8;
+
+    let stalled_started = Arc::new(AtomicUsize::new(0));
+    let all_stalled = Arc::new(Notify::new());
+    let ws_saw_upgrade = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+
+    let (started_s, notify_s, ws_flag_s) = (
+        Arc::clone(&stalled_started),
+        Arc::clone(&all_stalled),
+        Arc::clone(&ws_saw_upgrade),
+    );
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let started_c = Arc::clone(&started_s);
+            let notify_c = Arc::clone(&notify_s);
+            let ws_flag_c = Arc::clone(&ws_flag_s);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 1];
+                while !buf.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut b).await {
+                        Ok(1) => buf.push(b[0]),
+                        _ => return,
+                    }
+                    if buf.len() > 16 * 1024 {
+                        return;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                let first_line = head.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+
+                if path.starts_with("/assets/stall-") {
+                    let resp = "HTTP/1.1 200 OK\r\ncontent-type: text/javascript\r\ntransfer-encoding: chunked\r\n\r\n1\r\na\r\n";
+                    if stream.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    if started_c.fetch_add(1, Ordering::SeqCst) + 1 == SLOTS {
+                        notify_c.notify_waiters();
+                    }
+                    // Hold the socket open until the proxy's body-idle timeout closes it.
+                    let mut drain = [0u8; 64];
+                    loop {
+                        match stream.read(&mut drain).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => {}
+                        }
+                    }
+                } else if path == "/api/ws" {
+                    let has_upgrade = head.contains("upgrade: websocket")
+                        && head
+                            .lines()
+                            .any(|l| l.starts_with("connection:") && l.contains("upgrade"));
+                    ws_flag_c.store(has_upgrade, Ordering::SeqCst);
+                    let resp = "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let mut drain = [0u8; 64];
+                    while let Ok(n) = stream.read(&mut drain).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                } else {
+                    let resp = "HTTP/1.1 200 OK\r\ncontent-type: text/javascript\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                }
+            });
+        }
+    });
+
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+
+    let mut env: HashMap<&str, String> = HashMap::new();
+    env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into());
+    env.insert("UI_PORT", "1".into());
+    env.insert("UI_DATA_DIR", data.path().display().to_string());
+    env.insert(
+        "NOEVIA_WEB_DIST",
+        data.path().join("dist").display().to_string(),
+    );
+    env.insert("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into());
+    env.insert(
+        "NOEVIA_WORKSPACE_HERMES_UPSTREAM",
+        format!("http://{upstream}"),
+    );
+    env.insert("NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS", "600".into());
+
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = front_listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        front_listener,
+        app,
+        Limits::default(),
+        std::future::pending(),
+    ));
+
+    // Saturate all 8 Hermes HTTP slots with stalled chunked upstream responses.
+    let mut stall_tasks = Vec::with_capacity(SLOTS);
+    for i in 0..SLOTS {
+        stall_tasks.push(tokio::spawn(async move {
+            let path = format!("/app/hermes/assets/stall-{i}.js");
+            let mut s = TcpStream::connect(front).await.unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nhost: front.test\r\ncookie: {ADMIN}\r\nconnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(req.as_bytes()).await;
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out).await;
+            out
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), all_stalled.notified())
+        .await
+        .expect("all 8 stalled upstream requests must enter the stub");
+
+    // While all 8 HTTP slots are occupied, unauthenticated (401) and member (403) requests
+    // must be rejected immediately without queueing.
+    let anon = tokio::time::timeout(
+        Duration::from_millis(400),
+        call(front, "GET", "/app/hermes/assets/ok.js", &[]),
+    )
+    .await
+    .expect("unauthenticated request must not queue behind saturated slots");
+    assert_eq!(anon.0, 401);
+
+    let member = tokio::time::timeout(
+        Duration::from_millis(400),
+        call(
+            front,
+            "GET",
+            "/app/hermes/assets/ok.js",
+            &[("cookie", MEMBER)],
+        ),
+    )
+    .await
+    .expect("member request must not queue behind saturated slots");
+    assert_eq!(member.0, 403);
+
+    // WebSocket upgrades must bypass `hermes_http_slots` and still send Connection: upgrade.
+    let (ws_status, _, ws_sock) = tokio::time::timeout(
+        Duration::from_millis(400),
+        ws_open(front, "/app/hermes/api/ws", &[("cookie", ADMIN), OWN]),
+    )
+    .await
+    .expect("ws upgrade must bypass saturated HTTP slots");
+    assert_eq!(ws_status, 101);
+    assert!(
+        ws_saw_upgrade.load(Ordering::SeqCst),
+        "ws upgrade must forward Connection: upgrade and Upgrade: websocket"
+    );
+    drop(ws_sock);
+
+    // Wait for the body-idle timeout to terminate the 8 stalled responses and free their slots.
+    for t in stall_tasks {
+        let _ = tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .expect("stalled request must be terminated by body-idle timeout");
+    }
+
+    // After the stalled slots are freed, a normal admin request succeeds.
+    let ok = tokio::time::timeout(
+        Duration::from_secs(5),
+        call(
+            front,
+            "GET",
+            "/app/hermes/assets/ok.js",
+            &[("cookie", ADMIN)],
+        ),
+    )
+    .await
+    .expect("post-timeout request must succeed");
+    assert_eq!(ok.0, 200);
+    assert_eq!(ok.2, "ok");
+}
+
+#[tokio::test]
+async fn hermes_sse_stream_is_exempt_from_body_idle_timeout() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = Vec::new();
+        let mut b = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut b).await {
+                Ok(1) => buf.push(b[0]),
+                _ => return,
+            }
+        }
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\ntransfer-encoding: chunked\r\n\r\n";
+        let _ = stream.write_all(head.as_bytes()).await;
+        let first = b"data: one\n\n";
+        let _ = stream
+            .write_all(format!("{:x}\r\n", first.len()).as_bytes())
+            .await;
+        let _ = stream.write_all(first).await;
+        let _ = stream.write_all(b"\r\n").await;
+        let _ = stream.flush().await;
+
+        // Pause longer than the 200 ms body-idle timeout to confirm SSE is exempt.
+        tokio::time::sleep(Duration::from_millis(450)).await;
+
+        let second = b"data: two\n\n";
+        let _ = stream
+            .write_all(format!("{:x}\r\n", second.len()).as_bytes())
+            .await;
+        let _ = stream.write_all(second).await;
+        let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+        let _ = stream.flush().await;
+    });
+
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+
+    let mut env: HashMap<&str, String> = HashMap::new();
+    env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into());
+    env.insert("UI_PORT", "1".into());
+    env.insert("UI_DATA_DIR", data.path().display().to_string());
+    env.insert(
+        "NOEVIA_WEB_DIST",
+        data.path().join("dist").display().to_string(),
+    );
+    env.insert("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into());
+    env.insert(
+        "NOEVIA_WORKSPACE_HERMES_UPSTREAM",
+        format!("http://{upstream}"),
+    );
+    env.insert("NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS", "200".into());
+
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = front_listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        front_listener,
+        app,
+        Limits::default(),
+        std::future::pending(),
+    ));
+
+    let (status, _, body) = tokio::time::timeout(
+        Duration::from_secs(5),
+        call(front, "GET", "/app/hermes/api/events", &[("cookie", ADMIN)]),
+    )
+    .await
+    .expect("SSE stream must complete cleanly");
+    assert_eq!(status, 200);
+    assert!(body.contains("data: one"), "missing first event: {body:?}");
+    assert!(body.contains("data: two"), "missing second event: {body:?}");
 }

@@ -230,6 +230,9 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS` (default 60000, 10..=3600000): how often an open Hermes websocket
     /// re-checks that its session is still a valid owner session, and closes if not. Short values are for tests.
     pub workspace_ws_recheck: std::time::Duration,
+    /// `NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS` (default 30000, 10..=3600000): per-frame idle read timeout for
+    /// non-WS, non-SSE streamed Hermes HTTP responses. Releases the HTTP slot on a stalled upstream.
+    pub workspace_hermes_body_idle: std::time::Duration,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -1345,6 +1348,21 @@ impl Config {
                 }
             },
         };
+        let workspace_hermes_body_idle = match get(crate::workspace_proxy::HERMES_BODY_IDLE_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => crate::workspace_proxy::HERMES_BODY_IDLE_TIMEOUT,
+            Some(v) => match v.parse::<u64>() {
+                Ok(ms) if (10..=3_600_000).contains(&ms) => std::time::Duration::from_millis(ms),
+                _ => {
+                    return Err(format!(
+                        "{}: want milliseconds between 10 and 3600000",
+                        crate::workspace_proxy::HERMES_BODY_IDLE_ENV
+                    ))
+                }
+            },
+        };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1412,6 +1430,7 @@ impl Config {
             workspace_hermes,
             workspace_hermes_token,
             workspace_ws_recheck,
+            workspace_hermes_body_idle,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
