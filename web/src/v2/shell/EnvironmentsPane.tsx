@@ -9,7 +9,7 @@ import { useT, type V2Key } from '../i18n';
 import '../i18n/settings';
 import { cn } from '../lib/utils';
 import { Input } from '../components/ui/input';
-import { machineName } from './ProvidersPane';
+import { machineName } from '../lib/engine-machines';
 import { SettingCard, SettingRow } from './settings-ui';
 
 export type EnvState = 'online' | 'standby' | 'offline' | 'unknown';

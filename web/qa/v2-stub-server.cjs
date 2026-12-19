@@ -89,6 +89,7 @@ const ONBOARD = process.env.QA_ONBOARD || '';
 if (ONBOARD === 'member' || ONBOARD === 'both') ACCOUNTS['qa-member'].onboarded = false;
 if (ONBOARD === 'admin' || ONBOARD === 'both') ACCOUNTS['qa-v2'].onboarded = false;
 let USER = ACCOUNTS['qa-v2'];
+// POST /api/providers/test and POST /api/providers follow the real routes: a member is tested only for a row of their own (403 otherwise), a public address typed with no row is 400 (save first, test by id), and a member may save only the origins listed in QA_MEMBER_ORIGINS (comma-separated; else 400 "not approved").
 // QA_MEMBER_CODE=1 (#218): the harness is on and a member's read of their own project's Code tab answers 200 (a repository, two tasks, one with a diff to read); every start, approve and cancel from a member still answers 403 (counted at /api/qa-member-acts). Without it a member's read answers 403, as the server did before the read-only view.
 const MEMBER_CODE = process.env.QA_MEMBER_CODE === '1';
 const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1' || MEMBER_CODE;
@@ -100,6 +101,75 @@ const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
+// QA_MISSIONS=1 turns the `agentMissions` switch on and serves the Missions and tools contract (src/v2/data/missions-api.ts) with synthetic
+// sandbox tools: letters, commit timelines, diffs and replies, undo (a new commit; 409 head_moved / revert_conflict / already_reverted). Unset: the routes 404.
+const MISSIONS = process.env.QA_MISSIONS === '1';
+const missions = (() => {
+  const sha = (label) => require('node:crypto').createHash('sha1').update(label).digest('hex');
+  const t0 = Date.parse('2026-12-16T05:00:00Z');
+  const commit = (label, mins, message, extra = {}) => ({ sha: sha(label), at: t0 + mins * 60000, author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, revertedBy: null, ...extra });
+  const tools = {
+    'disk-report': { agent: 'Hermes', lastGood: sha('dr3'), commits: [
+      commit('dr3', 30, 'Skip drives that are asleep instead of waking them'),
+      commit('dr2', 20, 'Show free space in GB'),
+      commit('dr1', 10, 'First version of the disk report', { revertable: false }),
+    ] },
+    'backup-check': { agent: 'Hermes', lastGood: sha('bc3'), commits: [
+      commit('bc3', 40, 'Undo: check every archive on each run', { reverts: sha('bc2') }),
+      commit('bc2', 35, 'Check every archive on each run', { test: 'fail', revertedBy: sha('bc3') }),
+      commit('bc1', 5, 'First version of the backup check', { revertable: false }),
+    ] },
+  };
+  const files = {
+    [sha('dr3')]: [{ path: 'report.py', status: 'modified', additions: 2, deletions: 1, truncated: false, patch: '@@ -12,3 +12,4 @@\n for drive in drives:\n-    read(drive)\n+    if not drive.asleep:\n+        read(drive)' }],
+    [sha('dr2')]: [{ path: 'report.py', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -20 +20 @@\n-print(free)\n+print(f"{free / 1e9:.1f} GB")' }],
+    [sha('dr1')]: [{ path: 'report.py', status: 'added', additions: 2, deletions: 0, truncated: false, patch: '@@ -0,0 +1,2 @@\n+import shutil\n+print("<b>not markup</b>")' }],
+    [sha('bc3')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_all\n+check_latest' }],
+    [sha('bc2')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_latest\n+check_all' }],
+    [sha('bc1')]: [{ path: 'check.sh', status: 'added', additions: 3, deletions: 0, truncated: false, patch: '@@ -0,0 +1,3 @@\n+#!/bin/sh\n+set -e\n+check_latest' }],
+  };
+  const letter = (id, mins, tool, verb, summary, label, canReply) => ({ id, at: t0 + mins * 60000, agent: 'Hermes', tool, verb, summary, sha: label ? sha(label) : null, canReply });
+  const letters = [
+    letter('l4', 41, 'backup-check', 'reverted', 'Checking every archive timed out, so I went back to the last version that passed.', 'bc3', true),
+    letter('l3', 30, 'disk-report', 'repaired', 'It no longer wakes sleeping drives.', 'dr3', true),
+    letter('l2', 12, 'disk-report', 'failed', 'I could not read one enclosure, so nothing was saved.', null, false),
+    letter('l1', 10, 'disk-report', 'built', 'A short report of free space per drive.', 'dr1', false),
+  ];
+  let undos = 0;
+  const done = new Map(); // key -> the answer that already succeeded
+  const fail = (status, code) => ({ status, body: { error: `stub: ${code}`, code } });
+  const once = (key, run) => {
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(key || '')) return fail(400, 'bad_request');
+    if (done.has(key)) return done.get(key);
+    const out = run();
+    if (out.status < 300) done.set(key, out);
+    return out;
+  };
+  return { tools, files, letters, sha, reply(id, text, key) { return once(key, () => {
+    const l = letters.find((x) => x.id === id);
+    if (!l) return fail(404, 'not_found');
+    if (!l.canReply) return fail(409, 'not_repliable');
+    if (!String(text || '').trim()) return fail(400, 'bad_request');
+    return { status: 202, body: { delivered: 'task', runId: `r_mission_${done.size + 1}` } };
+  }); }, revert(name, target, expectHead, key) { return once(key, () => {
+    const tool = tools[name];
+    const at = tool.commits.findIndex((c) => c.sha === target);
+    if (at < 0) return fail(404, 'not_found');
+    if (!tool.commits[at].revertable) return fail(409, 'not_revertable');
+    if (tool.commits[at].revertedBy) return fail(409, 'already_reverted');
+    if (tool.commits[0].sha !== expectHead) return fail(409, 'head_moved');
+    const touched = new Set(files[target].map((f) => f.path));
+    const undone = new Set(tool.commits.map((c) => c.reverts).filter(Boolean));
+    if (tool.commits.slice(0, at).some((c) => !c.reverts && !undone.has(c.sha) && files[c.sha].some((f) => touched.has(f.path)))) return fail(409, 'revert_conflict');
+    const made = sha(`undo-${++undos}-${target}`);
+    const message = `Undo: ${tool.commits[at].message}`;
+    tool.commits[at].revertedBy = made;
+    tool.commits.unshift({ sha: made, at: Date.now(), author: 'You', message, test: 'none', files: files[target].length, reverts: target, revertable: true, revertedBy: null });
+    files[made] = files[target].map((f) => ({ ...f, additions: f.deletions, deletions: f.additions, patch: f.patch.replace(/^([+-])/gm, (c) => (c === '+' ? '-' : '+')) }));
+    letters.unshift({ id: `l-undo-${undos}`, at: Date.now(), agent: 'Hermes', tool: name, verb: 'reverted', summary: message, sha: made, canReply: false });
+    return { status: 200, body: { head: made, revertSha: made } };
+  }); } };
+})();
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
 const keepModelChoice = (incoming, stored) => {
@@ -478,7 +548,7 @@ const state = {
     },
   ],
   approvals: [{ chat: 'qa-c2', id: 'qa-ap1', kind: 'write', card: { id: 'qa-ap1', name: 'write_file', args: '{"path":"Plans/groceries.md"}', target: 'Plans/groceries.md', targetKind: 'drive', provenance: [{ source: 'a web page', field: 'content' }] } }],
-  reasoningDefault: 'default',
+  reasoningDefault: 'default', reasoningMax: process.env.QA_MAX_EFFORT || 'high',
   // G9/G10/G12 Settings > Integrations (synthetic, in memory). Drive: a device-code sign-in that Google "approves" 5 seconds after Connect; a
   // Nextcloud sign-in that is handed over on the third check; providers and ChatGPT as the real routes shape them.
   drive: { id: 'gdrive', state: process.env.QA_CONNECT === 'drive' ? 'connected' : 'disconnected', email: process.env.QA_CONNECT === 'drive' ? 'qa.tester@gmail.com' : null, connectAt: 0,
@@ -507,7 +577,7 @@ const state = {
     { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.250.0.50', userAgent: 'QA Mac app' },
     { id: 'qa-nd2', clientName: 'QA Noevia for iPhone', createdAt: now - 3 * 86400000, lastUsedAt: now - 86400000, expiresAt: now + 80 * 86400000, ip: null, userAgent: 'QA iPhone app' },
   ],
-  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [] },
+  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [], tools: { personal: [], off: [] } },
   decisions: [],
   // G2, G3, G5: each account's own records, kept per username (synthetic). QA_FAIL_ACCOUNT=1 makes every /api/account/{memory,instructions,retention} write answer 500 so the failure wording can be seen.
   mine: {},
@@ -536,7 +606,7 @@ const state = {
     { id: '8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e', title: 'Brief run', channel: 'brief', state: 'failed', elapsedMs: 900, bucket: 'finished', trigger: 'manual', kind: 'brief', createdAt: now - 7200000, archived: false },
     { id: '7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f', title: 'Older brief', channel: 'brief', state: 'done', elapsedMs: 3900, bucket: 'finished', trigger: 'schedule', kind: 'brief', createdAt: now - 86400000, archived: true },
   ],
-  agentsSettings: { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 508, runTokenCap: 50000, maxRunSecs: 600 },
+  agentsSettings: { paused: false, fullAuto: process.env.QA_FULL_AUTO === '1', dailyTokenCap: 300000, usedToday: 508, runTokenCap: 50000, maxRunSecs: 600 },
   // QA switches, set with POST /api/qa-agents {noModel,busy,cap,fail500}.
   agentsFlags: { noModel: false, busy: false, cap: false, fail500: false, holdBusy: false },
   agentsLog: { list: [], detail: [], errors: [] },
@@ -780,7 +850,7 @@ function streamReplyNow(res, text, opts = {}) {
     // (`notRun: true, reason: 'webOff'`), the shape the server is asked to send (the live server sends no flag yet).
     send({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"latest news about the Mars rovers"}' });
     send(opts.web343 === 'off'
-      ? { type: 'tool_result', index: 0, name: 'tavily_search', notRun: true, reason: 'webOff', text: 'ERROR: web search is off for this turn, so this call was not run.' }
+      ? { type: 'tool_result', index: 0, name: 'tavily_search', notRun: true, reason: 'webOff', text: 'ERROR: tavily_search was not run: Web search is off for this message, so nothing was sent to the web. Ask the user to set Web search to On or Auto in the Tools sheet.' }
       : { type: 'tool_result', index: 0, name: 'tavily_search', public: true, text: 'Synthetic search result about the Mars rovers.' });
   }
   if (opts.tool) {
@@ -868,10 +938,12 @@ async function streamEngine(res, b) {
 // closes the open event streams without ending the login (the reconnect path), {busy:n} and {timeoutMs:n} change the two switches.
 const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
 const CLI_REPLAY_BYTES = 64 * 1024;
+const cliOff = new Set(); // `${user}:${cli}` switched off (S4a): the sign-in stays, chats stop using it
 const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
   agy: { title: 'Gemini (your Google account)', via: 'Google Antigravity', version: '1.4.2' },
+  codex: { title: 'ChatGPT (your subscription)', via: 'OpenAI Codex', version: '0.11.0' },
   freebuff: { title: 'Freebuff', via: 'terminal only', version: null },
 };
 function cliRows(user) {
@@ -879,6 +951,7 @@ function cliRows(user) {
     cliState.byUser.set(user, {
       claude: { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() },
       agy: { state: 'unknown', plan: null, email: null, checkedAt: null },
+      codex: { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() },
       freebuff: { state: 'not_installed', plan: null, email: null, checkedAt: null },
     });
   }
@@ -888,7 +961,7 @@ function cliProvider(user, cli) {
   const row = cliRows(user)[cli];
   const info = CLI_INFO[cli];
   const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
-  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', loginId: live ? live.id : null };
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null };
 }
 /** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
 const cliNextId = (login) => ++login.seq;
@@ -964,6 +1037,13 @@ function cliRoute(req, res, p, url, b, user, json) {
   const cli = parts[0];
   if (!CLI_INFO[cli]) return err(404, null, 'Not found.'), true;
   const action = parts[1];
+  if (parts.length === 2 && action === 'enabled') {
+    if (req.method !== 'PUT') return err(405, null, 'Method not allowed.'), true;
+    if (cli === 'freebuff' || typeof b.enabled !== 'boolean' || Object.keys(b).length !== 1) return err(400, null, 'Bad request.'), true;
+    if (b.enabled) cliOff.delete(`${user}:${cli}`); else cliOff.add(`${user}:${cli}`);
+    json({ cli, enabled: b.enabled });
+    return true;
+  }
   if (parts.length === 2 && (action === 'refresh' || action === 'logout' || action === 'login')) {
     if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
     if (action === 'refresh') { cliRows(user)[cli].checkedAt = Date.now(); json(cliProvider(user, cli)); return true; }
@@ -1040,6 +1120,19 @@ function cliRoute(req, res, p, url, b, user, json) {
 // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
 const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
+const qaWorkflows = {
+  mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
+  nextExec: 100,
+  workflows: [
+    { id: 'wf-1', name: 'Morning Brief', active: true, hasWebhook: true, createdAt: '2026-12-10T08:00:00Z', updatedAt: '2026-12-13T09:00:00Z', nodesCount: 4 },
+    { id: 'wf-2', name: 'Nightly Digest', active: false, hasWebhook: false, createdAt: '2026-12-11T08:00:00Z', updatedAt: '2026-12-12T18:30:00Z', nodesCount: 2 },
+  ],
+  executions: [
+    { id: 'exec-1', workflowId: 'wf-1', status: 'success', finished: true, startedAt: '2026-12-13T09:00:00Z', stoppedAt: '2026-12-13T09:00:03Z', error: null },
+    { id: 'exec-2', workflowId: 'wf-2', status: 'error', finished: true, startedAt: '2026-12-13T08:00:00Z', stoppedAt: '2026-12-13T08:00:04Z', error: 'Synthetic timeout on webhook step' },
+  ],
+};
+
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
 
@@ -1067,6 +1160,55 @@ http.createServer(async (req, res) => {
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-workflows' && req.method === 'POST') {
+    if (typeof b.mode === 'string') qaWorkflows.mode = b.mode;
+    return json({ mode: qaWorkflows.mode });
+  }
+  if (p === '/api/workflows' || p === '/api/workflows/executions' || /^\/api\/workflows\/[^/]+\/(active|run)$/.test(p)) {
+    if (qaWorkflows.mode === 'unauth' || !state.signedIn) return json({ error: 'Authentication required.' }, 401);
+    if (qaWorkflows.mode === 'forbidden' || USER.role !== 'admin') return json({ error: 'Administrator access required.' }, 403);
+    if (qaWorkflows.mode === 'unconfigured') return json({ error: 'Workflows integration is not configured.' }, 404);
+    if (qaWorkflows.mode === 'key_missing') return json({ error: 'n8n API key is not configured.', code: 'N8N_KEY_MISSING', editorUrl: '/app/n8n/' }, 503);
+    if (qaWorkflows.mode === 'fail') return json({ error: 'n8n is unreachable' }, 502);
+    if (p === '/api/workflows' && req.method === 'GET') {
+      return json({ workflows: qaWorkflows.workflows.map(({ hasWebhook, ...w }) => ({ ...w, canRun: Boolean(w.active && hasWebhook) })), editorUrl: '/app/n8n/' });
+    }
+    if (p === '/api/workflows/executions' && req.method === 'GET') {
+      const wfFilter = url.searchParams.get('workflowId') || '';
+      const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 25)));
+      const list = qaWorkflows.executions.filter((e) => !wfFilter || e.workflowId === wfFilter).slice(0, limit);
+      return json({ executions: list });
+    }
+    const actM = p.match(/^\/api\/workflows\/([^/]+)\/active$/);
+    if (actM && req.method === 'POST') {
+      const wf = qaWorkflows.workflows.find((w) => w.id === actM[1]);
+      if (!wf) return json({ error: 'workflow not found' }, 404);
+      if (typeof b.active !== 'boolean') return json({ error: 'active boolean required' }, 400);
+      wf.active = b.active;
+      wf.updatedAt = new Date().toISOString();
+      return json({ id: wf.id, name: wf.name, active: wf.active, updatedAt: wf.updatedAt });
+    }
+    const runM = p.match(/^\/api\/workflows\/([^/]+)\/run$/);
+    if (runM && req.method === 'POST') {
+      const wf = qaWorkflows.workflows.find((w) => w.id === runM[1]);
+      if (!wf) return json({ error: 'workflow not found' }, 404);
+      if (!wf.hasWebhook) return json({ error: 'Manual run is unavailable via n8n public API v1 for workflows without a Webhook trigger. Open the n8n editor to run manually.', code: 'RUN_UNAVAILABLE', editorUrl: '/app/n8n/' }, 501);
+      if (!wf.active) return json({ error: 'Activate this workflow before running its webhook trigger.', code: 'WORKFLOW_INACTIVE', editorUrl: '/app/n8n/' }, 409);
+      const execId = `exec-${++qaWorkflows.nextExec}`;
+      qaWorkflows.executions.unshift({
+        id: execId,
+        workflowId: wf.id,
+        status: 'running',
+        finished: false,
+        startedAt: new Date().toISOString(),
+        stoppedAt: null,
+        error: null,
+      });
+      return json({ executionId: execId, workflowId: wf.id, status: 'triggered', mode: 'webhook' });
+    }
+    return json({ error: 'method not allowed' }, 405);
+  }
+
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
     if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
@@ -1120,7 +1262,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1151,6 +1293,7 @@ http.createServer(async (req, res) => {
   // noevia-rs lib.rs `hidden_project_path` (sbstndalton/noevia#2446, noevia-rs#896): no /api/projects/<id> route may name an assistant's backing project.
   if (/^\/api\/projects\/specialist-/.test((() => { try { return decodeURIComponent(p); } catch { return p; } })())) return json({ error: 'no such project' }, 404);
   if (p === '/api/workspace') return json({ projects: state.projects, freeChats: state.freeChats });
+  if (process.env.QA_PROJECT_PROVIDER && !state.cloudSeeded && state.projects[0]) { state.cloudSeeded = true; Object.assign(state.projects[0], { provider: process.env.QA_PROJECT_PROVIDER, routing: 'manual', model: 'gpt-5' }); }
   if (p === '/api/projects' && req.method === 'POST') { const pr = { id: `proj-${Date.now()}`, name: b.name, goal: b.goal || '', instructions: '', memories: [], files: [], routing: 'auto', chats: [] }; state.projects.push(pr); return json(pr); }
   const delProject = /^\/api\/projects\/([^/]+)$/.exec(p);
   if (delProject && req.method === 'DELETE') { state.projects = state.projects.filter((x) => x.id !== delProject[1]); return json({ ok: true }); }
@@ -1404,7 +1547,7 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
-    if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webChip === false ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webChip === false ? 'off' : 'on' });
+    if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
@@ -1412,11 +1555,14 @@ http.createServer(async (req, res) => {
     if (STEER_QUEUE && msg.includes('holdstream')) return streamReply(res, 'Working on your synthetic request', { holdStream: String(b.chatId || 'default') });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
-    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
+    // A project answered by a signed-in subscription says so on the reply, as the server does.
+    const inProject = state.projects.find((x) => x.id === b.projectId || x.id === b.spaceId || (x.chats || []).some((c) => c.id === b.chatId));
+    const subscription = inProject?.provider === 'claude-cli' ? 'Claude' : undefined;
+    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel || subscription, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
-  // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
-  // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
-  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
+  // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), (the Tools sheet does not need it any more; kept for the permitted-list shape).
+  // Every chat body (with its `webMode`) is kept in state.lastChat and read back at /api/qa-last-chat.
+  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'diary', label: 'Diary', description: 'Read and write your diary', source: 'builtin', inApp: true, state: 'available', reason: null, active: false, personal: true, tools: [{ name: 'diary_read', description: 'Read', write: false, permission: 'allowed', reason: null }] }, { id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'project-docs', label: 'Project documents', description: 'Search and read the documents in a project', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'project_docs_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, personal: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
   if (p === '/api/qa-release-stream' && req.method === 'POST') {
     const targetId = typeof b.chatId === 'string' && b.chatId ? b.chatId : [...steerQueueState.heldStreams.keys()][0];
@@ -1448,6 +1594,24 @@ http.createServer(async (req, res) => {
     if (typeof b.activeRunId === 'string' && b.activeRunId) steerQueueState.activeRuns.set(sid, b.activeRunId);
     else if (b.activeRunId === null) steerQueueState.activeRuns.delete(sid);
     return json({ session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null });
+  }
+  if (MISSIONS && p.startsWith('/api/missions/')) {
+    if (!state.signedIn) return json({ error: 'unauthorized' }, 401);
+    const replying = /^\/api\/missions\/letters\/([^/]+)\/reply$/.exec(p);
+    if (replying && req.method === 'POST') { const out = missions.reply(replying[1], b.text, b.key); return json(out.body, out.status); }
+    const head = (name) => missions.tools[name].commits[0];
+    if (p === '/api/missions/letters') return json({ letters: missions.letters, next: null });
+    if (p === '/api/missions/tools') return json({ tools: Object.keys(missions.tools).map((name) => ({ name, agent: missions.tools[name].agent, head: head(name).sha, lastGood: missions.tools[name].lastGood, updatedAt: head(name).at })) });
+    const m = /^\/api\/missions\/tools\/([^/]+)\/(commits(?:\/([0-9a-f]{40}))?|revert)$/.exec(p);
+    const tool = m && Object.prototype.hasOwnProperty.call(missions.tools, m[1]) ? missions.tools[m[1]] : null;
+    if (!tool) return json({ error: 'not_found' }, 404);
+    if (m[2] === 'revert') {
+      if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      const out = missions.revert(m[1], b.sha, b.expectHead, b.key);
+      return json(out.body, out.status);
+    }
+    if (m[3]) return tool.commits.some((c) => c.sha === m[3]) ? json({ sha: m[3], files: missions.files[m[3]] }) : json({ error: 'not_found' }, 404);
+    return json({ tool: m[1], head: tool.commits[0].sha, lastGood: tool.lastGood, commits: tool.commits, next: null });
   }
   if (p.startsWith('/hermes/api/sessions/')) {
     if (!STEER_QUEUE) return json({ error: 'not_found', code: 'not_found' }, 404);
@@ -1623,7 +1787,7 @@ http.createServer(async (req, res) => {
     }
     return json({ imported, skipped, projectsCreated: 0 });
   }
-  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (typeof b.locale === 'string') state.prefs.locale = b.locale; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); if (Array.isArray(b.setupDone)) state.prefs.setupDone = b.setupDone; } return json({ ...state.prefs, updatedAt: null }); }
+  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (typeof b.locale === 'string') state.prefs.locale = b.locale; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); if (Array.isArray(b.setupDone)) state.prefs.setupDone = b.setupDone; if (b.tools && typeof b.tools === 'object') { for (const k of ['personal', 'off']) if (Array.isArray(b.tools[k])) state.prefs.tools[k] = b.tools[k].filter((x) => typeof x === 'string'); } } return json({ ...state.prefs, updatedAt: null }); }
   // ── D8 research, D10 browser, D11 skills, D9 code (see the header: QA_RESEARCH, QA_BROWSER, QA_SKILLS, QA_CODE, QA_PIPELINE) ──
   if ((m = /^\/api\/projects\/proj-qa1\/research(?:\/(plan|[^/]+\/(?:cancel|save)))?$/.exec(p))) {
     if (!['1', 'fail', 'unavailable'].includes(RESEARCH)) return json({ error: 'Not found.' }, 404);
@@ -1812,12 +1976,21 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/model-manager/downloads' && req.method === 'POST') { const f = b.path || b.filename || `${b.shardBase}-00001-of-00002.gguf`; state.dlJobs.push({ id: `qa-dl-${state.dlJobs.length + 1}`, repo: b.repo || b.url, filename: f, status: 'downloading', pct: 12, speedH: '48 MB/s', etaH: '2 min' }); return json({ queued: [f] }); }
   if (p === '/api/model-manager/downloads' && req.method === 'GET') return json({ jobs: state.dlJobs });
-  if (p === '/api/models/machines' && req.method === 'GET') {
+  const machinesOff = (state.machinesOff ??= new Set());
+  if (p === '/api/models/machines' && req.method === 'POST' && b.action === 'enable') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (['local', 'web', 'engine'].includes(b.id)) return json({ error: 'That machine cannot be switched.', code: 'notSwitchable' }, 400);
+    if (typeof b.enabled !== 'boolean') return json({ error: 'enabled must be true or false.', code: 'invalidEnabled' }, 400);
+    if (b.enabled) machinesOff.delete(b.id); else machinesOff.add(b.id);
+  }
+  const jsonMachines = (v) => json({ ...v, machines: v.machines.map((m) => (machinesOff.has(m.id) ? { ...m, enabled: false } : m)) });
+  if (p === '/api/models/machines' && (req.method === 'GET' || (req.method === 'POST' && b.action === 'enable'))) {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
-    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
-      services: [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
-    return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
+    if (AI_PANE) return jsonMachines({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
+      // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
+      services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
+    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
@@ -1879,8 +2052,9 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000 * mult), last7: cost(500 * mult), last30: cost(1000 * mult) },
       ...(agg ? { aggregate: { accounts: 3, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
-  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: the route does not exist (404).
-  if (p === '/api/agent/status' && req.method === 'GET' && process.env.QA_AGENT) {
+  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: there is no status to give.
+  if (p === '/api/agent/status' && req.method === 'GET') {
+    if (!process.env.QA_AGENT) return json({ schemaVersion: 1, available: false });
     const now = Date.now();
     return json({ schemaVersion: 1, service: 'qa-agent', localOnly: true, state: 'idle', updatedAtUtc: new Date(now).toISOString(), lastTickUtc: new Date(now - 20000).toISOString(), lastTickOutcome: 'user_recent_activity', tickCount: 8,
       queue: { source: 'gate_status', waiting: 0, userWaiting: 0, running: 0, swapping: false, etaS: 0 },
@@ -2014,7 +2188,14 @@ http.createServer(async (req, res) => {
     state.idleUnload.applied = true;
     return json({ unloaded: b.unload ? resident : [] });
   }
-  if (p === '/api/reasoning-settings') { if (req.method === 'PUT') state.reasoningDefault = b.default; return json({ default: state.reasoningDefault, effort: 'default', mode: 'real', admin: true }); }
+  if (p === '/api/reasoning-settings') {
+    if (req.method === 'PUT') {
+      if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+      if (b.default) state.reasoningDefault = b.default;
+      if (b.maxEffort) state.reasoningMax = b.maxEffort;
+    }
+    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: 'real', admin: USER.role === 'admin' });
+  }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }
   if (p === '/api/auto-roles') {
@@ -2103,12 +2284,15 @@ http.createServer(async (req, res) => {
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
   if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: QA_HARNESSES });
   if (HARNESSES_ON && p === '/api/code/policy') {
-    state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, 'ask']));
+    // As the server answers with nothing saved (#4089): reading in the project is allowed, everything else asks.
+    state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, c === 'read_workspace' ? 'always' : 'ask']));
     if (req.method === 'PUT') {
       const next = b && b.policy;
-      const bad = !next || typeof next !== 'object' || POLICY_CATS.some((c) => !['always', 'ask', 'never'].includes(next[c])) || POLICY_CATS.some((c) => POLICY_WRITES.has(c) && next[c] === 'always');
-      if (bad) return json({ error: 'invalid policy', code: 'policy_invalid' }, 400);
-      state.policy = Object.fromEntries(POLICY_CATS.map((c) => [c, next[c]]));
+      // The server's rules: a body that is not a profile, or a write category asked to be always, is refused (400); a missing or unknown value is stored as ask.
+      if (!next || typeof next !== 'object' || Array.isArray(next)) return json({ error: 'Send the permissions as { "policy": { ... } }.' }, 400);
+      if (POLICY_CATS.some((c) => POLICY_WRITES.has(c) && next[c] === 'always')) return json({ error: 'Writes always ask first, so they cannot be set to Always.' }, 400);
+      if (['network', 'mcp_tools'].some((c) => next[c] === 'always')) return json({ error: 'Using the network and connected tools always ask first for now, so they cannot be set to Always.' }, 400);
+      state.policy = Object.fromEntries(POLICY_CATS.map((c) => [c, ['always', 'ask', 'never'].includes(next[c]) ? next[c] : 'ask']));
     }
     return json({ policy: state.policy });
   }
@@ -2168,7 +2352,20 @@ http.createServer(async (req, res) => {
     else { state.slots = { generation: 0, stored: {}, damaged: false }; }
     return json(slotsBody());
   }
-  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  // The real route's rules (provider_test_routes.rs, provider_probe.rs): a member is tested only for a row of their own at its own address (403 otherwise); an
+  // address typed with no row is tested only when it is loopback, private or a machine's (a public one is 400), so a new public service is saved first and tested by id.
+  if (p === '/api/providers/test' && req.method === 'POST') {
+    if (failWrite) return json({ error: 'boom' }, 400);
+    const saved = b.providerId ? state.providers.find((x) => x.id === b.providerId) : null;
+    let own = false;
+    try { own = !!saved && new URL(saved.baseUrl).origin === new URL(b.baseUrl).origin; } catch { /* not an address */ }
+    if (USER.role !== 'admin' && !own) return json({ error: 'administrator required' }, 403);
+    let host = '';
+    try { host = new URL(b.baseUrl).hostname; } catch { /* not an address */ }
+    const reachableTyped = host === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.startsWith('machine-') || host.endsWith('.lan');
+    if (!own && !reachableTyped) return json({ error: 'This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider\u2019s own address.' }, 400);
+    return String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
+  }
   if (p === '/api/providers/chatgpt/models') return json({ models: ['qa-gpt-a', 'qa-gpt-b'] });
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
@@ -2183,10 +2380,20 @@ http.createServer(async (req, res) => {
     state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, ...patch } : x));
     return json(state.providers.find((x) => x.id === m[1]));
   }
-  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
+  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); if (USER.role !== 'admin' && b.shared) return json({ error: 'administrator required for shared providers' }, 403); if (USER.role !== 'admin' && !String(process.env.QA_MEMBER_ORIGINS || '').split(',').includes((() => { try { return new URL(b.baseUrl).origin; } catch { return ''; } })())) return json({ error: 'Provider origin is not approved for member connections; contact an administrator.' }, 400); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
-  if (p === '/api/providers') return json({ providers: (process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers).map(providerView) });
+  // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.
+  if (p === '/api/providers') return json({ providers: [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
+  // QA_FLOWS=1: Noevia's own workflows, enough to list, add and see them.
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows/runs') return json({ runs: [] });
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'GET') return json({ flows: state.flows || [] });
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'POST') {
+    const d = b.definition || {}; const id = String((state.flows || []).length + 1).padStart(32, 'a');
+    state.flows = [...(state.flows || []), { id, name: d.name || 'Workflow', description: d.description || '', enabled: true, inputs: d.inputs || [], steps: (d.steps || []).map((x) => ({ id: x.id, name: x.name, kind: x.kind })), lastRun: null, schedule: null, hasHook: false }];
+    return json({ id }, 201);
+  }
+  if (process.env.QA_FLOWS === '1' && /^\/api\/flows\/[^/]+\/schedule$/.test(p)) { const f = (state.flows || []).find((x) => p.includes(x.id)); if (f) f.schedule = b.cron ? { cron: b.cron, timezone: b.timezone, nextRunAt: Date.now() + 3600000 } : null; return json({ ok: true }); }
   // ── H1 Spaces and H2 Assistants (QA_SPACES / QA_ASSISTANTS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
   const SP = state.spaces, CW = state.specialists;
   const pageRow = (pg) => ({ id: pg.id, title: pg.title, version: pg.version, bytes: Buffer.byteLength(pg.content), createdAt: pg.createdAt, updatedAt: pg.updatedAt, savedBy: pg.savedBy });
@@ -2409,7 +2616,7 @@ http.createServer(async (req, res) => {
     if (addApproval) state.agentsFeed.unshift({ id: 'abcdefabcdefabcdefabcdefabcdef12', kind: 'approval', channel: 'brief', title: 'QA approval', createdAt: Date.now(), readAt: null, dismissedAt: null, agent: 'Noevia agent', action: 'restart worker', detail: 'Injected by the stub.', approval: { id: 'qa-ap-1', state: 'open' } });
     return json({ ok: true, flags: state.agentsFlags });
   }
-  if (p.startsWith('/api/agents/') || p === '/api/agents') {
+  if (p.startsWith('/api/agents/') || p === '/api/agents' || p === '/api/channels' || p.startsWith('/api/channels/')) {
     const mode = process.env.AGENTS_BACKEND || '';
     // Off or not allowed: every agents path is the same 404 as any unknown path (contract).
     // QA_AGENTS_MEMBERS=1 opens the synthetic agent states to every signed-in account, so a member with Agents access can be tested.
@@ -2455,12 +2662,20 @@ http.createServer(async (req, res) => {
       });
     }
     if (p === '/api/agents/feed' && req.method === 'GET') {
-      const ch = url.searchParams.get('channel') || '';
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
       const before = Number(url.searchParams.get('before')) || Infinity;
       const limit = Number(url.searchParams.get('limit') || 50);
       const all = state.agentsFeed.filter((f) => (!ch || f.channel === ch) && !f.dismissedAt && f.createdAt < before).sort((x, y) => y.createdAt - x.createdAt);
       const items = all.slice(0, limit);
       return json(items.length === limit && all.length > limit ? { items, next: items[items.length - 1].createdAt } : { items });
+    }
+    if (p === '/api/agents/outputs' && req.method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') || 24);
+      const outputs = state.agentsFeed
+        .filter((f) => !f.dismissedAt && (f.kind === 'briefing' || f.kind === 'output'))
+        .sort((x, y) => y.createdAt - x.createdAt)
+        .slice(0, limit);
+      return json({ outputs });
     }
     if ((m = /^\/api\/agents\/feed\/([^/]+)\/(read|dismiss)$/.exec(p)) && req.method === 'POST') {
       const item = state.agentsFeed.find((f) => f.id === m[1]);
@@ -2471,14 +2686,272 @@ http.createServer(async (req, res) => {
       state.agentsCalls = (state.agentsCalls || []).concat(`${m[2]}:${m[1]}`);
       return json({ ok: true });
     }
+    if (p === '/api/agents/feed/messages' && req.method === 'GET') {
+      if (!state.agentsFeedMessages) state.agentsFeedMessages = [];
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const msgs = state.agentsFeedMessages
+        .filter((msg) => (msg.channel || '') === ch)
+        .sort((x, y) => x.createdAt - y.createdAt)
+        .slice(-limit);
+      return json({ messages: msgs });
+    }
+    if (p === '/api/agents/feed/reply' && req.method === 'POST') {
+      if (!state.agentsFeedMessages) state.agentsFeedMessages = [];
+      if (!state.agentsChannelSteers) state.agentsChannelSteers = [];
+      if (!state.agentsFeedProposals) state.agentsFeedProposals = [];
+      if (!state.agentsChannels) {
+        state.agentsChannels = [
+          {
+            id: 'ch_qa_ops', name: 'ops', createdAt: Date.now() - 86400000,
+            projectId: 'chanproj_ch_qa_ops', memoryNamespace: 'chan:qa:ch_qa_ops',
+            personaPrompt: 'Monitor synthetic health and storage backups.', workerLane: 'lane_ch_qa_ops',
+          },
+          {
+            id: 'ch_qa_research', name: 'research', createdAt: Date.now() - 43200000,
+            projectId: 'chanproj_ch_qa_research', memoryNamespace: 'chan:qa:ch_qa_research',
+            personaPrompt: 'Summarise synthetic notes and open questions.', workerLane: 'lane_ch_qa_research',
+          },
+        ];
+      }
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text) return json({ error: 'Reply text is required.', code: 'bad_text' }, 400);
+      const rawCh = typeof b.channel === 'string' ? b.channel.trim().toLowerCase() : '';
+      if (rawCh && (rawCh.length > 40 || !/^[a-z0-9_-]+$/.test(rawCh) || ['brief', 'tasks', 'all', 'everything'].includes(rawCh))) {
+        return json({ error: 'Invalid channel name.', code: 'bad_channel' }, 400);
+      }
+      const scopeCh = rawCh ? state.agentsChannels.find((c) => c.name === rawCh) : null;
+      if (rawCh && !scopeCh) return json({ error: 'Channel not found.', code: 'channel_not_found' }, 404);
+      const scopeName = scopeCh ? scopeCh.name : '';
+      const zone = typeof b.timezone === 'string' && b.timezone.trim()
+        ? b.timezone.trim()
+        : (typeof b.clientTimeZone === 'string' && b.clientTimeZone.trim() ? b.clientTimeZone.trim() : 'UTC');
+      const now = Date.now();
+      const lower = text.toLowerCase();
+      // Rule 2: Conversational schedule reply ALWAYS asks first and writes zero schedules.
+      const schedMatch = /^(?:move my (?:daily )?brief to|reschedule my (?:daily )?brief to|change my (?:daily )?brief to|set my (?:daily )?brief to|daily brief|weekdays at|every day at)\b/i.test(text);
+      if (schedMatch) {
+        const isBrief = /\bbrief\b/i.test(text);
+        if (scopeCh && isBrief) {
+          return json({ error: 'Your daily brief is global. Switch to Everything to change its schedule.', code: 'brief_global_only' }, 400);
+        }
+        const taskPart = isBrief ? null : text.replace(/^(?:weekdays|every day)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*,?\s*/i, '').trim();
+        if (isBrief || taskPart) {
+          const isWeekdays = /\bweekdays?\b/i.test(text);
+          const timeMatch = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
+          let hour = timeMatch ? Number(timeMatch[1]) : 8;
+          const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
+          const ampm = timeMatch && timeMatch[3] ? timeMatch[3].toLowerCase() : '';
+          if (ampm === 'pm' && hour < 12) hour += 12;
+          if (ampm === 'am' && hour === 12) hour = 0;
+          const rule = `${minute} ${hour} * * ${isWeekdays ? '1-5' : '*'}`;
+          const h12 = hour % 12 === 0 ? 12 : hour % 12;
+          const suffix = hour < 12 ? 'AM' : 'PM';
+          let tzAbbr = zone;
+          try {
+            const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(new Date(now));
+            tzAbbr = parts.find((pt) => pt.type === 'timeZoneName')?.value || zone;
+          } catch { /* keep zone */ }
+          const desc = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+          const localTime = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${h12}:${String(minute).padStart(2, '0')} ${suffix} ${tzAbbr}`;
+          const scopeNote = !isBrief && scopeName ? ` in #${scopeName}` : '';
+          const localConfirmation = `${localTime}${scopeNote}: ${isBrief ? 'your daily brief' : `"${taskPart}"`}.`;
+          const proposalId = `sp_${hex().slice(0, 12)}`;
+          const proposal = {
+            id: proposalId,
+            status: 'pending',
+            kind: isBrief ? 'brief' : 'task',
+            task: taskPart || null,
+            rule,
+            timezone: zone,
+            channel: scopeName || undefined,
+            description: desc,
+            nextRunAt: now + 3600 * 1000,
+            nextRun: localTime,
+            method: 'rules',
+            needsConfirmation: true,
+            confirmation: localConfirmation,
+            localConfirmation,
+          };
+          const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: null, targetChannel: scopeName || null, createdAt: now };
+          const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: localConfirmation, action: 'schedule_proposal', runId: null, targetChannel: scopeName || null, proposal, createdAt: now + 1 };
+          state.agentsFeedMessages.push(userMessage, replyMessage);
+          state.agentsFeedProposals.push({ id: proposalId, messageId: replyMessage.id, channel: scopeName, kind: proposal.kind, task: proposal.task, rule, timezone: zone, status: 'pending' });
+          return json({ action: 'schedule_proposal', needsConfirmation: true, proposalId, proposal, channel: scopeName || null, userMessage, replyMessage });
+        }
+      }
+      // Rule 1: Replies inside a #channel stay strictly in that channel; Everything scans all #tokens for a known channel.
+      let targetCh = scopeCh;
+      if (!targetCh) {
+        const re = /(?:^|\s|\()#([a-z0-9_-]{1,40})\b/gi;
+        let hit;
+        while ((hit = re.exec(text)) !== null) {
+          const found = state.agentsChannels.find((c) => c.name === hit[1].toLowerCase());
+          if (found) { targetCh = found; break; }
+        }
+      }
+      const targetName = targetCh ? targetCh.name : null;
+      const activeLookup = targetName || 'tasks';
+      const activeRun = state.agentsRuns.find((r) => !r.archived && (r.state === 'running' || r.state === 'queued') && r.channel === activeLookup);
+      const explicitSteer = ['hold off', 'wait until', 'focus on', 'instead', 'actually', 'skip ', 'steer ', 'switch to '].some((c) => lower.includes(c));
+      if (activeRun && (scopeCh || explicitSteer)) {
+        const steerId = `st_${hex().slice(0, 12)}`;
+        const workerLane = targetCh ? targetCh.workerLane : 'lane_tasks';
+        state.agentsChannelSteers.push({ id: steerId, channel: activeLookup, workerLane, runId: activeRun.id, instruction: text, createdAt: now });
+        const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: activeRun.id, targetChannel: targetName, createdAt: now };
+        const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: 'Queued your update for the active run.', action: 'steer', runId: activeRun.id, targetChannel: targetName, createdAt: now + 1 };
+        state.agentsFeedMessages.push(userMessage, replyMessage);
+        return json({ action: 'steer', steerable: true, runId: activeRun.id, steerId, channel: activeLookup, userMessage, replyMessage });
+      }
+      const runId = hex();
+      state.agentsRuns.unshift({
+        id: runId, kind: 'task', title: text.slice(0, 80), state: 'queued', bucket: 'active',
+        channel: targetName || 'tasks', createdAt: now, startedAt: now, elapsedMs: 0,
+        archived: false, steps: [{ id: 's1', name: 'Starting', state: 'queued', detail: text.slice(0, 60) }],
+      });
+      const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId, targetChannel: targetName, createdAt: now };
+      const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: 'Started task.', action: 'task', runId, targetChannel: targetName, createdAt: now + 1 };
+      state.agentsFeedMessages.push(userMessage, replyMessage);
+      return json({ action: 'task', runId, channel: targetName, userMessage, replyMessage }, 202);
+    }
+    if ((m = /^\/api\/agents\/feed\/proposals\/([^/]+)\/(confirm|cancel)$/.exec(p)) && req.method === 'POST') {
+      if (!state.agentsFeedProposals) state.agentsFeedProposals = [];
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      const prop = state.agentsFeedProposals.find((x) => x.id === m[1]);
+      if (!prop) return json({ error: 'Schedule proposal not found.', code: 'proposal_not_found' }, 404);
+      if (prop.status !== 'pending') {
+        return json({ error: 'This schedule proposal has already been decided.', code: 'proposal_already_decided', status: prop.status }, 409);
+      }
+      const msg = (state.agentsFeedMessages || []).find((x) => x.id === prop.messageId);
+      if (m[2] === 'cancel') {
+        prop.status = 'cancelled';
+        if (msg && msg.proposal) msg.proposal.status = 'cancelled';
+        return json({ ok: true, proposalId: prop.id, status: 'cancelled' });
+      }
+      let sched;
+      if (prop.kind === 'brief') {
+        const existing = state.agentsSchedules.find((s) => s.kind === 'brief' || s.id === 'brief');
+        if (existing) {
+          existing.rule = prop.rule;
+          existing.timezone = prop.timezone;
+          existing.enabled = true;
+          existing.description = `${prop.rule} (${prop.timezone})`;
+          sched = existing;
+        } else {
+          sched = {
+            id: 'brief', kind: 'brief', title: 'Daily brief', prompt: '',
+            rule: prop.rule, timezone: prop.timezone, enabled: true,
+            description: `${prop.rule} (${prop.timezone})`,
+            nextRunAt: Date.now() + 3600 * 1000, nextRun: `${prop.rule} (${prop.timezone})`,
+            lastRunAt: null, lastResult: null, origin: 'agent', note: null,
+          };
+          state.agentsSchedules.unshift(sched);
+        }
+      } else {
+        sched = {
+          id: `sch_${hex().slice(0, 10)}`, kind: 'task',
+          title: (prop.task || 'Scheduled task').slice(0, 80), prompt: prop.task || '',
+          rule: prop.rule, timezone: prop.timezone, enabled: true,
+          channel: prop.channel || undefined,
+          description: `${prop.rule} (${prop.timezone})`,
+          nextRunAt: Date.now() + 3600 * 1000, nextRun: `${prop.rule} (${prop.timezone})`,
+          lastRunAt: null, lastResult: null, origin: 'agent', note: null,
+        };
+        state.agentsSchedules.unshift(sched);
+      }
+      prop.status = 'confirmed';
+      if (msg && msg.proposal) {
+        msg.proposal.status = 'confirmed';
+        msg.proposal.scheduleId = sched.id;
+      }
+      return json({ ok: true, proposalId: prop.id, status: 'confirmed', schedule: sched });
+    }
+    if (p === '/api/agents/schedules' && req.method === 'GET') {
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      return json({ schedules: state.agentsSchedules });
+    }
+    if (p === '/api/agents/schedules' && req.method === 'POST') {
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      const kind = b.kind === 'brief' ? 'brief' : 'task';
+      if (kind === 'brief' && state.agentsSchedules.some((s) => s.kind === 'brief' || s.id === 'brief')) {
+        return json({ error: 'you already have a daily brief schedule; edit it instead', code: 'brief_exists' }, 409);
+      }
+      const rule = typeof b.rule === 'string' && b.rule.trim() ? b.rule.trim() : '0 8 * * 1-5';
+      const timezone = typeof b.timezone === 'string' && b.timezone.trim() ? b.timezone.trim() : 'UTC';
+      const sched = {
+        id: kind === 'brief' ? 'brief' : `sch_${hex().slice(0, 10)}`,
+        kind,
+        title: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : (kind === 'brief' ? 'Daily brief' : 'Scheduled task'),
+        prompt: typeof b.prompt === 'string' ? b.prompt.trim() : '',
+        rule,
+        timezone,
+        enabled: b.enabled !== false,
+        description: `${rule} (${timezone})`,
+        nextRunAt: Date.now() + 3600 * 1000,
+        nextRun: `${rule} (${timezone})`,
+        lastRunAt: null,
+        lastResult: null,
+        origin: 'api',
+        note: null,
+      };
+      state.agentsSchedules.unshift(sched);
+      return json({ created: true, schedule: sched }, 201);
+    }
+    if (p === '/api/channels' && req.method === 'GET') {
+      if (!state.agentsChannels) {
+        state.agentsChannels = [
+          {
+            id: 'ch_qa_ops', name: 'ops', createdAt: Date.now() - 86400000,
+            projectId: 'chanproj_ch_qa_ops', memoryNamespace: 'chan:qa:ch_qa_ops',
+            personaPrompt: 'Monitor synthetic health and storage backups.', workerLane: 'lane_ch_qa_ops',
+          },
+          {
+            id: 'ch_qa_research', name: 'research', createdAt: Date.now() - 43200000,
+            projectId: 'chanproj_ch_qa_research', memoryNamespace: 'chan:qa:ch_qa_research',
+            personaPrompt: 'Summarise synthetic notes and open questions.', workerLane: 'lane_ch_qa_research',
+          },
+        ];
+      }
+      return json({ channels: state.agentsChannels });
+    }
+    if (p === '/api/channels' && req.method === 'POST') {
+      if (!state.agentsChannels) state.agentsChannels = [];
+      const raw = typeof b.name === 'string' ? b.name.trim().toLowerCase() : '';
+      if (!raw || raw.length > 40 || !/^[a-z0-9_-]+$/.test(raw) || ['brief', 'tasks', 'all', 'everything'].includes(raw)) return json({ error: 'bad channel name', code: 'bad_channel_name' }, 400);
+      if (typeof b.personaPrompt === 'string' && b.personaPrompt.trim().length > 4096) return json({ error: 'personaPrompt too long', code: 'bad_persona_prompt' }, 400);
+      if (state.agentsChannels.some((c) => c.name === raw)) return json({ error: 'already exists', code: 'conflict' }, 409);
+      const id = `ch_${hex().slice(0, 12)}`;
+      const ch = {
+        id, name: raw, createdAt: Date.now(),
+        projectId: `chanproj_${id}`, memoryNamespace: `chan:qa:${id}`,
+        personaPrompt: typeof b.personaPrompt === 'string' ? b.personaPrompt.trim() : '',
+        workerLane: `lane_${id}`,
+      };
+      state.agentsChannels.push(ch);
+      return json({ channel: ch }, 201);
+    }
+    if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'PATCH') {
+      const ch = (state.agentsChannels || []).find((c) => c.id === m[1]);
+      if (!ch) return json({ error: 'not found' }, 404);
+      if (typeof b.personaPrompt !== 'string' || b.personaPrompt.trim().length > 4096) return json({ error: 'bad personaPrompt', code: 'bad_persona_prompt' }, 400);
+      ch.personaPrompt = b.personaPrompt.trim();
+      return json({ channel: ch });
+    }
+    if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
+      const before = (state.agentsChannels || []).length;
+      state.agentsChannels = (state.agentsChannels || []).filter((c) => c.id !== m[1]);
+      if (state.agentsChannels.length === before) return json({ error: 'not found' }, 404);
+      return json({ deleted: true });
+    }
     if (p === '/api/agents/runs' && req.method === 'GET') {
       state.agentsLog.list.push(Date.now());
       const st = url.searchParams.get('state') || '';
       const arch = url.searchParams.get('archived') || '0';
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
       if (st && !['queued', 'running', 'needs-input', 'done', 'failed', 'cancelled', 'interrupted'].includes(st)) return json({ error: 'bad state', code: 'bad_query' }, 400);
       if (!['0', '1', 'all'].includes(arch)) return json({ error: 'bad archived', code: 'bad_query' }, 400);
       const limit = Number(url.searchParams.get('limit') || 50);
-      const runs = state.agentsRuns.filter((r) => (!st || r.state === st) && (arch === 'all' || (arch === '1') === !!r.archived)).sort((x, y) => y.createdAt - x.createdAt).slice(0, limit);
+      const runs = state.agentsRuns.filter((r) => (!st || r.state === st) && (!ch || r.channel === ch) && (arch === 'all' || (arch === '1') === !!r.archived)).sort((x, y) => y.createdAt - x.createdAt).slice(0, limit);
       return json({ runs: runs.map((r) => ({ ...r, elapsedMs: r.state === 'running' ? Date.now() - r.startedAt : r.elapsedMs })) });
     }
     const attMatch = p.match(/^\/api\/agents\/runs\/([^/]+)\/attachments$/);
@@ -2513,10 +2986,21 @@ http.createServer(async (req, res) => {
         const title = prompt.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 80) || 'Task';
         if (!state.qaTaskAttachments) state.qaTaskAttachments = new Map();
         state.qaTaskAttachments.set(id, []);
+        let runChannel = 'tasks';
+        if (typeof b.channel === 'string' && b.channel.trim()) {
+          const norm = b.channel.trim().toLowerCase();
+          if (norm.length > 40 || !/^[a-z0-9_-]+$/.test(norm) || ['brief', 'tasks', 'all', 'everything'].includes(norm)) {
+            return json({ error: 'Invalid channel name.', code: 'bad_channel' }, 400);
+          }
+          if (state.agentsChannels && !state.agentsChannels.some((c) => c.name === norm)) {
+            return json({ error: 'Channel not found.', code: 'channel_not_found' }, 404);
+          }
+          runChannel = norm;
+        }
         state.agentsRuns.unshift({
-          id, title, channel: 'tasks', state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
+          id, title, channel: runChannel, state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
           createdAt: Date.now(), archived: false, startedAt: 0,
-          task: { prompt, harness: b.harness || 'auto', effort: b.effort || 'medium', approval: b.approval || 'ask' },
+          task: { prompt, harness: b.harness || 'auto', effort: b.effort || 'medium', approval: b.approval || 'ask', channel: runChannel },
         });
         return json({ runId: id }, 202);
       }
@@ -2555,14 +3039,78 @@ http.createServer(async (req, res) => {
       run.archived = b.archived === false ? false : true;
       return json({ ok: true, archived: run.archived });
     }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/outputs$/.exec(p)) && req.method === 'GET') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const outputs = state.qaRunOutputs?.get(run.id) || (run.bucket === 'finished' || run.state === 'done' ? [{
+        id: `${run.id}:report.md`,
+        name: 'report.md',
+        title: run.title || 'Synthetic run report',
+        mimeType: 'text/markdown',
+        bytes: 84,
+        excerpt: 'Synthetic run summary: all checks green and zero pending errors.',
+        createdAt: run.createdAt || Date.now(),
+      }] : []);
+      return json({ outputs });
+    }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/outputs\/([^/]+)$/.exec(p)) && req.method === 'GET') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const name = decodeURIComponent(m[2]);
+      if (!['report.md', 'brief.md', 'summary.txt', 'data.json'].includes(name)) {
+        return json({ error: 'Output filename is not allowed.', code: 'bad_output_name' }, 400);
+      }
+      const text = `# ${run.title || 'Synthetic run report'}\n\nSynthetic run summary: all checks green and zero pending errors.\n`;
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${name}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'no-store',
+      });
+      return res.end(text);
+    }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/steer$/.exec(p)) && req.method === 'POST') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text || text.length > 2048) return json({ error: 'bad text', code: 'bad_text' }, 400);
+      if (run.kind === 'brief') return json({ steerable: false, reason: 'not_steerable' });
+      if (!['queued', 'running'].includes(run.state)) return json({ steerable: false, reason: 'not_active' });
+      if (run.pastCutoff) return json({ steerable: false, reason: 'past_steerable_point' });
+      if (!state.qaRunSteers) state.qaRunSteers = new Map();
+      const list = state.qaRunSteers.get(run.id) || [];
+      const steer = { id: `st_${hex().slice(0, 8)}`, channel: run.channel || 'tasks', runId: run.id, instruction: text, createdAt: Date.now(), appliedAt: null };
+      list.push(steer);
+      state.qaRunSteers.set(run.id, list);
+      return json({ steerable: true, steer });
+    }
     if ((m = /^\/api\/agents\/runs\/([^/]+)$/.exec(p)) && req.method === 'GET') {
       const run = state.agentsRuns.find((r) => r.id === m[1]);
       if (!run) return json({ error: 'not found' }, 404);
       state.agentsLog.detail.push({ id: run.id, at: Date.now() });
+      const steers = state.qaRunSteers?.get(run.id) || [];
+      const attachments = state.qaTaskAttachments?.get(run.id) || [];
+      const outputs = state.qaRunOutputs?.get(run.id) || (run.bucket === 'finished' || run.state === 'done' ? [{
+        id: `${run.id}:report.md`,
+        name: 'report.md',
+        title: run.title || 'Synthetic run report',
+        mimeType: 'text/markdown',
+        bytes: 84,
+        excerpt: 'Synthetic run summary: all checks green and zero pending errors.',
+        createdAt: run.createdAt || Date.now(),
+      }] : []);
+      const steerable = run.kind !== 'brief' && ['queued', 'running'].includes(run.state) && !run.pastCutoff;
       if (run.qaFixture) {
         const closed = run.bucket === 'finished';
+        const d6Tools = process.env.QA_D6_FIXTURES === '1' ? [
+          { at: run.createdAt, tool: 'http.get', arg: '{"[1 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}', ok: true },
+          { at: run.createdAt + 1000, tool: 'Diary (hidden)', arg: 'Diary (hidden)', ok: true, diaryHidden: true },
+        ] : [];
         return json({ ...run, endedAt: closed ? run.createdAt + run.elapsedMs : null, model: 'Synthetic model',
-          tokensIn: 0, tokensOut: 0, toolCalls: 0, tools: [], errorCode: null, reason: null,
+          tokensIn: 0, tokensOut: 0, toolCalls: d6Tools.length, errorCode: null, reason: null,
+          steerable, steers, outputs, attachments,
+          tools: d6Tools,
           steps: [
             { id: 'facts', label: 'Gather synthetic facts', state: 'done' },
             { id: 'approval', label: 'Review proposed note', state: run.state === 'needs-input' ? 'pending' : closed ? 'failed' : 'done' },
@@ -2571,7 +3119,7 @@ http.createServer(async (req, res) => {
       }
       const failed = run.state === 'failed';
       const steps = [['budgets', 'Check budgets'], ['wait', 'Wait for a free engine'], ['facts', 'Gather facts'], ['write', 'Write the brief'], ['post', 'Post to the feed']].map(([id, label], i) => ({ id, label, state: run.state === 'done' ? 'done' : failed ? (i < 1 ? 'done' : i === 1 ? 'failed' : 'pending') : i === 0 ? 'done' : i === 1 ? 'running' : 'pending' }));
-      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
+      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steerable, steers, outputs, attachments, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
     }
     if (p === '/api/agents/settings' && (req.method === 'GET' || req.method === 'PUT')) {
       if (req.method === 'PUT') {

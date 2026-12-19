@@ -85,7 +85,7 @@ test('tools_scope and skills_scope give a "Using … · Skill …" line for the 
     await sendOne(d, 'hi');
     const line = d.q('[data-testid="tool-scope"]');
     assert.ok(line);
-    assert.match(line.textContent, /^Using: .*Diary.*Web search.* · Skill: Meal planner$/);
+    assert.match(line.textContent, /^Tools available: .*Diary.*Web search.* · Skill: Meal planner$/);
     assert.equal(line.getAttribute('title'), 'What noevia gave the model for this reply');
   });
 });
@@ -93,7 +93,7 @@ test('tools_scope and skills_scope give a "Using … · Skill …" line for the 
 test('"all tools" is said in words, and a reply with neither scope has no line', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: world([{ type: 'tools_scope', text: 'all tools' }, { type: 'delta', text: 'E.' }]) }, async (d) => {
     await sendOne(d, 'hi');
-    assert.equal(d.q('[data-testid="tool-scope"]').textContent, 'Using: all tools');
+    assert.equal(d.q('[data-testid="tool-scope"]').textContent, 'Tools available: all tools');
   });
   await withDom(server, { hash: '#/chat/c1', handler: world([{ type: 'tools_scope', text: '' }, { type: 'delta', text: 'F.' }]) }, async (d) => {
     await sendOne(d, 'hi');
@@ -116,5 +116,34 @@ test('route_remembered patches the open chat with the saved routing flags', asyn
     const saved = d.requests.filter((r) => r.method !== 'GET' && JSON.stringify(r.body ?? '').includes('"forceLocal":true'));
     assert.ok(saved.length >= 1, 'the chat list was saved with forceLocal on: ' + d.requests.map((r) => r.method + ' ' + r.url).join(', '));
     assert.ok(saved.some((r) => JSON.stringify(r.body).includes('"allowCloud":false')));
+  });
+});
+
+test("#4034: tool-scope labels tools as available when no tool call ran, never falsely saying Using", async () => {
+  const events = [
+    { type: "tools_scope", text: "Core tools, Web search", boxes: [{ id: "core", label: "Core tools", inApp: true }, { id: "web-search", label: "Web search", inApp: true }] },
+    { type: "delta", text: "Answered from memory without calling web search." },
+  ];
+  await withDom(server, { hash: "#/chat/c1", handler: world(events) }, async (d) => {
+    await sendOne(d, "What is the official URL for the Rust programming language book?");
+    const line = d.q("[data-testid=\"tool-scope\"]");
+    assert.ok(line);
+    assert.doesNotMatch(line.textContent, /^Using:/, "must not claim Using: when no tool ran");
+    assert.match(line.textContent, /^Tools available:/);
+  });
+});
+
+test("#4034: tool-scope says Using: once a tool call actually ran on the turn", async () => {
+  const events = [
+    { type: "tools_scope", text: "Core tools, Web search", boxes: [{ id: "core", label: "Core tools", inApp: true }, { id: "web-search", label: "Web search", inApp: true }] },
+    { type: "tool", index: 0, name: "web_search", args: "{\"query\":\"sqlite wal\"}" },
+    { type: "tool_result", index: 0, name: "web_search", text: "{\"results\":[]}", public: true },
+    { type: "delta", text: "Checked the docs." },
+  ];
+  await withDom(server, { hash: "#/chat/c1", handler: world(events) }, async (d) => {
+    await sendOne(d, "Search sqlite wal");
+    const line = d.q('[data-testid="tool-scope"]');
+    assert.ok(line);
+    assert.match(line.textContent, /^Using: .*Web search/);
   });
 });

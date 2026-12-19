@@ -350,10 +350,11 @@ test('Settings: a member gets Your data as a page, and Privacy opens it in place
     const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Host)));
     await d.settle();
-    assert.ok(d.qa('button').some((b) => b.textContent.trim() === 'Your data'), 'Your data is a Settings page');
+    assert.ok(d.q('[data-settings-section="privacy"]'), 'the Privacy page is open');
     assert.equal(d.qa('a').filter((a) => /settings\/data/.test(a.getAttribute('href') || '')).length, 0, 'no link to the classic data page');
     await d.click(d.byText('button', 'Open Your data'));
     await d.settle();
+    assert.ok(d.q('[data-settings-section="your-data"]'), 'Your data opens as its own page');
     assert.match(d.text(), /Export my chats/);
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []);
   });

@@ -108,3 +108,18 @@ fn the_switch_is_off_unless_set_to_one() {
         assert!(native(None).is_none(), "unset: core answers, as today");
     }
 }
+
+/// S4a: a machine an administrator switched off is not the assigned address (the worker falls back to its own
+/// environment), though its row and assignment stay in the registry.
+#[test]
+fn a_machine_that_is_switched_off_is_not_assigned_a_worker() {
+    let row = |extra: &str| {
+        format!(
+            r#"{{"version":1,"machines":[{{"id":"m1","name":"Rock","address":"http://machine-a"{extra}}}],"assignments":{{"ocr":{{"machine":"m1","port":9}}}}}}"#
+        )
+    };
+    let on = Workers::from_raw(Some(&row("")));
+    assert!(on.assigned(Kind::Ocr).is_some());
+    let off = Workers::from_raw(Some(&row(r#","enabled":false"#)));
+    assert_eq!(off.assigned(Kind::Ocr), None);
+}

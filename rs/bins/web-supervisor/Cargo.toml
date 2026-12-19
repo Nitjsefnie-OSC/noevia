@@ -1,7 +1,7 @@
 [package]
 name = "web-supervisor"
 version = "0.1.0"
-description = "Native entrypoint of the web image: pairs noevia-server with Core and supervises both (replaces build/web-supervisor.sh; not wired)"
+description = "Native entrypoint of the web image: pairs noevia-server with Core and supervises both (shipped in web image; opt-in via NOEVIA_WEB_SUPERVISOR_RUST=1)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,9 +14,17 @@ workspace = true
 name = "noevia-web-supervisor"
 path = "src/main.rs"
 
+[features]
+# Test builds only: lets `run()` be told to fail its hardening (WEB_SUPERVISOR_TEST_FAIL_HARDENING), so the
+# refuse-to-start path is tested on the real binary. Never enabled by a normal or release build.
+tests = []
+
 [dependencies]
-nix = { version = "0.30", features = ["signal", "process", "fs"] }
+nix = { version = "0.30", features = ["signal", "process", "fs", "resource"] }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt", "process", "signal", "time", "macros"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Turns the `tests` feature on for this package's own test builds (its binary included), and for nothing else.
+web-supervisor = { path = ".", features = ["tests"] }

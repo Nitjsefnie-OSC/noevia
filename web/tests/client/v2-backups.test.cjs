@@ -81,9 +81,8 @@ test('the Settings page lists Backups and Web address for an administrator only,
         const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
         await d.mount(d.React.createElement(Host));
         await d.settle();
-        const nav = [...d.w.document.querySelectorAll('button')].map((b) => b.textContent.trim());
-        assert.equal(nav.includes('Backups'), shows);
-        assert.equal(nav.includes('Web address'), shows);
+        const slug = category.toLowerCase().replace(/ /g, '-');
+        assert.equal(Boolean(d.q(`[data-settings-section="${slug}"]`)), shows, `${role}/${category}`);
         assert.equal(adminRequests(d.requests).some((r) => /offsite-backup|web-address/.test(r.url)), shows, `${role}/${category}`);
       });
     }
@@ -191,7 +190,7 @@ test('when backups cannot run, the reason is plain and the buttons are off', asy
   await withDom(server, { role: 'admin', handler }, async (d) => {
     await mountPane(d, '/src/v2/shell/BackupsPane.tsx', 'BackupsPane');
     await d.settle();
-    assert.match(d.text(), /switched off\. Turn them on under Settings > Features/);
+    assert.match(d.text(), /switched off\. Turn them on under Settings > System > Features/);
     assert.equal(d.byText('button', 'Back up now').disabled, true);
     assert.equal(d.byText('button', 'Show the recovery key'), undefined, 'no key while backups are not ready');
   });

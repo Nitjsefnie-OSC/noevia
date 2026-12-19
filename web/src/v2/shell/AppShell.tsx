@@ -1,21 +1,23 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
-import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
+import { useIsMobile, useIsTablet } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
-import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
-import { ScrollArea } from '../components/ui/scroll-area';
-import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
+import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
+import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
+import { CommandPalette, openPalette } from './CommandPalette';
+import { railModeOf } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface } from './routes';
+import { NoeviaMark } from '../components/NoeviaMark';
+import { go, hashIsUnknownSurface, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
-import { useAgentsProbeSettled } from '../data/agents-availability';
+import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, WorkflowsRouteOff } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -26,12 +28,10 @@ import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
-import { EngineAnimation } from '../surfaces/EngineAnimation';
-import { useDevicesStream } from '../data/engine-devices-stream';
-import { useFeature } from '../data/features';
-import { ModeSwitch, useStartMode } from './ModeSwitch';
-import { MoreAgentStop } from './AgentStop';
-import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
+import { QuickToggles } from '../components/QuickToggles';
+const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
+import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
+import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -44,6 +44,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
+const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
@@ -57,13 +58,36 @@ import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
 
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
-const TABS: Surface[] = ['chat', 'agents', 'diary'];
+/** The phone's bottom bar, in the order of the desktop switch: the three modes, then More. The same in every mode and every preset (L38 PR 4). */
+const PHONE_TABS = [
+  { mode: AGENT_MODE, rail: 'agents', surface: 'agents', label: MODE_LABEL.agent },
+  { mode: CLASSIC_MODE, rail: 'chat', surface: 'chat', label: MODE_LABEL.classic },
+  { mode: DIARY_MODE, rail: 'diary', surface: 'diary', label: null },
+] as const;
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
-const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
+
+/** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
+function AgentsRoute() {
+  const available = useAgentsAvailable();
+  const settled = useAgentsProbeSettled();
+  const { failed } = useAgentsProbeError();
+  if (available) return <AgentsSurface />;
+  // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
+  if (failed) return <AgentsUnreachable />;
+  return settled ? <AgentsOff /> : null;
+}
+
+/** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
+export function WorkflowsRoute() {
+  const { flags, settled } = useFeatureFlagState();
+  // Not from the cached paint: the page asks for the workflows as soon as it mounts.
+  if (!settled) return null;
+  return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
+}
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
-    case 'agents': return <AgentsSurface />;
+    case 'agents': return <AgentsRoute />;
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
@@ -71,6 +95,8 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
+    case 'code': return <CodeRouteOff />;
+    case 'workflows': return <WorkflowsRoute />;
     default: return <ChatSurface />;
   }
 }
@@ -88,17 +114,38 @@ export function AppShell() {
   const sessionUser = useContext(SessionContext)?.user;
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
-  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, facts.isAdmin || agentsProbed);
+  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, agentsProbed);
+  // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
+  useState(() => redirectModelsHash());
+  useLayoutEffect(() => {
+    redirectModelsHash();
+    window.addEventListener('hashchange', redirectModelsHash, true);
+    return () => window.removeEventListener('hashchange', redirectModelsHash, true);
+  }, []);
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
-  const surface = resolveSurface(urlSurface, facts);
+  // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.
+  const surface = urlSurface === 'agents' || urlSurface === 'code' || urlSurface === 'workflows' ? urlSurface : resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();
-  // One rule for the switch, the rail and the phone bar: Agents, an embedded app, or Engine opened as Machines.
-  const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
-  const subroute = useSubroute();
+  // The top switch: the mode of the page you are on (Agents, Chat or Diary). Engine, Settings, Assistants and the like belong to no mode, so they show the one you were in.
+  const routedMode = modeOfRoute(surface, activeApp);
+  // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
+  useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent)) setModeIntent(routedMode); }, [routedMode, canOpenAgent]);
+  const switchMode = routedMode ?? (modeIntent === AGENT_MODE && !canOpenAgent ? CLASSIC_MODE : modeIntent) ?? CLASSIC_MODE;
+  const switchModes = [
+    ...(canOpenAgent || surface === 'agents' ? [AGENT_MODE] : []),
+    CLASSIC_MODE,
+    ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
+  ];
+  // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
+  // Settings from Agents keeps the Agents rail (L38-008).
+  const railMode = railModeOf(switchMode);
+  // On a phone there is no sidebar: More holds the mode's list, and says so to a screen reader.
+  const modeListHint = t(railMode === 'agents' ? 'shell.sheetDescriptionAgents' : railMode === 'diary' ? 'shell.sheetDescriptionDiary' : 'shell.sheetDescription');
   const onAgentsHome = surface === 'agents' && !activeApp;
+  const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -125,7 +172,16 @@ export function AppShell() {
   }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
-  const isWide = useIsWide();
+  // Desktop and tablet: Settings is a dialog over the page you came from, which stays mounted and keeps its own address.
+  // Dialog or page is decided as Settings opens: a window that narrows or widens while it is open (a turned device) must
+  // not take down the page under it, or the form in front.
+  const beneath = useBeneathHash();
+  const [openedAs, setOpenedAs] = useState<'dialog' | 'page' | null>(null);
+  const settingsAs = surface !== 'settings' ? null : openedAs ?? (isMobile ? 'page' : 'dialog');
+  if (settingsAs !== openedAs) setOpenedAs(settingsAs);
+  const overlaid = settingsAs === 'dialog' && !activeApp;
+  const under = parseHash(beneath).surface;
+  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const modsState = useMods();
@@ -135,15 +191,18 @@ export function AppShell() {
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
-  // The live engine panel (owner order 2026-12-09): a side panel where there is room, remembered per person, on by default. It exists only when the server's
-  // Engine view is on, and not on the Engine page itself, which draws the same panel beside its own readings.
-  const [livePanel, setLivePanel] = usePref('livePanel', true);
-  const engineOn = useFeature('engineView').on;
-  const roomForPanel = isWide && !isMobile && !isTablet && engineOn;
-  const panelShown = roomForPanel && livePanel && surface !== 'engine' && !activeApp;
-  const devices = useDevicesStream(panelShown);
+  // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
+  const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
+  const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
+  const setEngineDrawerOpen = useCallback((next: boolean) => {
+    if (next) setEngineDrawerMounted(true);
+    setEngineDrawerOpenState(next);
+  }, []);
+  const toggleEngineDrawer = useCallback(() => {
+    setEngineDrawerMounted(true);
+    setEngineDrawerOpenState((v) => !v);
+  }, []);
   const activeTasks = useActiveTasks();
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const layoutState = useLayout();
   const { layout } = layoutState;
@@ -161,7 +220,7 @@ export function AppShell() {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
       window.location.replace('#/chat');
-      setRailCollapsed(false); requestArchivedList(); if (isMobile) setHistoryOpen(true);
+      setRailCollapsed(false); requestArchivedList(); if (isMobile) setMoreOpen(true);
     };
     run();
     window.addEventListener('hashchange', run);
@@ -210,12 +269,8 @@ export function AppShell() {
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === 'k' && !e.shiftKey) {
-        e.preventDefault();
-        if (isMobile) setHistoryOpen(true);
-        if (railCollapsed) setRailCollapsed(false);
-        window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
-      } else if (k === ',') {
+      // ⌘K is the command palette's own (CommandPalette.tsx): the same box in every mode.
+      if (k === ',') {
         e.preventDefault();
         openSettingsPage();
       } else if (k === '/' && !e.shiftKey) {
@@ -228,7 +283,7 @@ export function AppShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isMobile, railCollapsed, setRailCollapsed]);
+  }, []);
 
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
@@ -242,10 +297,12 @@ export function AppShell() {
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
-  // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
-  // On a tablet the rail starts collapsed, and its own toggle can still expand it for that visit.
+  // Embedded workspaces (Hermes, n8n) auto-collapse the Noevia left sidebar so they get full width with no double sidebars;
+  // returning to Noevia restores the remembered rail state. On a tablet the rail also starts collapsed.
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
-  const collapsed = isTablet ? !tabletRailOpen : railCollapsed;
+  const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
+  useEffect(() => { setWorkspaceRailOpen(false); }, [activeApp]);
+  const collapsed = activeApp ? !workspaceRailOpen : isTablet ? !tabletRailOpen : railCollapsed;
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
@@ -255,74 +312,70 @@ export function AppShell() {
     isTablet,
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
-    openHistory: () => setHistoryOpen(true),
     openSettings: (category) => openSettingsPage(category),
     closeSettings: () => closeSettingsPage(),
     layout,
     setLayout: layoutState.setLayout,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
+    engineDrawerOpen,
+    setEngineDrawerOpen,
+    toggleEngineDrawer,
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer]);
 
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
         <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
-          <div className="mode-container print:hidden">
+          {/* On a phone the bottom bar is the one mode control and the workspace row lives in More (L38 PR 4), so the header row is not drawn at all. */}
+          {!isMobile && <div className="mode-container print:hidden">
             <WorkspaceBar
               health={health}
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={canOpenAgent ? <ModeSwitch agent={agentView} choose={startMode.choose} /> : null}
+              homeHref={homeHref}
+              right={activeApp ? <QuickToggles /> : undefined}
+              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} includeMake onMake={() => go('make')} onMakePage={navSurface === 'make'} />}
             />
-          </div>
+          </div>}
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
           {!isMobile && (
             <Rail
               surface={navSurface}
+              mode={railMode}
               collapsed={collapsed}
               rail={layout.rail}
-              onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
+              onToggle={() => (activeApp ? setWorkspaceRailOpen((v) => !v) : isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => openSettingsPage()}
-              livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
-              agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace, items: layout.agentRail, recent: layout.agentRecent } : undefined}
+              agentNav={{ recent: layout.agentRecent }}
+              homeHref={homeHref}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {layout.preset === 'simple' && !isMobile && (
-              <nav data-simple-bar="desktop" aria-label={t('shell.simple.navAria')} className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-surface px-4 py-1.5">
-                <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
-                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'chat' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                  <MessageSquare className="size-4" strokeWidth={1.75} aria-hidden />
-                  {t('shell.nav.chat')}
-                </button>
-                {surfaceVisible('agents', facts) && (
-                  <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
-                    className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'agents' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                    <ListChecks className="size-4" strokeWidth={1.75} aria-hidden />
-                    {t('rail.agent.tasks')}
-                  </button>
-                )}
-                <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
-                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'make' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                  <LayoutGrid className="size-4" strokeWidth={1.75} aria-hidden />
-                  {t('shell.make.title')}
-                </button>
-              </nav>
-            )}
             {notice && (
               <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            <Later fallback={null}><ActiveTasksBanner /></Later>
+            {/* The Agents page lists a task that needs you itself; the banner would only say it twice. */}
+            {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
               ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
-              : urlSurface === surface || probed ? <Later>{surface === 'settings' ? <SettingsPage key="settings" themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /> : <SurfaceView key={surface} surface={surface} />}</Later> : null}
+              : urlSurface === surface || probed ? (
+                <>
+                  {(overlaid || surface !== 'settings') && (
+                    <Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView key={pageSurface} surface={pageSurface} /></HeldHash.Provider></Later>
+                  )}
+                  {surface === 'settings' && (
+                    <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={overlaid} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
+                  )}
+                </>
+              ) : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
-            <Later fallback={null}><DownloadsTray /></Later>
+            {/* One tray at a time: the Settings dialog has its own. */}
+            {!(overlaid && surface === 'settings') && <Later fallback={null}><DownloadsTray /></Later>}
             {layout.preset === 'pro' && (
               <div
                 role="status"
@@ -340,18 +393,7 @@ export function AppShell() {
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
                     {t('shell.pro.badge')}
                   </button>
-                  {/* A plain link, not a health claim: the live pane and Engine > Live show the real state. */}
-                  {engineOn && (
-                  <button
-                    type="button"
-                    data-pro-status-engine=""
-                    onClick={() => go('engine', 'live')}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    <Cpu className="size-3.5" strokeWidth={1.75} aria-hidden />
-                    {t('shell.pro.engine')}
-                  </button>
-                  )}
+                  {/* Engine has one entry, the pill at the top right (it is also the status light), so this bar does not repeat it. */}
                   {surfaceVisible('agents', facts) && (
                     <button
                       type="button"
@@ -364,91 +406,34 @@ export function AppShell() {
                     </button>
                   )}
                 </div>
-                {roomForPanel && (
-                  <button
-                    type="button"
-                    data-pro-status-pane=""
-                    aria-pressed={livePanel}
-                    onClick={() => setLivePanel(!livePanel)}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    {livePanel ? t('shell.pro.hidePane') : t('shell.pro.showPane')}
-                  </button>
-                )}
               </div>
             )}
           </main>
-          {panelShown && devices.available !== false && (
-            <aside data-live-panel aria-label={t('engine.anim.title')} className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 print:hidden">
-              <EngineAnimation available={devices.available} reading={devices.reading} live={devices.live} />
-            </aside>
+          {engineDrawerMounted && (
+            <Later fallback={null}>
+              <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
+            </Later>
           )}
           {isMobile && !keyboardOpen && (
-            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="tabbar h-tabbar">
-              {layout.preset === 'simple' ? (
-                <>
-                  <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
-                    className={cn('tab', navSurface === 'chat' && 'cur')}>
-                    <MessageSquare className="i" strokeWidth={1.6} />
-                    <span>{t('shell.nav.chat')}</span>
-                  </button>
-                  {surfaceVisible('agents', facts) && (
-                    <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
-                      className={cn('tab', navSurface === 'agents' && 'cur')}>
-                      <ListChecks className="i" strokeWidth={1.6} />
-                      <span>{t('rail.agent.tasks')}</span>
-                    </button>
-                  )}
-                  <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
-                    className={cn('tab', navSurface === 'make' && 'cur')}>
-                    <LayoutGrid className="i" strokeWidth={1.6} />
-                    <span>{t('shell.make.title')}</span>
-                  </button>
-                </>
-              ) : agentView && (
-                <>
-                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
-                    className={cn('tab', onAgentsHome && subroute !== 'feed' && 'cur')}>
-                    <ListChecks className="i" strokeWidth={1.6} />
-                    <span>{t('rail.agent.tasks')}</span>
-                    {activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
-                  </button>
-                  {health.n8n && (
-                    <button type="button" data-agent-tab="workflows" onClick={() => pickWorkspace('n8n')} aria-current={activeApp === 'n8n' ? 'page' : undefined}
-                      className={cn('tab', activeApp === 'n8n' && 'cur')}>
-                      <Workflow className="i" strokeWidth={1.6} />
-                      <span>{t('rail.agent.workflows')}</span>
-                    </button>
-                  )}
-                  {health.hermes && (
-                    <button type="button" data-agent-tab="hermes" onClick={() => pickWorkspace('hermes')} aria-current={activeApp === 'hermes' ? 'page' : undefined}
-                      className={cn('tab', activeApp === 'hermes' && 'cur')}>
-                      <Bot className="i" strokeWidth={1.6} />
-                      <span>{WORKSPACES.find((w) => w.id === 'hermes')?.name}</span>
-                    </button>
-                  )}
-                </>
-              )}
-              {layout.preset !== 'simple' && !agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
-                const Icon = SURFACE_META[s].icon;
+            // The same bar in every mode and every preset: Agents, Chat, Diary, then More, in the order of the desktop switch and under the same names.
+            // The tab that is lit is the mode you are in, so Settings, Engine or an app opened from Agents keep Agents lit (L38 PR 4).
+            <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className="tabbar h-tabbar">
+              {PHONE_TABS.filter((m) => surfaceVisible(m.surface, facts)).map((m) => {
+                const Icon = SURFACE_META[m.surface].icon;
+                const lit = railMode === m.rail;
                 return (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => go(s)}
-                    aria-current={navSurface === s ? 'page' : undefined}
-                    className={cn('tab', navSurface === s && 'cur')}
-                  >
+                  <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => startMode.choose(m.mode)} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
                     <Icon className="i" strokeWidth={1.6} />
-                    <span>{surfaceLabel(t, s)}</span>
+                    <span>{m.label ? t(m.label) : surfaceLabel(t, 'diary')}</span>
+                    {m.mode === AGENT_MODE && activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                 );
               })}
               <button
                 type="button"
+                data-phone-tab="more"
                 onClick={() => setMoreOpen(true)}
-                aria-current={navSurface && MORE_SURFACES.includes(navSurface) ? 'page' : undefined}
-                className={cn('tab', navSurface && MORE_SURFACES.includes(navSurface) && 'cur')}
+                className="tab"
               >
                 <MoreHorizontal className="i" strokeWidth={1.6} />
                 <span>{t('shell.nav.more')}</span>
@@ -458,68 +443,81 @@ export function AppShell() {
           </div>
         </div>
 
+        <CommandPalette />
+
         {isMobile && (
-          <>
-            <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-              <SheetContent side="left">
-                {/* #357: the rail header's Search button does not exist on a phone, so the drawer carries its own. It asks the chat list below
-                    (the same filter field Ctrl/Cmd+K opens) to show and focus its field; pr-14 keeps the 44 px hit area clear of the sheet's Close button. */}
-                <div className="flex items-center gap-1 pr-14">
-                  <SheetTitle className="min-w-0 flex-1 truncate">{t('shell.openHistory')}</SheetTitle>
-                  <Button variant="ghost" size="icon-sm" className="min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
-                </div>
-                <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
-                <ScrollArea className="flex-1 px-2">
-                  {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
-                  <RailSections surface={navSurface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
-                </ScrollArea>
-                <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
-              </SheetContent>
-            </Sheet>
-            <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
-              <DrawerContent>
-                <DrawerTitle>{t('shell.nav.more')}</DrawerTitle>
-                <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
-                <div className="flex flex-col gap-1 p-2">
-                  {/* In Agent mode the bottom bar holds the agent places, so Chat and Diary are one tap away here. */}
-                  {agentView && (
+          <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
+            <DrawerContent>
+              {/* The phone's one menu (there is no sidebar): pages and apps as tiles, then this mode's list, with the account pinned below. */}
+              <div className="more-head">
+                <DrawerTitle className="more-title">{t('shell.nav.more')}</DrawerTitle>
+                <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => { setMoreOpen(false); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
+                <DrawerClose className="icon-btn min-h-touch min-w-touch" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></DrawerClose>
+              </div>
+              <DrawerDescription>{t('shell.moreDescription')}. {modeListHint}</DrawerDescription>
+              <div className="more-sheet" data-more-sheet="">
+                <div className="more-scroll">
+                  <div className="more-tiles">
+                  {/* The workspace row (Noevia | Hermes | n8n) lives here on a phone, where the top of the screen has no room for it (E-9). */}
+                  {visibleWorkspaces(health).length > 0 && (
                     <>
-                      {TABS.filter((s) => s !== 'agents' && surfaceVisible(s, facts)).map((s) => {
-                        const Icon = SURFACE_META[s].icon;
-                        return (
-                          <button key={s} type="button" data-more-page={s} className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go(s); setMoreOpen(false); }}>
-                            <Icon className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, s)}
+                      <div className="contents" data-more-workspaces="">
+                        {visibleWorkspaces(health).map((w) => (w.id === 'noevia' ? (
+                          // The logo is a real link home (#3984): on a phone it lives here, with the apps. A plain tap from an open app comes back to Noevia; modified clicks open home natively.
+                          <a key={w.id} href={homeHref} data-more-workspace={w.id} data-workspace={w.id} data-brand-home="" aria-label={t('shell.nav.homeLink')} aria-current={activeApp ? undefined : 'page'} className="more-row more-tile"
+                            onClick={(e) => {
+                              if (!(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) { if (activeApp) { e.preventDefault(); pickWorkspace('noevia'); } setMoreOpen(false); }
+                            }}>
+                            <NoeviaMark className="i workspace-mark" /> <span>{w.name}</span>
+                          </a>
+                        ) : (
+                          <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row more-tile"
+                            onClick={() => { pickWorkspace(w.id); setMoreOpen(false); }}>
+                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
                           </button>
-                        );
-                      })}
+                        )))}
+                      </div>
                     </>
                   )}
-                  <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{t('shell.more.workspace')}</div>
                   {surfaceVisible('projects', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
-                      <FolderKanban className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
+                    <button type="button" className="more-row more-tile" data-more-page="projects" aria-current={navSurface === 'projects' ? 'page' : undefined} onClick={() => { go('projects'); setMoreOpen(false); }}>
+                      <FolderKanban className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'projects')}</span>
                     </button>
                   )}
                   {surfaceVisible('assistants', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('assistants'); setMoreOpen(false); }}>
-                      <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
+                    <button type="button" className="more-row more-tile" data-more-page="assistants" aria-current={navSurface === 'assistants' ? 'page' : undefined} onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                      <Users className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'assistants')}</span>
                     </button>
                   )}
-                  {/* Agent mode on a phone: the global Stop (or Resume after it), as in the rail; read only while this sheet is open. */}
-                  {agentView && <MoreAgentStop />}
-                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
-                    {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
+                  <button type="button" className="more-row more-tile" data-more-page="make" aria-current={navSurface === 'make' ? 'page' : undefined} onClick={() => { go('make'); setMoreOpen(false); }}>
+                    <LayoutGrid className="i" strokeWidth={1.75} /> <span>{t('shell.make.title')}</span>
                   </button>
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
-                    <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
+                  <button type="button" className="more-row more-tile" data-more-engine aria-current={navSurface === 'engine' ? 'page' : undefined} onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
+                    <Cpu className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'engine')}</span>
                   </button>
-                  <div className="border-t border-border px-3 pt-3"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+                  {/* The sheet's description promises settings, so it has a tile of its own, not only the profile menu below. */}
+                  <button type="button" className="more-row more-tile" data-more-page="settings" aria-current={navSurface === 'settings' ? 'page' : undefined} onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
+                    <Settings className="i" strokeWidth={1.75} /> <span>{t('common.settings')}</span>
+                  </button>
+                  </div>
+                  {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, under the app tiles. */}
+                  {activeApp && (
+                    <div className="more-group more-newtab">
+                      <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
+                        <ExternalLink className="i" strokeWidth={1.75} /> {t('shell.workspaces.newTab')}
+                      </a>
+                    </div>
+                  )}
+                  {/* The same list as the desktop sidebar: the mode's primary action and its list. Make is already a tile, and Stop all agents comes first, where it is seen without scrolling. */}
+                  <div className="more-mode" data-more-mode={railMode}>
+                    <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setMoreOpen(false)} />
+                    <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} onNavigate={() => setMoreOpen(false)} sheet />
+                  </div>
                 </div>
-              </DrawerContent>
-            </Drawer>
-          </>
+                <div className="more-foot"><ProfileButton collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+              </div>
+            </DrawerContent>
+          </Drawer>
         )}
 
       </ShellContext.Provider>

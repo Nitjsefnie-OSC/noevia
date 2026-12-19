@@ -466,3 +466,87 @@ test('chat mirror nudges: schedule and touch reach the front behind the secret; 
   const bad = psc.createClient({ port: standin.port, token: 'wrong-token' });
   await assert.rejects(bad.chatMirrorTouch(USER), (e) => e.status === 401);
 });
+
+
+test('takeTokenFromEnv reads from NOEVIA_PROJECT_STORE_TOKEN_FILE (0600) and refuses loose perms or symlinks (#4174)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'psc-tok-'));
+  try {
+    const file = path.join(dir, 'store.token');
+    fs.writeFileSync(file, `${TOKEN}\n`, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+    const env = { NOEVIA_PROJECT_STORE_PORT: '19021', NOEVIA_PROJECT_STORE_TOKEN_FILE: file };
+    const got = psc.takeTokenFromEnv(env);
+    assert.equal(got, TOKEN);
+    assert.equal(env.NOEVIA_PROJECT_STORE_TOKEN_FILE, undefined);
+    assert.equal(psc.enabledFrom(env, () => {}, got), true);
+
+    for (const mode of [0o644, 0o640, 0o604]) {
+      fs.chmodSync(file, mode);
+      assert.equal(psc.takeTokenFromEnv({ NOEVIA_PROJECT_STORE_TOKEN_FILE: file }), '', `mode ${mode.toString(8)}`);
+    }
+    fs.chmodSync(file, 0o600);
+    const link = path.join(dir, 'store.link');
+    fs.symlinkSync(file, link);
+    assert.equal(psc.takeTokenFromEnv({ NOEVIA_PROJECT_STORE_TOKEN_FILE: link }), '');
+    assert.equal(psc.takeTokenFromEnv({ NOEVIA_PROJECT_STORE_TOKEN_FILE: 'relative/path' }), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('takeTokenFromEnv reads from NOEVIA_PROJECT_STORE_TOKEN_FD, closes it, and a child process cannot read the secret (#4174)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const cp = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'psc-fd-'));
+  try {
+    const tmp = path.join(dir, 'unlinked-secret');
+    fs.writeFileSync(tmp, TOKEN, { mode: 0o600 });
+    const fd = fs.openSync(tmp, 'r');
+    fs.unlinkSync(tmp);
+    const pscPath = path.join(__dirname, 'project-store-client.cjs');
+    const bashProbe = [
+      'echo "ENV_HAS_TOK=${NOEVIA_PROJECT_STORE_TOKEN-unset}"',
+      "tr '\\0' '\\n' < /proc/$PPID/environ",
+      'if [ -e "/proc/self/fd/$1" ]; then echo "CHILD_FD=OPEN"; else echo "CHILD_FD=CLOSED"; fi',
+      'echo "PARENT_FD_LINK=$(readlink "/proc/$PPID/fd/$1" 2>/dev/null || echo CLOSED)"',
+    ].join('\n');
+    const script = [
+      "const fs = require('node:fs');",
+      "const cp = require('node:child_process');",
+      `const psc = require(${JSON.stringify(pscPath)});`,
+      'const origFd = process.env.NOEVIA_PROJECT_STORE_TOKEN_FD;',
+      'const secret = psc.takeTokenFromEnv(process.env);',
+      'let fdClosedImmediately = false;',
+      'try { fs.fstatSync(Number(origFd)); } catch (e) { fdClosedImmediately = e && e.code === "EBADF"; }',
+      `const probe = cp.execFileSync('/usr/bin/env', ['bash', '-c', ${JSON.stringify(bashProbe)}, '_', origFd], { encoding: 'utf8' });`,
+      'process.stdout.write(JSON.stringify({ secret, fdClosedImmediately, envAfter: process.env.NOEVIA_PROJECT_STORE_TOKEN_FD ?? null, probe }));',
+    ].join('\n');
+    let out;
+    try {
+      out = cp.execFileSync(process.execPath, ['-e', script], {
+        env: { PATH: process.env.PATH, NOEVIA_PROJECT_STORE_PORT: '19021', NOEVIA_PROJECT_STORE_TOKEN_FD: '3' },
+        stdio: ['ignore', 'pipe', 'pipe', fd],
+        encoding: 'utf8',
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    const res = JSON.parse(out);
+    assert.equal(res.secret, TOKEN);
+    assert.equal(res.envAfter, null);
+    // Non-vacuous check: prove /proc/$PPID/environ was actually read by the child.
+    assert.ok(res.probe.includes('NOEVIA_PROJECT_STORE_PORT=19021'), `expected readable /proc/$PPID/environ sentinel:\n${res.probe}`);
+    assert.ok(!res.probe.includes(TOKEN), `child must never see store token in /proc environ or fds:\n${res.probe}`);
+    assert.ok(!res.probe.includes('NOEVIA_PROJECT_STORE_TOKEN='), res.probe);
+    assert.ok(res.probe.includes('CHILD_FD=CLOSED'), res.probe);
+    assert.equal(res.fdClosedImmediately, true, 'fd must be closed immediately by takeTokenFromEnv');
+    assert.ok(!res.probe.includes('unlinked-secret'), res.probe);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

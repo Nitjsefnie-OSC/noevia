@@ -69,6 +69,11 @@ impl ToolsGate {
         self.cache.lock().map_or(0, |c| c.len())
     }
 
+    /// Non-blocking cache read for hysteresis checks (never probes a loading model).
+    pub fn cached_verdict(&self, model: &str) -> Option<bool> {
+        self.hit(model)
+    }
+
     fn hit(&self, model: &str) -> Option<bool> {
         let c = self.cache.lock().ok()?;
         c.iter()
@@ -211,13 +216,16 @@ pub async fn fresh_roles(user_dir: &Path) -> Option<JValue> {
         .ok()
 }
 
-
 /// Extract `default_generation_settings.n_ctx` from llama-server's `/props` JSON.
 pub fn parse_props_n_ctx(body: &serde_json::Value) -> Option<u64> {
     let raw = body.get("default_generation_settings")?.get("n_ctx")?;
     let n = raw
         .as_u64()
-        .or_else(|| raw.as_f64().filter(|f| *f > 0.0 && f.fract() == 0.0).map(|f| f as u64))
+        .or_else(|| {
+            raw.as_f64()
+                .filter(|f| *f > 0.0 && f.fract() == 0.0)
+                .map(|f| f as u64)
+        })
         .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))?;
     (n > 0).then_some(n)
 }

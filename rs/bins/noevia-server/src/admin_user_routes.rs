@@ -91,7 +91,7 @@ pub async fn serve(
     let body = crate::account_routes::read_body(body, BODY_LIMIT)
         .await
         .ok();
-    match tokio::spawn(work.run(body)).await {
+    match crate::egress::spawn_in_context(work.run(body)).await {
         Ok(response) => response,
         Err(_) => reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true),
     }
@@ -117,6 +117,15 @@ impl Work {
             Ok(v) => v,
             Err(message) => return bad(message),
         };
+        // SEC-1 R2 (T2 F2, #3961 N1), write-ahead: the pending CLI wipe is on disk before the account row can be
+        // deleted, so a restart or a dropped request between the delete and the wipe cannot lose it. No record, no
+        // deletion. It is never forgotten here, whatever the outcome (see `cli_wipe_pending::write_ahead`).
+        let pending_dir = self
+            .app
+            .config
+            .cli_runner
+            .is_some()
+            .then_some(self.data_dir.as_path());
         let app = Arc::clone(&self.app);
         let (creds, path, actor, now, id) = (
             self.creds.clone(),
@@ -125,35 +134,50 @@ impl Work {
             self.now,
             target.clone(),
         );
-        let outcome = tokio::task::spawn_blocking(move || {
-            // The gate once more, for the person the first pass let through: the body was read
-            // between the two for as long as the client took.
-            let layer = Arc::clone(&app.identity);
-            match layer.gate_blocking(&creds, &path, identity::now_ms()) {
-                Ok(again) if again.user.id == actor => {}
-                Ok(_) => return Err(Rejection::Refused(server_auth::Refusal::Unauthorized)),
-                Err(rejection) => return Err(rejection),
-            }
-            #[cfg(debug_assertions)]
-            hooks::before_write(&actor);
-            let writer = app.writes.writer().map_err(|_| Rejection::Unavailable)?;
-            writer
-                .write(|tx| {
-                    // The acting administrator is still an enabled administrator at commit.
-                    let acting = tx.reader().row(
-                        "SELECT role FROM users WHERE id=?1 AND disabled_at IS NULL",
-                        [&actor],
-                        |row| row.get::<_, String>(0),
-                    )?;
-                    if acting.as_deref() != Some("admin") {
-                        return Ok(None);
-                    }
-                    server_account::delete::delete_user(tx, &actor, &id, typed.get("username"), now)
+        let outcome = crate::cli_wipe_pending::write_ahead(pending_dir, &target, || {
+            tokio::task::spawn_blocking(move || {
+                // The gate once more, for the person the first pass let through: the body was read
+                // between the two for as long as the client took.
+                let layer = Arc::clone(&app.identity);
+                match layer.gate_blocking(&creds, &path, identity::now_ms()) {
+                    Ok(again) if again.user.id == actor => {}
+                    Ok(_) => return Err(Rejection::Refused(server_auth::Refusal::Unauthorized)),
+                    Err(rejection) => return Err(rejection),
+                }
+                #[cfg(debug_assertions)]
+                hooks::before_write(&actor);
+                let writer = app.writes.writer().map_err(|_| Rejection::Unavailable)?;
+                writer
+                    .write(|tx| {
+                        // The acting administrator is still an enabled administrator at commit.
+                        let acting = tx.reader().row(
+                            "SELECT role FROM users WHERE id=?1 AND disabled_at IS NULL",
+                            [&actor],
+                            |row| row.get::<_, String>(0),
+                        )?;
+                        if acting.as_deref() != Some("admin") {
+                            return Ok(None);
+                        }
+                        server_account::delete::delete_user(
+                            tx,
+                            &actor,
+                            &id,
+                            typed.get("username"),
+                            now,
+                        )
                         .map(Some)
-                })
-                .map_err(|_| Rejection::Unavailable)
+                    })
+                    .map_err(|_| Rejection::Unavailable)
+            })
         })
         .await;
+        let Ok(outcome) = outcome else {
+            return reply::error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account deletion is unavailable right now. Try again shortly.",
+                true,
+            );
+        };
         match outcome {
             Err(_) | Ok(Err(Rejection::Unavailable)) => {
                 return reply::error(
@@ -179,6 +203,18 @@ impl Work {
         let left = cleanup(&self.app, &self.data_dir, &target).await;
         if left.folder {
             return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FOLDER_LEFT, true);
+        }
+        if !left.cli_revoke_unconfirmed.is_empty() {
+            return reply::json(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "ok": true,
+                    "revokeConfirmed": false,
+                    "unconfirmedRevokes": left.cli_revoke_unconfirmed,
+                    "revokeWarning": "Account removed on this device; the provider did not confirm the revoke. Revoke access in those provider account settings."
+                }),
+                true,
+            );
         }
         reply::json(StatusCode::OK, &serde_json::json!({"ok": true}), true)
     }
@@ -214,6 +250,8 @@ fn parse(body: Option<server_account::Body>) -> Result<JValue, &'static str> {
 pub struct Left {
     /// The account's folder could not be removed completely.
     pub folder: bool,
+    /// CLI providers whose remote revoke was not confirmed during account wipe (#4110).
+    pub cli_revoke_unconfirmed: Vec<String>,
 }
 
 /// An account's leftovers outside the auth database. The account row is already gone: nothing here
@@ -267,29 +305,58 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
     };
     // Subscription sign-in slice 1: the account's CLI sign-ins and homes (the runner's `wipe`).
     let cli = async {
+        let mut unconfirmed: Vec<String> = Vec::new();
         if app.config.cli_runner.is_some() {
-            // SEC-1 R2: three failed tries are not the end: the id is remembered and the sweep (cli_wipe_pending.rs)
-            // asks again at start and every minute until the runner acknowledges.
-            let mut done = false;
-            for wait in [0u64, 200, 1000] {
-                if wait > 0 {
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
+            let outcome_slot = std::sync::Mutex::new(None);
+            // SEC-1 R2 (T2 F2): the id is on disk before the first try (the handler recorded it before the delete);
+            // only an acknowledged wipe crosses it off, otherwise the sweep (cli_wipe_pending.rs) asks again.
+            let wiped = crate::cli_wipe_pending::wipe_now(data_dir, id, || async {
+                match crate::cli_provider_routes::wipe(app, id).await {
+                    Ok(outcome) => {
+                        if let Ok(mut g) = outcome_slot.lock() {
+                            *g = Some(outcome);
+                        }
+                        true
+                    }
+                    Err(_) => false,
                 }
-                if crate::cli_provider_routes::wipe(app, id).await.is_ok() {
-                    done = true;
-                    break;
+            })
+            .await;
+            if wiped {
+                if let Ok(mut g) = outcome_slot.lock() {
+                    if let Some(outcome) = g.take() {
+                        if !outcome.revoke_confirmed {
+                            unconfirmed = if outcome.unconfirmed_revokes.is_empty() {
+                                vec!["cli".to_owned()]
+                            } else {
+                                outcome
+                                    .unconfirmed_revokes
+                                    .into_iter()
+                                    .map(|c| c.as_str().to_owned())
+                                    .collect()
+                            };
+                            eprintln!(
+                                "noevia-server: warning: deleted account provider revoke unconfirmed for: {}",
+                                unconfirmed.join(", ")
+                            );
+                        }
+                    }
                 }
-            }
-            if !done {
-                match crate::cli_wipe_pending::record(data_dir, id) {
-                    Ok(()) => eprintln!("noevia-server: a deleted account's CLI sign-ins are not wiped yet; the sweep asks the runner again"),
-                    Err(e) => eprintln!("noevia-server: a deleted account's CLI sign-ins were not wiped and could not be remembered ({e}); check the runner by hand"),
-                }
+            } else {
+                unconfirmed = vec!["cli".to_owned()];
+                eprintln!(
+                    "noevia-server: warning: deleted account CLI runner unreachable; provider revoke unconfirmed and queued for sweep"
+                );
             }
         }
+        unconfirmed
     };
-    let (folder, (), (), (), (), ()) = tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
-    Left { folder: !folder }
+    let (folder, (), (), (), (), cli_revoke_unconfirmed) =
+        tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
+    Left {
+        folder: !folder,
+        cli_revoke_unconfirmed,
+    }
 }
 
 /// Asks again (twice more, after 200 ms and 1 s) when a broker could not do it.

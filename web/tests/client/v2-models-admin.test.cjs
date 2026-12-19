@@ -475,7 +475,7 @@ test('a failed budget save keeps the typed value and says so plainly; a failed r
     assert.doesNotMatch(d.text(), /\/api\/|HTTP 500/);
     assert.ok(d.byText('button', 'Reload model settings'), 'the rest of the area still works');
     w2.st.failBudgetRead = false;
-    await d.click(d.byText('button', 'Try again'));
+    await d.click([...d.qa('[data-engine-disclosure="memory"] button')].find((b) => b.textContent.trim() === 'Try again'));
     await d.settle(120);
     assert.match(d.text(), /Now: 24 GiB/);
   });

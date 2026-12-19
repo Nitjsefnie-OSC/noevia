@@ -1,4 +1,13 @@
 import { clientTimeFields } from '../../shared/turn-time';
+import {
+  parseRunDetail,
+  parseRunOutputs,
+  parseRunSteerResponse,
+  runOutputDownloadUrl,
+  type RunDetailPayload,
+  type RunOutputArtifact,
+  type RunSteerResponse,
+} from '../lib/run-detail-model';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import {
@@ -95,17 +104,13 @@ export async function fetchAgentsFeed(params: { channel?: string; before?: numbe
   return raw === null ? null : parseFeed(raw);
 }
 
-export async function markFeedRead(id: string): Promise<void> {
-  await agentsFetch(`/api/agents/feed/${encodeURIComponent(id)}/read`, { method: 'POST', json: {} });
-}
-
 export async function dismissFeedItem(id: string): Promise<void> {
   await agentsFetch(`/api/agents/feed/${encodeURIComponent(id)}/dismiss`, { method: 'POST', json: {} });
 }
 
-export async function fetchAgentsRuns(params: { state?: string; archived?: '0' | '1' | 'all'; limit?: number } = {}): Promise<AgentsRunsResponse | null> {
+export async function fetchAgentsRuns(params: { state?: string; archived?: '0' | '1' | 'all'; channel?: string; limit?: number } = {}): Promise<AgentsRunsResponse | null> {
   const raw = await agentsFetch(
-    `/api/agents/runs${buildQuery({ state: params.state, archived: params.archived, limit: params.limit })}`,
+    `/api/agents/runs${buildQuery({ state: params.state, archived: params.archived, channel: params.channel, limit: params.limit })}`,
     { allow404: true },
   );
   return raw === null ? null : { runs: parseRuns(raw) };
@@ -123,6 +128,39 @@ export async function fetchRunReason(id: string): Promise<QueuedReason | null> {
   return parseRunReason(raw);
 }
 
+/** Reads full D6 run detail (steps, redacted tools, steers, steerable, persisted outputs, attachments). */
+export async function fetchRunDetail(id: string, signal?: AbortSignal): Promise<RunDetailPayload | null> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true, signal });
+  return raw === null ? null : parseRunDetail(raw);
+}
+
+/** Lists persisted output artifacts for one run (`GET /api/agents/runs/{id}/outputs`). */
+export async function fetchRunOutputs(id: string, signal?: AbortSignal): Promise<RunOutputArtifact[]> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/outputs`, { allow404: true, signal });
+  return raw === null ? [] : parseRunOutputs(raw);
+}
+
+/** Reads the plain-text/Markdown body of one allowlisted run output (`GET /api/agents/runs/{id}/outputs/{name}`). */
+export async function fetchRunOutputText(id: string, name: string, signal?: AbortSignal): Promise<string> {
+  const res = await apiFetch(runOutputDownloadUrl(id, name), { signal });
+  if (!res.ok) {
+    await res.body?.cancel?.().catch(() => undefined);
+    throw new AgentsApiError(describeAgentsError(res.status, undefined, undefined), res.status);
+  }
+  return res.text();
+}
+
+/** Submits a mid-run steer directly on a run (`POST /api/agents/runs/{id}/steer`). */
+export async function steerAgentRun(id: string, text: string): Promise<RunSteerResponse> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/steer`, {
+    method: 'POST',
+    json: { text },
+  });
+  const parsed = parseRunSteerResponse(raw, id);
+  if (parsed.steerable) announce('run-steer');
+  return parsed;
+}
+
 export async function startBriefRun(): Promise<{ runId: string }> {
   const raw = (await agentsFetch('/api/agents/runs', { method: 'POST', json: { kind: 'brief' } })) as { runId?: unknown };
   return { runId: typeof raw?.runId === 'string' ? raw.runId : '' };
@@ -133,12 +171,16 @@ export interface StartTaskInput {
   harness?: string;
   effort?: 'low' | 'medium' | 'high';
   approval?: 'ask' | 'auto';
+  channel?: string;
 }
 
 export async function startTaskRun(input: StartTaskInput): Promise<{ runId: string }> {
+  const { channel, ...rest } = input;
+  const payload: Record<string, unknown> = { kind: 'task', ...rest, ...clientTimeFields(undefined) };
+  if (typeof channel === 'string' && channel.trim()) payload.channel = channel.trim().toLowerCase();
   const raw = (await agentsFetch('/api/agents/runs', {
     method: 'POST',
-    json: { kind: 'task', ...input, ...clientTimeFields(undefined) },
+    json: payload,
   })) as { runId?: unknown };
   const runId = typeof raw?.runId === 'string' ? raw.runId : '';
   if (!runId) throw new AgentsApiError('Missing runId', 500, 'bad_response');
@@ -238,7 +280,6 @@ export interface AgentsBackendState {
   queuedReasons: Record<string, QueuedReason>;
   refresh: () => Promise<void>;
   decideApproval: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
-  markRead: (ids: string[]) => Promise<void>;
   dismissFeed: (id: string) => Promise<void>;
   cancelRun: (id: string) => Promise<void>;
   archiveRun: (id: string, archived?: boolean) => Promise<void>;
@@ -253,7 +294,8 @@ export interface AgentsBackendState {
  * A 404 on any read means the backend is off or this account is not allowed: `available: false`, no error, Sample data.
  * `since` sent to /summary is the time the feed was last shown (kept in localStorage; the server defaults to now - 12 h).
  */
-export function useAgentsBackend(): AgentsBackendState {
+export function useAgentsBackend(channel?: string | null): AgentsBackendState {
+  const scopedChannel = channel && channel.trim() ? channel.trim().toLowerCase() : undefined;
   const [available, setAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -308,8 +350,8 @@ export function useAgentsBackend(): AgentsBackendState {
       if (!mountedRef.current || seq !== loadSeq.current) return;
       if (s === null) { goUnavailable(); return; }
       const [feedRes, runsRes, settingsRes] = await Promise.all([
-        fetchAgentsFeed({ limit: 50 }),
-        fetchAgentsRuns({ archived: 'all', limit: 100 }),
+        fetchAgentsFeed({ channel: scopedChannel, limit: 50 }),
+        fetchAgentsRuns({ archived: 'all', channel: scopedChannel, limit: 100 }),
         fetchAgentsSettings().catch(() => null),
       ]);
       if (!mountedRef.current || seq !== loadSeq.current) return;
@@ -332,7 +374,7 @@ export function useAgentsBackend(): AgentsBackendState {
       // Only the newest load re-arms the timer, otherwise overlapping loads keep superseding each other.
       if (mountedRef.current && seq === loadSeq.current) { setLoading(false); schedule(); }
     }
-  }, [goUnavailable, schedule]);
+  }, [goUnavailable, schedule, scopedChannel]);
   loadRef.current = loadAll;
 
   const refreshSummary = useCallback(async () => {
@@ -344,6 +386,10 @@ export function useAgentsBackend(): AgentsBackendState {
 
   useEffect(() => {
     mountedRef.current = true;
+    setFeed([]);
+    setRuns([]);
+    runsRef.current = [];
+    setLoading(true);
     void loadAll();
     const tick = () => {
       if (document.visibilityState === 'visible' && availableRef.current !== false) {
@@ -400,20 +446,6 @@ export function useAgentsBackend(): AgentsBackendState {
       return res.state;
     },
     [loadAll],
-  );
-
-  const markRead = useCallback(
-    async (ids: string[]) => {
-      const done: string[] = [];
-      for (const id of ids) {
-        try { await markFeedRead(id); done.push(id); } catch { /* silent: it stays unread and is retried on the next view */ }
-      }
-      if (done.length === 0 || !mountedRef.current) return;
-      const at = Date.now();
-      setFeed((prev) => prev.map((item) => (done.includes(item.id) && !item.readAt ? { ...item, readAt: at } : item)));
-      void refreshSummary();
-    },
-    [refreshSummary],
   );
 
   const dismissFeed = useCallback(
@@ -474,6 +506,6 @@ export function useAgentsBackend(): AgentsBackendState {
 
   return {
     available, loading, error, summary, settings, feed, runs, queuedReasons,
-    refresh: loadAll, decideApproval, markRead, dismissFeed, cancelRun, archiveRun, startBrief, setPaused, stopAll,
+    refresh: loadAll, decideApproval, dismissFeed, cancelRun, archiveRun, startBrief, setPaused, stopAll,
   };
 }

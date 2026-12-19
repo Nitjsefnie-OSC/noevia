@@ -91,12 +91,16 @@ pub const DISPATCH_WINDOW: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Write,
+    Read,
+    Network,
     Route,
 }
 impl Kind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "write" => Some(Self::Write),
+            "read" => Some(Self::Read),
+            "network" => Some(Self::Network),
             "route" => Some(Self::Route),
             _ => None,
         }
@@ -104,6 +108,8 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Write => "write",
+            Self::Read => "read",
+            Self::Network => "network",
             Self::Route => "route",
         }
     }
@@ -558,8 +564,10 @@ impl Registry {
             .filter(|p| p.user == user && p.expires > now && p.sender.is_some())
             .ok_or(DecideError::Missing)?;
         let outcome = match (p.kind, decision) {
-            (Kind::Write, "approve" | "approve_all") => Outcome::Approve,
-            (Kind::Write, "deny") => Outcome::Deny,
+            (Kind::Write | Kind::Read | Kind::Network, "approve" | "approve_all") => {
+                Outcome::Approve
+            }
+            (Kind::Write | Kind::Read | Kind::Network, "deny") => Outcome::Deny,
             (Kind::Route, "cloud") => Outcome::Cloud { remember },
             (Kind::Route, "local") => Outcome::Local { remember },
             _ => return Err(DecideError::Choice),

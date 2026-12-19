@@ -584,7 +584,7 @@ impl FrontPipeline {
     /// #2631), or `None` without a role.
     fn roles(&self, resolved: &Resolved) -> Option<(EngineRoles<FrontRoles>, Option<String>)> {
         let endpoint = role_endpoint(resolved.facts.as_ref()?)?;
-        let client = model_stream::client().ok()?;
+        let client = crate::egress::Client::model_default().ok()?;
         let engine_key = self
             .app
             .upgrade()
@@ -662,7 +662,7 @@ impl Setup for FrontPipeline {
 pub struct FrontRoles {
     endpoint: role_engine::Endpoint,
     app: std::sync::Weak<App>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
 }
 
 /// A response body, chunk by chunk.
@@ -1013,6 +1013,7 @@ async fn resolve(
         return Ok(Resolved {
             engine: Some(engine),
             turn_opener: None,
+            policy: Some(crate::code_policy_routes::lookup(&app, &user)),
             inference: Some(inference),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
@@ -1032,6 +1033,7 @@ async fn resolve(
             .unwrap_or_else(|| "code".into()),
         ..gate
     };
+    let policy = crate::code_policy_routes::lookup(&app, &user);
     Ok(Resolved {
         engine: None,
         turn_opener: Some(crate::code_relay::turn_opener_for(
@@ -1040,6 +1042,7 @@ async fn resolve(
             user,
             pinned_machine,
         )),
+        policy: Some(policy),
         inference: Some(Arc::new(gate)),
         context: facts.get("context").as_str().unwrap_or("").to_string(),
         facts: Some(facts),
@@ -1136,6 +1139,11 @@ pub async fn serve(
             return reply::error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, true)
         }
     }
+    if matches!(action, Action::Start(_) | Action::Decide(_, _)) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+            return refused;
+        }
+    }
     let Some(project_id) = server_projects::js::decode_uri_component(action.project()) else {
         return failed();
     };
@@ -1164,6 +1172,9 @@ pub async fn serve(
             reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true)
         }
         Action::Start(_) => {
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,
@@ -1177,6 +1188,9 @@ pub async fn serve(
             }
         }
         Action::Decide(_, task) => {
+            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                return refused;
+            }
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,
@@ -1381,7 +1395,10 @@ mod tests {
             r#"{"repository":"r","prompt":"m","clientSentAt":1797240063000,"clientTimeZone":"Australia/Sydney"}"#
         );
         let plain = js_json::parse(r#"{"repository":"r","message":"m"}"#).unwrap();
-        assert_eq!(js_json::stringify(&cowork_body(&plain)).unwrap(), r#"{"repository":"r","prompt":"m"}"#);
+        assert_eq!(
+            js_json::stringify(&cowork_body(&plain)).unwrap(),
+            r#"{"repository":"r","prompt":"m"}"#
+        );
     }
 
     /// #838: the Debug of the Code settings never prints credentials in the sandbox or verifier address

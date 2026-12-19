@@ -50,21 +50,30 @@ function makeLiveFixtures(overrides = {}) {
 }
 
 async function mountAgents(d, hash = '#/agents') {
+  if (!globalThis.DOMRect) {
+    globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } };
+  }
+  if (!globalThis.window.DOMRect) globalThis.window.DOMRect = globalThis.DOMRect;
+  if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (!globalThis.window.ResizeObserver) globalThis.window.ResizeObserver = globalThis.ResizeObserver;
   d.w.location.hash = hash;
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { AgentsSurface } = await d.ssr('/src/v2/surfaces/Agents.tsx');
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+  const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
   const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
-  const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: DEFAULT_LAYOUT, setLayout() {} };
+  const shell = { isMobile: false, isTablet: false, inspectorOpen: hash === '#/agents', setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: DEFAULT_LAYOUT, setLayout() {} };
   const E = d.React.createElement;
-  await d.mount(E(ShellContext.Provider, { value: shell }, E(TooltipProvider, null, E(UnfinishedProvider, null, E(ActiveTasksProvider, null, E(AgentsSurface))))));
+  await d.mount(E(ShellContext.Provider, { value: shell }, E(TooltipProvider, null, E(UnfinishedProvider, null, E(AreasProvider, null, E(ActiveTasksProvider, null, E(AgentsSurface)))))));
   await d.settle(150);
 }
 
-test('agent home renders hook contract, ordered sections, deduplicated rows, and honest draft-only entry', async () => {
+test('agent home renders Everything feed, bare composer, inline approval, and single right Tasks panel', async () => {
   const fx = makeLiveFixtures();
   const posts = [];
   const handler = (rel, method, body) => {
@@ -84,43 +93,43 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
   };
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    const home = await d.waitFor(() => d.q('[data-agent-home]'), { what: 'AgentHome outer hook' });
-    await d.waitFor(() => home.querySelectorAll('[data-agent-section="needs"] [data-agent-row]').length === 2, { what: 'agent approval and waiting code task loaded' });
+    const home = await d.waitFor(() => d.q('[data-agent-home][data-everything-feed]'), { what: 'EverythingFeed outer hook' });
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'single right TasksPanel' });
+    await d.waitFor(() => panel.querySelector('[data-tasks-panel-row="code-ct-wait"]'), { what: 'code task loaded in TasksPanel' });
 
-    assert.ok(home.querySelector('[data-agent-hero] h1'), 'hero heading inside data-agent-hero');
-    assert.match(home.querySelector('[data-agent-hero] h1').textContent, /What should Noevia do next\?/);
-    const status = await d.waitFor(() => home.querySelector('[data-agent-hero] p'), { what: 'visible status without opening tools' });
-    assert.match(status.textContent, /Noevia agent.*last run.*508.*300,000/i);
-    assert.equal(d.q('[data-draft-menu]'), null);
-    const comp = home.querySelector('[data-agent-composer]');
-    assert.ok(comp, 'composer wrapper present');
-    const ta = comp.querySelector('textarea');
+    // Centre holds the conversational feed without duplicating the Tasks panel lists.
+    assert.equal(home.querySelectorAll('[data-agent-section="needs"], [data-agent-section="running"], [data-agent-section="earlier"]').length, 0, 'no duplicate task lists in centre');
+    assert.ok(home.querySelector('[data-feed-card="approval"][data-feed-id="f-pending"]'), 'inline approval card in feed');
+    assert.ok(home.querySelector('[data-feed-card="update"][data-feed-id="f-ongoing"]'), 'update check-in in feed');
+    assert.ok(home.textContent.includes('Synthetic run is gathering facts'), 'check-in body rendered');
+    assert.doesNotMatch(home.textContent, /tok\/s/, 'no invented token rate');
+    assert.equal(home.querySelectorAll('button h1, button h2, button h3, button h4').length, 0, 'no headings inside buttons');
+
+    // Bare composer with + menu holding approval and effort options.
+    const comp = home.querySelector('[data-agent-composer][data-bare-composer]');
+    assert.ok(comp, 'bare composer present');
+    const ta = comp.querySelector('textarea#agent-home-draft');
     assert.ok(ta, 'draft textarea present');
-    assert.ok(comp.querySelector('[data-draft-attach]'));
-    assert.ok(comp.querySelector('[data-draft-provider]'));
-    assert.ok(comp.querySelector('[data-draft-approval]'));
-    assert.equal(home.querySelector('[data-agent-preview]'), null, 'Draft-only preview copy removed');
+    assert.ok(comp.querySelector('[data-bare-mic]').disabled, 'unavailable mic is disabled');
     const send = comp.querySelector('[data-draft-send]');
     assert.ok(send.disabled, 'empty draft cannot be sent');
+
+    await d.click(comp.querySelector('[data-bare-plus]'));
+    const menu = await d.waitFor(() => d.q('[data-bare-menu]'), { what: 'bare composer + menu' });
+    assert.ok(menu.querySelector('[data-draft-approval="ask"]'), 'approval label inside + menu');
+    const highEffort = menu.querySelector('[data-draft-effort="high"]');
+    assert.ok(highEffort, 'effort radio inside + menu');
+    await d.click(highEffort);
+    await d.click(comp.querySelector('[data-bare-plus]'));
+
     await d.setValue(ta, 'Check backups');
     assert.equal(send.disabled, false);
-    const provider = comp.querySelector('[data-draft-provider]');
-    await d.click(provider);
-    const picker = await d.waitFor(() => d.q('[data-draft-picker]'), { what: 'provider choices' });
-    const options = [...picker.querySelectorAll('input[type="radio"]')];
-    assert.deepEqual(options.map(o => o.value), ['auto', 'low', 'high']);
-    assert.ok(options[0].checked);
-    for (const b of picker.querySelectorAll('[data-draft-harness]')) {
-      if (b.getAttribute('data-draft-harness') !== 'auto') assert.ok(b.disabled, 'tasks run on Auto only: other harnesses are not selectable');
-    }
-    await d.click(options[2]);
-    assert.deepEqual(options.map(o => o.checked), [false, false, true]);
-    await d.click(provider);
     await d.click(send);
-    const statusMsg = await d.waitFor(() => d.q('[data-draft-status]'), { what: 'task started status' });
-    assert.ok(statusMsg.querySelector('[data-draft-open-task]'));
+    await d.waitFor(() => home.querySelector('[data-feed-card="user"]'), { what: 'user message appended to feed' });
+    const routeReply = await d.waitFor(() => home.querySelector('[data-feed-card="agent-route"]'), { what: 'routing reply appended to feed' });
+    assert.ok(routeReply.querySelector('[data-draft-open-task]'), 'inspectable Open task link');
     assert.equal(ta.value, '', 'textarea cleared after successful dispatch');
-    const taskPost = posts.find(x => x.rel === '/api/agents/runs');
+    const taskPost = posts.find((x) => x.rel === '/api/agents/runs');
     assert.ok(taskPost, 'real POST /api/agents/runs sent');
     assert.equal(taskPost.body.kind, 'task');
     assert.equal(taskPost.body.prompt, 'Check backups');
@@ -128,57 +137,28 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     assert.equal(taskPost.body.harness, 'auto');
     assert.equal(taskPost.body.approval, 'ask');
 
-    // Sections appear in strict order: needs -> running -> earlier.
-    const sections = [...home.querySelectorAll('[data-agent-section]')].map((el) => el.getAttribute('data-agent-section'));
-    assert.deepEqual(sections, ['needs', 'running', 'earlier']);
+    // Single right Tasks panel lists every pending approval, running run, queued run, and code task.
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-pending"][data-task-ring="needs-input"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-wait"][data-task-ring="needs-input"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-ongoing"][data-task-ring="running"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-queued"][data-task-ring="running"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-run"][data-task-ring="running"]'));
 
-    // Deduplication: r-pending is represented by Pelican pending, not duplicated.
-    const needsRows = [...home.querySelectorAll('[data-agent-section="needs"] [data-agent-row]')];
-    assert.equal(needsRows.length, 2, '1 agent approval + 1 waiting code task');
-    assert.ok(needsRows[0].textContent.includes('Pelican pending'));
-    assert.ok(needsRows[1].textContent.includes('QA synthetic code task'));
-
-    // Code task review opens the real 3-button approval card.
-    const reviewBtn = d.byText('[data-agent-section="needs"] button', 'Review');
-    assert.ok(reviewBtn, 'Review button for code task');
-    await d.click(reviewBtn);
-    await d.waitFor(() => d.byText('[data-agent-section="needs"] button', 'Allow for this task'), { what: 'real 3-button code approval card' });
-
-    // Running has Pelican ongoing (with body), Pelican queued (with busy reason), and QA second task; no fake tok/s.
-    const runningSection = home.querySelector('[data-agent-section="running"]');
-    assert.equal(runningSection.querySelectorAll('[data-agent-row]').length, 3);
-    assert.ok(runningSection.textContent.includes('Synthetic run is gathering facts'));
-    await d.waitFor(() => runningSection.textContent.includes('waiting for a free engine'), { what: 'queued reason' });
-    assert.doesNotMatch(home.textContent, /tok\/s/, 'no invented token rate');
-
-    // Earlier preserves needs_reconcile explanation and deduplicates Pelican denied.
-    const earlierSection = home.querySelector('[data-agent-section="earlier"]');
-    assert.equal(earlierSection.querySelectorAll('[data-agent-row]').length, 2);
-    assert.ok(earlierSection.querySelector('[data-interrupted-reason="needs_reconcile"]'));
-
-    // Every row carries a status dot hook (neutral when the state has no tone), so titles align across sections.
-    for (const row of home.querySelectorAll('[data-agent-section] [data-agent-row]')) {
-      assert.ok(row.querySelector('[data-agent-dot]'), `status dot rendered for ${row.textContent.slice(0, 40)}`);
-    }
-    // Clickable rows stay valid buttons: no heading elements nested inside a button.
-    assert.equal(home.querySelectorAll('button h1, button h2, button h3, button h4').length, 0, 'no headings inside buttons');
-
-    // Real approval action sends POST /api/agents/approvals/ap-pending.
-    const approveBtn = home.querySelector('[data-agent-section="needs"] [data-agent-action="approve"]');
+    // Real approval action sends POST /api/agents/approvals/ap-pending from the feed card.
+    const approveBtn = home.querySelector('[data-feed-card="approval"][data-feed-id="f-pending"] [data-agent-action="approve"]');
     assert.ok(approveBtn);
     await d.click(approveBtn);
     await d.waitFor(() => posts.some((p) => p.rel === '/api/agents/approvals/ap-pending'), { what: 'approval POST' });
 
-    // Real Run brief now action works from Agent Home.
-    const briefBtn = home.querySelector('[data-run-brief]');
-    assert.ok(briefBtn, 'Run brief now reachable on Agent Home');
+    // Real Run brief now action works from the + menu.
+    await d.click(comp.querySelector('[data-bare-plus]'));
+    const briefBtn = await d.waitFor(() => d.q('[data-run-brief]'), { what: 'Run brief inside + menu' });
     await d.click(briefBtn);
-    await d.waitFor(() => posts.some((p) => p.rel === '/api/agents/runs'), { what: 'brief POST' });
+    await d.waitFor(() => posts.filter((p) => p.rel === '/api/agents/runs').length >= 2, { what: 'brief POST' });
 
-    // Real Stop all control is reachable and sends POST /api/agents/stop after confirmation.
+    // Stop all is not duplicated on Agent Home.
     const stopBtn = d.byText('[data-agent-home] button', 'Stop all');
     assert.equal(stopBtn, undefined, 'Stop all is in global rail/More, not duplicated on Agent Home');
-
   });
 });
 
@@ -207,7 +187,7 @@ test('agent home renders thoughtful empty state and error state with retry', asy
     assert.ok(retry, 'retry button shown on error');
     await d.click(retry);
     await d.waitFor(() => d.q('[data-agent-home][data-empty="true"]'), { what: 'empty state after recovery' });
-    assert.match(d.q('[data-agent-hero] h1').textContent, /What should Noevia get done\?/);
+    assert.match(d.q('[data-everything-empty] h1').textContent, /What should Noevia work on\?/);
     assert.equal(d.qa('[data-agent-section]').length, 0);
   });
 });
@@ -223,13 +203,13 @@ test('agent home backend-off admin view avoids probing /api/agents/summary and s
     const home = await d.waitFor(() => d.q('[data-agent-home]'), { what: 'AgentHome in backend-off mode' });
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length, 0, 'no summary probe when flag is off');
     assert.match(home.textContent, /Code tasks/);
-    assert.match(home.textContent, /Tasks/);
-    assert.match(home.textContent, /Access/);
+    assert.match(home.textContent, /All tasks/);
+    assert.match(home.textContent, /What agents can use/);
     assert.doesNotMatch(home.textContent, /Ask the always-on agent|Run this with|Invoice #1042/);
   });
 });
 
-test('agent home preserves Feed, Tasks and Access subroutes and translates in German', async () => {
+test('agent home preserves the Tasks and Access subroutes and translates in German', async () => {
   const fx = makeLiveFixtures({ runs: [], feed: [], codeTasks: [] });
   const handler = (rel) => {
     if (rel === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
@@ -243,10 +223,13 @@ test('agent home preserves Feed, Tasks and Access subroutes and translates in Ge
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
     // The heading mounts before the lazy German catalogue and the empty feed have both resolved.
-    await d.waitFor(() => d.q('[data-agent-hero] h1')?.textContent === 'Was soll Noevia erledigen?', { what: 'German empty-state heading' });
+    await d.waitFor(() => d.q('[data-everything-empty] h1')?.textContent === 'Woran soll Noevia arbeiten?', { what: 'German empty-state heading' });
     // Subroute #/agents/tasks still opens TasksTab with back-to-home link.
     await mountAgents(d, '#/agents/tasks');
-    await d.waitFor(() => d.qa('[role="tab"]').length >= 2, { what: 'existing subroute tabs preserved' });
+    await d.waitFor(() => d.qa('h2').some((h) => h.textContent === 'Aufgaben'), { what: 'the Tasks page (German title), no tab row' });
+    assert.equal(d.qa('[role="tab"]').length, 0);
+    await mountAgents(d, '#/agents/access');
+    await d.waitFor(() => d.qa('h2').some((h) => /Zugriff|Zugang/.test(h.textContent)), { what: 'the Access page (German title)' });
   });
 });
 
@@ -266,8 +249,8 @@ test("agents page: #/agents/tasks/<run> shows a finished run after the backend l
   };
   await withDom(server, { role: "admin", hash: "#/agents/tasks/r-done", handler }, async (d) => {
     await mountAgents(d, "#/agents/tasks/r-done");
-    const list = await d.waitFor(() => d.q("ul[aria-label] li.bg-selected"), { what: "the focused finished run row" });
-    assert.match(list.textContent, /Pelican finished run/);
+    const page = await d.waitFor(() => d.q("[data-run-detail='r-done']"), { what: "the finished run's own page" });
+    assert.match(page.textContent, /Pelican finished run/);
     assert.doesNotMatch(d.w.document.body.textContent, /No tasks here/);
   });
 });
@@ -287,7 +270,7 @@ test("agent home: opening a run puts its id in the address, so a reload opens th
   };
   await withDom(server, { role: "admin", hash: "#/agents", handler }, async (d) => {
     await mountAgents(d, "#/agents");
-    const open = await d.waitFor(() => [...d.w.document.querySelectorAll("[data-agent-row-open]")].find((b) => /Pelican still running/.test(b.textContent)), { what: "the running run row on Agent home" });
+    const open = await d.waitFor(() => d.q('[data-tasks-row-open="r-live"]'), { what: "the running run row in the single Tasks panel" });
     await d.click(open);
     await d.settle(50);
     assert.equal(d.w.location.hash, "#/agents/tasks/r-live");

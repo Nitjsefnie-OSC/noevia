@@ -2,10 +2,10 @@
 import { chunkCliInput, type CliApiError, type CliName, type CliProvider } from '../../shared/cli-providers-api';
 import type { V2Key } from '../i18n';
 
-export const CLI_TITLE_KEY: Record<CliName, V2Key> = { claude: 'ai.cli.title.claude', agy: 'ai.cli.title.agy', freebuff: 'ai.cli.title.freebuff' };
-export const CLI_VIA_KEY: Record<CliName, V2Key> = { claude: 'ai.cli.via.claude', agy: 'ai.cli.via.agy', freebuff: 'ai.cli.via.freebuff' };
+export const CLI_TITLE_KEY: Record<CliName, V2Key> = { claude: 'ai.cli.title.claude', agy: 'ai.cli.title.agy', freebuff: 'ai.cli.title.freebuff', codex: 'ai.cli.title.codex' };
+export const CLI_VIA_KEY: Record<CliName, V2Key> = { claude: 'ai.cli.via.claude', agy: 'ai.cli.via.agy', freebuff: 'ai.cli.via.freebuff', codex: 'ai.cli.via.codex' };
 /** The account a sign-in is for, named in the "your own account" sentence. Freebuff has no sign-in here. */
-export const CLI_ACCOUNT_KEY: Partial<Record<CliName, V2Key>> = { claude: 'ai.cli.accountName.claude', agy: 'ai.cli.accountName.agy' };
+export const CLI_ACCOUNT_KEY: Partial<Record<CliName, V2Key>> = { claude: 'ai.cli.accountName.claude', agy: 'ai.cli.accountName.agy', codex: 'ai.cli.accountName.codex' };
 
 export interface CliStatusLine {
   key: V2Key;
@@ -29,8 +29,14 @@ export function cliStatusLine(p: Pick<CliProvider, 'cli' | 'state' | 'plan'>): C
 
 /** Whether the row offers Sign in: the server says it can, and the account is not already signed in. */
 export const canStartSignIn = (p: CliProvider) => p.canSignIn && p.state !== 'signed_in' && p.state !== 'checking';
-/** Whether the row offers Sign out: a program that is installed and may hold a sign-in (agy's `unknown` may). */
-export const canSignOut = (p: CliProvider) => p.cli !== 'freebuff' && p.installed && (p.state === 'signed_in' || p.state === 'needs_attention' || p.state === 'unknown');
+/** Whether the row offers Sign out: a program that is installed and may hold a sign-in
+ *  (agy's `unknown` after a check, `checkedAt != null`, can mean checked but unreadable and must
+ *  keep the user's Sign out / wipe path; an unchecked `unknown` with `checkedAt == null` has never
+ *  been checked and must not offer Sign out). */
+export const canSignOut = (p: CliProvider) =>
+  p.cli !== 'freebuff' &&
+  p.installed &&
+  (p.state === 'signed_in' || p.state === 'needs_attention' || (p.state === 'unknown' && p.checkedAt != null));
 
 /** "9:05" for the time left before a sign-in times out. */
 export function formatTimeLeft(ms: number): string {

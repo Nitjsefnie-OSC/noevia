@@ -1061,6 +1061,8 @@ mod tests {
             task_id: "job.1".into(),
             domains: vec!["example.com".into()],
             idle_ttl_ms: 1000,
+            public_any: false,
+            no_expire: false,
         }])
         .build();
         assert!(legacy

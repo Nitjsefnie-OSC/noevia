@@ -194,10 +194,15 @@ fn try_start(
     } else {
         http
     };
-    let http = http.with_admission(
-        &format!("http://{}", app.config.upstream.authority()),
-        &pairing.token,
-    )?;
+    let egress_src = Arc::clone(&app.egress_source);
+    let http = http
+        .with_egress_guard(Arc::new(move |u: &str| {
+            crate::egress::url_allowed_for_source(&egress_src, None, u)
+        }))
+        .with_admission(
+            &format!("http://{}", app.config.upstream.authority()),
+            &pairing.token,
+        )?;
     runtime::start_with_documents(
         store,
         http,

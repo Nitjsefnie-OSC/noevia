@@ -4,7 +4,7 @@
 import type { DeviceReading, DevicesReading } from './engine-devices-parse';
 import { engineGpus, engineMachine, engineRam } from './engine-health';
 
-export type SiliconState = 'busy' | 'idle' | 'unknown' | 'none';
+export type SiliconState = 'busy' | 'loading' | 'idle' | 'unknown' | 'none';
 
 export interface SiliconGpu {
   id: string;
@@ -39,6 +39,7 @@ export function siliconFrame(reading: DevicesReading | null, live: boolean, mach
   // No activity list at all: the server does not say, which is "unknown", not "idle".
   const state: SiliconState = reading.activity == null || mine.length === 0 && reading.activity.length > 0 ? 'unknown'
     : mine.some((a) => a.state === 'busy') ? 'busy'
+    : mine.some((a) => a.state === 'loading') ? 'loading'
     : mine.some((a) => a.state === 'unknown') ? 'unknown'
     : 'idle';
   const speeds = mine.map((a) => a.tokensPerSecond).filter((n): n is number => n != null);

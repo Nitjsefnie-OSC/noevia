@@ -49,7 +49,7 @@
 // framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
 // and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
-//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?, turnFence?, held?}
+//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, diaryScope?, grant?, turnFence?, held?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
 //                                        one tool call through the toolboxes (index.cjs executeToolCall), as the
 //                                        user, counted as chat.cjs counts it (recordToolUse). `editTarget`: an
@@ -319,12 +319,13 @@ function routeTargetKept(routeTarget, caps) {
  * Council p8-3: whether this turn is a plain provider row's for a front naming the `providers` capability (noevia-rs
  * chat_provider.rs, its switch NOEVIA_RUST_CHAT_PROVIDERS, off everywhere): a row other than the default one, which
  * this server calls directly with the row's own key. Never an Inference machine, an external row (provider-egress.cjs
- * isExternalProvider: its tool rules are this process's), the sign-in provider or a route target. The front checks
+ * isExternalProvider: its tool rules are this process's), a row the Diary rules read as external or one that does not say (`diaryExternal`
+ * is not `false`: every custom row, #4176; the bridge runs no per-call Diary rule for a plain row), the sign-in provider or a route target. The front checks
  * the same row again at the cut (account, row, address, limit) and refuses the turn if they differ.
  */
 function plainProviderRow(t) {
   return !!t && t.providers === true && t.providerId !== t.defaultProviderId
-    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget;
+    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget && t.diaryExternal === false;
 }
 
 /** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */
@@ -379,7 +380,7 @@ const EGRESS_CAP = 'egress-gate-v1';
  * its turn-fence token, so without one the turn stays here.
  */
 function egressRow(t) {
-  return !!t && t.providers === true && t.egressGate === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
+  return !!t && t.cliTurn !== true && t.providers === true && t.egressGate === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
     && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true && t.routingCloudRow === false);
 }
 
@@ -481,7 +482,7 @@ function egressCallRefusal(entry, name, rawArgs, storage) {
 const egressTurnUnknown = (name) => `ERROR: ${name} was not run: this chat has a turn answered through an external provider, and this call names no turn its rules could be checked for. Do not retry; tell the user to use a local model for this.`;
 
 /** Whether the turn's row is the front's (a plain provider row, the sign-in row or an egress row): the frame then carries its facts. */
-const frontRow = (t) => plainProviderRow(t) || signinRow(t) || egressRow(t);
+const frontRow = (t) => t.cliTurn !== true && (plainProviderRow(t) || signinRow(t) || egressRow(t));
 
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
@@ -561,6 +562,7 @@ function preparedTurn(t) {
     type: 'prepared', v: PREPARED_VERSION,
     // When this process began the turn (Date.now()): the reply's time to first token counts from it.
     startedAt: t.startedAt,
+    ...(typeof t.timeZone === 'string' && t.timeZone ? { timeZone: t.timeZone } : {}),
     model: t.model, role: t.role || null, auto: t.auto === true,
     // Who chose the role (system-one-router.cjs routeSource): the native front uses its own pick only for the two
     // decision_model_* sources. Text-free.
@@ -830,7 +832,19 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     }
     const title = text(body?.title, 400);
     if (!title) return json(res, 400, { error: 'title is required.' });
-    try { chatTitles.save(list, chat, title, first); } catch { /* the client saves it too */ }
+    // #3546: await async title persistence (bounded to 2 s, matching Rust TITLE_SAVE_WAIT) before
+    // answering 204 so a reload right after stream close reads the persisted title.
+    try {
+      const saveFn = typeof chatTitles.saveAsync === 'function' ? chatTitles.saveAsync : chatTitles.save;
+      const pending = saveFn(list, chat, title, first);
+      if (pending && typeof pending.then === 'function') {
+        let timer;
+        await Promise.race([
+          pending.catch(() => undefined),
+          new Promise((resolve) => { timer = setTimeout(resolve, 2000); timer.unref?.(); }),
+        ]).finally(() => clearTimeout(timer));
+      }
+    } catch { /* the client saves it too */ }
     return noContent(res);
   }
   // The skill bridges: a list of {file, hash, name} as the prepared frame carries them, or null.
@@ -1004,6 +1018,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     }
     const chatKey = body.chatKey === undefined || body.chatKey === null ? null : text(body.chatKey, CHAT_ID_CAP);
     if (chatKey === null && body.chatKey !== undefined && body.chatKey !== null) { json(res, 400, { error: 'chatKey is invalid.' }); return true; }
+    // noevia#4159: the front says a turn is in the Diary (its space, or a Diary tool already asked for); only `true` counts.
+    const diaryScope = body.diaryScope === true;
     try {
       if (path === TARGET_PATH) {
         let found;
@@ -1131,8 +1147,9 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           const outcome = { failed: false };
           let out;
           try {
+            const turnTimeZone = typeof body.timeZone === 'string' && body.timeZone.trim() && body.timeZone.trim().length <= 64 ? body.timeZone.trim() : null;
             out = await executeToolCall(project, name, args, allowed, signal, outcome,
-              { chatKey, exchangeKey, routes, ...(editTarget !== null ? { editTarget } : {}), ...(fence ? { writeFence: fence } : {}) });
+              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}), ...(turnTimeZone ? { timeZone: turnTimeZone } : {}) });
           } finally { fence?.started(); }
           const reply = { text: String(out ?? ''), failed: outcome.failed === true };
           // Refused at its outbound write (a closed fence): not run, so not counted (chat.cjs).

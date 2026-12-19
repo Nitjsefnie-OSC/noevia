@@ -147,6 +147,16 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    /// Whether the person cancelled this run (a pause ends its turn too, and is not a cancel).
+    fn cancelled(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .summary
+            .status
+            == RunStatus::Cancelled
+    }
+
     fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
         let mut inner = self
             .inner
@@ -912,6 +922,12 @@ fn async_stream_sse(
     }
 }
 
+/// Reads what is left of a finished turn's stream. The turn saves its reply after its last event, and a reader
+/// that has gone by then would have it saved as interrupted (noevia#4088).
+async fn drain(mut body: Body) {
+    while let Some(Ok(_)) = body.frame().await {}
+}
+
 /// Drive the NDJSON body from `chat_prepare_native` / `chat_native`, translating each line into
 /// AG-UI events on `handle`. Dropping `body` on `cancel_rx` closes `FrontHost::tx` and aborts
 /// the underlying native turn.
@@ -919,6 +935,7 @@ pub async fn drive_run(
     handle: Arc<RunHandle>,
     mut body: Body,
     mut cancel_rx: oneshot::Receiver<()>,
+    keeper: Arc<crate::chat_detach::Detach>,
 ) {
     let mut buf: Vec<u8> = Vec::new();
     let mut cancelled = false;
@@ -960,6 +977,7 @@ pub async fn drive_run(
             match wtf16::parse(line) {
                 Ok(ev) => {
                     if handle.push_ndjson(&ev) {
+                        drain(body).await;
                         return;
                     }
                 }
@@ -973,6 +991,10 @@ pub async fn drive_run(
         }
     }
     if cancelled {
+        // noevia#4088: a run the person cancelled is saved as stopped; one paused for approval as interrupted.
+        if handle.cancelled() {
+            keeper.stop();
+        }
         drop(body);
         return;
     }
@@ -1011,6 +1033,38 @@ pub async fn drive_run(
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    /// noevia#4088: after the terminal event the turn's stream is still read to its end: the turn saves its reply
+    /// after that event, and a reader gone by then would have it saved as interrupted.
+    #[tokio::test]
+    async fn a_finished_run_reads_its_turn_to_the_end() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("reserve");
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(cancel_tx) else {
+            panic!("starts");
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, std::io::Error>>();
+        let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }));
+        let keeper = crate::chat_detach::Detach::held_by_front("u1", "c1");
+        let run = tokio::spawn(drive_run(handle, body, cancel_rx, keeper));
+        tx.send(Ok(b"{\"type\":\"done\"}\n".to_vec()))
+            .expect("the run reads");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !run.is_finished() && !tx.is_closed(),
+            "the stream is still being read"
+        );
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), run)
+            .await
+            .expect("ends with the stream")
+            .expect("no panic");
+    }
 
     #[test]
     fn pre_commit_cancel_never_emits_run_started() {

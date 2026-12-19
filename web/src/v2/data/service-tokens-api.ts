@@ -37,7 +37,8 @@ export interface CreatedServiceToken {
 
 export interface CreateServiceTokenInput {
   label: string;
-  scopes: ServiceTokenScope[];
+  /** `workspace:hermes` is minted alone, by the Hermes phone app card; the generic form does not offer it. */
+  scopes: ServiceTokenScope[] | ['workspace:hermes'];
   days: number;
 }
 

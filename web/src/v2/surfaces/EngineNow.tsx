@@ -9,7 +9,7 @@ import { useReducedMotion } from './LayerStrip';
 // Nothing here moves unless the server said a model is busy AND the reading is current; an old or failed reading is still shown,
 // without motion and with a line saying so. With reduced motion the same facts are words and a still bar. CSS transforms only, no timers.
 
-const STATE_KEY = { idle: 'engine.now.idle', busy: 'engine.now.busy', unknown: 'engine.live.notMeasured' } as const satisfies Record<ActivityState, string>;
+const STATE_KEY = { idle: 'engine.now.idle', busy: 'engine.now.busy', loading: 'engine.now.loading', unknown: 'engine.live.notMeasured' } as const satisfies Record<ActivityState, string>;
 const DOTS = [0, 1, 2] as const;
 
 /** The muted "?" of a model whose activity could not be read. Decoration: words beside it (or for a screen reader) say "Not measured". */

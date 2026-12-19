@@ -91,6 +91,7 @@ const OPTS: PinOptions<'static> = PinOptions {
     api_key: Some("synthetic-key"),
     context_tokens: None,
     output_tokens: None,
+    denied: &[],
 };
 
 #[test]

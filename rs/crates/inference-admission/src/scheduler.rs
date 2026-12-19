@@ -57,6 +57,12 @@ pub enum Refusal {
     HoldUnknown,
     /// The maintenance hold header is not valid.
     InvalidHold,
+    /// The method/path (or auto-loading metadata read) is not in the gate's client allow-list.
+    PathNotAllowed,
+    /// Strict lane-token mode (`INFERENCE_GATE_REQUIRE_TOKEN`) refused a request without a valid token.
+    TokenRequired,
+    /// Automated or background caller cannot trigger a GPU model load when no GPU model is loaded.
+    AutomatedLoadDenied,
 }
 
 impl Refusal {
@@ -85,6 +91,9 @@ impl Refusal {
             Self::MaintenanceHeld => "maintenance_held",
             Self::HoldUnknown => "maintenance_hold_unknown",
             Self::InvalidHold => "invalid_hold",
+            Self::PathNotAllowed => "path_not_allowed",
+            Self::TokenRequired => "token_required",
+            Self::AutomatedLoadDenied => "automated_load_denied",
         }
     }
 
@@ -109,7 +118,9 @@ impl Refusal {
             Self::ModelNotFound => 404,
             Self::BodyTooLarge => 413,
             Self::BodyTimeout => 408,
-            Self::AdminRequired => 403,
+            Self::AdminRequired | Self::PathNotAllowed => 403,
+            Self::TokenRequired => 401,
+            Self::AutomatedLoadDenied => 409,
         }
     }
 
@@ -126,6 +137,7 @@ impl Refusal {
                 | Self::EngineBusy
                 | Self::GateBusy
                 | Self::MaintenanceHeld
+                | Self::AutomatedLoadDenied
         )
     }
 
@@ -154,6 +166,9 @@ impl Refusal {
             Self::MaintenanceHeld => "Model settings are being changed or measured. Try again shortly.",
             Self::HoldUnknown => "The maintenance hold has ended. Take a new one before changing models.",
             Self::InvalidHold => "The maintenance hold header is not valid.",
+            Self::PathNotAllowed => "This endpoint is not exposed through the inference gate.",
+            Self::TokenRequired => "A valid inference lane token is required.",
+            Self::AutomatedLoadDenied => "Automated callers cannot load or switch GPU models when no GPU model is resident.",
         }
     }
 }
@@ -595,6 +610,47 @@ impl Scheduler {
         self.holder.as_deref()
     }
 
+    /// The chat model strictly in `RowStatus::Loaded` and not currently unloading/switching.
+    /// Returns `None` during `Switch::Unloading`/`Switch::Stuck`/`Switch::Maintenance`, or when
+    /// the observed router listing reports the holder as `Loading`, `Sleeping`, or `Unloaded`.
+    pub fn strictly_loaded_holder(&self) -> Option<&str> {
+        if !matches!(self.switch, Switch::Idle) {
+            return None;
+        }
+        let holder = self.holder.as_deref()?;
+        let listing = self.listing.as_ref()?;
+        if listing.status_of(holder) != Some(crate::RowStatus::Loaded) {
+            return None;
+        }
+        Some(holder)
+    }
+
+    /// Whether `model` (id or alias) is strictly `RowStatus::Loaded` and ready without a load/wake.
+    pub fn is_strictly_loaded(&self, model: &str) -> bool {
+        let id = self.canon(model);
+        if self.strictly_loaded_holder() == Some(id.as_str()) {
+            return true;
+        }
+        self.exempt(&id)
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|l| l.status_of(&id) == Some(crate::RowStatus::Loaded))
+    }
+
+    /// Whether the engine is actively transitioning (unloading/stuck/maintenance, or a chat model
+    /// is currently in `RowStatus::Loading`).
+    pub fn is_transitioning(&self) -> bool {
+        if self.switching() {
+            return true;
+        }
+        self.holder.as_deref().is_some_and(|h| {
+            self.listing
+                .as_ref()
+                .is_some_and(|l| l.status_of(h) == Some(crate::RowStatus::Loading))
+        })
+    }
+
     /// Requests in flight on `model` (an id or alias).
     pub fn in_flight(&self, model: &str) -> u32 {
         let id = self.canon(model);
@@ -645,6 +701,15 @@ impl Scheduler {
             || self.user_active()
             || self.user_waiting() > 0
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
+    }
+
+    /// Whether a person is using the models now or just did: the owner hold, and, with the hold
+    /// switched off, a running or queued `user` request. Unknown activity counts as busy.
+    pub fn owner_busy(&self, now: u64) -> bool {
+        self.owner_activity_unknown()
+            || self.user_active()
+            || self.user_waiting() > 0
+            || self.owner_hold_active(now)
     }
 
     /// Milliseconds remaining in the sticky owner-session hold at `now` (`0` when inactive).
@@ -1175,6 +1240,58 @@ impl Scheduler {
             hold_key,
             &ArrivalMeta::default(),
         )
+    }
+
+    /// R2-H2: Atomic non-queueing lease admission for restricted automated callers.
+    ///
+    /// - Exempt models (resident NPU / small sidecars) use normal lease admission.
+    /// - Non-exempt models NEVER queue behind `owner_hold`, waiting `User`s, pending switches, or
+    ///   maintenance holds, and NEVER return `Arrival::Queued` or `Refusal::MaintenanceHeld`
+    ///   (so they cannot trigger `lease_after_hold` or a deferred eviction later).
+    /// - Grants immediately ONLY when `model` is `strictly_loaded_holder()` with nothing pending;
+    ///   otherwise refuses with `EngineUnavailable`, `EngineBusy`, `QueueFull`, or
+    ///   `AutomatedLoadDenied`.
+    pub fn arrive_lease_no_load(
+        &mut self,
+        now: u64,
+        model: &str,
+        hold_key: Option<HoldKey>,
+        meta: ArrivalMeta,
+    ) -> Arrival {
+        let id = self.canon(model);
+        if self.exempt(&id) {
+            return self.arrive_meta(
+                now,
+                &id,
+                WaitKind::Lease,
+                None,
+                self.cfg.max_wait_ms,
+                hold_key,
+                meta,
+            );
+        }
+        self.counters.arrivals += 1;
+        if self.router_down() {
+            return self.refuse(Refusal::EngineUnavailable);
+        }
+        if self.hold.is_some() || self.in_maintenance() || self.is_transitioning() {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        if self.strictly_loaded_holder() != Some(id.as_str()) {
+            return self.refuse(Refusal::AutomatedLoadDenied);
+        }
+        if self.user_waiting() > 0
+            || self.owner_hold_active(now)
+            || !self.queue.is_empty()
+            || !self.may_admit_now(now, &id, meta.class)
+        {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        if !self.lease_capacity_left() {
+            return self.refuse(Refusal::QueueFull);
+        }
+        let ticket = self.claimable(meta.ticket.as_deref(), None);
+        self.admit_lease(now, &id, meta.class, ticket)
     }
 
     /// [`Scheduler::arrive_without_autoload_by`] for a request with a class: a background one gives
@@ -2499,7 +2616,7 @@ mod arrive_lease_check_tests {
     #[test]
     fn arrive_ends_lease_when_in_maintenance() {
         let mut s = Scheduler::new(Config::default());
-        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
         let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
         // Simulate a state where maintenance is active alongside an unended lease.
         s.switch = Switch::Maintenance { since: 1 };
@@ -2532,7 +2649,7 @@ mod arrive_lease_check_tests {
             },
         ] {
             let mut s = Scheduler::new(Config::default());
-            s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+            s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
             let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
             s.switch = make_switch();
             assert_eq!(
@@ -2553,7 +2670,7 @@ mod arrive_lease_check_tests {
     #[test]
     fn arrive_ends_lease_when_holder_no_longer_matches() {
         let mut s = Scheduler::new(Config::default());
-        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        s.observe(listing(&[("route-code", crate::RowStatus::Loaded)]));
         let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
         s.holder = Some("route-smart".to_owned());
         assert_eq!(
@@ -2566,5 +2683,109 @@ mod arrive_lease_check_tests {
             lease: key,
             end: LeaseEnd::Forced,
         }));
+    }
+
+    #[test]
+    fn automated_load_denied_status_code_and_retryable() {
+        assert_eq!(Refusal::AutomatedLoadDenied.http_status(), 409);
+        assert_eq!(Refusal::AutomatedLoadDenied.code(), "automated_load_denied");
+        assert!(Refusal::AutomatedLoadDenied.retryable());
+        assert!(!Refusal::AutomatedLoadDenied.message().is_empty());
+    }
+
+    #[test]
+    fn strictly_loaded_holder_rejects_loading_sleeping_and_unloading() {
+        let mut s_load = Scheduler::new(Config::default());
+        s_load.observe(listing(&[("m-load", crate::RowStatus::Loading)]));
+        assert_eq!(s_load.holder(), Some("m-load"));
+        assert_eq!(s_load.strictly_loaded_holder(), None);
+        assert!(!s_load.is_strictly_loaded("m-load"));
+        assert!(s_load.is_transitioning());
+
+        let mut s_sleep = Scheduler::new(Config::default());
+        s_sleep.observe(listing(&[("m-sleep", crate::RowStatus::Sleeping)]));
+        assert_eq!(s_sleep.holder(), Some("m-sleep"));
+        assert_eq!(s_sleep.strictly_loaded_holder(), None);
+        assert!(!s_sleep.is_strictly_loaded("m-sleep"));
+        assert!(!s_sleep.is_transitioning());
+
+        let mut s_ok = Scheduler::new(Config::default());
+        s_ok.observe(listing(&[("m-ok", crate::RowStatus::Loaded)]));
+        assert_eq!(s_ok.strictly_loaded_holder(), Some("m-ok"));
+        assert!(s_ok.is_strictly_loaded("m-ok"));
+        assert!(!s_ok.is_transitioning());
+
+        // Starting an unload makes strictly_loaded_holder None and is_transitioning true
+        let _ = s_ok.admin_unload(30, "m-ok", false);
+        assert_eq!(s_ok.strictly_loaded_holder(), None);
+        assert!(s_ok.is_transitioning());
+
+        // R2-H2: unobserved listing (None) must fail closed even when holder is set
+        let mut s_unobs = Scheduler::new(Config::default());
+        let _ = s_unobs.arrive(0, "m-unobs", WaitKind::Request, None, 1000);
+        assert_eq!(s_unobs.holder(), Some("m-unobs"));
+        assert_eq!(s_unobs.strictly_loaded_holder(), None);
+        assert!(!s_unobs.is_strictly_loaded("m-unobs"));
+    }
+
+    #[test]
+    fn arrive_lease_no_load_never_queues_behind_owner_hold_waiter_or_maintenance() {
+        let cfg = Config {
+            owner_hold_ms: 60_000,
+            ..Config::default()
+        };
+        let mut s = Scheduler::new(cfg);
+        s.observe(listing(&[
+            ("nemo", crate::RowStatus::Loaded),
+            ("qwen", crate::RowStatus::Unloaded),
+        ]));
+        // 1. User request activates owner_hold on nemo
+        let u_meta = ArrivalMeta {
+            class: Priority::User,
+            ticket: None,
+        };
+        let a_meta = ArrivalMeta {
+            class: Priority::Agent,
+            ticket: None,
+        };
+        let Arrival::Admitted(Admission::Request(req_key)) = s.arrive_meta(
+            100,
+            "nemo",
+            WaitKind::Request,
+            None,
+            1000,
+            None,
+            u_meta.clone(),
+        ) else {
+            panic!("user request should admit");
+        };
+        s.finish(110, &req_key);
+        assert!(s.owner_hold_active(120));
+        // Automated lease while owner_hold is active MUST refuse EngineBusy (never queue!)
+        assert_eq!(
+            s.arrive_lease_no_load(120, "nemo", None, a_meta.clone()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+        assert_eq!(s.waiters.len(), 0);
+
+        // 2. Maintenance hold active -> EngineBusy (never MaintenanceHeld / lease_after_hold!)
+        let hold = s.begin_hold(70_000, 60_000, "test").unwrap();
+        assert_eq!(
+            s.arrive_lease_no_load(70_010, "nemo", None, a_meta.clone()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+        assert!(s.end_hold(hold));
+
+        // 3. Unloaded side model -> AutomatedLoadDenied (never evicts!)
+        assert_eq!(
+            s.arrive_lease_no_load(70_030, "qwen", None, a_meta.clone()),
+            Arrival::Refused(Refusal::AutomatedLoadDenied)
+        );
+
+        // 4. Clean idle loaded model -> admitted immediately!
+        assert!(matches!(
+            s.arrive_lease_no_load(70_040, "nemo", None, a_meta),
+            Arrival::Admitted(Admission::Lease(_))
+        ));
     }
 }

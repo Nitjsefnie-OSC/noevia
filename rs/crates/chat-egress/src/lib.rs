@@ -74,6 +74,63 @@ pub fn is_private_data_box(id: &str) -> bool {
     !CLOUD_SAFE_BOXES.contains(&id)
 }
 
+/// The toolboxes known to read none of the owner's own data (L38 F8). Everything else is personal
+/// ([`is_personal_box`] denies by default), so a box added later is kept out of everyday chats until someone
+/// classifies it here on purpose. `core` is the clock and a project's own attached sources; `project-docs` is only
+/// the documents the person attached to the project they are working in; the rest is public data.
+pub const NON_PERSONAL_BOXES: [&str; 5] = [
+    "core",
+    "project-docs",
+    "web-search",
+    "web-crawl",
+    "offline-wikipedia",
+];
+
+/// The toolboxes known to read the owner's own data: the Diary, the storage files box and Google Drive (the
+/// connector), and every `nextcloud-*` box (mail, calendar, tasks, notes, contacts, files, talk, tables, deck,
+/// collectives, news, cookbook). Listed so a test can tell a classified box from an unclassified one; the answer
+/// itself is [`is_personal_box`].
+pub const PERSONAL_BOXES: [&str; 3] = ["diary", "storage-files", "gdrive"];
+
+/// Personal is narrower than private ([`is_private_data_box`], "anything not cloud-safe", which guards what may
+/// leave the box): a personal box is one an everyday chat is never offered unless the person chose it.
+/// Deny by default: every id outside [`NON_PERSONAL_BOXES`] is personal, including a third-party server the
+/// person installed (those are only ever offered on an explicit pick anyway).
+pub fn is_personal_box(id: &str) -> bool {
+    !NON_PERSONAL_BOXES.contains(&id)
+}
+
+/// The tools of the [`NON_PERSONAL_BOXES`], and an assistant's own page save: what they return is not the
+/// person's own data. noevia-server's toolbox manifest test holds this list to the boxes it names.
+pub const NON_PERSONAL_TOOLS: [&str; 14] = [
+    "get_current_time",
+    "read_project_file",
+    "space_page_save",
+    "project_list_files",
+    "project_read_file",
+    "project_search",
+    "project_create_file",
+    "project_append_file",
+    "project_replace_text",
+    "tavily_search",
+    "tavily_extract",
+    "tavily_research",
+    "tavily_crawl",
+    "tavily_map",
+];
+
+/// Whether tool `name` belongs to a personal box. Deny by default, as [`is_personal_box`]: a tool not named in
+/// [`NON_PERSONAL_TOOLS`] is one (every `nextcloud-*`, storage, Drive, Diary and third-party tool).
+pub fn is_personal_tool(name: &str) -> bool {
+    !NON_PERSONAL_TOOLS.contains(&name)
+}
+
+/// Whether `id` is one of the boxes this file names on purpose ([`NON_PERSONAL_BOXES`], [`PERSONAL_BOXES`], a
+/// `nextcloud-*` box). A curated box that is none of them has not been classified: its test fails.
+pub fn is_classified_box(id: &str) -> bool {
+    NON_PERSONAL_BOXES.contains(&id) || PERSONAL_BOXES.contains(&id) || id.starts_with("nextcloud-")
+}
+
 /// The system note an ungranted cloud route gets when private tools were taken off it
 /// (`privateStripped`, chat.cjs `:2176`).
 pub const PRIVATE_TOOLS_NOTE: &str = "Tools that read the person's own files, Nextcloud or Google Drive are not available in this reply. If the task needs them, say so and suggest switching this chat to a local model. Do not guess at file contents.";
@@ -203,6 +260,16 @@ pub fn check_call(
     } else {
         provider
     };
+    if policy_leaves::diary_scope::is_diary_tool(name) && provider_egress::external_strict(provider)
+    {
+        let label = match provider {
+            Some(p) if !p.label.is_empty() => String::from_utf16_lossy(&p.label),
+            _ => "an external provider".to_string(),
+        };
+        return refuse(format!(
+            "ERROR: {name} is not available with {label}: Diary content is never sent to an external provider."
+        ));
+    }
     let name: Vec<u16> = name.encode_utf16().collect();
     match provider_egress::tool_refusal(provider, &name, raw_args, storage) {
         Some(text) => refuse(String::from_utf16_lossy(&text)),
@@ -349,5 +416,62 @@ impl TurnEgress {
     /// Built from a catalogue (`known_tools` not empty): the executor re-checks it before the first round.
     pub fn ready(&self) -> bool {
         !self.known_tools.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    /// L38 F8: the personal set is the Diary, storage, Drive and every Nextcloud box, and no public box.
+    #[test]
+    fn personal_boxes_are_exactly_the_owners_own_data() {
+        for id in [
+            "diary",
+            "storage-files",
+            "gdrive",
+            "nextcloud-mail",
+            "nextcloud-mail-send",
+            "nextcloud-calendar",
+            "nextcloud-calendar-admin",
+            "nextcloud-files",
+            "nextcloud-notes",
+            "nextcloud-contacts",
+            "nextcloud-tasks",
+            "nextcloud-deck-workflow",
+            "nextcloud-cookbook",
+        ] {
+            assert!(is_personal_box(id), "{id}");
+        }
+        for id in [
+            "core",
+            "web-search",
+            "web-crawl",
+            "offline-wikipedia",
+            "project-docs",
+        ] {
+            assert!(!is_personal_box(id), "{id}");
+        }
+    }
+
+    /// L38 F8 (T2 finding 4): an id nobody classified is personal, so a future box that reads personal data
+    /// without the `nextcloud-` prefix is never offered in an everyday chat by default.
+    #[test]
+    fn an_unclassified_box_is_personal_by_default() {
+        for id in ["brain-notes", "photos", "mail", "some-mcp-server", ""] {
+            assert!(is_personal_box(id), "{id:?}");
+            assert!(!is_classified_box(id), "{id:?}");
+        }
+        for id in ["core", "diary", "gdrive", "nextcloud-deck"] {
+            assert!(is_classified_box(id), "{id}");
+        }
+    }
+
+    /// Every cloud-safe box is public data, so none of them may be personal.
+    #[test]
+    fn no_cloud_safe_box_is_personal() {
+        for id in CLOUD_SAFE_BOXES {
+            assert!(!is_personal_box(id), "{id}");
+        }
     }
 }

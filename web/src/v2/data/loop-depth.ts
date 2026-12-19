@@ -3,7 +3,7 @@ import { fetchInstalledModels } from "../../shared/api";
 import { readLoopAdapter, type LoopAdapter } from "../../shared/loop-adapter";
 
 // The composer's Deep Loop switch (Looped Depth). It is offered only for a chat whose active model advertises a loop adapter, starts at Off (depth 1),
-// and a change applies to that chat only, for this session, like the Web chip (web-chip.ts). What the switch shows is what the next turn sends:
+// and a change applies to that chat only, for this session, like the Tools sheet (chat-tools.ts). What the switch shows is what the next turn sends:
 // a chat whose composer shows the switch sends `loop_depth` (1 for Off, so the engine's own default never switches loops on behind an Off switch);
 // a chat without the switch sends no depth at all.
 

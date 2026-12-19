@@ -744,6 +744,8 @@ async fn a_job_runs_to_its_end_after_the_client_left_and_keeps_every_cap() {
     {
         let body: Value = serde_json::from_str(line.split_once("\n\n").unwrap().1).unwrap();
         assert_eq!(body["user"], f.user.as_str());
+        // noevia#4159: the job names its project, so Node can hold the Diary's own back.
+        assert_eq!(body["project"], "p1");
         assert!(["tavily_search", "tavily_extract"].contains(&body["name"].as_str().unwrap()));
     }
     // Every lease back.

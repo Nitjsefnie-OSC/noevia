@@ -35,14 +35,16 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
-    fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
-    stale_roles_error, Fallback, Role,
+    apply_warm_hysteresis, chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles,
+    fallbacks_note, fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
+    stale_roles_error, Fallback, HysteresisTurn, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
 use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
-use chat_prepare::{account, effort, frame, history, memory, prepare, router, sampling, sources};
+use chat_prepare::{
+    account, effort, frame, history, memory, prepare, router, sampling, sources, web_need,
+};
 use chat_prepare::{PartKind, ProjectTurn, Turn};
 use js_json::{wtf16, JValue};
 use project_retrieval::context::{self as ret_ctx, FileIn};
@@ -174,6 +176,8 @@ pub struct CatalogueRow {
     pub name: String,
     pub labels: Vec<String>,
     pub loaded: bool,
+    /// The router is currently cold-loading this model (`status.value == "loading"`).
+    pub loading: bool,
     /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
     pub failed: bool,
     /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
@@ -185,6 +189,14 @@ pub struct CatalogueRow {
     pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+    /// The router is currently cold-loading the paired `-long` variant.
+    pub long_loading: bool,
+    /// Configured context window (`--ctx-size` / `-c`) for the base variant, if advertised.
+    pub n_ctx: Option<u32>,
+    /// Configured context window for the paired `-long` variant, if advertised.
+    pub long_n_ctx: Option<u32>,
+    /// Approximate model weight footprint in GB, if reported by the engine listing.
+    pub size_gb: Option<f64>,
     /// False when the model's GGUF header or cached installed `kind` says it cannot chat
     /// (e.g. an unlabelled drafter, embedding, reranker, projector or control vector).
     pub chat_capable: bool,
@@ -255,9 +267,27 @@ impl EngineCatalogue {
                     if r.missing_file {
                         fields.push(("missingFile".to_string(), JValue::Bool(true)));
                     }
+                    if r.loading {
+                        fields.push(("loading".to_string(), JValue::Bool(true)));
+                    }
+                    if !r.chat_capable {
+                        fields.push(("chatCapable".to_string(), JValue::Bool(false)));
+                    }
+                    if let Some(ctx) = r.n_ctx {
+                        fields.push(("nCtx".to_string(), JValue::Num(f64::from(ctx))));
+                    }
+                    if let Some(gb) = r.size_gb {
+                        fields.push(("sizeGb".to_string(), JValue::Num(gb)));
+                    }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
                         fields.push(("longLoaded".to_string(), JValue::Bool(r.long_loaded)));
+                        if r.long_loading {
+                            fields.push(("longLoading".to_string(), JValue::Bool(true)));
+                        }
+                        if let Some(ctx) = r.long_n_ctx {
+                            fields.push(("longNCtx".to_string(), JValue::Num(f64::from(ctx))));
+                        }
                     }
                     JValue::Obj(fields)
                 })
@@ -274,6 +304,220 @@ impl EngineCatalogue {
                     .map(|lv| (r.name.clone(), lv.clone()))
             })
             .collect()
+    }
+}
+
+/// Conservative token allowance for tool schemas when `turn_may_use_tools` is true (#4118 M3).
+const TOOL_SCHEMA_ALLOWANCE_TOKENS: usize = 2000;
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    let v = raw.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parses the LAST `--parallel` / `-np` slot count from llama-server args (default 1, min 1).
+fn parse_parallel_from_args(args: &[String]) -> u64 {
+    let mut out: u64 = 1;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(a) = args.get(i).map(String::as_str) else {
+            break;
+        };
+        if let Some(rest) = a
+            .strip_prefix("--parallel=")
+            .or_else(|| a.strip_prefix("-np="))
+        {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                out = n.max(1);
+            }
+        } else if a == "--parallel" || a == "-np" {
+            if let Some(next) = args.get(i + 1) {
+                if let Ok(n) = next.trim().parse::<u64>() {
+                    out = n.max(1);
+                }
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parses the LAST `--kv-unified` / `-kvu` / `--no-kv-unified` flag from llama-server args.
+fn parse_kv_unified_from_args(args: &[String]) -> Option<bool> {
+    let mut out: Option<bool> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(a) = args.get(i).map(String::as_str) else {
+            break;
+        };
+        if a == "--no-kv-unified" {
+            out = Some(false);
+        } else if let Some(rest) = a
+            .strip_prefix("--kv-unified=")
+            .or_else(|| a.strip_prefix("-kvu="))
+        {
+            if let Some(b) = parse_bool_flag(rest) {
+                out = Some(b);
+            }
+        } else if a == "--kv-unified" || a == "-kvu" {
+            if let Some(next) = args.get(i + 1) {
+                if let Some(b) = parse_bool_flag(next) {
+                    out = Some(b);
+                    i += 2;
+                    continue;
+                }
+            }
+            out = Some(true);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Reads `kv-unified` for `model_id` from a `models.ini` text (`[*]` default overridden by `[model_id]`).
+fn preset_kv_unified(presets_text: &str, model_id: &str) -> Option<bool> {
+    let mut section = String::new();
+    let mut global: Option<bool> = None;
+    let mut specific: Option<bool> = None;
+    for raw_line in presets_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+            if let Some(inner) = line.get(1..line.len() - 1) {
+                section = inner.trim().to_owned();
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if !key.eq_ignore_ascii_case("kv-unified") && !key.eq_ignore_ascii_case("kv_unified") {
+            continue;
+        }
+        let val = v
+            .split('#')
+            .next()
+            .unwrap_or(v)
+            .split(';')
+            .next()
+            .unwrap_or(v);
+        let Some(b) = parse_bool_flag(val) else {
+            continue;
+        };
+        if section == "*" {
+            global = Some(b);
+        } else if section == model_id {
+            specific = Some(b);
+        }
+    }
+    specific.or(global)
+}
+
+/// Computes effective per-slot `n_ctx` for a router row (#4118 H2):
+/// - Reuses `context_fit::parse_ctx_size_from_args` (last flag wins, `--n-ctx`, `0 -> meta.n_ctx_train`).
+/// - Divides by `--parallel`/`-np` ONLY when `kv-unified` is false; when `kv-unified` is true
+///   (Step B unified KV), each slot can use the full context window.
+fn per_slot_ctx_from_row(
+    row: &prompt_framing::json::Value,
+    args: &[String],
+    presets_text: Option<&str>,
+    model_id: &str,
+) -> Option<u32> {
+    let parsed = context_fit::parse_ctx_size_from_args(args)?;
+    let total_ctx = if parsed >= context_fit::MIN_VALID_CTX {
+        parsed
+    } else if parsed == 0 {
+        let n_ctx_train = match row.get("meta").and_then(|m| m.get("n_ctx_train")) {
+            Some(prompt_framing::json::Value::Num(n)) if n.is_finite() && *n > 0.0 =>
+            {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                Some(*n as u64)
+            }
+            _ => None,
+        };
+        n_ctx_train.filter(|n| *n >= context_fit::MIN_VALID_CTX)?
+    } else {
+        return None;
+    };
+    let parallel = parse_parallel_from_args(args);
+    let kv_unified = parse_kv_unified_from_args(args)
+        .or_else(|| presets_text.and_then(|t| preset_kv_unified(t, model_id)))
+        .unwrap_or(false);
+    let effective = if kv_unified {
+        total_ctx
+    } else {
+        total_ctx / parallel.max(1)
+    };
+    Some(u32::try_from(effective).unwrap_or(u32::MAX))
+}
+
+/// Extracts an approximate model footprint (GB) from an engine `/models` row if reported.
+fn size_gb_from_row(row: &prompt_framing::json::Value) -> Option<f64> {
+    let num = |v: Option<&prompt_framing::json::Value>| match v {
+        Some(prompt_framing::json::Value::Num(n)) if n.is_finite() => Some(*n),
+        _ => None,
+    };
+    if let Some(gb) = num(row.get("sizeGb")).filter(|n| *n > 0.0) {
+        return Some(gb);
+    }
+    let bytes = num(row.get("size"))
+        .or_else(|| num(row.get("meta").and_then(|m| m.get("size"))))
+        .filter(|n| *n > 1_000_000.0)?;
+    Some(bytes / 1_000_000_000.0)
+}
+
+/// Conservative ~4 chars/token estimate across message, chat history, retrieved project files,
+/// account instructions, memory, shared code tasks, and tool schemas (#4118 M3).
+fn estimate_turn_input_tokens(
+    message: &str,
+    history: &JValue,
+    files_block: Option<&str>,
+    instructions_bytes: Option<&[u8]>,
+    memory_bytes: Option<&[u8]>,
+    code_tasks: &[JValue],
+    turn_may_use_tools: bool,
+) -> usize {
+    let mut chars = message.len();
+    if let Some(fb) = files_block {
+        chars = chars.saturating_add(fb.len());
+    }
+    if let Some(ins) = instructions_bytes {
+        chars = chars.saturating_add(ins.len());
+    }
+    if let Some(mem) = memory_bytes {
+        chars = chars.saturating_add(mem.len());
+    }
+    for task in code_tasks {
+        chars = chars.saturating_add(js_json::wtf16::stringify(task).map_or(0, |s| s.len()));
+    }
+    if let JValue::Arr(items) = history {
+        for item in items {
+            match item.get("content") {
+                JValue::Str(s) => chars = chars.saturating_add(s.len()),
+                JValue::Arr(parts) => {
+                    for part in parts {
+                        if let Some(t) = part.get("text").as_str() {
+                            chars = chars.saturating_add(t.len());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let base = chars / 4;
+    if turn_may_use_tools {
+        base.saturating_add(TOOL_SCHEMA_ALLOWANCE_TOKENS)
+    } else {
+        base
     }
 }
 
@@ -306,6 +550,21 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             .filter(|r| crate::model_state_routes::available(r))
             .filter_map(|r| crate::model_state_routes::id_of(r))
             .collect();
+        let router_resident: HashSet<String> = rows
+            .iter()
+            .filter(|r| crate::model_state_routes::resident(r))
+            .filter_map(|r| crate::model_state_routes::id_of(r))
+            .collect();
+        let presets_text = kinds.presets.as_ref().map(|p| p.text.as_str());
+        let row_ctx_by_id: HashMap<String, u32> = rows
+            .iter()
+            .filter_map(|r| {
+                let id = crate::model_state_routes::id_of(r)?;
+                let args = crate::model_state_routes::args_of(r);
+                let ctx = per_slot_ctx_from_row(r, &args, presets_text, &id)?;
+                Some((id, ctx))
+            })
+            .collect();
         let mut out = Vec::new();
         let mut first_loaded: Option<String> = None;
         for row in rows {
@@ -323,9 +582,11 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 .map(str::to_owned)
                 .collect();
             let loaded = router_loaded.contains(&id);
-            let model_path =
-                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
-                    .map(str::to_owned);
+            let loading = !loaded && router_resident.contains(&id);
+            let row_args = crate::model_state_routes::args_of(row);
+            let model_path = crate::model_state_routes::model_path(&row_args).map(str::to_owned);
+            let n_ctx = per_slot_ctx_from_row(row, &row_args, presets_text, &id);
+            let size_gb = size_gb_from_row(row);
             let chat_capable = kind.is_chat_capable()
                 && crate::model_header_kind::cached_row_kind(&id)
                     .is_none_or(|k| k.is_chat_capable());
@@ -336,6 +597,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            let long_loading = !long_loaded
+                && long_variant
+                    .as_deref()
+                    .is_some_and(|lv| router_resident.contains(lv));
+            let long_n_ctx = long_variant
+                .as_deref()
+                .and_then(|lv| row_ctx_by_id.get(lv).copied());
             // noevia#3551: a row whose projector does not fit its text model can only fail to load. The
             // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
             // choice fall back with the existing "model gone" note instead of failing the turn.
@@ -357,8 +625,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 name: id,
                 labels,
                 loaded,
+                loading,
                 long_variant,
                 long_loaded,
+                long_loading,
+                n_ctx,
+                long_n_ctx,
+                size_gb,
                 chat_capable,
             });
         }
@@ -525,54 +798,70 @@ pub async fn engine_load(app: &App, model: &str, lease_token: Option<&str>) -> b
     let Some(router) = app.config.maint.router.as_ref() else {
         return false;
     };
+    let mut already_loading = false;
     if let Ok(before) = router.models(None).await {
         if before.ok {
             if let Some(rows) = crate::model_maint::router::rows(&before.body) {
-                let sleeping = rows.iter().any(|m| {
-                    m.get("id").and_then(serde_json::Value::as_str) == Some(model)
-                        && m.get("status")
-                            .and_then(|s| s.get("value"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("sleeping")
-                });
-                if sleeping {
-                    app.config.maint.adopt_last_loaded(model);
-                    return true;
+                if let Some(entry) = rows
+                    .iter()
+                    .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(model))
+                {
+                    let val = entry
+                        .get("status")
+                        .and_then(|s| s.get("value"))
+                        .and_then(serde_json::Value::as_str);
+                    let failed = entry
+                        .get("status")
+                        .and_then(|s| s.get("failed"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if val == Some("sleeping") {
+                        app.config.maint.adopt_last_loaded(model);
+                        return true;
+                    }
+                    // #4118 M2: if the model is already loading, poll readiness instead of
+                    // sending a duplicate POST /models/load.
+                    if val == Some("loading") && !failed {
+                        already_loading = true;
+                    }
                 }
             }
         }
     }
-    let payload = serde_json::json!({ "model": model });
-    let mut headers: Vec<(axum::http::header::HeaderName, axum::http::HeaderValue)> = Vec::new();
-    if let Some(token) = lease_token {
-        if let Ok(val) = axum::http::HeaderValue::from_str(token) {
-            headers.push((
-                axum::http::header::HeaderName::from_static("x-noevia-lease"),
-                val,
-            ));
+    if !already_loading {
+        let payload = serde_json::json!({ "model": model });
+        let mut headers: Vec<(axum::http::header::HeaderName, axum::http::HeaderValue)> =
+            Vec::new();
+        if let Some(token) = lease_token {
+            if let Ok(val) = axum::http::HeaderValue::from_str(token) {
+                headers.push((
+                    axum::http::header::HeaderName::from_static("x-noevia-lease"),
+                    val,
+                ));
+            }
         }
-    }
-    let Ok(started) = router
-        .request_with(
-            reqwest::Method::POST,
-            "/models/load",
-            Some(&payload),
-            None,
-            &headers,
-            LOAD_START_TIMEOUT,
-        )
-        .await
-    else {
-        return false;
-    };
-    let already_running = started.status == 400
-        && started.body.as_ref().is_some_and(|b| {
-            b.to_string()
-                .to_ascii_lowercase()
-                .contains("already running")
-        });
-    if !started.ok && !already_running {
-        return false;
+        let Ok(started) = router
+            .request_with(
+                reqwest::Method::POST,
+                "/models/load",
+                Some(&payload),
+                None,
+                &headers,
+                LOAD_START_TIMEOUT,
+            )
+            .await
+        else {
+            return false;
+        };
+        let already_running = started.status == 400
+            && started.body.as_ref().is_some_and(|b| {
+                b.to_string()
+                    .to_ascii_lowercase()
+                    .contains("already running")
+            });
+        if !started.ok && !already_running {
+            return false;
+        }
     }
     let deadline = Instant::now() + LOAD_READY_TIMEOUT;
     while Instant::now() < deadline {
@@ -621,10 +910,11 @@ fn unsupported_tools_set() -> &'static RwLock<HashSet<String>> {
 }
 
 pub fn template_allows_tools(model: &str) -> bool {
-    unsupported_tools_set()
+    let reactive_ok = unsupported_tools_set()
         .read()
         .ok()
-        .is_none_or(|s| !s.contains(model))
+        .is_none_or(|s| !s.contains(model));
+    reactive_ok && crate::chat_tool_move_native::gate().cached_verdict(model) != Some(false)
 }
 
 pub fn mark_tools_unsupported(model: &str) {
@@ -754,7 +1044,7 @@ fn mcp_configured_in_env() -> bool {
 }
 
 #[cfg(feature = "rust-storage-reads")]
-async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
     let handle = crate::mcp_discovery_backend::handle(app);
     let facts = if crate::chat_facts_native::native() || app.config.chat_prepare_native {
         match crate::chat_facts_native::facts(app).await {
@@ -868,7 +1158,7 @@ pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
     None
 }
 
@@ -1139,8 +1429,8 @@ pub fn prepare_project_files_with(
     }))
 }
 
-/// Reads SQLite settings rows `reasoning_effort_default` and `auto_sampling_presets_enabled` fresh.
-fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
+/// Reads SQLite settings rows `reasoning_effort_default`, `reasoning_effort_max`, and `auto_sampling_presets_enabled` fresh.
+fn settings_rows(app: &App) -> Option<(JValue, JValue, JValue)> {
     let read = |key: &str| -> Option<JValue> {
         let row = app
             .writes
@@ -1166,6 +1456,7 @@ fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
     };
     Some((
         read("reasoning_effort_default")?,
+        read("reasoning_effort_max")?,
         read("auto_sampling_presets_enabled")?,
     ))
 }
@@ -1293,12 +1584,17 @@ pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldP
         return None;
     }
     let pick = relayed_pick(bytes)?;
+    // noevia#4074: a subscription's or provider's model is not a local one to fall back from; core runs it or
+    // refuses it, never Auto.
+    if pick.sourced {
+        return None;
+    }
     // A Diary turn is kept on this box by core whatever the mode.
     if pick
         .turn
         .get("spaceId")
         .as_str()
-        .is_some_and(|s| s.starts_with("diary"))
+        .is_some_and(crate::chat_graph::is_diary_space)
     {
         return None;
     }
@@ -1328,6 +1624,8 @@ struct RelayedPick {
     turn: JValue,
     /// False when one of those three could not be held here.
     whole: bool,
+    /// The body's `source` names something other than this box.
+    sourced: bool,
 }
 
 /// The pick of a relayed body, read as core reads it (`JSON.parse` of the bytes decoded with
@@ -1346,6 +1644,10 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
             .map(|f| f.value.as_str())
             .filter(|v| *v != "null")
     };
+    // Anything written there but "local": the turn is not for a model of this box.
+    // Read decoded, as core reads it: an escaped "local" is still this box.
+    let sourced = written("source")
+        .is_some_and(|v| !wtf16::parse(v).is_ok_and(|source| source.as_str() == Some("local")));
     let model = wtf16::parse(written("model")?)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));
@@ -1362,6 +1664,7 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
         model,
         turn: JValue::Obj(turn),
         whole,
+        sourced,
     })
 }
 
@@ -1781,6 +2084,9 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return Outcome::Response(refused);
+    }
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
@@ -1848,6 +2154,10 @@ async fn serve(
     } else {
         Choice::Inherit
     };
+    // noevia#4074: a subscription's or provider's model is not one this box serves; core runs the turn (or refuses it).
+    if choice == Choice::Source {
+        return Outcome::Defer("provider");
+    }
     // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
     // a 400, like a wrong model choice); they reach the engine only through `loop_adapter::resolve` below.
     let loop_ask = match loop_adapter::parse(&body) {
@@ -1884,7 +2194,10 @@ async fn serve(
     if !space.is_nullish() && space.as_str().is_none() {
         return Outcome::Defer("space");
     }
-    if space.as_str().is_some_and(|s| s.starts_with("diary")) {
+    if space
+        .as_str()
+        .is_some_and(crate::chat_graph::is_diary_space)
+    {
         return Outcome::Defer("diary");
     }
     // chat.cjs: `(!message && !body.compactOnly) || typeof message !== 'string'` refuses; a compaction
@@ -1912,7 +2225,7 @@ async fn serve(
     let Ok(Some((
         (chat_framing, step_supervision, tool_gate, routing_modes, system_one, provenance),
         multimodal_enabled,
-        (effort_default, sampling_presets),
+        (effort_default, effort_max, sampling_presets),
     ))) = flags_and_settings
     else {
         return Outcome::Defer("flags");
@@ -2222,6 +2535,10 @@ async fn serve(
         // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
         // project's own model is not what the chat chose), never a 400.
         Choice::Auto => roles.truthy(),
+        Choice::Source => {
+            debug_assert!(false, "a sourced pick is deferred above");
+            return Outcome::Defer("provider");
+        }
         Choice::Manual(m) => {
             // The same guard, and the same 409, as a project's manual model.
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
@@ -2319,6 +2636,7 @@ async fn serve(
         }
     }
     let mut routed_role: Option<Role> = None;
+    let mut classified_role_for_thinking: Option<Role> = None;
     let mut routing_decision: Option<JValue> = None;
     // Text-free decision-log entries core writes for this turn (decision-log.cjs record), written once the
     // turn is served natively (a later defer leaves them to core, which writes its own).
@@ -2410,6 +2728,7 @@ async fn serve(
         let mut decided: Option<(chat_prepare::roles::Classification, JValue)> = None;
         // A skipped classifier's text-free entry (core records it after System One's route entry).
         let mut classifier_log: Option<JValue> = None;
+        let mut llm_classified = false;
         let (fallback_reason, simple) = match s1.start(message) {
             chat_prepare::system_one::Start::Fallback(r) => (r, None),
             chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
@@ -2440,6 +2759,7 @@ async fn serve(
                             {
                                 Ok((r, entry)) => {
                                     classifier_log = entry;
+                                    llm_classified = true;
                                     r
                                 }
                                 Err(u) => return Outcome::Defer(u.0),
@@ -2471,6 +2791,7 @@ async fn serve(
                     {
                         Ok((r, entry)) => {
                             classifier_log = entry;
+                            llm_classified = true;
                             r
                         }
                         Err(u) => return Outcome::Defer(u.0),
@@ -2486,6 +2807,66 @@ async fn serve(
                 Role::Fast
             };
         }
+        // #3635: an explicit think/reason request overrides Auto->Fast routing when Smart is
+        // configured (and fast_route_thinking_off_for_message below also keeps thinking on if no
+        // Smart role is configured).
+        let promoted_for_thinking = role == Role::Fast
+            && router::wants_explicit_thinking(message)
+            && roles.get("smart").truthy();
+        if promoted_for_thinking {
+            role = Role::Smart;
+        }
+        classified_role_for_thinking = Some(if promoted_for_thinking {
+            Role::Smart
+        } else {
+            classified_role
+        });
+        // #4104 / #4118: prefer the already-loaded local chat model over a cold swap unless the
+        // prompt clearly needs the colder role or capability/context gates forbid the warm option.
+        let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
+        let turn_may_use_tools =
+            !compact && project_for_prep.and_then(|p| p.get("toolsMode").as_str()) != Some("off");
+        // #4118 H3: warm ToolsGate's `/props` verdict cache for already-loaded candidate roles
+        // (never probing a `loading` model) so `template_allows_tools` sees Jinja tool rejections.
+        if turn_may_use_tools && dep.manager_enabled && dep.kind == "llamacpp" {
+            if let Some(cat_ref) = catalogue.as_ref() {
+                let gate = crate::chat_tool_move_native::gate();
+                for role_key in ["fast", "smart", "code"] {
+                    if let Some(m) = roles.get(role_key).as_str().filter(|s| !s.is_empty()) {
+                        let is_loaded = cat_ref
+                            .rows
+                            .iter()
+                            .any(|r| r.name == m && r.loaded && !r.failed && !r.missing_file);
+                        if is_loaded && gate.cached_verdict(m).is_none() {
+                            let _ = gate.allows_tools(app.config.maint.router.as_ref(), m).await;
+                        }
+                    }
+                }
+            }
+        }
+        let estimated_input_tokens = estimate_turn_input_tokens(
+            message,
+            body.get("history"),
+            ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
+            instructions_bytes.as_deref(),
+            memory_bytes.as_deref(),
+            &code_tasks,
+            turn_may_use_tools,
+        );
+        role = apply_warm_hysteresis(
+            role,
+            &roles,
+            &cat_jvalue,
+            &HysteresisTurn {
+                message,
+                decision_scores: decided.as_ref().map(|(c, _)| c.decision.get("scores")),
+                context_high,
+                estimated_input_tokens,
+                needs_tools: turn_may_use_tools,
+                llm_classified,
+            },
+            template_allows_tools,
+        );
         if !creative_gone
             && sampling::creative_route(Some(role.as_str()), message, &roles)
             && creative_move_is_free(&roles, role, &cat_jvalue).unwrap_or(false)
@@ -2622,6 +3003,54 @@ async fn serve(
         connected_boxes(app, authn),
         nextcloud_usable_for(app, authn, &cat, wanted)
     );
+    // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
+    let tool_prefs = server_account::tool_prefs(&user_dir);
+    let has_web_box = cat.boxes.iter().any(|b| {
+        b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX
+            && b.tools.iter().any(|tool| {
+                tool.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(|name| {
+                        let write = chat_prepare::toolboxes::never_standing(name)
+                            || cat.writes.contains(name);
+                        crate::connector_routes::mode_of(app, &authn.user.id, name, write)
+                            != "block"
+                    })
+            })
+    });
+    let wiring = TurnToolWiring::new(
+        &body,
+        project_for_prep,
+        &tool_prefs,
+        has_web_box,
+        compact,
+        // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
+        wants_auto || template_allows_tools(&model),
+    );
+    let started = Instant::now();
+    let answer = if web_need::needs_model(&wiring.plan, message) {
+        ask_web_need(app, message).await
+    } else {
+        None
+    };
+    let web_decided = wiring.decide(message, answer.as_ref().map(|(id, c)| (id.as_str(), *c)));
+    if let Some(verdict) = web_decided.verdict {
+        decision_logs.push((
+            "web-need",
+            JValue::obj([
+                ("event", JValue::from("decision")),
+                ("source", JValue::from(verdict.source)),
+                ("reason", JValue::from(verdict.reason)),
+                ("web", JValue::Bool(verdict.web)),
+                ("ms", JValue::Num(started.elapsed().as_millis() as f64)),
+            ]),
+        ));
+    }
+    // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
+    // is no web egress at all.
+    let web_chip = web_decided.chip;
+    let tool_policy = wiring.policy;
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -2639,6 +3068,7 @@ async fn serve(
         let account_ready = |_id: &str| false;
         let automatic_ready = |b: &Toolbox| toolbox_ready(b, &cat.oauth_ids, nextcloud_usable);
         let tool_turn = ToolTurn {
+            policy: tool_policy.clone(),
             project: project_for_prep.unwrap_or(&JValue::Null),
             diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
             message,
@@ -2646,7 +3076,7 @@ async fn serve(
             turn_toolboxes: body.get("turnToolboxes"),
             // noevia-rs#924: the composer's Web chip (`webChip`, a boolean the web client sends on every
             // turn). OFF removes every web box, even a saved one; missing or not a boolean = an older client.
-            web_chip: body.get("webChip").as_bool(),
+            web_chip,
             compact_only: compact,
             boxes: &cat.boxes,
             connected: &connected,
@@ -2660,6 +3090,18 @@ async fn serve(
             cloud_ungranted: false,
         };
         let sel = offer::select(&tool_turn);
+        // noevia#4088: what a tool returns is personal when its box is, whatever it is called, so a personal
+        // box's tool under a public name is recorded before anything of this turn can be saved.
+        let offered_ids: Vec<String> = sel.selected.iter().chain(&sel.added).cloned().collect();
+        if server_projects::assistant_record::record_box_names(
+            &user_dir,
+            &safe_chat_id(raw_chat_id.as_str().unwrap_or("")),
+            &public_names_of_personal_boxes(&cat.boxes, &offered_ids),
+        )
+        .is_err()
+        {
+            return Err("tool-origins");
+        }
         let app_for_policy = Arc::clone(app);
         let user_for_policy = authn.user.id.clone();
         let policy_blocks = move |name: &str, write: bool| {
@@ -2713,19 +3155,29 @@ async fn serve(
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
         // noevia-rs#920: the Diary grounding line, kept unless the gate runs a Diary tool on this turn.
         let grounding = offered.diary_grounding(&tool_turn);
+        // #3550: deterministic provenance ranks for user-enabled external connectors (no text scoring).
+        let boxed_names = crate::chat_decision_native::boxed_tool_names();
+        let connector_ranks = offer::connector_ranks(&tool_turn, &sel, &boxed_names);
         Ok::<_, &'static str>((
             offered,
             route_note_none,
             route_note_some,
             write_turn,
             grounding,
+            connector_ranks,
         ))
     };
-    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn, mut grounding) =
-        match offer_for(&model) {
-            Ok(o) => o,
-            Err(r) => return Outcome::Defer(r),
-        };
+    let (
+        mut offered,
+        mut route_note_none,
+        mut route_note_some,
+        mut write_turn,
+        mut grounding,
+        connector_ranks,
+    ) = match offer_for(&model) {
+        Ok(o) => o,
+        Err(r) => return Outcome::Defer(r),
+    };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
@@ -2750,15 +3202,14 @@ async fn serve(
                 return Outcome::Defer("decision-read");
             };
             let read_only = |n: &str| !is_write(n) && !offered.writes.iter().any(|w| w == n);
+
             let cfg = crate::chat_decision_native::GateConfig {
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
                 // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
-                web_chip: offer::web_chip_on(
-                    body.get("webChip").as_bool(),
-                    body.get("turnToolboxes"),
-                ),
+                web_chip: offer::web_chip_on(web_chip, body.get("turnToolboxes")),
+                connector_ranks: (!connector_ranks.is_empty()).then_some(&connector_ranks),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -2843,6 +3294,7 @@ async fn serve(
                                 route_note_some,
                                 write_turn,
                                 grounding,
+                                _,
                             ) = match offer_for(&model) {
                                 Ok(o) => o,
                                 Err(r) => return Outcome::Defer(r),
@@ -2889,6 +3341,7 @@ async fn serve(
             HashMap::new(),
         );
         let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        let bound_tools = chat_prepare::identity::bound_tools_from_schemas(&offered.resolved.tools);
         trailing.push((
             PartKind::Other("runtimeIdentity"),
             chat_prepare::identity::part(&chat_prepare::identity::Runtime {
@@ -2897,6 +3350,7 @@ async fn serve(
                     machine: machine.as_deref(),
                 },
                 tools_offered: !offered.resolved.tools.is_empty(),
+                bound_tools: &bound_tools,
             }),
         ));
     }
@@ -2957,14 +3411,31 @@ async fn serve(
 
     // 6. Effort, thinkingOff, sampling, upstreamUrl, limitScope, chat & turn metadata.
     let project_ref = project_for_prep.unwrap_or(&JValue::Null);
-    let project_effort = project_ref.get("reasoningEffort");
-    let resolved_effort = effort::resolve_effort(project_ref, &effort_default);
+    // The chat's own effort (noevia#4074) stands over the project's; read only with the per-chat switch.
+    let turn_effort;
+    let effort_from = if app.config.per_chat_model && effort::valid_effort(body.get("effort")) {
+        turn_effort = JValue::obj([("reasoningEffort", body.get("effort").clone())]);
+        &turn_effort
+    } else {
+        project_ref
+    };
+    let project_effort = effort_from.get("reasoningEffort");
+    let resolved_effort = effort::resolve_effort(effort_from, &effort_default);
     let role_str = routed_role.map(Role::as_str);
     let chosen_effort = if effort::valid_effort(project_effort) {
         resolved_effort
     } else {
-        effort::effort_for_route(resolved_effort, role_str.filter(|_| wants_auto))
+        effort::effort_for_route_with_message(
+            resolved_effort,
+            role_str.filter(|_| wants_auto),
+            message,
+        )
     };
+    // #4202: enforce admin-configured maximum thinking level for non-admin members on the server.
+    // A missing or non-text `reasoning_effort_max` row intentionally means no cap ("high") for
+    // backwards compatibility with older databases; only validated admin PUT writes the row.
+    let max_effort = effort_max.as_str().unwrap_or("high");
+    let chosen_effort = enforce_effort_cap(authn.user.role, chosen_effort, max_effort);
     let kind_env = std::env::var("MODEL_MANAGER_KIND")
         .ok()
         .or_else(|| dep.manager_enabled.then(|| dep.kind.clone()));
@@ -3008,8 +3479,19 @@ async fn serve(
             &model,
             &app.config.thinking_off_roles,
         );
-    let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
-        || explicit_role_off)
+    // #4118 M4: when warm hysteresis absorbs a trivial Fast turn onto warm Smart/Code,
+    // preserve Fast's thinking-off default so one-line prompts do not incur full thinking.
+    let thinking_role_str = if classified_role_for_thinking == Some(Role::Fast) {
+        Some("fast")
+    } else {
+        role_str
+    };
+    let thinking_off = (effort::fast_route_thinking_off_for_message(
+        wants_auto,
+        thinking_role_str,
+        project_effort,
+        message,
+    ) || explicit_role_off)
         && local_engine;
     let sampling_res = crate::chat_sampling::apply(
         sampling::select(
@@ -3125,6 +3607,24 @@ async fn serve(
         }
         if let Some(r) = role_str {
             meta.push(("route".to_string(), JValue::Str(r.to_owned())));
+            // The role is on a machine an administrator switched off: this turn answered on the local engine.
+            if let Some(off) = crate::inference_machines::switched_off_for(&machines_state, r) {
+                meta.push((
+                    "machineOff".to_string(),
+                    JValue::obj([
+                        ("role", JValue::Str(r.to_owned())),
+                        (
+                            "machine",
+                            JValue::Str(
+                                off.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            ),
+                        ),
+                    ]),
+                ));
+            }
         }
         // chat.cjs: `routing: { route, reason, detail? }` (a route kept local; a cloud route is core's).
         if let Some(t) = &route_target {
@@ -3324,10 +3824,7 @@ async fn serve(
                 #[allow(clippy::cast_precision_loss)]
                 client_sent.map_or(JValue::Null, |n| JValue::Num(n as f64)),
             ),
-            (
-                "timeZone",
-                JValue::from(user_zone.as_str()),
-            ),
+            ("timeZone", JValue::from(user_zone.as_str())),
             (
                 "sources",
                 JValue::obj([
@@ -3409,6 +3906,17 @@ async fn serve(
 }
 
 /// chat-lists.cjs safeChatId: the chat id as core keys its turn fences.
+/// noevia#4088: the names a personal box among `ids` offers that are also on the public list of tools.
+fn public_names_of_personal_boxes<'a>(boxes: &'a [Toolbox], ids: &[String]) -> Vec<&'a str> {
+    boxes
+        .iter()
+        .filter(|b| ids.contains(&b.id) && chat_egress::is_personal_box(&b.id))
+        .flat_map(|b| b.tools.iter())
+        .filter_map(|t| t.get("function").get("name").as_str())
+        .filter(|n| !chat_egress::is_personal_tool(n))
+        .collect()
+}
+
 fn safe_chat_id(id: &str) -> String {
     id.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -3479,6 +3987,93 @@ fn set_turn_fence(frame_fields: &mut [(String, JValue)], token: String) {
         if let Some((_, v)) = chat.iter_mut().find(|(k, _)| k == "turnFence") {
             *v = JValue::Str(token);
         }
+    }
+}
+
+/// L38 F8: what a turn's web decision and tool offer read, built in ONE place from the request body, the project
+/// and the person's saved tool choices. The server's turn reads the Diary flag, the web plan and the live tool
+/// policy only through this, so a test of it is a test of the live wiring (the call site holds none of them).
+struct TurnToolWiring {
+    /// How the web is decided: the person's choice and whether the automatic decision runs.
+    plan: web_need::Plan,
+    /// The live personal-tools gate (`ToolPolicy::for_turn`: gate on, the Diary flag, saved opt-ins and opt-outs).
+    policy: offer::ToolPolicy,
+}
+
+impl TurnToolWiring {
+    fn new(
+        body: &JValue,
+        project: Option<&JValue>,
+        prefs: &server_account::ToolPrefs,
+        has_web_box: bool,
+        compact: bool,
+        tools_possible: bool,
+    ) -> Self {
+        let diary_context = project
+            .is_some_and(|p| offer::is_diary_extras_project(p, retrieval::DIARY_EXTRAS_PROJECT));
+        let plan = web_need::plan(&web_need::Inputs {
+            web_mode: body.get("webMode").as_str(),
+            web_chip: body.get("webChip").as_bool(),
+            user_off: prefs
+                .off
+                .iter()
+                .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+            diary_context,
+            compact,
+            has_web_box,
+            tools_possible,
+        });
+        TurnToolWiring {
+            plan,
+            policy: offer::ToolPolicy::for_turn(
+                diary_context,
+                prefs.personal.clone(),
+                prefs.off.clone(),
+            ),
+        }
+    }
+
+    /// The last step of the web decision: the chip the offer and the tool gate read (an automatic "no" is a closed
+    /// web, never an unset chip) and the verdict for the decision log. `answer` as for [`web_need::conclude`].
+    fn decide(&self, message: &str, answer: Option<(&str, f64)>) -> web_need::Decided {
+        web_need::conclude(&self.plan, message, answer)
+    }
+}
+
+/// L38 F8: ask the decision service whether this message needs the web (`web.need`): `(selected id, confidence)`,
+/// or `None` for no answer (the service is unconfigured or down, it timed out or fell back). The message goes to
+/// the decision model only, which is local (the request forbids a cloud backend).
+async fn ask_web_need(app: &Arc<App>, message: &str) -> Option<(String, f64)> {
+    let (backend, timeout) = read_decision(app).await?;
+    let backend = backend?;
+    // The configured deadline, at most 3 s: this decision sits in front of the turn's first token.
+    let ms = match timeout {
+        JValue::Num(n) if n.is_finite() && n >= 1.0 => n.min(3000.0),
+        _ => 1500.0,
+    };
+    let state: String = message.chars().take(1000).collect();
+    let options = web_need::options();
+    let request = crate::chat_decision_native::Request {
+        purpose: web_need::PURPOSE,
+        question: web_need::QUESTION,
+        state_text: &state,
+        options: &options,
+        deadline_ms: &JValue::Num(ms),
+        temperature: Some(0.0),
+    };
+    let outer = Duration::from_secs_f64((ms + 250.0) / 1000.0);
+    match tokio::time::timeout(
+        outer,
+        crate::chat_decision_native::decide(&backend, &request),
+    )
+    .await
+    {
+        Ok(Ok(crate::chat_decision_native::Decided::Answered {
+            selected,
+            confidence,
+            ..
+        })) => Some((selected, confidence)),
+        _ => None,
     }
 }
 
@@ -3971,7 +4566,234 @@ mod fallback_3505_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn a_relayed_source_is_compared_decoded() {
+        let sourced = |source: &str| {
+            let body = format!(r#"{{"model":"m","source":{source}}}"#);
+            super::relayed_pick(body.as_bytes()).map(|p| p.sourced)
+        };
+        assert_eq!(sourced(r#""local""#), Some(false));
+        assert_eq!(sourced(r#""loc\u0061l""#), Some(false));
+        assert_eq!(sourced("null"), Some(false));
+        assert_eq!(sourced(r#""cli:claude-cli""#), Some(true));
+        assert_eq!(sourced("7"), Some(true));
+    }
+
     use super::*;
+
+    /// noevia#4088: a connected server's tool is personal even under a public tool's name.
+    #[cfg(feature = "rust-storage-reads")]
+    #[test]
+    fn a_personal_boxs_public_names_are_found_and_a_public_boxs_are_not() {
+        let boxed = |id: &str, names: &[&str]| {
+            let tools: Vec<String> = names
+                .iter()
+                .map(|n| format!(r#"{{"type":"function","function":{{"name":"{n}"}}}}"#))
+                .collect();
+            let text = format!(
+                r#"{{"id":"{id}","server":"{id}","tools":[{}]}}"#,
+                tools.join(",")
+            );
+            parse_toolbox(&js_json::wtf16::parse(&text).unwrap(), true).unwrap()
+        };
+        let boxes = [
+            boxed("web-search", &["tavily_search"]),
+            boxed("acme", &["project_search", "acme_lookup"]),
+            boxed("not-picked", &["get_current_time"]),
+        ];
+        let ids = ["web-search".to_owned(), "acme".to_owned()];
+        assert_eq!(
+            public_names_of_personal_boxes(&boxes, &ids),
+            vec!["project_search"]
+        );
+    }
+
+    fn body(json: &str) -> JValue {
+        wtf16::parse(json).unwrap()
+    }
+    fn diary_project() -> JValue {
+        JValue::obj([("id", JValue::from(retrieval::DIARY_EXTRAS_PROJECT))])
+    }
+    fn prefs(personal: &[&str], off: &[&str]) -> server_account::ToolPrefs {
+        server_account::ToolPrefs {
+            personal: personal.iter().map(|s| s.to_string()).collect(),
+            off: off.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    fn wire(b: &str, project: Option<&JValue>, p: &server_account::ToolPrefs) -> TurnToolWiring {
+        TurnToolWiring::new(&body(b), project, p, true, false, true)
+    }
+
+    /// L38 F8 T2 round 2: the call site holds none of the three wirings, so only the helper can regress them.
+    #[test]
+    fn the_server_reads_the_diary_flag_the_plan_and_the_policy_only_through_the_wiring() {
+        let src = include_str!("chat_prepare_native.rs");
+        let live = &src[..src.find("#[cfg(test)]").unwrap()];
+        for needle in [
+            "ToolPolicy::for_turn(",
+            "web_need::Inputs {",
+            "get(\"webChip\")",
+            "get(\"webMode\")",
+            "is_diary_extras_project(",
+            "web_need::conclude(",
+        ] {
+            assert_eq!(
+                live.matches(needle).count(),
+                1,
+                "{needle} only in the wiring"
+            );
+        }
+        for never in [
+            "ToolPolicy {",
+            "ToolPolicy::default",
+            "personal_gate",
+            "personal_on:",
+        ] {
+            assert_eq!(
+                live.matches(never).count(),
+                0,
+                "{never} is built by the wiring's callee only"
+            );
+        }
+        assert!(live.contains("TurnToolWiring::new("));
+        assert!(live.contains("wiring.decide("));
+        assert!(live.contains("wiring.policy"));
+    }
+
+    #[test]
+    fn the_diary_flag_and_the_policy_follow_the_diary_extras_project_only() {
+        let d = diary_project();
+        let other = JValue::obj([("id", JValue::from("some-project"))]);
+        let in_diary = wire("{}", Some(&d), &prefs(&[], &[]));
+        assert!(in_diary.policy.diary_context);
+        // The Diary turn offers the Diary box without a pick; a project turn does not.
+        assert!(in_diary.policy.allows("diary", false));
+        for project in [Some(&other), None] {
+            let w = wire("{}", project, &prefs(&[], &[]));
+            assert!(!w.policy.diary_context);
+            assert!(!w.policy.allows("diary", false));
+            assert!(
+                w.policy.allows("diary", true),
+                "a turn or project pick still offers it"
+            );
+        }
+    }
+
+    #[test]
+    fn the_policy_is_the_live_gate_with_the_persons_saved_choices() {
+        let w = wire(
+            "{}",
+            None,
+            &prefs(&["gdrive"], &["storage-files", "web-search"]),
+        );
+        assert!(w.policy.personal_gate);
+        assert!(w.policy.allows("gdrive", false), "a saved opt-in opens it");
+        assert!(
+            !w.policy.allows("nextcloud-files", false),
+            "the default is off outside the Diary"
+        );
+        assert!(
+            !w.policy.allows("storage-files", true),
+            "a saved opt-out beats even a pick"
+        );
+        assert!(w.policy.allows("core", false));
+        assert!(!w.policy.allows("web-search", false));
+    }
+
+    #[test]
+    fn the_plan_reads_webmode_then_the_chip_then_the_saved_opt_out() {
+        use web_need::WebChoice::{Auto, Off, On};
+        let none = prefs(&[], &[]);
+        assert_eq!(wire("{}", None, &none).plan.choice, Auto);
+        assert_eq!(
+            wire(r#"{"webMode":"on","webChip":false}"#, None, &none)
+                .plan
+                .choice,
+            On
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"off","webChip":true}"#, None, &none)
+                .plan
+                .choice,
+            Off
+        );
+        assert_eq!(wire(r#"{"webChip":true}"#, None, &none).plan.choice, On);
+        assert_eq!(
+            wire(r#"{"webChip":false}"#, None, &none).plan.choice,
+            Auto,
+            "chip OFF alone is no choice"
+        );
+        assert_eq!(
+            wire("{}", None, &prefs(&[], &["web-search"])).plan.choice,
+            Off
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"on"}"#, None, &prefs(&[], &["web-search"]))
+                .plan
+                .choice,
+            On
+        );
+    }
+
+    #[test]
+    fn the_automatic_decision_runs_only_where_it_can_matter() {
+        let none = prefs(&[], &[]);
+        let d = diary_project();
+        let run = |project: Option<&JValue>, web_box: bool, compact: bool, tools: bool| {
+            TurnToolWiring::new(&body("{}"), project, &none, web_box, compact, tools)
+                .plan
+                .evaluate
+        };
+        assert!(run(None, true, false, true));
+        assert!(!run(Some(&d), true, false, true), "never in the Diary");
+        assert!(
+            !run(None, false, false, true),
+            "no web box in the catalogue"
+        );
+        assert!(!run(None, true, true, true), "a compaction turn");
+        assert!(
+            !run(None, true, false, false),
+            "a model that takes no tools"
+        );
+    }
+
+    #[test]
+    fn the_chip_the_offer_reads_is_the_decided_one_never_the_raw_body_chip() {
+        let none = prefs(&[], &[]);
+        // Automatic, the rules say no web: the chip is OFF (closed), not unset.
+        let w = wire("{}", None, &none);
+        assert_eq!(
+            w.decide("tell me a story about a fox", None).chip,
+            Some(false)
+        );
+        // Automatic with a clear web message: ON.
+        assert_eq!(
+            w.decide("what's the weather in Osaka today", None).chip,
+            Some(true)
+        );
+        // A webMode on / off wins over a chip the body also carries.
+        assert_eq!(
+            wire(r#"{"webMode":"on","webChip":false}"#, None, &none)
+                .decide("hi", None)
+                .chip,
+            Some(true)
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"off","webChip":true}"#, None, &none)
+                .decide("weather in Osaka", None)
+                .chip,
+            Some(false)
+        );
+        // The Diary never opens the web by itself.
+        let d = diary_project();
+        assert_eq!(
+            wire("{}", Some(&d), &none)
+                .decide("what's the weather in Osaka today", None)
+                .chip,
+            Some(false)
+        );
+    }
+
     #[test]
     fn port6g_turn_fence_helpers_fail_closed() {
         let tok = "0123456789abcdef0123456789abcdef".to_owned();
@@ -4229,6 +5051,204 @@ mod explicit_role_thinking_tests {
             "m",
             &[]
         ));
+    }
+
+    #[test]
+    fn per_slot_ctx_handles_parallel_kv_unified_precedence_and_n_ctx_train_4118() {
+        use prompt_framing::json::Value;
+        let empty = Value::Obj(Vec::new());
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+
+        // Split KV (kv-unified=false): divide by --parallel / -np.
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "32768", "--parallel", "2"]),
+                None,
+                "m"
+            ),
+            Some(16384)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(&empty, &s(&["--n-ctx", "65536", "-np=4"]), None, "m"),
+            Some(16384)
+        );
+        // Step B unified KV (kv-unified=true via CLI flag): full context per slot!
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2", "--kv-unified"]),
+                None,
+                "m"
+            ),
+            Some(131072)
+        );
+        // INI kv-unified=true applies per-slot full context; CLI --no-kv-unified overrides it.
+        let ini = "[*]\nkv-unified = true\n[m]\nparallel = 2\n";
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2"]),
+                Some(ini),
+                "m"
+            ),
+            Some(131072)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&["--ctx-size", "131072", "--parallel", "2", "--no-kv-unified"]),
+                Some(ini),
+                "m"
+            ),
+            Some(65536)
+        );
+        // Last flag wins for --ctx-size and --parallel.
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &empty,
+                &s(&[
+                    "-c",
+                    "8192",
+                    "--ctx-size=32768",
+                    "-np",
+                    "4",
+                    "--parallel",
+                    "2"
+                ]),
+                None,
+                "m"
+            ),
+            Some(16384)
+        );
+        // --ctx-size 0 resolves via meta.n_ctx_train.
+        let k = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let with_train = Value::Obj(vec![(
+            k("meta"),
+            Value::Obj(vec![(k("n_ctx_train"), Value::Num(262_144.0))]),
+        )]);
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &with_train,
+                &s(&["--ctx-size", "0", "--parallel", "2", "--kv-unified"]),
+                None,
+                "m"
+            ),
+            Some(262_144)
+        );
+        assert_eq!(
+            per_slot_ctx_from_row(
+                &with_train,
+                &s(&["--ctx-size", "0", "--parallel", "2"]),
+                None,
+                "m"
+            ),
+            Some(131_072)
+        );
+    }
+
+    #[test]
+    fn size_gb_from_row_and_estimate_turn_input_tokens_4118() {
+        use prompt_framing::json::Value;
+        let k = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let row_gb = Value::Obj(vec![(k("sizeGb"), Value::Num(24.5))]);
+        assert_eq!(size_gb_from_row(&row_gb), Some(24.5));
+        let row_bytes = Value::Obj(vec![(k("size"), Value::Num(16_000_000_000.0))]);
+        assert_eq!(size_gb_from_row(&row_bytes), Some(16.0));
+        let row_meta = Value::Obj(vec![(
+            k("meta"),
+            Value::Obj(vec![(k("size"), Value::Num(8_500_000_000.0))]),
+        )]);
+        assert_eq!(size_gb_from_row(&row_meta), Some(8.5));
+        let row_small = Value::Obj(vec![(k("size"), Value::Num(512.0))]);
+        assert_eq!(size_gb_from_row(&row_small), None);
+
+        let hist = JValue::Arr(vec![JValue::obj([
+            ("role", JValue::from("user")),
+            ("content", JValue::from("a".repeat(400))),
+        ])]);
+        let tasks = vec![JValue::obj([("title", JValue::from("b".repeat(400)))])];
+        let without_tools = estimate_turn_input_tokens(
+            &"m".repeat(400),
+            &hist,
+            Some(&"f".repeat(400)),
+            Some(&vec![b'i'; 400]),
+            Some(&vec![b'r'; 400]),
+            &tasks,
+            false,
+        );
+        let with_tools = estimate_turn_input_tokens(
+            &"m".repeat(400),
+            &hist,
+            Some(&"f".repeat(400)),
+            Some(&vec![b'i'; 400]),
+            Some(&vec![b'r'; 400]),
+            &tasks,
+            true,
+        );
+        assert!(without_tools >= 600, "got {without_tools}");
+        assert_eq!(with_tools, without_tools + TOOL_SCHEMA_ALLOWANCE_TOKENS);
+    }
+
+    #[test]
+    fn template_allows_tools_consults_tools_gate_cache_4118() {
+        let model = "qa-4118-gate-cached-no-tools";
+        assert!(template_allows_tools(model));
+        crate::chat_tool_move_native::gate().mark_unsupported(model);
+        assert!(
+            !template_allows_tools(model),
+            "template_allows_tools must consult chat_tool_move_native::gate() cached verdicts"
+        );
+    }
+
+    #[test]
+    fn enforce_effort_cap_caps_members_not_admins_4202() {
+        use chat_prepare::effort::Effort;
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Default, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "default"),
+            Effort::Default
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Low, "default"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "high"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::High, "low"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::Default, "low"),
+            Effort::Default
+        );
+    }
+}
+
+/// Enforces the admin-configured member thinking cap (#4202). Admins keep their chosen effort;
+/// non-admin members are clamped to `max_effort` on the server regardless of client payload.
+fn enforce_effort_cap(
+    role: server_auth::Role,
+    chosen: chat_prepare::effort::Effort,
+    max_effort: &str,
+) -> chat_prepare::effort::Effort {
+    if role == server_auth::Role::Admin {
+        return chosen;
+    }
+    match server_reasoning_settings::cap_effort(chosen.as_str(), max_effort) {
+        "low" => chat_prepare::effort::Effort::Low,
+        "high" => chat_prepare::effort::Effort::High,
+        _ => chat_prepare::effort::Effort::Default,
     }
 }
 

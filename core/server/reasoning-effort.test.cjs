@@ -102,3 +102,17 @@ test('explicit context budget is never raised or removed by high effort',async()
  const response=await requestWithEffort(async(_,options)=>{requests.push(JSON.parse(options.body));return new Response('max_tokens unsupported',{status:400});},p.baseUrl,{}, {model:'synthetic',messages:[],max_tokens:2048},p,'synthetic','high',()=>{});
  assert.equal(response.status,400);assert.equal(requests.length,1);assert.equal(requests[0].max_tokens,2048);
 });
+
+const { capEffort } = require('./reasoning-effort.cjs');
+
+test('capEffort enforces admin allowed maximum (#4202)', () => {
+  assert.equal(capEffort('high', 'low'), 'low');
+  assert.equal(capEffort('default', 'low'), 'low');
+  assert.equal(capEffort('low', 'low'), 'low');
+  assert.equal(capEffort('high', 'default'), 'default');
+  assert.equal(capEffort('default', 'default'), 'default');
+  assert.equal(capEffort('low', 'default'), 'low');
+  assert.equal(capEffort('high', 'high'), 'high');
+  assert.equal(capEffort('high', undefined), 'high');
+  assert.equal(capEffort('bogus', 'low'), 'low');
+});

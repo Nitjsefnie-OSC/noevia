@@ -1,0 +1,85 @@
+# The walls of an autonomous agent sandbox (bounded autonomy, Tier 1). Automatic tool approval may
+# be switched on only for a container started from this file that passes attest.py and test-walls.sh.
+#
+# The sandbox has one writable bind mount (its tools folder), one network with no route anywhere,
+# and one peer on it: sandbox-model-proxy. Nothing else is mounted, and it holds no credential.
+services:
+  sandbox:
+    image: ${SANDBOX_IMAGE:?set SANDBOX_IMAGE}
+    user: "${SANDBOX_UID:-10000}:${SANDBOX_GID:-10000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    privileged: false
+    ipc: private
+    pids_limit: 512
+    mem_limit: ${SANDBOX_MEMORY:-4g}
+    memswap_limit: ${SANDBOX_MEMORY:-4g}
+    cpus: ${SANDBOX_CPUS:-4}
+    ulimits:
+      core: 0
+      fsize: 268435456
+      nofile: 4096
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    environment:
+      HOME: /tmp
+      OPENAI_BASE_URL: http://model-proxy-inner:8790/v1
+      # Not a credential: clients insist on a value. The proxy sends its own token.
+      OPENAI_API_KEY: none
+      HTTP_PROXY: http://model-proxy-inner:8790
+      HTTPS_PROXY: http://model-proxy-inner:8790
+      NO_PROXY: model-proxy-inner
+    volumes:
+      - type: bind
+        source: ${SANDBOX_TOOLS_DIR:?set SANDBOX_TOOLS_DIR}
+        target: /tools
+        bind:
+          create_host_path: false
+    working_dir: /tools
+    networks: [inner]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  model-proxy:
+    image: ${PROXY_IMAGE:?set PROXY_IMAGE (a glibc base image pinned by digest)}
+    entrypoint: ["/usr/local/bin/sandbox-model-proxy"]
+    user: "${PROXY_UID:-65532}:${PROXY_GID:-65532}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ipc: private
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1
+    environment:
+      SMP_LISTEN: model-proxy-inner:8790
+      SMP_GATEWAY: ${SMP_GATEWAY:?host:port of the model gateway}
+      SMP_GATE: ${SMP_GATE:?host:port of the inference gate}
+      SMP_GATEWAY_TOKEN_FILE: /run/smp/gateway-token
+      SMP_GATE_TOKEN_FILE: /run/smp/gate-token
+    volumes:
+      - ${SMP_BINARY:?path of the sandbox-model-proxy binary}:/usr/local/bin/sandbox-model-proxy:ro
+      # A service token with `inference:local` and no other scope (the proxy asks the gateway and
+      # serves nothing otherwise), and the gate's agent-lane token.
+      - ${SMP_GATEWAY_TOKEN_FILE:?}:/run/smp/gateway-token:ro
+      - ${SMP_GATE_TOKEN_FILE:?}:/run/smp/gate-token:ro
+    networks:
+      inner:
+        aliases: [model-proxy-inner]
+      outer: {}
+    restart: unless-stopped
+
+networks:
+  inner:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      # The host gets no address on this bridge, so it is not reachable either.
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  outer:
+    driver: bridge

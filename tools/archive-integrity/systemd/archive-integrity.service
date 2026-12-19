@@ -1,0 +1,12 @@
+[Unit]
+Description=Archive integrity check (manifest vs disk, read-only over ssh)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# ARCHIVE_HOST, ARCHIVE_DIR, ARCHIVE_SSH_OPTS, ARCHIVE_INBOX, ARCHIVE_STATE: see README.md. No secrets belong in this file.
+EnvironmentFile=%h/.config/archive-integrity.env
+ExecStart=/usr/bin/python3 %h/archive-integrity/archive_integrity.py
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=3h

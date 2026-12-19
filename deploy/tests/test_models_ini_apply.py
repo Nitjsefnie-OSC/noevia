@@ -287,5 +287,67 @@ class FlashNextSpecDraftNMaxSection(unittest.TestCase):
             self.assertIn("spec-draft-n-max = 3", live.read_text())
 
 
+
+class LiveFastpathAutoSections(unittest.TestCase):
+    """All 5 active production sections enable GGML_SYCL_FASTPATH_AUTO=1 and omit promoted manual flags."""
+
+    PROMOTED_MANUAL_ENVS = {
+        "env.GGML_SYCL_SPARSE_FA",
+        "env.GGML_SYCL_INDEXER_DPAS",
+        "env.GGML_SYCL_ASYNC_H2D",
+        "env.GGML_SYCL_ASYNC_EVENT_WAIT",
+        "env.GGML_SYCL_MMID_GLU_FUSED",
+        "env.GGML_SYCL_F32_MMV_FAST",
+        "env.GGML_SYCL_Q8_1_CACHE",
+        "env.GGML_SYCL_MMID_GROUPED",
+        "env.GGML_SYCL_HC_FUSED",
+    }
+
+    LIVE_SECTIONS = {
+        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini": "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS",
+        "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini": "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL",
+        "gemma-4-26B-A4B-it-abliterated-Q4_K.16k.ini": "gemma-4-26B-A4B-it-abliterated-Q4_K",
+        "gemma-4-E4B-it-abliterated-Q4_K.48k.ini": "gemma-4-E4B-it-abliterated-Q4_K",
+        "Inkling-2-Mini-abliterated-IQ4_NL.64k.ini": "Inkling-2-Mini-abliterated-IQ4_NL",
+    }
+
+    def test_all_live_sections_enable_auto_and_drop_promoted_manual_flags(self):
+        for fname, header in self.LIVE_SECTIONS.items():
+            sec = D / fname
+            self.assertTrue(sec.exists(), fname)
+            self.assertEqual(apply.header_of(sec.read_text()), header, fname)
+            vals = kv(sec)
+            self.assertEqual(vals.get("env.GGML_SYCL_FASTPATH_AUTO"), "1", fname)
+            self.assertEqual(vals.get("env.GGML_SYCL_FASTPATH_REPORT"), "1", fname)
+            leaked = self.PROMOTED_MANUAL_ENVS & set(vals)
+            self.assertEqual(leaked, set(), f"{fname} still sets AUTO-promoted flags: {leaked}")
+            with tempfile.TemporaryDirectory() as td:
+                live = pathlib.Path(td, "models.ini")
+                live.write_text(f"version = 1\n\n[{header}]\nctx-size = 4096\n")
+                rc, _ = run("--ini", str(live), "--section", str(sec), "--apply")
+                self.assertEqual(rc, 0, fname)
+                self.assertIn("env.GGML_SYCL_FASTPATH_AUTO = 1", live.read_text(), fname)
+
+    def test_per_model_guardrails_stay_explicit(self):
+        fn = kv(D / "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini")
+        self.assertEqual(fn["ctx-size"], "262144")
+        self.assertEqual(fn["cache-ram"], "12288")
+        self.assertEqual(fn["spec-draft-n-max"], "3")
+        self.assertEqual(fn["spec-draft-sampling"], "probabilistic")
+
+        q4 = kv(D / "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini")
+        self.assertEqual(q4["tensor-split"], "45,55")
+        self.assertEqual(q4["cache-ram"], "8192")
+        self.assertEqual(q4["spec-draft-sampling"], "probabilistic")
+
+        e4b = kv(D / "gemma-4-E4B-it-abliterated-Q4_K.48k.ini")
+        self.assertEqual(e4b["device"], "SYCL0")
+        self.assertEqual(e4b["env.ONEAPI_DEVICE_SELECTOR"], "level_zero:0")
+
+        ink = kv(D / "Inkling-2-Mini-abliterated-IQ4_NL.64k.ini")
+        self.assertEqual(ink["ctx-size"], "65536")
+        self.assertEqual(ink["tensor-split"], "13,87")
+        self.assertEqual(ink["env.GGML_SYCL_FASTPATH_ARCH"], "inkling2")
+
 if __name__ == "__main__":
     unittest.main()

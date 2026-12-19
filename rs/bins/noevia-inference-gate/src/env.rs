@@ -135,8 +135,11 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         match read(name) {
             None => Ok(None),
             Some(token) => {
-                if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-                    return Err(format!("{name} must be 1 to 256 printable characters"));
+                if token.len() < 16
+                    || token.len() > 256
+                    || !token.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                {
+                    return Err(format!("{name} must be 16 to 256 printable characters"));
                 }
                 Ok(Some(token))
             }
@@ -144,12 +147,34 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     };
     let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
     let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
-    // One secret for both lanes would let an agent claim the user lane.
-    if user_token.is_some() && user_token == agent_token {
-        return Err(
-            "INFERENCE_GATE_USER_TOKEN and INFERENCE_GATE_AGENT_TOKEN must be different secrets"
-                .into(),
-        );
+    let hermes_agent_token = lane_token("INFERENCE_GATE_HERMES_AGENT_TOKEN")?;
+    let require_token = match read("INFERENCE_GATE_REQUIRE_TOKEN") {
+        None => false,
+        Some(v) => match v.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => return Err("INFERENCE_GATE_REQUIRE_TOKEN must be 1/true or 0/false".into()),
+        },
+    };
+    // Every credential is its own secret. One value for two of them would let the holder of one
+    // use the other: an agent the user lane, any lane the admin surface (sent as the admin
+    // header); and the Hermes instance could no longer be revoked, or told apart, alone. The
+    // error names the variables, never the value.
+    let secrets = [
+        ("GATE_ADMIN_TOKEN", admin_token.as_deref()),
+        ("INFERENCE_GATE_USER_TOKEN", user_token.as_deref()),
+        ("INFERENCE_GATE_AGENT_TOKEN", agent_token.as_deref()),
+        (
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+            hermes_agent_token.as_deref(),
+        ),
+    ];
+    for (i, (a, x)) in secrets.iter().enumerate() {
+        for (b, y) in secrets.iter().skip(i + 1) {
+            if x.is_some() && x == y {
+                return Err(format!("{a} and {b} must be different secrets"));
+            }
+        }
     }
     let slots = match read("INFERENCE_GATE_SLOTS") {
         None => 0,
@@ -176,6 +201,48 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         slots,
         max_background_wait_ms,
     };
+    let parse_bool_env = |name: &str, default: bool| -> Result<bool, String> {
+        match read(name) {
+            None => Ok(default),
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Ok(true),
+                "0" | "false" | "no" | "off" => Ok(false),
+                _ => Err(format!("{name} must be a boolean (0/1/true/false)")),
+            },
+        }
+    };
+    // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
+    // user-facing caller are not broken on upgrade.
+    let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
+    let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
+        None => None,
+        Some(v) => match v.parse::<u32>() {
+            Ok(0) => None,
+            Ok(n) if (1..=8192).contains(&n) => Some(n),
+            _ => {
+                return Err(
+                    "GATE_LOW_REASONING_BUDGET_TOKENS must be a whole number from 0 to 8192".into(),
+                )
+            }
+        },
+    };
+    let low_reasoning_budget_models: std::collections::HashSet<String> =
+        match read("GATE_LOW_REASONING_BUDGET_MODELS") {
+            None => std::collections::HashSet::new(),
+            Some(v) => {
+                let mut set = std::collections::HashSet::new();
+                for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !inference_admission::config::valid_model_id(item) {
+                        return Err(format!(
+                            "GATE_LOW_REASONING_BUDGET_MODELS contains invalid model id {item:?}"
+                        ));
+                    }
+                    set.insert(item.to_owned());
+                }
+                set
+            }
+        };
+    let hermes_preserve_reasoning = parse_bool_env("GATE_HERMES_PRESERVE_REASONING", true)?;
     Ok(GateConfig {
         listen,
         upstream,
@@ -202,6 +269,12 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         default_class,
         user_token,
         agent_token,
+        hermes_agent_token,
+        require_token,
+        automated_no_load,
+        low_reasoning_budget_tokens,
+        low_reasoning_budget_models,
+        hermes_preserve_reasoning,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -273,12 +346,117 @@ mod tests {
         let base = ("GATE_UPSTREAM", "http://router:8080");
         let err = from_env(env(&[
             base,
-            ("INFERENCE_GATE_USER_TOKEN", "same-secret"),
-            ("INFERENCE_GATE_AGENT_TOKEN", "same-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "same-synthetic-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "same-synthetic-secret"),
         ]))
         .unwrap_err();
         assert!(err.contains("different"), "{err}");
-        assert!(!err.contains("same-secret"), "{err}");
+        assert!(!err.contains("same-synthetic-secret"), "{err}");
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn no_two_credentials_share_a_secret() {
+        // Each pair of admin, user, agent and Hermes agent, set to one value: refused, naming
+        // both variables and never the value. The other two stay distinct and set.
+        let names = [
+            "GATE_ADMIN_TOKEN",
+            "INFERENCE_GATE_USER_TOKEN",
+            "INFERENCE_GATE_AGENT_TOKEN",
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+        ];
+        let own = [
+            "synthetic-admin-secret-0123",
+            "synthetic-user-secret-0123",
+            "synthetic-agent-secret-0123",
+            "synthetic-hermes-secret-0123",
+        ];
+        let shared = "synthetic-shared-secret-0123";
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                let mut pairs = vec![("GATE_UPSTREAM", "http://router:8080")];
+                for (k, name) in names.iter().enumerate() {
+                    pairs.push((name, if k == i || k == j { shared } else { own[k] }));
+                }
+                let err = from_env(env(&pairs)).unwrap_err();
+                assert!(
+                    err.contains(names[i]) && err.contains(names[j]),
+                    "{} = {}: {err}",
+                    names[i],
+                    names[j]
+                );
+                assert!(!err.contains(shared), "{err}");
+            }
+        }
+        let mut pairs = vec![("GATE_UPSTREAM", "http://router:8080")];
+        pairs.extend(names.iter().copied().zip(own));
+        assert!(from_env(env(&pairs)).is_ok(), "four distinct secrets");
+    }
+
+    #[test]
+    fn lane_tokens_are_at_least_16_characters() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for name in [
+            "INFERENCE_GATE_USER_TOKEN",
+            "INFERENCE_GATE_AGENT_TOKEN",
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+        ] {
+            let err = from_env(env(&[base, (name, "fifteen-chars-x")])).unwrap_err();
+            assert!(err.contains(name) && err.contains("16"), "{err}");
+            assert!(!err.contains("fifteen-chars-x"), "{err}");
+            assert!(from_env(env(&[base, (name, "sixteen-chars-xy")])).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_empty_or_blank_hermes_agent_token_is_unset() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for blank in ["", "   "] {
+            let c = from_env(env(&[base, ("INFERENCE_GATE_HERMES_AGENT_TOKEN", blank)])).unwrap();
+            assert_eq!(c.hermes_agent_token, None, "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn the_hermes_agent_token_is_its_own_secret() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(
+            from_env(env(&[base])).unwrap().hermes_agent_token.is_none(),
+            "unset: revoked"
+        );
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "a-synthetic-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-synthetic-agent-secret"),
+            ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "a-hermes-agent-secret"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            c.hermes_agent_token.as_deref(),
+            Some("a-hermes-agent-secret")
+        );
+        for other in ["INFERENCE_GATE_USER_TOKEN", "INFERENCE_GATE_AGENT_TOKEN"] {
+            let err = from_env(env(&[
+                base,
+                (other, "shared-synthetic-secret"),
+                (
+                    "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+                    "shared-synthetic-secret",
+                ),
+            ]))
+            .unwrap_err();
+            assert!(
+                err.contains("INFERENCE_GATE_HERMES_AGENT_TOKEN"),
+                "{other}: {err}"
+            );
+            assert!(!err.contains("shared-synthetic-secret"), "{other}: {err}");
+        }
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "has space"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_HERMES_AGENT_TOKEN"), "{err}");
     }
 
     #[test]
@@ -306,15 +484,15 @@ mod tests {
         let c = from_env(env(&[
             base,
             ("INFERENCE_GATE_DEFAULT_CLASS", "Agent"),
-            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
-            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "a-synthetic-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-synthetic-agent-secret"),
             ("INFERENCE_GATE_SLOTS", "2"),
             ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "30"),
         ]))
         .unwrap();
         assert_eq!(c.default_class, Priority::Agent);
-        assert_eq!(c.user_token.as_deref(), Some("a-user-secret"));
-        assert_eq!(c.agent_token.as_deref(), Some("an-agent-secret"));
+        assert_eq!(c.user_token.as_deref(), Some("a-synthetic-user-secret"));
+        assert_eq!(c.agent_token.as_deref(), Some("an-synthetic-agent-secret"));
         assert_eq!(c.policy.slots, 2);
         assert_eq!(c.policy.max_background_wait_ms, 30_000);
         for bad in [
@@ -439,5 +617,105 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!((ok.max_body_bytes, ok.max_buffered_bytes), (4097, 10240));
+    }
+
+    #[test]
+    fn require_token_flag_parses_strictly() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(!from_env(env(&[base])).unwrap().require_token);
+        for off in ["0", "false", "FALSE", "no", "off", ""] {
+            assert!(
+                !from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", off)]))
+                    .unwrap()
+                    .require_token,
+                "{off}"
+            );
+        }
+        for on in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(
+                from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", on)]))
+                    .unwrap()
+                    .require_token,
+                "{on}"
+            );
+        }
+        let err = from_env(env(&[base, ("INFERENCE_GATE_REQUIRE_TOKEN", "maybe")])).unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_REQUIRE_TOKEN"), "{err}");
+    }
+
+    #[test]
+    fn automated_no_load_defaults_false_even_when_user_token_set() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let cfg = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "synthetic-user-secret-01"),
+            (
+                "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+                "synthetic-hermes-secret-01",
+            ),
+        ]))
+        .unwrap();
+        assert!(!cfg.automated_no_load);
+        assert_eq!(cfg.low_reasoning_budget_tokens, None);
+        assert!(cfg.low_reasoning_budget_models.is_empty());
+        assert!(cfg.hermes_preserve_reasoning);
+    }
+
+    #[test]
+    fn automated_no_load_and_low_budget_parse_strictly() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for (raw, want) in [
+            ("1", true),
+            ("true", true),
+            ("YES", true),
+            ("on", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+            ("OFF", false),
+        ] {
+            let cfg = from_env(env(&[base, ("INFERENCE_GATE_AUTOMATED_NO_LOAD", raw)])).unwrap();
+            assert_eq!(cfg.automated_no_load, want, "{raw}");
+        }
+        assert!(from_env(env(&[base, ("INFERENCE_GATE_AUTOMATED_NO_LOAD", "maybe")])).is_err());
+
+        assert_eq!(
+            from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", "0")]))
+                .unwrap()
+                .low_reasoning_budget_tokens,
+            None
+        );
+        for ok in ["1", "128", "8192"] {
+            assert_eq!(
+                from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", ok)]))
+                    .unwrap()
+                    .low_reasoning_budget_tokens,
+                Some(ok.parse().unwrap())
+            );
+        }
+        for bad in ["-1", "8193", "abc"] {
+            assert!(
+                from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_TOKENS", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+
+        let cfg = from_env(env(&[
+            base,
+            (
+                "GATE_LOW_REASONING_BUDGET_MODELS",
+                "NemoChonk-Nano-95B, Other-Model",
+            ),
+            ("GATE_HERMES_PRESERVE_REASONING", "0"),
+        ]))
+        .unwrap();
+        assert!(cfg
+            .low_reasoning_budget_models
+            .contains("NemoChonk-Nano-95B"));
+        assert!(cfg.low_reasoning_budget_models.contains("Other-Model"));
+        assert!(!cfg.hermes_preserve_reasoning);
+
+        assert!(from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_MODELS", "badid")])).is_err());
+        assert!(from_env(env(&[base, ("GATE_HERMES_PRESERVE_REASONING", "maybe")])).is_err());
     }
 }

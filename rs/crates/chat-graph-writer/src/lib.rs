@@ -88,11 +88,13 @@
 //! wires it into the chat flow.
 
 pub mod audit;
+pub mod changes;
 mod date;
 mod doc;
 pub mod fs;
 #[cfg(test)]
 mod locate_tests;
+pub mod memory;
 pub mod names;
 pub mod reader;
 pub mod root;
@@ -107,8 +109,8 @@ pub use date::journal_stem;
 pub use doc::OWNED_PROP;
 pub use fs::MAX_EXISTING_BYTES;
 pub use reader::{
-    ContextPage, GraphContext, GraphReader, ReadLimits, Relation, Target, DEFAULT_MAX_PAGES,
-    DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
+    ContextPage, Enumeration, GraphContext, GraphReader, HideFn, PageBlock, PageDump, ReadLimits,
+    Relation, Target, DEFAULT_MAX_PAGES, DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
 };
 pub use text::MAX_MESSAGE_BYTES;
 
@@ -171,6 +173,11 @@ pub enum GraphError {
     EmptyMessageId,
     /// A scope's folder belongs to another id (its marker names one), or has no usable marker.
     ScopeMismatch,
+    /// A memory change without a target, a reason or an author: nothing was written.
+    InvalidChange,
+    /// The memory-change page has no room for another change: nothing was written (the change would not
+    /// survive a reload, so it is refused instead of recorded and lost).
+    ChangeLogFull,
     Io(std::io::ErrorKind),
 }
 
@@ -188,6 +195,10 @@ impl std::fmt::Display for GraphError {
             GraphError::LockTimeout => f.write_str("graph lock not free in time"),
             GraphError::EmptyMessageId => f.write_str("message without an id"),
             GraphError::ScopeMismatch => f.write_str("scope folder belongs to another id"),
+            GraphError::InvalidChange => {
+                f.write_str("memory change needs a target, a reason and an author")
+            }
+            GraphError::ChangeLogFull => f.write_str("memory change page is full"),
             GraphError::Io(k) => write!(f, "graph write failed: {k}"),
         }
     }

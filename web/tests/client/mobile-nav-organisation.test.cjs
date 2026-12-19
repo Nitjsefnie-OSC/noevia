@@ -1,7 +1,6 @@
 'use strict';
-// Mobile navigation organisation: the bottom bar owns Chat, Agents, Diary and More; the mobile sidebar keeps
-// only quick actions and chats; More groups Projects (and Spaces, Assistants, Engine) under Workspace and Settings
-// under App; the Settings dialog has a search field, and on a phone its page chooser keeps clear of the close button.
+// Mobile navigation organisation: the bottom bar owns Chat, Agents, Diary and More; there is no sidebar on a phone (L47): More
+// holds the pages and the mode's list; the Settings dialog has a search field, and on a phone its page chooser keeps clear of the close button.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,45 +10,36 @@ const read = (p) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8'
 const appShell = read('v2/shell/AppShell.tsx');
 const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
-const shellEn = read('v2/i18n/shell/en-GB.ts');
 
-test('the mobile bottom bar is Chat, Agents, Diary and More', () => {
-  assert.match(appShell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(appShell, /const MORE_SURFACES: Surface\[\] = \['projects', /);
+test('the mobile bottom bar is Agents, Chat, Diary and More, one definition for every mode (L38 PR 4)', () => {
+  const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
+  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'diary'], 'the order of the desktop mode switch');
+  assert.match(appShell, /data-phone-tab="more"/);
 });
 
-test('the mobile sidebar drops the surface links it duplicates from the bottom bar', () => {
-  assert.match(appShell, /rail=\{layout\.rail\.filter\(\(e\) => e\.id !== 'surfaces'\)\}/);
+test('a phone has no sidebar: More draws the same mode list as the desktop rail', () => {
+  assert.match(appShell, /<RailList mode=\{railMode\}[^>]*rail=\{layout\.rail\}/, 'More draws the mode list; the modes are the bottom bar');
+  assert.doesNotMatch(appShell, /RailSections|SheetContent side="left"/);
 });
 
-test('More groups Projects under Workspace, and Models and Settings under System', () => {
-  const workspace = appShell.indexOf("{t('shell.more.workspace')}</div>");
-  const projects = appShell.indexOf("go('projects'); setMoreOpen(false);");
-  const app = appShell.indexOf("{t('shell.more.app')}</div>");
-  const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
-  const settingsButton = appShell.indexOf('setMoreOpen(false); openSettingsPage();');
-  assert.ok(workspace > 0 && app > 0, 'both group headings are there');
-  assert.ok(workspace < projects && projects < app && app < engine && engine < settingsButton, 'Workspace: Projects …, then System: … Models, Settings');
-  assert.match(shellEn, /"shell\.more\.workspace": "Workspace"/);
-  assert.match(shellEn, /"shell\.more\.app": "System"/);
+test('More is one tile grid (apps, then pages), then the mode list, with the profile button pinned last', () => {
+  const at = (s) => appShell.indexOf(s);
+  const order = [at('className="more-tiles"'), at('data-more-workspaces=""'), at("go('projects'); setMoreOpen(false);"), at('setMoreOpen(false); setEngineDrawerOpen(true);'), at('data-more-mode={railMode}'), at('className="more-foot"')];
+  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), `order: ${order.join(', ')}`);
 });
 
 test('the Settings page has a search field, and on a phone the list of pages is its own screen', () => {
   assert.match(settings, /type="search"\s+aria-label=\{t\('settings\.search'\)\}/);
   // As a page there is no close button to keep clear of: on a phone the list of pages is its own screen with the search at the top.
   assert.match(settings, /data-settings-search=""/);
-  assert.match(settings, /const onList = isMobile && !named;/);
+  assert.match(settings, /const onList = isMobile && !resolved\.groupId;/);
   // One status region for a no-match search, in the page body (it replaces the page behind it).
-  assert.match(settings, /const noMatch = !!query\.trim\(\) && matches\.length === 0;/);
+  assert.match(settings, /const noMatch = Boolean\(query\.trim\(\)\) && \(isMobile \? matches\.length : pageMatches\.length\) === 0;/);
   assert.match(settings, /<div role="status" data-testid="settings-no-match"/);
   assert.equal((settings.match(/t\('settings\.noMatch'\)/g) || []).length, 1, 'the no-match text is rendered once');
 });
 
-test('the Agents tab row scrolls rather than running off a narrow screen', () => {
-  assert.match(agents, /<TabsList className="max-w-full overflow-x-auto">/);
-});
-
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /if \(!isMobile && next\.trim\(\) && found\.length && !found\.some\(\(m\) => m\.id === cat\)\) setCat\(found\[0\]\.id/);
+  assert.match(settings, /if \(best && !found\.some\(\(m\) => m\.page === view\.page\)\) openPage\(best\);/);
 });

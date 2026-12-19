@@ -73,7 +73,7 @@ pub fn months_to_read(today: NaiveDate, month_ids: &[String]) -> Vec<String> {
 
 fn parse_month(id: &str) -> Option<(i32, u32)> {
     let b = id.as_bytes();
-    if b.len() != 7 || b[4] != b'-' || !b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit()) {
+    if b.len() != 7 || b.get(4) != Some(&b'-') || !b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit()) {
         return None;
     }
     let y: i32 = id[..4].parse().ok()?;
@@ -92,10 +92,10 @@ pub fn date_in_text(text: &str) -> Option<NaiveDate> {
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     // `\b(\d{4})-(\d{2})-(\d{2})\b`
     for i in 0..b.len().saturating_sub(9) {
-        let w = &b[i..i + 10];
+        let Some(w) = b.get(i..i + 10) else { break };
         let shaped = w.iter().enumerate().all(|(k, c)| if k == 4 || k == 7 { *c == b'-' } else { c.is_ascii_digit() });
-        let before = i == 0 || !word(b[i - 1]);
-        let after = i + 10 >= b.len() || !word(b[i + 10]);
+        let before = i == 0 || b.get(i - 1).is_none_or(|c| !word(*c));
+        let after = b.get(i + 10).is_none_or(|c| !word(*c));
         if shaped && before && after {
             let (y, m, d) = (&text[i..i + 4], &text[i + 5..i + 7], &text[i + 8..i + 10]);
             return NaiveDate::from_ymd_opt(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
@@ -107,7 +107,7 @@ pub fn date_in_text(text: &str) -> Option<NaiveDate> {
         while let Some(at) = text[from..].find(name) {
             let start = from + at;
             from = start + name.len();
-            if start > 0 && word(b[start - 1]) {
+            if start > 0 && b.get(start - 1).is_some_and(|c| word(*c)) {
                 continue;
             }
             let rest = &text[from..];
@@ -163,7 +163,7 @@ pub fn excerpt(day_text: &str) -> Option<String> {
     }
     let mut plain = String::new();
     for line in lines {
-        let line = line.trim().trim_start_matches(|c| matches!(c, '#' | '>' | '-' | '*' | '+')).trim();
+        let line = line.trim().trim_start_matches(['#', '>', '-', '*', '+']).trim();
         for ch in line.chars().filter(|c| !matches!(c, '*' | '_' | '`')) {
             plain.push(ch);
         }
@@ -183,6 +183,7 @@ pub fn excerpt(day_text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {

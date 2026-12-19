@@ -161,9 +161,9 @@ struct State {
 pub struct Research {
     settings: Settings,
     admission: Arc<Admission>,
-    local: reqwest::Client,
-    machine: reqwest::Client,
-    bridge: reqwest::Client,
+    local: crate::egress::Client,
+    machine: crate::egress::Client,
+    bridge: crate::egress::Client,
     state: Mutex<State>,
 }
 
@@ -181,9 +181,9 @@ impl Research {
         )?);
         Ok(Research {
             admission,
-            local: stream::client()?,
-            machine: stream::net::this_network_client()?,
-            bridge: stream::client()?,
+            local: crate::egress::Client::model_default()?,
+            machine: crate::egress::Client::this_network()?,
+            bridge: crate::egress::Client::model_default()?,
             settings,
             state: Mutex::default(),
         })
@@ -265,7 +265,7 @@ impl Research {
         path: &str,
         body: &Value,
         timeout: Duration,
-    ) -> Option<reqwest::RequestBuilder> {
+    ) -> Option<crate::egress::RequestBuilder> {
         self.bridge_post_text(path, body.to_string(), timeout)
     }
 
@@ -274,7 +274,7 @@ impl Research {
         path: &str,
         body: String,
         timeout: Duration,
-    ) -> Option<reqwest::RequestBuilder> {
+    ) -> Option<crate::egress::RequestBuilder> {
         let token = self.settings.token.as_deref()?;
         let mut value = reqwest::header::HeaderValue::from_str(token).ok()?;
         value.set_sensitive(true);
@@ -730,11 +730,13 @@ impl Account {
         else {
             return Err(Failure(PICK_MODEL.to_owned()));
         };
-        let lease = research
-            .admission
-            .enter(Ask::Engine { model: &model }, cancel)
-            .await
-            .map_err(|r| Failure(r.message))?;
+        let lease = scope_user_lane(
+            research
+                .admission
+                .enter(Ask::Engine { model: &model }, cancel),
+        )
+        .await
+        .map_err(|r| Failure(r.message))?;
         let base = research.settings.engine_base.trim_end_matches('/');
         let base = base.strip_suffix("/v1").unwrap_or(base);
         let url = format!("{base}/v1/chat/completions");
@@ -778,7 +780,7 @@ enum Stop {
 /// caller's cancel and on the lease's end alike.
 #[allow(clippy::too_many_arguments)]
 async fn model_step(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     headers: Vec<(String, String)>,
     model: &str,
@@ -791,21 +793,21 @@ async fn model_step(
     let follow_cancel = stop.follow(cancel);
     let follow_lost = stop.follow(lost);
     let body = stream::chat_body(model, max_tokens, messages, &[]);
-    let got = stream::run(
-        client,
-        stream::Request {
-            url,
-            headers: &headers,
-            body: &body,
-            limits: stream::Limits {
-                deadline: STEP_DEADLINE,
-                idle: None,
+    let got = client
+        .model_stream_run(
+            stream::Request {
+                url,
+                headers: &headers,
+                body: &body,
+                limits: stream::Limits {
+                    deadline: STEP_DEADLINE,
+                    idle: None,
+                },
             },
-        },
-        &stop,
-        &mut |_| {},
-    )
-    .await;
+            &stop,
+            &mut |_| {},
+        )
+        .await;
     follow_cancel.abort();
     follow_lost.abort();
     match got {
@@ -877,7 +879,7 @@ impl JobTools {
     }
 
     async fn tool(&self, name: &str, args: Value, cancel: &Cancel) -> Result<String, Failure> {
-        let body = json!({ "user": self.account.user, "name": name, "args": args });
+        let body = json!({ "user": self.account.user, "project": self.project, "name": name, "args": args });
         let research = self.account.research();
         match research
             .bridge_call("/internal/research/tool", &body, TOOL_DEADLINE, cancel)
@@ -1052,13 +1054,12 @@ impl runner::Tools for JobTools {
                     question.to_owned(),
                     cancel.clone(),
                 );
-                let native =
-                    tokio::spawn(
-                        async move { native_bounded(&account, &project, &q, &stop).await },
-                    );
+                let native = crate::egress::spawn_in_context(async move {
+                    native_bounded(&account, &project, &q, &stop).await
+                });
                 let node = self.bridge_retrieve(question, cancel).await;
                 let pairs = node.as_ref().ok().map(|h| hit_pairs(h));
-                tokio::spawn(async move {
+                crate::egress::spawn_in_context(async move {
                     let line = match (pairs, native.await.ok().flatten()) {
                         (Some(node), Some(Outcome::Hits(hits))) => {
                             compare(&node, &hit_pairs(&research_hits(hits)))
@@ -1505,7 +1506,7 @@ impl Account {
     /// the job had finished is journalled with it (noevia#2222).
     fn watch(&self, task: tokio::task::JoinHandle<()>, id: String, request: String) {
         let account = self.clone();
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             if task.await.is_err() {
                 let abandon = account.research().died(&id, account.user.clone(), request);
                 account.queue_abandon(abandon);
@@ -1522,7 +1523,7 @@ impl Account {
         };
         if start {
             let account = self.clone();
-            tokio::spawn(async move {
+            crate::egress::spawn_in_context(async move {
                 loop {
                     account.drain_abandons().await;
                     {
@@ -1586,7 +1587,7 @@ impl Account {
         waiting_documents: usize,
     ) -> Result<JValue, Fail> {
         let (acc, project, body) = (self.clone(), project.to_owned(), body.clone());
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             acc.start_job(&project, project_model, &body, waiting_documents)
                 .await
         })
@@ -1666,7 +1667,7 @@ impl Account {
             },
         );
         // Everything from here on is the job's own task: a client that leaves cannot strand it.
-        let task = tokio::spawn(self.clone().run_job(
+        let task = crate::egress::spawn_in_context(self.clone().run_job(
             project.to_owned(),
             project_model,
             id.clone(),
@@ -1859,6 +1860,12 @@ pub async fn serve(
     if authn.user.role != server_auth::Role::Admin {
         return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
     }
+    // R3-1: Refuse external web research runs while this tenant is Diary-tainted.
+    if method == Method::POST
+        && crate::hermes_diary_bridge::diary_egress_tainted(app, &authn.user.id).await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let Some(project_id) = server_projects::js::decode_uri_component(&raw_project) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
     };
@@ -1911,7 +1918,7 @@ pub async fn serve(
                 let cancel = Cancel::new();
                 let _departure = CancelOnDrop(cancel.clone());
                 let (acc, c) = (account.clone(), cancel.clone());
-                let planned = tokio::spawn(async move {
+                let planned = crate::egress::spawn_in_context(async move {
                     acc.complete(model.as_deref(), &messages, planning::REPLY_TOKENS, &c)
                         .await
                 })
@@ -1992,17 +1999,19 @@ pub async fn serve(
                 account.recovered().await?;
                 // Spawned: once asked, a cancel completes whether or not the client is still there.
                 let (acc, p) = (account.clone(), project_id.clone());
-                let view = tokio::spawn(async move { acc.cancel(&p, &id).await })
-                    .await
-                    .map_err(|_| fail(500, "Research request failed"))??;
+                let view =
+                    crate::egress::spawn_in_context(async move { acc.cancel(&p, &id).await })
+                        .await
+                        .map_err(|_| fail(500, "Research request failed"))??;
                 Ok(answer(200, &view))
             }
             Shape::Save(id) => {
                 account.recovered().await?;
                 let (acc, p) = (account.clone(), project_id.clone());
-                let view = tokio::spawn(async move { acc.save_partial(&p, &id).await })
-                    .await
-                    .map_err(|_| fail(500, "Research request failed"))??;
+                let view =
+                    crate::egress::spawn_in_context(async move { acc.save_partial(&p, &id).await })
+                        .await
+                        .map_err(|_| fail(500, "Research request failed"))??;
                 Ok(answer(200, &view))
             }
         }
@@ -2032,6 +2041,16 @@ async fn read_json(body: Body) -> Result<JValue, Fail> {
     }
     let text = String::from_utf8_lossy(&read.bytes);
     wtf16::parse(&text).map_err(|_| fail(400, "invalid JSON"))
+}
+
+/// R2-H3: Run Deep Research engine admission inside `QUEUED.scope(Lane::User, ...)` so the gate
+/// lease carries the user lane credential instead of falling back to `Lane::Unproven`.
+async fn scope_user_lane<F: std::future::Future>(fut: F) -> F::Output {
+    let queued = crate::inference_queue::Queued {
+        lane: crate::inference_queue::Lane::User,
+        ticket: crate::inference_queue::new_ticket(),
+    };
+    crate::inference_queue::QUEUED.scope(queued, fut).await
 }
 
 #[cfg(test)]
@@ -2146,5 +2165,20 @@ mod tests {
             );
             assert!(read_rx.await.unwrap() > 0, "the request reached core");
         }
+    }
+
+    #[tokio::test]
+    async fn deep_research_admission_runs_in_user_lane_scope() {
+        let observed = scope_user_lane(async {
+            crate::inference_queue::QUEUED
+                .try_with(|q| (q.lane, q.ticket.clone()))
+                .ok()
+        })
+        .await;
+        assert_eq!(
+            observed.map(|(lane, ticket)| (lane, !ticket.is_empty())),
+            Some((crate::inference_queue::Lane::User, true)),
+            "QUEUED task-local must carry Lane::User and a non-empty ticket"
+        );
     }
 }

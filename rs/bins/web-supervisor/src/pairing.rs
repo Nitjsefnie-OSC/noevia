@@ -79,18 +79,400 @@ fn requires(core: &dyn CoreView, rel: &str, module: &str) -> bool {
     contains(core, rel, &format!("require('./{module}')"))
 }
 
-/// `grep -vE '^[[:space:]]*(//|/\*|\*)'` then `grep -qF "require('./<module>')"`: the require must sit
-/// on a line that does not start as a comment.
-fn code_requires(core: &dyn CoreView, rel: &str, module: &str) -> bool {
-    let Some(text) = core.read(rel) else {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequireScan {
+    Yes,
+    No,
+    Invalid,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum JsTok {
+    Id(String),
+    Str(String),
+    Punct(char),
+    Other,
+}
+
+fn decode_hex_u32(chars: &[char], pos: usize, count: usize) -> Option<u32> {
+    let slice = chars.get(pos..pos.checked_add(count)?)?;
+    let mut val: u32 = 0;
+    for &c in slice {
+        let d = c.to_digit(16)?;
+        val = val.checked_mul(16)?.checked_add(d)?;
+    }
+    Some(val)
+}
+
+fn decode_hex_char(chars: &[char], pos: usize, count: usize) -> Option<char> {
+    char::from_u32(decode_hex_u32(chars, pos, count)?)
+}
+
+fn scan_js_escape(chars: &[char], i: &mut usize, out: &mut String, allow_octal: bool) -> bool {
+    let Some(&esc) = chars.get(*i) else {
         return false;
     };
-    let needle = format!("require('./{module}')");
-    text.split('\n').any(|line| {
-        let t = line.trim_start_matches([' ', '\t', '\x0b', '\x0c', '\r']);
-        !(t.starts_with("//") || t.starts_with("/*") || t.starts_with('*'))
-            && line.contains(&needle)
-    })
+    *i += 1;
+    match esc {
+        'b' => out.push('\x08'),
+        'f' => out.push('\x0C'),
+        'n' => out.push('\n'),
+        'r' => out.push('\r'),
+        't' => out.push('\t'),
+        'v' => out.push('\x0B'),
+        '\\' => out.push('\\'),
+        '"' => out.push('"'),
+        '\'' => out.push('\''),
+        '`' => out.push('`'),
+        // #4250 L4: ES Annex B legacy octal escapes (\0..\377) in quoted strings; template literals
+        // forbid legacy octal escapes and \8/\9, allowing only \0 not followed by an ASCII digit.
+        '0'..='9' if !allow_octal => {
+            if esc == '0' && !chars.get(*i).is_some_and(char::is_ascii_digit) {
+                out.push('\0');
+            } else {
+                return false;
+            }
+        }
+        '0'..='7' => {
+            let d0 = u32::from(esc as u8 - b'0');
+            let mut val = d0;
+            if let Some(&c1) = chars.get(*i).filter(|c| matches!(c, '0'..='7')) {
+                val = val * 8 + u32::from(c1 as u8 - b'0');
+                *i += 1;
+                if d0 <= 3 {
+                    if let Some(&c2) = chars.get(*i).filter(|c| matches!(c, '0'..='7')) {
+                        val = val * 8 + u32::from(c2 as u8 - b'0');
+                        *i += 1;
+                    }
+                }
+            }
+            let Some(ch) = char::from_u32(val) else {
+                return false;
+            };
+            out.push(ch);
+        }
+        '\n' => {}
+        '\r' => {
+            if chars.get(*i) == Some(&'\n') {
+                *i += 1;
+            }
+        }
+        'x' => {
+            let Some(ch) = decode_hex_char(chars, *i, 2) else {
+                return false;
+            };
+            *i += 2;
+            out.push(ch);
+        }
+        'u' => {
+            if chars.get(*i) == Some(&'{') {
+                *i += 1;
+                let start = *i;
+                while let Some(&c) = chars.get(*i) {
+                    if c == '}' {
+                        break;
+                    }
+                    *i += 1;
+                }
+                if chars.get(*i) != Some(&'}') || *i == start {
+                    return false;
+                }
+                let Some(ch) = decode_hex_char(chars, start, *i - start) else {
+                    return false;
+                };
+                *i += 1;
+                out.push(ch);
+            } else {
+                let Some(code) = decode_hex_u32(chars, *i, 4) else {
+                    return false;
+                };
+                *i += 4;
+                // #4250 L4: decode UTF-16 surrogate pairs (`\uD800..=\uDBFF` followed by `\uDC00..=\uDFFF`).
+                if (0xD800..=0xDBFF).contains(&code) {
+                    if chars.get(*i) != Some(&'\\') || chars.get(*i + 1) != Some(&'u') {
+                        return false;
+                    }
+                    let Some(low) = decode_hex_u32(chars, *i + 2, 4) else {
+                        return false;
+                    };
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return false;
+                    }
+                    *i += 6;
+                    let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    let Some(ch) = char::from_u32(scalar) else {
+                        return false;
+                    };
+                    out.push(ch);
+                } else {
+                    let Some(ch) = char::from_u32(code) else {
+                        return false;
+                    };
+                    out.push(ch);
+                }
+            }
+        }
+        other => out.push(other),
+    }
+    true
+}
+
+fn scan_js_template(
+    chars: &[char],
+    i: &mut usize,
+    first: bool,
+    toks: &mut Vec<JsTok>,
+    stack: &mut Vec<char>,
+) -> bool {
+    let mut cooked = String::new();
+    loop {
+        let Some(&c) = chars.get(*i) else {
+            return false;
+        };
+        if c == '\\' {
+            *i += 1;
+            if !scan_js_escape(chars, i, &mut cooked, false) {
+                return false;
+            }
+            continue;
+        }
+        if c == '`' {
+            *i += 1;
+            toks.push(if first {
+                JsTok::Str(cooked)
+            } else {
+                JsTok::Other
+            });
+            return true;
+        }
+        if c == '$' && chars.get(*i + 1) == Some(&'{') {
+            *i += 2;
+            stack.push('t');
+            toks.push(JsTok::Punct('('));
+            return true;
+        }
+        cooked.push(c);
+        *i += 1;
+    }
+}
+
+fn js_regex_ok(toks: &[JsTok]) -> bool {
+    const KW: &[&str] = &[
+        "return",
+        "typeof",
+        "instanceof",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "case",
+        "do",
+        "else",
+        "yield",
+        "await",
+    ];
+    match toks.last() {
+        None => true,
+        Some(JsTok::Punct(p)) => *p != ')' && *p != ']',
+        Some(JsTok::Id(id)) => KW.contains(&id.as_str()),
+        Some(JsTok::Str(_) | JsTok::Other) => false,
+    }
+}
+
+/// Strict JS tokenizer matching `build/web-supervisor.sh` / `deploy/tools/assemble-release.sh`
+/// `core_requires` (#2436): ignores line/block comments, string literals, template literals and
+/// regex literals, recognizes only real `require(<literal>)` calls not preceded by `.`, and fails
+/// closed (`Invalid`) on unterminated tokens.
+fn scan_js_requires(source: &str, want: &str) -> RequireScan {
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let chars: Vec<char> = body.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    if chars.first() == Some(&'#') && chars.get(1) == Some(&'!') {
+        while i < n && chars.get(i) != Some(&'\n') {
+            i += 1;
+        }
+    }
+    let mut toks: Vec<JsTok> = Vec::new();
+    let mut stack: Vec<char> = Vec::new();
+    while let Some(&c) = chars.get(i) {
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            while i < n && chars.get(i) != Some(&'\n') {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < n {
+                if chars.get(i) == Some(&'*') && chars.get(i + 1) == Some(&'/') {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return RequireScan::Invalid;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            let quote = c;
+            i += 1;
+            let mut cooked = String::new();
+            let mut closed = false;
+            while let Some(&d) = chars.get(i) {
+                if d == '\n' {
+                    return RequireScan::Invalid;
+                }
+                if d == '\\' {
+                    i += 1;
+                    if !scan_js_escape(&chars, &mut i, &mut cooked, true) {
+                        return RequireScan::Invalid;
+                    }
+                    continue;
+                }
+                if d == quote {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                cooked.push(d);
+                i += 1;
+            }
+            if !closed {
+                return RequireScan::Invalid;
+            }
+            toks.push(JsTok::Str(cooked));
+            continue;
+        }
+        if c == '`' {
+            i += 1;
+            if !scan_js_template(&chars, &mut i, true, &mut toks, &mut stack) {
+                return RequireScan::Invalid;
+            }
+            continue;
+        }
+        if c == '{' {
+            stack.push('{');
+            toks.push(JsTok::Punct(c));
+            i += 1;
+            continue;
+        }
+        if c == '}' {
+            if stack.last() == Some(&'t') {
+                stack.pop();
+                toks.push(JsTok::Punct(')'));
+                i += 1;
+                if !scan_js_template(&chars, &mut i, false, &mut toks, &mut stack) {
+                    return RequireScan::Invalid;
+                }
+                continue;
+            }
+            stack.pop();
+            toks.push(JsTok::Punct(c));
+            i += 1;
+            continue;
+        }
+        if c == '/' && js_regex_ok(&toks) {
+            i += 1;
+            let mut in_class = false;
+            let mut closed = false;
+            while let Some(&d) = chars.get(i) {
+                if d == '\n' {
+                    return RequireScan::Invalid;
+                }
+                if d == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if in_class {
+                    if d == ']' {
+                        in_class = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if d == '[' {
+                    in_class = true;
+                    i += 1;
+                    continue;
+                }
+                if d == '/' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return RequireScan::Invalid;
+            }
+            while chars.get(i).is_some_and(char::is_ascii_alphabetic) {
+                i += 1;
+            }
+            toks.push(JsTok::Other);
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' || c == '$' || !c.is_ascii() {
+            let mut id = String::new();
+            while let Some(&d) = chars.get(i) {
+                if d.is_ascii_alphanumeric() || d == '_' || d == '$' || !d.is_ascii() {
+                    id.push(d);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            toks.push(JsTok::Id(id));
+            continue;
+        }
+        if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
+            while let Some(&d) = chars.get(i) {
+                if d.is_ascii_alphanumeric() || d == '_' || d == '.' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            toks.push(JsTok::Other);
+            continue;
+        }
+        toks.push(JsTok::Punct(c));
+        i += 1;
+    }
+    for k in 0..toks.len() {
+        let before = k.checked_sub(1).and_then(|idx| toks.get(idx));
+        let is_prop = matches!(before, Some(JsTok::Punct('.')));
+        if !is_prop
+            && matches!(toks.get(k), Some(JsTok::Id(id)) if id == "require")
+            && matches!(toks.get(k + 1), Some(JsTok::Punct('(')))
+            && matches!(toks.get(k + 2), Some(JsTok::Str(m)) if m == want)
+            && matches!(toks.get(k + 3), Some(JsTok::Punct(')')))
+        {
+            return RequireScan::Yes;
+        }
+    }
+    RequireScan::No
+}
+
+fn core_requires(core: &dyn CoreView, rel: &str, module: &str) -> RequireScan {
+    if !core.is_file(rel) {
+        return RequireScan::No;
+    }
+    let Some(text) = core.read(rel) else {
+        return RequireScan::Invalid;
+    };
+    scan_js_requires(&text, &format!("./{module}"))
 }
 
 /// A Core `require` of one module in `server/index.cjs` beside one front capability.
@@ -468,6 +850,26 @@ pub fn check(
             "this noevia-server lacks the front route feature(s):{list}; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image"
         ));
     }
+    // sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+    // NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+    // starting either process so a mismatched image never restart-loops.
+    if !features.has("store-token-fd") {
+        return refuse(
+            "this noevia-server lacks store-token-fd (--features); update the paired image",
+        );
+    }
+    let owner_loop = match env.get("NOEVIA_OWNER_LOOP") {
+        "" | "0" => false,
+        "1" => true,
+        _ => {
+            return refuse("NOEVIA_OWNER_LOOP must be unset, empty, 0 or 1; refusing to start");
+        }
+    };
+    if owner_loop && !features.has("owner-loop-secret-fd") {
+        return refuse(
+            "this noevia-server lacks owner-loop-secret-fd (--features); update the paired image",
+        );
+    }
     pair(
         contains(core, INDEX, ".createReadOnlyFeatures("),
         features.has("rust-feature-owner"),
@@ -481,13 +883,25 @@ pub fn check(
         )?;
     }
     // Round 3: either index.cjs requires the storage split, or it loads the outbox view that does.
-    let storage_core = code_requires(core, INDEX, "rust-project-storage.cjs")
-        || (code_requires(core, INDEX, "rust-index-outbox.cjs")
-            && code_requires(
-                core,
-                "server/rust-index-outbox.cjs",
-                "rust-project-storage.cjs",
-            ));
+    // Strict JS tokenizer (#2436): matches build/web-supervisor.sh and assemble-release.sh.
+    let ps_direct = core_requires(core, INDEX, "rust-project-storage.cjs");
+    let ps_outbox = core_requires(core, INDEX, "rust-index-outbox.cjs");
+    let ps_chain = if ps_outbox == RequireScan::Yes {
+        core_requires(
+            core,
+            "server/rust-index-outbox.cjs",
+            "rust-project-storage.cjs",
+        )
+    } else {
+        RequireScan::No
+    };
+    if matches!(
+        (ps_direct, ps_outbox, ps_chain),
+        (RequireScan::Invalid, _, _) | (_, RequireScan::Invalid, _) | (_, _, RequireScan::Invalid)
+    ) {
+        return refuse("project storage write ownership cannot be read from noevia-core (an unscannable require); update the paired image");
+    }
+    let storage_core = ps_direct == RequireScan::Yes || ps_chain == RequireScan::Yes;
     pair(
         storage_core,
         features.has("rust-project-storage"),
@@ -772,7 +1186,7 @@ mod tests {
         }
     }
 
-    const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store";
+    const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store store-token-fd";
 
     fn features(extra: &str) -> Features {
         Features::parse(
@@ -936,11 +1350,41 @@ mod tests {
         assert!(run(&chained, &features("rust-project-storage"), &Env::default()).is_ok());
         let commented = Fake::default().file(
             INDEX,
-            "  // require('./rust-project-storage.cjs')\n * require('./rust-project-storage.cjs')",
+            "  // require('./rust-project-storage.cjs')\n/*\n * require('./rust-project-storage.cjs')\n */",
         );
         assert!(run(&commented, &features(""), &Env::default()).is_ok());
         assert!(refusal(&commented, &features("rust-project-storage"))
             .contains("project storage write ownership"));
+        // #2436: inline block comment, string literal, template literal, trailing comment are not requires.
+        for fake in [
+            "const keep = /* require('./rust-project-storage.cjs') */ 1;",
+            "const note = \"require('./rust-project-storage.cjs')\";",
+            "const note = `require('./rust-project-storage.cjs')`;",
+            "const x = 1; // require('./rust-project-storage.cjs')",
+        ] {
+            let f = Fake::default().file(INDEX, fake);
+            assert!(run(&f, &features(""), &Env::default()).is_ok(), "{fake}");
+            assert!(
+                refusal(&f, &features("rust-project-storage"))
+                    .contains("project storage write ownership"),
+                "{fake}"
+            );
+        }
+        let real_with_comments = Fake::default().file(
+            INDEX,
+            "const real = /* before */ require('./rust-project-storage.cjs'); // after",
+        );
+        assert!(run(
+            &real_with_comments,
+            &features("rust-project-storage"),
+            &Env::default()
+        )
+        .is_ok());
+        let unscannable = Fake::default().file(
+            INDEX,
+            "const broken = require('./rust-project-storage.cjs'\nconst s = `unterminated",
+        );
+        assert!(refusal(&unscannable, &features("")).contains("unscannable require"));
         let broken = Fake::default().file(INDEX, "require('./rust-index-outbox.cjs')");
         assert!(refusal(&broken, &features("rust-project-storage"))
             .contains("project storage write ownership"));
@@ -1162,5 +1606,95 @@ mod tests {
         .unwrap()
         .0;
         assert!(err.contains("requires an absolute NOEVIA_SERVER_BIN"));
+    }
+
+    #[test]
+    fn missing_store_token_fd_refuses_with_update_paired_image() {
+        let without = Features::parse(
+            &BASE
+                .split_whitespace()
+                .filter(|f| *f != "store-token-fd")
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let err = refusal(&Fake::default(), &without);
+        assert!(err.contains("store-token-fd"), "{err}");
+        assert!(err.contains("update the paired image"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod js_escape_tests_4250 {
+    use super::*;
+
+    #[test]
+    fn decodes_octal_control_and_surrogate_pair_escapes_4250() {
+        // #4250 L4 repro: octal \163 == 's'
+        assert_eq!(
+            scan_js_requires(
+                "require('./rust-project-\\163torage.cjs');",
+                "./rust-project-storage.cjs"
+            ),
+            RequireScan::Yes
+        );
+        // Control escapes \b, \f, \v and octal boundaries \0, \07, \377, \400 (' ' + '0')
+        let decode = |raw: &str| {
+            let chars: Vec<char> = raw.chars().collect();
+            let mut i = 0;
+            let mut out = String::new();
+            while let Some(&ch) = chars.get(i) {
+                if ch == '\\' {
+                    i += 1;
+                    assert!(
+                        scan_js_escape(&chars, &mut i, &mut out, true),
+                        "failed on {raw}"
+                    );
+                } else {
+                    out.push(ch);
+                    i += 1;
+                }
+            }
+            out
+        };
+        assert_eq!(decode("\\b\\f\\v"), "\x08\x0C\x0B");
+        assert_eq!(decode("\\0\\07\\163\\377\\400"), "\0\x07s\u{FF} 0");
+        assert_eq!(decode("\\uD83D\\uDE00"), "😀");
+
+        // Unpaired surrogate still fails cleanly.
+        let bad: Vec<char> = "uD83D".chars().collect();
+        let mut idx = 0;
+        let mut out = String::new();
+        assert!(!scan_js_escape(&bad, &mut idx, &mut out, true));
+
+        // #4250 r2: template literals reject legacy octal escapes, \0<digit>, and \8/\9,
+        // allowing only \0 not followed by an ASCII decimal digit (matches Node).
+        for bad_tpl in [
+            "require(`./rust-project-\\163torage.cjs`);",
+            "require(`a\\00b`);",
+            "require(`a\\08b`);",
+            "require(`a\\8b`);",
+            "require(`a\\9b`);",
+        ] {
+            assert_eq!(
+                scan_js_requires(bad_tpl, "./rust-project-storage.cjs"),
+                RequireScan::Invalid,
+                "template literal must reject {bad_tpl}"
+            );
+        }
+        assert_eq!(
+            scan_js_requires(
+                "require(`./rust-project-storage.cjs`);",
+                "./rust-project-storage.cjs"
+            ),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0b`);", "a\0b"),
+            RequireScan::Yes
+        );
+        assert_eq!(
+            scan_js_requires("require(`a\\0`);", "a\0"),
+            RequireScan::Yes
+        );
     }
 }

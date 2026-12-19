@@ -94,7 +94,7 @@ function world(over = {}) {
       st.providers.push(p); return p;
     }
     let m;
-    if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'DELETE') { st.providers = st.providers.filter((p) => p.id !== m[1]); return { ok: true }; }
+    if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'DELETE') { if (st.failDelete) return json({ error: 'x' }, 502); st.providers = st.providers.filter((p) => p.id !== m[1]); return { ok: true }; }
     if ((m = /^\/api\/providers\/(p\d+)$/.exec(rel)) && method === 'PUT') {
       st.providers = st.providers.map((p) => (p.id === m[1] ? { ...p, defaultModel: body.defaultModel, contextTokens: body.contextTokens ?? undefined, ...(body.apiKey ? { apiKeyMasked: `••••${body.apiKey.slice(-4)}` } : {}) } : p));
       return st.providers.find((p) => p.id === m[1]);
@@ -200,7 +200,7 @@ test('R5: "Use it for" with a gone Fast or Smart elsewhere sends nothing, says w
     await page(d);
     await useItFor(d, 'flash-9b', 'code');
     assert.equal(d.requests.filter((r) => r.url === '/api/auto-roles' && r.method === 'PUT').length, 0, 'nothing that the server would refuse is sent');
-    assert.equal(d.q('[role="alert"]').textContent, 'Another role needs fixing first: Smart. Its model is gone or runs on another machine, and Fast and Smart cannot be empty. Choose a model for it in Settings > Engine > Automatic roles, then try again.');
+    assert.equal(d.q('[role="alert"]').textContent, 'Another role needs fixing first: Smart. Its model is gone or runs on another machine, and Fast and Smart cannot be empty. Choose a model for it in Settings > Accounts & AI > Local engine & models, then try again.');
     assert.ok(button(d, 'Open Engine settings'), 'a way to the page that fixes it');
   });
 });
@@ -235,7 +235,7 @@ test('item 2: an untouched Vision that another machine serves is NOT silently re
     await openRole(d, 'flash-9b', 'code');
     // Before anything is pressed:
     assert.equal(puts(d).length, 0);
-    assert.equal(d.q('[role="alert"]').textContent, 'Another machine serves a role that this save would clear: Vision. Only models installed here can be saved, so choose a model for it in Settings > Engine > Automatic roles first, then try again.');
+    assert.equal(d.q('[role="alert"]').textContent, 'Another machine serves a role that this save would clear: Vision. Only models installed here can be saved, so choose a model for it in Settings > Accounts & AI > Local engine & models first, then try again.');
     assert.ok(!/is gone|were reset/.test(d.q('[data-model="flash-9b"]').textContent), 'it is not called gone, and nothing was reset');
     assert.ok(off(button(d, 'Set role')), 'blocked until the person fixes it');
     assert.ok(button(d, 'Open Engine settings'), 'a plain way to the page that fixes it');
@@ -421,7 +421,7 @@ test('Get a model: a Hugging Face link shows the files with size, quant and fit 
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    assert.equal(d.q('nav [data-section][aria-current="page"]').textContent.trim(), 'Get a model');
+    assert.ok(d.q('[data-engine-get-panel]'), 'Get a model panel opened inline for #/engine/get');
     await paste(d, 'https://huggingface.co/owner/model-8B-GGUF');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=owner%2Fmodel-8B-GGUF')).length, 1);
     assert.equal(d.qa('[data-quant-row]').length, 3, 'the vision projector is not offered on its own');
@@ -592,8 +592,8 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     await d.click(button(d, 'Check and connect'));
     await d.settle(150);
     const urls = d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url);
-    assert.deepEqual(urls, ['/api/providers/test', '/api/providers'], 'tested first, then saved');
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ' });
+    assert.deepEqual(urls, ['/api/providers', '/api/providers/test'], 'kept first, then tested by its own id');
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ', providerId: 'p1' });
     assert.equal(d.requests.find((r) => r.url === '/api/providers' && r.method === 'POST').body.label, 'Anthropic');
     assert.match(card(d, 'anthropic').textContent, /Connected[\s\S]*Signed in with key ••••WXYZ/);
     assert.match(d.text(), /Anthropic is connected/);
@@ -610,7 +610,20 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     await d.settle(150);
     assert.ok(card(d, 'openai').querySelector('[role="alert"]'));
     assert.doesNotMatch(d.text(), /\/srv|Error: 401/);
-    assert.equal(d.requests.some((r) => r.url === '/api/providers' && r.method === 'POST'), false, 'nothing saved after a refused test');
+    assert.deepEqual(d.requests.filter((r) => r.method === 'DELETE').map((r) => r.url), ['/api/providers/p1'], 'the row kept for the test is taken out again after a refused test');
+    assert.deepEqual(refused.providers, [], 'nothing is left behind');
+  });
+  // The removal fails as well: the card says it was saved and the list reloads, so the row shows and a second try cannot quietly add another.
+  const stuck = world({ testRefuses: true, failDelete: true });
+  await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: stuck.handler }, async (d) => {
+    await page(d);
+    await d.click(card(d, 'openai').querySelector('button[aria-label="Connect OpenAI with an API key"]'));
+    await d.setValue(card(d, 'openai').querySelector('input[name="provider-key"]'), 'sk-bad');
+    await d.click(button(d, 'Check and connect'));
+    await d.settle(150);
+    assert.match(card(d, 'openai').querySelector('[role="alert"]').textContent, /It was saved, but the test failed and it could not be taken out again\. Remove it from the list/);
+    assert.equal(stuck.providers.length, 1, 'the row is still saved');
+    assert.match(card(d, 'openai').textContent, /Signed in with key/, 'and the list shows it (reloaded)');
   });
 });
 
@@ -633,7 +646,7 @@ test('Connections: a connected account shows the roles it answers and Disconnect
   });
 });
 
-test('Connections: another engine address is added through the service form (tested, then saved) and listed apart from the account cards', async () => {
+test('Connections: another engine address is added through the service form (saved, then tested by its id) and listed apart from the account cards', async () => {
   const st = world({ providers: [{ id: 'p9', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKeyMasked: '••••abcd' }] });
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
     await page(d);
@@ -646,7 +659,7 @@ test('Connections: another engine address is added through the service form (tes
     await d.setValue(input('Web address of the service'), 'http://10.0.0.2:8080/v1');
     await d.click(button(d, 'Connect this service'));
     await d.settle(150);
-    assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers/test', '/api/providers']);
+    assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers', '/api/providers/test']);
     assert.match(d.text(), /Second llama/);
     // Machines and who answers what are on the same page.
     assert.match(d.text(), /MODELHOST/);
@@ -829,15 +842,20 @@ test('Auto-tune: a picker of chat models only (never the embedding helper), Smar
   });
 });
 
-test('page navigation is buttons with aria-current, not tabs: no tab roles and no aria-controls pointing at missing panels', async () => {
+test('L43 unified Models & connections page: zero 8-tab bar, no orphan aria-controls, all capabilities reachable in one page', async () => {
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
     assert.equal(d.qa('[role="tab"], [role="tablist"], [role="tabpanel"]').length, 0);
-    for (const el of d.qa('nav [aria-controls]')) assert.ok(d.w.document.getElementById(el.getAttribute('aria-controls')), el.outerHTML);
-    assert.deepEqual(d.qa('nav [data-section]').map((b) => [b.textContent.trim(), b.getAttribute('aria-current')]), [['Models', 'page'], ['Get a model', null], ['Connections', null], ['AI', null]]);
-    await d.click(d.q('nav [data-section="connections"]'));
-    assert.equal(d.w.location.hash, '#/engine/connections');
+    for (const el of d.qa('[aria-controls]')) assert.ok(d.w.document.getElementById(el.getAttribute('aria-controls')), el.outerHTML);
+    assert.equal(d.q('[data-engine-pill-tabs]'), null, 'old 8-tab pill bar removed');
+    assert.equal(d.qa('[data-more]').length, 0, 'old More sub-tab strip removed');
+    assert.ok(d.q('[data-engine-section="models"]'), 'Models section directly visible');
+    assert.ok(d.q('[data-engine-section="connections"]'), 'Connections section directly visible');
+    assert.ok(d.q('[data-engine-toggle="get"]'), 'Get a model reachable inline');
+    assert.ok(d.q('[data-engine-toggle="autotune"]'), 'Auto-tune reachable in disclosure');
+    assert.ok(d.q('[data-engine-toggle="memory"]'), 'Memory & idle reachable in disclosure');
+    assert.ok(d.q('[data-engine-toggle="usage"]'), 'Usage reachable in disclosure');
   });
 });
 

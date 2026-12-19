@@ -83,12 +83,17 @@ const SUPERVISE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The reasoning trace's write is awaited at most this long before `done` (the write itself is bounded by the
 /// trace cap); later, the reply goes on.
 const TRACE_WAIT: Duration = Duration::from_secs(2);
+/// #3546: best-effort title persistence is awaited after `journal.finish()` and `saving.finish()`,
+/// bounded below shutdown `DRAIN` (5 s) so a stalled bridge/disk write never loses a kept reply or
+/// holds the drain guard open indefinitely.
+const TITLE_SAVE_WAIT: Duration = Duration::from_secs(2);
 /// Core's grant check for a native turn's write (rust-chat-native.cjs GRANT_PATH; D17).
 const GRANT_PATH: &str = "/internal/chat/tools/grant";
 /// Core's revoke of the chat's grant (rust-chat-native.cjs REVOKE_PATH; Node's revokeChatGrant).
 const REVOKE_PATH: &str = "/internal/chat/tools/revoke";
 /// Tool runs can take long (a browser task, a large Drive read); core's own call has no deadline either.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Shared with `chat_turn::parallel::DEFAULT_CALL_TIMEOUT` so batched calls keep the same deadline.
+const TOOL_TIMEOUT: Duration = chat_turn::parallel::DEFAULT_CALL_TIMEOUT;
 
 /// Which accounts the native executor runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -304,6 +309,16 @@ fn question(user: &str, request: &JValue) -> Option<crate::approval_registry::Qu
 /// Tests only: a process-wide registry stand-in that [`approvals`] returns instead of the front's own.
 static INSTALLED: std::sync::RwLock<Option<Arc<dyn Approvals>>> = std::sync::RwLock::new(None);
 
+/// Set by [`omit_turn_times`].
+static OMIT_TURN_TIMES: AtomicBool = AtomicBool::new(false);
+
+/// Test-only seam: leaves the #3867 turn-times line and the per-round "now" note out of this process's native turns,
+/// for the replay of recorded Node turns, which predate them (noevia#4012). Nothing in the binary calls this.
+#[doc(hidden)]
+pub fn omit_turn_times() {
+    OMIT_TURN_TIMES.store(true, Ordering::SeqCst);
+}
+
 /// Test-only seam: stores (or with `None` removes) a process-wide [`Approvals`], which [`approvals`] then
 /// returns instead of the front's registry, so an end-to-end test can answer recorded cards (a timeout
 /// included) at once. Nothing in the binary calls this.
@@ -412,7 +427,7 @@ where
     parts.headers.remove(header::CONTENT_LENGTH);
     let (tx, rx) = mpsc::unbounded_channel();
     let queued = Arc::new(Queued::default());
-    tokio::spawn(drive(
+    crate::egress::spawn_in_context(drive(
         Arc::clone(app),
         identity,
         core,
@@ -499,7 +514,7 @@ impl Staged {
                 let _ = push(&self.tx, &self.queued, crate::chat_detach::event(true));
             }
         }
-        tokio::spawn(drive_prepared(
+        crate::egress::spawn_in_context(drive_prepared(
             self.app,
             self.identity,
             self.user,
@@ -846,12 +861,12 @@ async fn run_with_turn_tasks<Fut>(
 where
     Fut: std::future::Future,
 {
-    let ticks = tokio::spawn(ticks(Arc::clone(&host), chat));
+    let ticks = crate::egress::spawn_in_context(ticks(Arc::clone(&host), chat));
     // Node's `close` handler gives the lease back the moment the client leaves, before the turn's
     // own end (the audit, the tool-use count and the save come after it).
     let watcher = {
         let host = Arc::clone(&host);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             closed(&host.tx).await;
             host.release_lease();
         })
@@ -894,6 +909,7 @@ async fn drive_prepared(
     // Row 53: when core's decision model did not choose (not configured, not loaded, unreachable, or late), the
     // decider's pick runs the turn instead; otherwise it is only read beside core's.
     crate::model_decider::apply(&app, user_dir.clone(), &frame, &mut p).await;
+    let _ = crate::npu_tool_gate::apply(&app, Some(user_dir.as_path()), &frame, &mut p).await;
     crate::model_decider::spawn(&app, user_dir.clone(), &frame);
     crate::autorouter_shadow::spawn(&app, &frame);
     if let Some(body) = shadow {
@@ -1033,7 +1049,7 @@ async fn drive_prepared(
     }
     // #3867: the turn's sent / received / processing-started times, in front of the latest user message with the
     // brain block (no compaction: it answers no question). Nothing before that message changes.
-    if !p.compact_only {
+    if !p.compact_only && !OMIT_TURN_TIMES.load(Ordering::SeqCst) {
         chat_graph::add_turn_times(
             &mut p.messages,
             p.client_sent_at,
@@ -1066,12 +1082,10 @@ async fn drive_prepared(
         }
         None => None,
     };
-    let model_ctx = crate::chat_tool_move_native::context_size(
-        app.config.maint.router.as_ref(),
-        &p.model,
-    )
-    .await
-    .unwrap_or(0);
+    let model_ctx =
+        crate::chat_tool_move_native::context_size(app.config.maint.router.as_ref(), &p.model)
+            .await
+            .unwrap_or(0);
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -1096,12 +1110,16 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
+        diary_turn: AtomicBool::new(diary_space(p.space_id.as_deref())),
+        time_zone: p.time_zone.clone(),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
         pre_request_slot: Mutex::new(None),
         emit_slot: Mutex::new(Weak::new()),
         context_size: AtomicU64::new(model_ctx),
+        terminal_error_emitted: AtomicBool::new(false),
+        title_save_task: Mutex::new(None),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1149,7 +1167,17 @@ async fn drive_prepared(
     if let Some(journal) = host.journal.get() {
         journal.finish().await;
     }
-    let left = matches!(ended, native::Ended::Left) || host.left();
+    let stopped = detach.as_ref().is_some_and(|d| d.stopped());
+    let stale_turn = host
+        .answers
+        .as_ref()
+        .is_some_and(|(_, _, _, mark)| !mark.latest());
+    // #3627: on a non-detached turn, chat_wire closes `tx` right after emitting a terminal error
+    // to a live client; scope that classification solely to persistence here (never override
+    // `Host::left()`, so in-turn cancellation and TurnMark fences remain untouched).
+    let error_reached_live_client =
+        host.terminal_error_emitted.load(Ordering::Acquire) && !stopped && !stale_turn;
+    let left = matches!(ended, native::Ended::Left) || (host.left() && !error_reached_live_client);
     // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
     // keeps its finished reply, whether or not the client is still there.
     let client = if left {
@@ -1187,6 +1215,17 @@ async fn drive_prepared(
         }
     })
     .await;
+    // #3546: await any generated title save AFTER journal.finish() and saving.finish() have
+    // persisted the kept reply, bounded by TITLE_SAVE_WAIT (2 s, below shutdown DRAIN = 5 s), so
+    // a stalled save never loses the reply or stalls the drain guard.
+    if let Some(task) = host.take_title_save_task() {
+        if tokio::time::timeout(TITLE_SAVE_WAIT, task).await.is_err() {
+            eprintln!(
+                "chat native: title save did not complete within {} ms; closing turn",
+                TITLE_SAVE_WAIT.as_millis()
+            );
+        }
+    }
     // noevia#3488 slice 3: the chat's page and journal, written in the background (returns at once).
     if let Some((data_dir, user, chat, list)) = graph_after {
         chat_graph::after_turn_with(
@@ -1283,14 +1322,14 @@ impl Lines {
 }
 
 /// One client for every native turn's engine calls; like Node's fetch it takes no proxy from the environment.
-fn engine_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+fn engine_client() -> crate::egress::Client {
+    static CLIENT: std::sync::OnceLock<crate::egress::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
+                .unwrap_or_else(|_| crate::egress::Client::new())
         })
         .clone()
 }
@@ -1365,7 +1404,7 @@ struct Journal {
 impl Journal {
     fn start(app: Arc<App>, user: String, handle: String) -> Journal {
         let (tx, mut rx) = mpsc::unbounded_channel::<JournalItem>();
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let mut live = true;
             while let Some(first) = rx.recv().await {
                 let mut events = Vec::new();
@@ -1438,7 +1477,7 @@ impl Journal {
             ("finish", JValue::Bool(true)),
         ]);
         let app = Arc::clone(app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
@@ -1517,13 +1556,25 @@ fn end_partial_file(user_dir: &Path, chat: &str) {
         return;
     }
     let ended = JValue::Obj(items.into_iter().filter(|(k, _)| k != "running").collect());
-    write_unmarked(&path, &js::stringify(&ended));
+    write_unmarked(user_dir, &path, &js::stringify(&ended));
+}
+
+/// Makes the partial's folder below the account's own, never that one: false when it is gone (the account was
+/// wiped while the reply ran), and then there is nothing to keep.
+fn partial_folder(user_dir: &Path, path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return true;
+    };
+    !matches!(
+        server_projects::store::create_dirs_below(user_dir, dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// chat-partial.cjs writeUnmarked: atomically when the folder allows it, else in place. False when neither worked.
-fn write_unmarked(path: &Path, text: &str) -> bool {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+fn write_unmarked(user_dir: &Path, path: &Path, text: &str) -> bool {
+    if !partial_folder(user_dir, path) {
+        return true;
     }
     if crate::gdrive::write_atomic(path, text).is_ok() {
         return true;
@@ -1543,6 +1594,12 @@ fn clear_partial(user_dir: &Path, chat: &str) {
     if std::fs::remove_file(&path).is_err() && path.exists() {
         eprintln!("chat native: could not remove a finished reply's partial");
     }
+}
+
+/// noevia#4159: whether a turn's space is the Diary (its id starts with "diary", in any case). The same test core's
+/// `isDiaryScope` makes of a space id; a turn in it never sends a Diary reader's text off this server.
+fn diary_space(space_id: Option<&str>) -> bool {
+    space_id.is_some_and(crate::chat_graph::is_diary_space)
 }
 
 /// One native turn's side of this process.
@@ -1566,7 +1623,7 @@ pub(crate) struct FrontHost {
     /// The ticket of the request that took the turn's current lease: a renewed lease brings a new one.
     ticket_current: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     /// noevia#2996 R2: the default row's deployment key for this turn's `upstreamUrl` (switch on only).
     #[cfg(feature = "rust-storage-reads")]
     default_key: Option<crate::chat_provider::DefaultKey>,
@@ -1593,6 +1650,10 @@ pub(crate) struct FrontHost {
     /// The turn is provably local ([`chat_graph::turn_may_read_brain`]): a call on any other turn may not name
     /// the Brain or Diary folders (brain_path_deny.rs).
     local_turn: bool,
+    /// noevia#4159: the turn is in a `diary…` space, or a Diary tool has been asked for in it already.
+    diary_turn: AtomicBool,
+    /// #3601: the person's turn time zone (same zone as `Today is …`), forwarded to Diary tools.
+    time_zone: Option<String>,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
     /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
@@ -1604,6 +1665,11 @@ pub(crate) struct FrontHost {
     /// Weak handle to the active round's `TurnSlot` so `emit` marks it streaming on the first token without extending its lifetime.
     emit_slot: Mutex<Weak<crate::inference_queue::TurnSlot>>,
     context_size: AtomicU64,
+    /// #3627: set when a terminal `error` event is emitted while the client is still connected;
+    /// chat_wire ends the stream right away, so `tx.is_closed()` after that is not a client disconnect.
+    terminal_error_emitted: AtomicBool,
+    /// #3546: in-flight `title_save` task awaited before `drive_prepared` closes the stream / drain guard.
+    title_save_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1735,12 +1801,12 @@ pub(crate) struct EngineBody {
 /// sbstndalton/noevia-rs#843 R-c), and the default row's `bearer` last, in place of any
 /// `Authorization` the request carries (#843 N1: never two). Answers the lease value sent.
 fn engine_headers(
-    mut r: reqwest::RequestBuilder,
+    mut r: crate::egress::RequestBuilder,
     headers: &[(String, String)],
     current: Option<String>,
     ticket: Option<String>,
     bearer: Option<HeaderValue>,
-) -> (reqwest::RequestBuilder, Option<String>) {
+) -> (crate::egress::RequestBuilder, Option<String>) {
     let mut sent = None;
     for (k, v) in headers {
         if k.eq_ignore_ascii_case(LEASE_HEADER) {
@@ -1836,7 +1902,7 @@ impl FrontHost {
         let counter = Arc::clone(&self.queued);
         let first_token = Arc::clone(&self.first_token);
         let (lane, ticket, model) = (queued.lane, queued.ticket.clone(), model.to_owned());
-        tokio::spawn(prefill_loop(
+        crate::egress::spawn_in_context(prefill_loop(
             tx,
             counter,
             first_token,
@@ -1933,7 +1999,7 @@ impl FrontHost {
     /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
     /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
-        let kept = self.detach.as_ref().is_some_and(|d| d.kept());
+        let kept = self.detach.as_ref().is_some_and(|d| d.keeps_reply());
         if let Ok(mut s) = self.saving.lock() {
             s.observe(event, left || kept);
             // #3603: still the reply's words when nothing else is kept (a Stop's late error is not).
@@ -1965,6 +2031,18 @@ impl FrontHost {
         ))
     }
 
+    /// noevia#4088: whether this turn of an assistant's conversation has called a personal tool.
+    fn used_personal_tool(&self, chat: &str) -> bool {
+        use server_projects::assistant_record::{is_assistant_chat, Personal};
+        if !is_assistant_chat(chat) {
+            return false;
+        }
+        let personal = Personal::of(&self.user_dir, chat);
+        self.saving
+            .lock()
+            .map_or(true, |s| s.record.tool_names().any(|n| personal.has(n)))
+    }
+
     /// The 4 s partial save: nothing once the turn's end has kept or cleared the partial.
     fn tick_partial(&self, safe: &str, file: &JValue) {
         self.partial.tick(|| self.write_partial(safe, file));
@@ -1972,10 +2050,11 @@ impl FrontHost {
 
     fn write_partial(&self, safe: &str, file: &JValue) {
         let path = server_projects::partial::file_for(&self.user_dir, safe);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if !partial_folder(&self.user_dir, &path) {
+            return;
         }
-        if let Err(e) = crate::gdrive::write_atomic(&path, &js::stringify(file)) {
+        let file = server_projects::assistant_record::keep_reference(&self.user_dir, safe, file);
+        if let Err(e) = crate::gdrive::write_atomic(&path, &js::stringify(&file)) {
             eprintln!("chat native: could not save the partial reply: {e}");
         }
     }
@@ -2171,18 +2250,31 @@ impl FrontHost {
         Some((status, v))
     }
 
-    fn core_later(&self, path: &'static str, body: JValue) {
+    fn core_later_handle(&self, path: &'static str, body: JValue) -> tokio::task::JoinHandle<()> {
         let app = Arc::clone(&self.app);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let _ = app
                 .config
                 .research
                 .node_call_text(path, js::stringify(&body), BRIDGE_TIMEOUT)
                 .await;
-        });
+        })
+    }
+
+    fn core_later(&self, path: &'static str, body: JValue) {
+        drop(self.core_later_handle(path, body));
+    }
+
+    fn store_title_save_task(&self, task: tokio::task::JoinHandle<()>) {
+        if let Ok(mut slot) = self.title_save_task.lock() {
+            *slot = Some(task);
+        }
+    }
+
+    fn take_title_save_task(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.title_save_task.lock().ok().and_then(|mut s| s.take())
     }
 }
-
 
 /// Attach `/props`-sourced `contextSize` and `contextUsed` onto `usage` SSE events when known.
 pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JValue {
@@ -2204,7 +2296,7 @@ pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JVal
         let total = num("totalTokens");
         let prompt = num("promptTokens");
         let completion = num("completionTokens");
-        let used = total.or_else(|| match (prompt, completion) {
+        let used = total.or(match (prompt, completion) {
             (Some(p), Some(c)) => Some(p + c),
             (Some(p), None) => Some(p),
             _ => None,
@@ -2222,10 +2314,8 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched = enrich_usage_with_context_size(
-            event,
-            self.context_size.load(Ordering::Relaxed),
-        );
+        let enriched =
+            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
@@ -2248,6 +2338,11 @@ impl Host for FrontHost {
             }
         }
         if !left {
+            if event.get("type").as_str() == Some("error") {
+                // #3627: chat_wire closes the client stream immediately after an error frame; record
+                // that the terminal error went out to a live client before `tx` closes.
+                self.terminal_error_emitted.store(true, Ordering::Release);
+            }
             let _ = push(
                 &self.tx,
                 &self.queued,
@@ -2278,6 +2373,43 @@ impl Host for FrontHost {
             *self.hold.borrow(),
             self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
         )
+    }
+
+    async fn cancelled(&self) {
+        if self.left() {
+            return;
+        }
+        self.tx.closed().await;
+        if self.left() {
+            return;
+        }
+        let mut hold = self.hold.subscribe();
+        while !self.left() {
+            if hold.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// noevia#4166: a Diary tool anywhere in a parallel batch makes the whole batch a Diary turn before any of it starts, so
+    /// no call beside it sends its request off this server (the calls run side by side, and a result may land in any order).
+    fn batch_planned(&self, runs: &[ToolRun]) {
+        if runs
+            .iter()
+            .any(|r| crate::chat_graph::is_diary_tool(&r.name))
+        {
+            self.diary_turn.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn abort_in_flight_tools(&self, exchange_key: &str) {
+        self.core_later(
+            "/internal/chat/tools/abort",
+            js::obj([
+                ("user", js::s(self.user.clone())),
+                ("exchangeKey", js::s(exchange_key)),
+            ]),
+        );
     }
 
     fn now_ms(&self) -> f64 {
@@ -2391,7 +2523,7 @@ impl Host for FrontHost {
         self.clear_pending_slot();
         let lease = self.lease.lock().ok().and_then(|mut l| l.take());
         if let Some(l) = lease {
-            tokio::spawn(l.release());
+            crate::egress::spawn_in_context(l.release());
         }
     }
 
@@ -2493,6 +2625,9 @@ impl Host for FrontHost {
     }
 
     fn round_time_note(&self, zone: Option<&str>) -> Option<String> {
+        if OMIT_TURN_TIMES.load(Ordering::SeqCst) {
+            return None;
+        }
         let zone = zone.map_or_else(crate::chat_prepare_shadow::server_time_zone, str::to_owned);
         chat_prepare::turn_times::now_note(crate::identity::now_ms(), &zone)
     }
@@ -2592,6 +2727,20 @@ impl Host for FrontHost {
         if self.app.config.data_dir.is_none() || !self.user_dir.is_dir() {
             return Err("the account's workspace is gone".into());
         }
+        // noevia#4088: a summary made while a reply runs quotes its tool results, so for an assistant's turn that
+        // used a personal tool only the meter is taken; the summary already saved stays.
+        let meter_only;
+        let state = if self.used_personal_tool(id) {
+            let mut kept = Host::read_state(self, id);
+            if !kept.is_object() {
+                kept = JValue::Obj(Vec::new());
+            }
+            js::set(&mut kept, "meter", state.get("meter").clone());
+            meter_only = kept;
+            &meter_only
+        } else {
+            state
+        };
         crate::gdrive::write_atomic(&self.state_file(id), &js::stringify(state))
             .map_err(|e| e.to_string())
     }
@@ -2603,6 +2752,11 @@ impl Host for FrontHost {
     ) -> Result<(), String> {
         if self.app.config.data_dir.is_none() || !self.user_dir.is_dir() {
             return Err("the account's workspace is gone".into());
+        }
+        // noevia#4088: a checkpoint keeps tool results word for word, so an assistant's turn that used a personal
+        // tool writes none (its saved conversation holds references only).
+        if self.used_personal_tool(id) {
+            return Ok(());
         }
         let path = self.checkpoint_file(id);
         let previous = std::fs::read_to_string(&path)
@@ -2876,8 +3030,8 @@ impl Host for FrontHost {
                 title.to_owned(),
                 first_message.to_owned(),
             );
-            tokio::task::spawn_blocking(move || {
-                crate::chat_saves::save_title(
+            let task = tokio::task::spawn_blocking(move || {
+                let _ = crate::chat_saves::save_title(
                     &data,
                     &user,
                     list.as_deref(),
@@ -2885,11 +3039,12 @@ impl Host for FrontHost {
                     &title,
                     &first,
                     |u| crate::project_file_read::account_active(&data, u),
-                )
+                );
             });
+            self.store_title_save_task(task);
             return;
         }
-        self.core_later(
+        let task = self.core_later_handle(
             "/internal/chat/native/title-save",
             js::obj([
                 ("user", js::s(self.user.clone())),
@@ -2899,6 +3054,7 @@ impl Host for FrontHost {
                 ("firstMessage", js::s(first_message)),
             ]),
         );
+        self.store_title_save_task(task);
     }
 
     fn record_usage(&self, model: &str, reported: &JValue) {
@@ -3356,6 +3512,11 @@ impl FrontHost {
         // noevia-rs#957: nor the front's own card lookups (`write_target` with NOEVIA_RUST_TOOL_EXEC drive/mcp,
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
+        // noevia#4159: from here on, a call that sends its request off this server is core's.
+        // (A parallel batch sets the flag for all its calls before any starts: [`Host::batch_planned`].)
+        if crate::chat_graph::is_diary_tool(&run.name) {
+            self.diary_turn.store(true, Ordering::SeqCst);
+        }
         let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
@@ -3431,6 +3592,8 @@ impl FrontHost {
                 held,
                 local_turn: Some(self.local_turn),
                 stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
+                diary_turn: self.diary_turn.load(Ordering::SeqCst),
+                time_zone: self.time_zone.clone(),
             })
             .await;
             match native {
@@ -3531,6 +3694,11 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia#4159: a turn in the Diary, or one that asked for a Diary tool, says so: core's own scope test has only
+        // the chat key, which an ordinary chat id (a project named "diary-x", an API caller's) does not betray.
+        if self.diary_turn.load(Ordering::SeqCst) {
+            body.push(("diaryScope", JValue::Bool(true)));
+        }
         // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
         // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
         // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
@@ -3573,6 +3741,9 @@ impl FrontHost {
                     ("binding", g.binding.clone()),
                 ]),
             ));
+        }
+        if let Some(tz) = self.time_zone.as_deref().filter(|z| !z.is_empty()) {
+            body.push(("timeZone", js::s(tz.to_owned())));
         }
         let body = js::obj(body);
         // Node's tool gets the turn's abort signal when the client leaves and the turn still takes its
@@ -3642,7 +3813,9 @@ impl Keep for FrontHost {
         // chat-partial.cjs finish({ keep }): written without the running marker; if that fails, endPartial.
         self.partial.end(|| {
             let path = server_projects::partial::file_for(&self.user_dir, chat);
-            if !write_unmarked(&path, &js::stringify(file)) {
+            let file =
+                server_projects::assistant_record::keep_reference(&self.user_dir, chat, file);
+            if !write_unmarked(&self.user_dir, &path, &js::stringify(&file)) {
                 end_partial_file(&self.user_dir, chat);
             }
         });
@@ -3758,7 +3931,7 @@ where
 }
 
 async fn send_bounded(
-    r: reqwest::RequestBuilder,
+    r: crate::egress::RequestBuilder,
     first_byte_ms: Option<u64>,
 ) -> Result<reqwest::Response, String> {
     let sent = match first_byte_ms {
@@ -3815,7 +3988,7 @@ mod tests {
     /// ticket, never the first lease's ticket beside the new lease.
     #[test]
     fn a_renewed_lease_replaces_the_ticket_with_the_lease() {
-        let c = reqwest::Client::new();
+        let c = crate::egress::Client::new();
         let headers: Vec<(String, String)> = [
             ("x-noevia-lease", "lease-1"),
             ("x-noevia-ticket", "ticket-1"),
@@ -3823,7 +3996,7 @@ mod tests {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-        let value = |r: reqwest::RequestBuilder, name: &str| {
+        let value = |r: crate::egress::RequestBuilder, name: &str| {
             r.build()
                 .unwrap()
                 .headers()
@@ -3894,7 +4067,7 @@ mod tests {
     /// the default row's bearer it is sent once, that bearer, last; the lease is the current one.
     #[test]
     fn engine_headers_send_the_bearer_sensitive_and_once() {
-        let c = reqwest::Client::new();
+        let c = crate::egress::Client::new();
         let hs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs
                 .iter()
@@ -3961,8 +4134,8 @@ mod tests {
         url
     }
 
-    fn post(url: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::builder()
+    fn post(url: &str) -> crate::egress::RequestBuilder {
+        crate::egress::Client::builder()
             .no_proxy()
             .build()
             .unwrap()
@@ -4516,7 +4689,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -4525,12 +4698,16 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4582,6 +4759,107 @@ mod tests {
     }
 
     type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// noevia#4159: only a space whose id starts with "diary" (any case) is the Diary; nothing else, and no id means no.
+    #[test]
+    fn only_a_diary_space_seeds_the_diary_flag() {
+        for (id, diary) in [
+            (Some("diary"), true),
+            (Some("Diary-extras"), true),
+            (Some("DIARY"), true),
+            (Some("diary-abc"), true),
+            (Some("dia"), false),
+            (Some("diar"), false),
+            (Some("my-diary"), false),
+            (Some(""), false),
+            (Some("diarý"), false),
+            (None, false),
+        ] {
+            assert_eq!(diary_space(id), diary, "{id:?}");
+        }
+        // The constructor uses it (a regression that seeds `false` would let a Diary space's first remote call through).
+        let src = include_str!("chat_native.rs");
+        // (The needle is built in two parts, so this test's own text cannot satisfy it.)
+        let seeded = concat!(
+            "diary_turn: AtomicBool::",
+            "new(diary_space(p.space_id.as_deref()))"
+        );
+        assert!(
+            src.contains(seeded),
+            "the host's flag is seeded from the turn's space"
+        );
+    }
+
+    /// noevia#4159: a turn in the Diary (or one that asked for a Diary tool) tells core on every call it hands over,
+    /// as `diaryScope: true`; any other turn's call carries no such field.
+    #[tokio::test]
+    async fn a_diary_turns_calls_to_core_say_so() {
+        let call = tool_call("web_search", "{}", &["web_search"]);
+        for diary in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths, bodies) = core_bridge_bodies().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, true);
+            host.diary_turn.store(diary, Ordering::SeqCst);
+            let ran = host.run_tool_with(&call, false).await;
+            assert_eq!(done_text(&ran), "core-answer", "{diary}");
+            assert_eq!(paths.lock().unwrap().clone(), [EXECUTE], "{diary}");
+            let all = bodies.lock().unwrap().clone();
+            let v = wtf16::parse(all.first().unwrap()).unwrap();
+            if diary {
+                assert_eq!(v.get("diaryScope"), &JValue::Bool(true));
+            } else {
+                assert!(!names(&v, "diaryScope"), "{}", js::stringify(&v));
+            }
+        }
+        // A Diary tool asked for in the turn flags the calls after it, not only the first.
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths, bodies) = core_bridge_bodies().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let _ = host
+            .run_tool_with(
+                &tool_call("diary_read_today", "{}", &["diary_read_today"]),
+                false,
+            )
+            .await;
+        let _ = host.run_tool_with(&call, false).await;
+        let all = bodies.lock().unwrap().clone();
+        let last = wtf16::parse(all.last().unwrap()).unwrap();
+        assert_eq!(last.get("name").as_str(), Some("web_search"));
+        assert_eq!(last.get("diaryScope"), &JValue::Bool(true));
+    }
+
+    /// noevia#4166: a Diary tool anywhere in a parallel batch flags every call of that batch, whichever of them starts
+    /// first; a batch with no Diary tool flags none.
+    #[tokio::test]
+    async fn a_diary_tool_in_a_batch_flags_every_call_of_the_batch() {
+        for (second, flagged) in [("diary_read_today", true), ("web_fetch", false)] {
+            for diary_first in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let (core, _paths, bodies) = core_bridge_bodies().await;
+                let (host, _rx) = tool_host(d.path(), &core, None, true);
+                let mut runs = vec![
+                    tool_call("web_search", "{}", &["web_search"]),
+                    tool_call(second, "{}", &[second]),
+                ];
+                if diary_first {
+                    runs.reverse();
+                }
+                let mut batch = chat_turn::parallel::Batch::new(
+                    &host,
+                    runs,
+                    chat_turn::parallel::ParallelConfig::default(),
+                );
+                while batch.next().await.is_some() {}
+                let all = bodies.lock().unwrap().clone();
+                let label = format!("{second} first={diary_first}");
+                assert_eq!(all.len(), 2, "{label}: {all:?}");
+                for sent in &all {
+                    let v = wtf16::parse(sent).unwrap();
+                    assert_eq!(names(&v, "diaryScope"), flagged, "{label}: {sent}");
+                }
+            }
+        }
+    }
 
     /// noevia-rs#957: [`core_bridge`], with each request's body kept as well (in the order of the paths).
     async fn core_bridge_bodies() -> (String, Seen, Seen) {
@@ -4649,6 +4927,174 @@ mod tests {
 
     /// noevia-rs#937: a front host for `TOOL_USER` (an active account with one QA project file) whose core bridge
     /// is `core`; `egress` as a handed-off external row's or cloud route's turn sets it.
+    /// noevia#4088: an assistant's run that used personal tools leaves references, never what they returned,
+    /// in the partial file and the saved conversation, and writes no checkpoint; a wipe while it replies
+    /// leaves nothing.
+    #[tokio::test]
+    async fn an_assistants_personal_run_saves_references_only() {
+        use server_projects::transcript::{self, Base, Origin};
+        const CANARY: &str = "CANARY-personal-71c";
+        const ASKED: &str = "What did I plant?";
+        let chat = "specialist-chat-qa";
+        let event = |text: &str| wtf16::parse(text).unwrap();
+        let checkpoint = context_fit::CompactionCheckpoint {
+            reason: "pre_turn_compaction".into(),
+            hard_ctx: 1,
+            threshold: 1,
+            target: 1,
+            used_before: 1,
+            message_count: 0,
+            preserved: context_fit::extract_preserved_state(&[]),
+            prefix_digest: String::new(),
+        };
+        for (wiped, tool) in [
+            (false, "diary_read_month"),
+            (false, "nc_mail_get_message"),
+            (true, "diary_read_month"),
+            (true, "acme_lookup"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, _paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, false);
+            let user_message = js::obj([("role", js::s("user")), ("content", js::s(ASKED))]);
+            transcript::write_as(
+                d.path(),
+                TOOL_USER,
+                chat,
+                &[user_message],
+                &Base::Absent,
+                None,
+                Origin::Turn,
+            )
+            .unwrap();
+            for e in [
+                format!(
+                    r#"{{"type":"tool","index":0,"name":"{tool}","args":"{{\"month\":\"2026-12\"}}"}}"#
+                ),
+                format!(r#"{{"type":"tool_result","index":0,"name":"{tool}","text":"{CANARY}"}}"#),
+                r#"{"type":"delta","text":"You planted beans."}"#.to_owned(),
+            ] {
+                host.observe(&event(&e), false);
+            }
+            let entry = host.saving.lock().unwrap().record.partial_entry().unwrap();
+            let file = chat_turn::record::partial_file(&entry, 1);
+            host.tick_partial(chat, &file);
+            let partial = server_projects::partial::file_for(&host.user_dir, chat);
+            let saved = std::fs::read_to_string(&partial).unwrap();
+            assert!(
+                saved.contains("month 2026-12") && !saved.contains(CANARY),
+                "{saved}"
+            );
+            host.save_compaction_checkpoint(chat, &checkpoint)
+                .await
+                .unwrap();
+            assert!(!host.checkpoint_file(chat).exists(), "{tool}");
+            if wiped {
+                std::fs::remove_dir_all(&host.user_dir).unwrap();
+                host.tick_partial(chat, &file);
+                assert!(!host.user_dir.exists(), "periodic save");
+            } else {
+                host.save_compaction_checkpoint("chat-qa", &checkpoint)
+                    .await
+                    .unwrap();
+                assert!(
+                    host.checkpoint_file("chat-qa").exists(),
+                    "other chats keep theirs"
+                );
+            }
+            host.saving.lock().unwrap().finish(
+                &host,
+                Some(chat),
+                true,
+                ASKED,
+                chat_turn::after::Client::Detached { done: true },
+                2,
+            );
+            if wiped {
+                assert!(!host.user_dir.exists(), "end of turn");
+                continue;
+            }
+            let saved = std::fs::read_to_string(host.user_dir.join(format!("history-{chat}.json")))
+                .unwrap();
+            assert!(!saved.contains(CANARY), "{saved}");
+            for there in [
+                "You planted beans.",
+                "month 2026-12",
+                "\"personalDerived\": true",
+            ] {
+                assert!(saved.contains(there), "{there}: {saved}");
+            }
+        }
+    }
+
+    /// noevia#4088: a summary made while a reply runs is not saved once a personal tool was used, nor is what
+    /// is left when the reply cannot be appended.
+    #[tokio::test]
+    async fn an_assistants_mid_reply_summary_never_keeps_a_personal_result() {
+        const CANARY: &str = "CANARY-summary-9d2";
+        let chat = "specialist-chat-qa";
+        let event = |text: &str| wtf16::parse(text).unwrap();
+        // What the engine's overflow leaves when the summary model fails: the start of each message.
+        let summary = context_fit::compaction::extractive_summary(
+            &[js::obj([
+                ("role", js::s("tool")),
+                ("content", js::s(CANARY)),
+            ])],
+            500,
+        );
+        assert!(summary.contains(CANARY), "{summary}");
+        let snapshot = js::obj([
+            ("summary", js::s(summary.clone())),
+            ("covered", js::count(3)),
+            ("prefix", js::s(CANARY)),
+            ("meter", js::obj([("used", js::count(41))])),
+        ]);
+        for (chat, tool, recorded, kept) in [
+            (chat, "diary_read_month", false, false),
+            (chat, "project_search", true, false),
+            (chat, "tavily_search", false, true),
+            ("chat-qa", "diary_read_month", false, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, _paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, false);
+            if recorded {
+                server_projects::assistant_record::record_box_names(&host.user_dir, chat, &[tool])
+                    .unwrap();
+            }
+            std::fs::write(
+                host.state_file(chat),
+                r#"{"summary":"earlier summary","covered":1}"#,
+            )
+            .unwrap();
+            for e in [
+                format!(r#"{{"type":"tool","index":0,"name":"{tool}","args":"{{}}"}}"#),
+                format!(r#"{{"type":"tool_result","index":0,"name":"{tool}","text":"{CANARY}"}}"#),
+            ] {
+                host.observe(&event(&e), false);
+            }
+            Host::save_state(&host, chat, &snapshot).unwrap();
+            let saved = std::fs::read_to_string(host.state_file(chat)).unwrap();
+            assert_eq!(saved.contains(CANARY), kept, "{chat} {tool}: {saved}");
+            assert!(saved.contains("41"), "the meter: {saved}");
+            assert_eq!(
+                saved.contains("earlier summary"),
+                !kept,
+                "{chat} {tool}: {saved}"
+            );
+            // The partial left when the reply cannot be appended.
+            let entry = host.saving.lock().unwrap().record.partial_entry().unwrap();
+            host.keep_partial(chat, &chat_turn::record::partial_file(&entry, 1));
+            let partial = server_projects::partial::file_for(&host.user_dir, chat);
+            let saved = std::fs::read_to_string(&partial).unwrap();
+            assert_eq!(
+                saved.contains(CANARY),
+                kept,
+                "partial {chat} {tool}: {saved}"
+            );
+        }
+    }
+
     fn tool_host(
         d: &Path,
         core: &str,
@@ -4699,7 +5145,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -4709,12 +5155,16 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         };
         (host, rx)
     }
@@ -4751,6 +5201,22 @@ mod tests {
         }
     }
 
+    /// noevia#4159: a turn that asked for a Diary tool remembers it, so a later call in the same turn that sends its
+    /// request off this server is core's (the chat is only saved, and its transcript only holds the call, after the turn).
+    #[tokio::test]
+    async fn a_turn_remembers_that_it_asked_for_a_diary_tool() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, false);
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let time = tool_call("get_current_time", "{}", &["get_current_time"]);
+        let _ = host.run_tool_with(&time, false).await;
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let diary = tool_call("diary_read_today", "{}", &["diary_read_today"]);
+        let _ = host.run_tool_with(&diary, false).await;
+        assert!(host.diary_turn.load(Ordering::SeqCst));
+    }
+
     /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_READ_FILE on, an egress turn's read_project_file goes to
     /// core's execute bridge (where the private-tool and Diary-folder rules are enforced); a local turn's is still
     /// answered here (core only counts it).
@@ -4779,6 +5245,139 @@ mod tests {
         let ran = host.run_tool_with(&call, true).await;
         assert_eq!(done_text(&ran), "core-answer");
         assert_eq!(paths.lock().unwrap().clone(), [EXECUTE]);
+    }
+
+    /// A batched tool call gets exactly the serial path's deadline.
+    #[test]
+    fn parallel_calls_keep_the_serial_tool_timeout() {
+        assert_eq!(TOOL_TIMEOUT, Duration::from_secs(15 * 60));
+        assert_eq!(
+            chat_turn::parallel::ParallelConfig::default().call_timeout,
+            Some(TOOL_TIMEOUT)
+        );
+    }
+
+    #[tokio::test]
+    async fn front_host_cancelled_sends_tools_abort_and_drops_in_flight_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let abort_seen = Arc::new(tokio::sync::Notify::new());
+        let abort_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let exec_entered = Arc::new(AtomicUsize::new(0));
+        let all_entered = Arc::new(tokio::sync::Notify::new());
+        let abort_seen_srv = Arc::clone(&abort_seen);
+        let abort_bodies_srv = Arc::clone(&abort_bodies);
+        let exec_entered_srv = Arc::clone(&exec_entered);
+        let all_entered_srv = Arc::clone(&all_entered);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let abort_seen_c = Arc::clone(&abort_seen_srv);
+                let abort_bodies_c = Arc::clone(&abort_bodies_srv);
+                let exec_entered_c = Arc::clone(&exec_entered_srv);
+                let all_entered_c = Arc::clone(&all_entered_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(tmp.get(..n).unwrap_or_default());
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(buf.get(..header_end).unwrap_or_default())
+                        .into_owned();
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + len {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(tmp.get(..n).unwrap_or_default());
+                    }
+                    let body_end = buf.len().min(header_end + len);
+                    let body_str =
+                        String::from_utf8_lossy(buf.get(header_end..body_end).unwrap_or_default())
+                            .into_owned();
+                    if path == "/internal/chat/tools/abort" {
+                        abort_bodies_c.lock().unwrap().push(body_str);
+                        abort_seen_c.notify_one();
+                        let reply =
+                            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                        let _ = sock.write_all(reply.as_bytes()).await;
+                    } else if path == "/internal/chat/tools/execute" {
+                        if exec_entered_c.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
+                            all_entered_c.notify_one();
+                        }
+                        // Hold open until client cancels and drops the request.
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+
+        let (host, rx) = tool_host(dir.path(), &format!("http://{addr}"), None, false);
+        let runs = vec![
+            tool_call("drive_read_file", r#"{"id":"a"}"#, &["drive_read_file"]),
+            tool_call("drive_read_file", r#"{"id":"b"}"#, &["drive_read_file"]),
+        ];
+
+        let cancel_rx = tokio::spawn(async move {
+            all_entered.notified().await;
+            drop(rx);
+        });
+
+        let started = std::time::Instant::now();
+        let mut batch = chat_turn::parallel::Batch::new(
+            &host,
+            runs,
+            chat_turn::parallel::ParallelConfig::default(),
+        );
+        let first = batch.next().await;
+        cancel_rx.await.unwrap();
+
+        assert!(
+            first.is_none() && batch.cancelled(),
+            "dropping the client stream must cancel the in-flight parallel batch"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "batch cancellation must return promptly"
+        );
+        let posted = tokio::time::timeout(Duration::from_secs(2), abort_seen.notified()).await;
+        assert!(
+            posted.is_ok(),
+            "FrontHost::abort_in_flight_tools must POST /internal/chat/tools/abort"
+        );
+        let bodies = abort_bodies.lock().unwrap();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains(r#""exchangeKey":"qa-exchange""#)),
+            "abort body must name exchangeKey, got: {bodies:?}"
+        );
+        srv.abort();
     }
 
     /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_TOOL_EXEC on, an egress turn's Drive, page-save and MCP
@@ -5069,7 +5668,7 @@ mod tests {
                 lease_token: Mutex::new(None),
                 lease_model: Mutex::new(None),
                 ticket_current: Mutex::new(None),
-                client: reqwest::Client::new(),
+                client: crate::egress::Client::new(),
                 #[cfg(feature = "rust-storage-reads")]
                 default_key: None,
                 hold: tokio::sync::watch::Sender::new(false),
@@ -5078,12 +5677,16 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
+                time_zone: None,
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
+                title_save_task: Mutex::new(None),
             };
             (host, rx)
         };
@@ -5520,7 +6123,7 @@ mod tests {
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
             ticket_current: Mutex::new(None),
-            client: reqwest::Client::new(),
+            client: crate::egress::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
             hold: tokio::sync::watch::Sender::new(false),
@@ -5529,12 +6132,16 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: true,
+            diary_turn: AtomicBool::new(false),
+            time_zone: None,
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
             context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
         });
 
         let host_in = Arc::clone(&host);
@@ -5691,7 +6298,7 @@ mod tests {
                 lease_token: Mutex::new(None),
                 lease_model: Mutex::new(None),
                 ticket_current: Mutex::new(None),
-                client: reqwest::Client::new(),
+                client: crate::egress::Client::new(),
                 #[cfg(feature = "rust-storage-reads")]
                 default_key: None,
                 hold: tokio::sync::watch::Sender::new(false),
@@ -5700,12 +6307,16 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
+                time_zone: None,
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
                 context_size: AtomicU64::new(0),
+                terminal_error_emitted: AtomicBool::new(false),
+                title_save_task: Mutex::new(None),
             };
             (Arc::new(host), rx)
         };
@@ -5882,7 +6493,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_metrics_captured_fixture_tests {
     use super::*;
@@ -5913,7 +6523,9 @@ mod engine_metrics_captured_fixture_tests {
             ex.report_usage(&round, &u, &t, &mut effects);
         }
         let base_usage = effects.iter().rev().find_map(|e| match e {
-            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => {
+                Some(v)
+            }
             _ => None,
         });
         assert!(base_usage.is_some());
@@ -5924,5 +6536,477 @@ mod engine_metrics_captured_fixture_tests {
             assert_eq!(enriched.get("drafted"), &js::n(23.0));
             assert_eq!(enriched.get("accepted"), &js::n(23.0));
         }
+    }
+
+    /// #3627 (MED #3): emitting a terminal error must NOT override `Host::left()` globally — once
+    /// the wire closes and a newer `TurnMark` starts in the same chat (even with `hold == true`),
+    /// `Host::left()` still reports `true` and `Host::cancelled()` resolves immediately.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn turn_mark_newer_turn_still_fences_left_and_cancelled_after_terminal_error_3627() {
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (hold, _) = tokio::sync::watch::channel(true);
+        let first_mark = TurnMark::start("qa-user-3627", "qa-chat-3627");
+        let host = FrontHost {
+            app: Arc::clone(&app),
+            user: "qa-user-3627".into(),
+            user_dir: d.path().to_path_buf(),
+            data_dir: d.path().to_path_buf(),
+            tx,
+            queued: Arc::new(Queued::default()),
+            saving: Mutex::new(Saving::new(TurnRecord::at(0))),
+            partial: PartialGate::default(),
+            journal: OnceLock::new(),
+            lease: Mutex::new(None),
+            lease_token: Mutex::new(None),
+            lease_model: Mutex::new(None),
+            ticket_current: Mutex::new(None),
+            approvals: approvals(&app),
+            client: engine_client(),
+            #[cfg(feature = "rust-storage-reads")]
+            default_key: None,
+            hold,
+            answers: Some((
+                "qa-chat-3627".into(),
+                "QA prompt".into(),
+                Some(1),
+                Arc::clone(&first_mark),
+            )),
+            turn_fence: None,
+            approved_at: AtomicI64::new(0),
+            egress: false,
+            local_turn: true,
+            diary_turn: AtomicBool::new(false),
+            time_zone: None,
+            uses_local_engine: true,
+            detach: None,
+            first_token: Arc::new(AtomicBool::new(false)),
+            pre_request_slot: Mutex::new(None),
+            emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
+            terminal_error_emitted: AtomicBool::new(false),
+            title_save_task: Mutex::new(None),
+        };
+        host.emit(&js::obj([
+            ("type", js::s("error")),
+            ("code", js::s("message_too_long")),
+            ("text", js::s("too long")),
+        ]));
+        assert!(host.terminal_error_emitted.load(Ordering::Acquire));
+        // Close the receiver (client/wire closed) and start a newer turn in the same chat.
+        drop(rx);
+        let _newer_mark = TurnMark::start("qa-user-3627", "qa-chat-3627");
+        assert!(
+            host.left(),
+            "TurnMark newer-turn fence must still mark Host::left() true after terminal_error_emitted"
+        );
+        tokio::time::timeout(Duration::from_millis(200), host.cancelled())
+            .await
+            .unwrap();
+    }
+
+    /// #3546: `drive_prepared` must await the `title_save` persistence task before closing the
+    /// response stream and releasing the drain guard, so a reload or workspace fetch immediately
+    /// after turn end (or graceful shutdown) never observes a stale placeholder or derived title.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn drive_prepared_awaits_title_save_before_stream_close_and_drain_3546() {
+        use axum::routing::post;
+
+        let saved_title = Arc::new(Mutex::new(None::<String>));
+        let saved_title_srv = Arc::clone(&saved_title);
+        let save_completed = Arc::new(AtomicBool::new(false));
+        let save_completed_srv = Arc::clone(&save_completed);
+
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|body: Bytes| async move {
+                    let v: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_default();
+                    let stream = v
+                        .get("stream")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if !stream {
+                        let reply = serde_json::json!({
+                            "id": "qa-3546-title",
+                            "object": "chat.completion",
+                            "created": 0,
+                            "model": "qa-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": "QA Harbour Summary" },
+                                "finish_reason": "stop"
+                            }]
+                        });
+                        return axum::response::Response::builder()
+                            .status(200)
+                            .header("content-type", "application/json")
+                            .body(Body::from(reply.to_string()))
+                            .unwrap();
+                    }
+                    let sse = concat!(
+                        r#"data: {"id":"qa-3546","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello synthetic QA."},"finish_reason":null}]}"#,
+                        "\n\n",
+                        r#"data: {"id":"qa-3546","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                        "\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async {
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"busy":false}"#))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/title-save",
+                post(move |body: Bytes| {
+                    let saved_title = Arc::clone(&saved_title_srv);
+                    let save_completed = Arc::clone(&save_completed_srv);
+                    async move {
+                        let v: serde_json::Value =
+                            serde_json::from_slice(&body).unwrap_or_default();
+                        let title = v
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        // Deterministic persistence latency: if drive_prepared does not await
+                        // title_save_task, drive_prepared returns long before this completes.
+                        tokio::time::sleep(Duration::from_millis(90)).await;
+                        if let Ok(mut slot) = saved_title.lock() {
+                            *slot = title;
+                        }
+                        save_completed.store(true, Ordering::Release);
+                        axum::response::Response::builder()
+                            .status(204)
+                            .body(Body::empty())
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-3546".into()),
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let raw = format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA harbour check"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat-3546","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat-3546","listId":"proj-qa","firstMessage":"QA harbour check","firstReply":true,"enabled":true}}}},
+"turn":{{"message":"QA harbour check","streamIdleMs":0,"record":false}}}}"#
+        );
+        let frame = wtf16::parse(&raw).unwrap();
+        let prepared = Prepared::read(&frame).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let queued = Arc::new(Queued::default());
+        let drain_task = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                lines.push(String::from_utf8_lossy(&chunk).into_owned());
+            }
+            lines.join("")
+        });
+
+        let identity = server_auth::Identity {
+            account_role: server_auth::Role::Member,
+            user: server_auth::PublicUser {
+                id: "qa-user-3546".into(),
+                username: "qa-user-3546".into(),
+                display_name: "QA 3546".into(),
+                role: server_auth::Role::Member,
+                disabled: false,
+                diary_enabled: false,
+                onboarded: true,
+            },
+            credential: server_auth::Credential::Session {
+                id_hash: "h".into(),
+                csrf_hash: "c".into(),
+                credential_epoch: None,
+            },
+        };
+
+        drive_prepared(
+            Arc::clone(&app),
+            identity,
+            "qa-user-3546".into(),
+            d.path().to_path_buf(),
+            d.path().to_path_buf(),
+            tx,
+            queued,
+            approvals(&app),
+            Vec::new(),
+            frame,
+            prepared,
+            None,
+            None,
+        )
+        .await;
+
+        assert!(
+            save_completed.load(Ordering::Acquire),
+            "title_save must finish before drive_prepared returns and closes the stream"
+        );
+        assert_eq!(
+            saved_title.lock().unwrap().as_deref(),
+            Some("QA Harbour Summary")
+        );
+        let wire = drain_task.await.unwrap();
+        assert!(
+            wire.contains(r#""type":"title""#) && wire.contains("QA Harbour Summary"),
+            "title event must be emitted on the wire: {wire}"
+        );
+        srv.abort();
+    }
+
+    /// #3546 r2 (HIGH): when `title_save` stalls indefinitely, `saving.finish()` MUST still persist
+    /// the kept reply FIRST (before waiting on title_save), and `drive_prepared` MUST bound the
+    /// title-save wait to `TITLE_SAVE_WAIT` (2 s, below shutdown DRAIN = 5 s) and exit cleanly.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn stalled_title_save_does_not_block_saving_finish_or_drain_3546() {
+        use axum::routing::post;
+
+        let title_save_entered = Arc::new(tokio::sync::Notify::new());
+        let title_save_entered_srv = Arc::clone(&title_save_entered);
+
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|body: Bytes| async move {
+                    let v: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_default();
+                    let stream = v
+                        .get("stream")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if !stream {
+                        let reply = serde_json::json!({
+                            "id": "qa-3546-stall-title",
+                            "object": "chat.completion",
+                            "created": 0,
+                            "model": "qa-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": "QA Stalled Title" },
+                                "finish_reason": "stop"
+                            }]
+                        });
+                        return axum::response::Response::builder()
+                            .status(200)
+                            .header("content-type", "application/json")
+                            .body(Body::from(reply.to_string()))
+                            .unwrap();
+                    }
+                    let sse = concat!(
+                        r#"data: {"id":"qa-3546-s","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Kept reply survives title stall."},"finish_reason":null}]}"#,
+                        "\n\n",
+                        r#"data: {"id":"qa-3546-s","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                        "\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async {
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"busy":false}"#))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/title-save",
+                post(move || {
+                    let entered = Arc::clone(&title_save_entered_srv);
+                    async move {
+                        entered.notify_waiters();
+                        // Stall far past TITLE_SAVE_WAIT and shutdown DRAIN (5 s).
+                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        axum::response::Response::builder()
+                            .status(204)
+                            .body(Body::empty())
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        let user = "00000000-0000-4000-8000-000000003546";
+        let chat_id = "qa-chat-3546-stall";
+        let user_dir = d.path().join("users").join(user);
+        std::fs::create_dir_all(user_dir.join("chats")).unwrap();
+        // Seed the saved user message so saving.finish() appends the kept reply via append_if_last.
+        let user_msg = js::obj([
+            ("role", js::s("user")),
+            ("content", js::s("QA stall prompt")),
+        ]);
+        let seeded = server_projects::transcript::write_as(
+            d.path(),
+            user,
+            chat_id,
+            &[user_msg],
+            &server_projects::transcript::Base::Absent,
+            None,
+            server_projects::transcript::Origin::Turn,
+        );
+        assert!(seeded.is_ok(), "seed transcript: {seeded:?}");
+
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-3546".into()),
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let raw = format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA stall prompt"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"{chat_id}","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"{chat_id}","listId":null,"firstMessage":"QA stall prompt","firstReply":true,"enabled":true}}}},
+"turn":{{"message":"QA stall prompt","streamIdleMs":0,"record":true}}}}"#
+        );
+        let frame = wtf16::parse(&raw).unwrap();
+        let prepared = Prepared::read(&frame).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let queued = Arc::new(Queued::default());
+        let detach = crate::chat_detach::Detach::start(
+            user,
+            format!(r#"{{"chatId":"{chat_id}"}}"#).as_bytes(),
+        )
+        .unwrap();
+        let drain_task = tokio::spawn(async move {
+            let mut out = String::new();
+            while let Some(chunk) = rx.recv().await {
+                out.push_str(&String::from_utf8_lossy(&chunk));
+            }
+            out
+        });
+
+        let identity = server_auth::Identity {
+            account_role: server_auth::Role::Member,
+            user: server_auth::PublicUser {
+                id: user.into(),
+                username: user.into(),
+                display_name: "QA Stall".into(),
+                role: server_auth::Role::Member,
+                disabled: false,
+                diary_enabled: false,
+                onboarded: true,
+            },
+            credential: server_auth::Credential::Session {
+                id_hash: "h".into(),
+                csrf_hash: "c".into(),
+                credential_epoch: None,
+            },
+        };
+
+        let started = std::time::Instant::now();
+        let data_check = d.path().to_path_buf();
+        let drive = tokio::spawn(drive_prepared(
+            Arc::clone(&app),
+            identity,
+            user.into(),
+            user_dir,
+            d.path().to_path_buf(),
+            tx,
+            queued,
+            approvals(&app),
+            Vec::new(),
+            frame,
+            prepared,
+            None,
+            Some(Arc::clone(&detach)),
+        ));
+
+        // Wait until the stalled title-save handler is hit, then verify saving.finish() ALREADY
+        // persisted the kept reply well before TITLE_SAVE_WAIT (2 s) elapses!
+        tokio::time::timeout(Duration::from_secs(2), title_save_entered.notified())
+            .await
+            .unwrap();
+        let mut reply_landed_before_timeout = false;
+        for _ in 0..50 {
+            if let Ok(doc) = server_projects::transcript::read(&data_check, user, chat_id) {
+                if js::stringify(&doc.history).contains("Kept reply survives title stall.") {
+                    reply_landed_before_timeout = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            reply_landed_before_timeout,
+            "saving.finish() must persist the kept reply BEFORE waiting on a stalled title_save"
+        );
+        assert!(
+            started.elapsed() < TITLE_SAVE_WAIT,
+            "kept reply landed only after TITLE_SAVE_WAIT ({:?}), meaning title_save blocked saving.finish()",
+            started.elapsed()
+        );
+
+        // drive_prepared must finish bounded by TITLE_SAVE_WAIT (well under shutdown DRAIN = 5 s).
+        let finished = tokio::time::timeout(Duration::from_secs(4), drive).await;
+        assert!(
+            finished.is_ok(),
+            "drive_prepared must not stall past TITLE_SAVE_WAIT: {finished:?}"
+        );
+        assert!(finished.unwrap().is_ok());
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "drive_prepared took too long: {:?}",
+            started.elapsed()
+        );
+        let wire = drain_task.await.unwrap();
+        assert!(wire.contains("Kept reply survives title stall."), "{wire}");
+        srv.abort();
     }
 }

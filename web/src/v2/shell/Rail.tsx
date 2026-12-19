@@ -1,11 +1,21 @@
-import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, ChevronDown,
-  SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
+  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
+import {
+  computeScrollTargetForIndex,
+  computeVirtualWindow,
+  DEFAULT_OVERSCAN,
+  DESKTOP_ROW_HEIGHT,
+  findScrollParent,
+  MOBILE_ROW_HEIGHT,
+  nextVirtualFocusIndex,
+  VIRTUAL_CHAT_THRESHOLD,
+  type VirtualWindow,
+} from '../lib/virtual-chat-list';
 import { plainError } from '../lib/errors';
-import { Button } from '../components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import {
@@ -17,6 +27,7 @@ import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
 import { downloadChatExport } from '../../shared/chat-export';
+import { clearGeneratedTitle } from '../data/chat-streams';
 import { archivePatch, restorePatch } from '../../shared/chat-archive';
 import { chatMoveTargets } from '../../shared/chat-move';
 import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
@@ -25,26 +36,27 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRailId, type RailEntry } from './layout-model';
-import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
-import { useNavFacts } from './nav-facts';
+import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
-import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
+import { RECENT_RUNS, useRecentRuns } from './agent-recent';
+import {
+  createAgentChannel,
+  deleteAgentChannel,
+  isValidChannelName,
+  useAgentChannels,
+  type AgentChannel,
+} from '../data/agents-channels';
+import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
-import { destinationHits, fileHits, type Place } from '../lib/rail-search';
-import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
-import { surfaceVisible as placeVisible } from '../lib/unfinished-model';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import '../i18n/engine';
-import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
+import '../i18n/diary';
+import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
-import { ShellContext } from './shell-context';
-import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
-import { AGENT_MODE, CLASSIC_MODE, setModeIntent } from './mode-intent';
-import { SETTINGS_PAGES } from '../lib/entry-routes';
-import { readPref, writePref } from '../lib/persist';
+import { openPalette } from './CommandPalette';
+import type { RailMode } from './rail-mode';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -58,16 +70,15 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   ai: { icon: SlidersHorizontal },
   make: { icon: LayoutGrid },
   settings: { icon: Settings },
+  code: { icon: Code2 },
+  workflows: { icon: Workflow },
 };
-
-const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
-const RAIL_ORDER: Surface[] = [...ORDER];
 
 type Nav = (s: Surface, sub?: string) => void;
 
 function RailRow({
-  icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled,
-}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean }) {
+  icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled, primary,
+}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean; primary?: boolean }) {
   const row = (
     <button
       type="button"
@@ -75,7 +86,7 @@ function RailRow({
       disabled={disabled}
       aria-label={collapsed ? label : undefined}
       aria-current={active ? 'page' : undefined}
-      className={cn('nav-i', danger && 'danger text-danger', disabled && 'pointer-events-none opacity-60')}
+      className={cn('nav-i', primary && 'primary', danger && 'danger text-danger', disabled && 'pointer-events-none opacity-60')}
     >
       <Icon className="i" strokeWidth={1.6} />
       {!collapsed && <span>{label}</span>}
@@ -90,55 +101,6 @@ function RailRow({
     </Tooltip>
   );
 }
-
-/**
- * Gemini-style compact top actions: start something and see what's scheduled.
- * Diary stays a personal journal and nothing here links to it.
- */
-const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat' | 'rail.scheduled'; icon: LucideIcon; to: Surface; sub?: string }[] = [
-  { id: 'new', label: 'rail.newChat', icon: SquarePen, to: 'chat' },
-  { id: 'scheduled', label: 'rail.scheduled', icon: Clock, to: 'agents', sub: 'tasks' },
-];
-
-function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
-  const facts = useNavFacts();
-  const t = useT();
-  return (
-    <section aria-label={t('rail.quickActions')} className="flex flex-col">
-      {TOP_ACTIONS.filter((a) => quickActionVisible(a.id, facts)).map((a) => (
-        <RailRow key={a.id} icon={a.icon} label={t(a.label)} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
-      ))}
-    </section>
-  );
-}
-
-function Surfaces({ surface, collapsed, nav, hideProjects, hideChat, omitSurfaces }: { surface: Surface | null; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean; omitSurfaces?: Surface[] }) {
-  const { needsYou } = useActiveTasks();
-  const stats = useEngineStats();
-  const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
-  const facts = useNavFacts();
-  const t = useT();
-  return (
-    <section aria-label={t('rail.surfaces')} className="flex flex-col">
-      {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && !(omitSurfaces && omitSurfaces.includes(s)) && surfaceVisible(s, facts)).map((s) => (
-        <RailRow
-          key={s}
-          icon={SURFACE_META[s].icon}
-          label={surfaceLabel(t, s)}
-          collapsed={collapsed}
-          active={surface === s}
-          onClick={() => nav(s)}
-          trailing={
-            s === 'agents' ? needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null
-            : s === 'engine' ? (stats ? <span aria-label={stats.up === false ? t('rail.engineDown') : busy ? t('rail.gpuBusy') : t('rail.engineIdle')} className={cn('dot ml-auto', stats.up === false ? 'err' : busy ? 'ok' : '')} /> : null)
-            : null
-          }
-        />
-      ))}
-    </section>
-  );
-}
-
 
 function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
@@ -164,7 +126,7 @@ function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
           <FolderKanban className="i s" strokeWidth={1.6} />
           {surfaceLabel(t, 'projects')}
         </button>
-        <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => go('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
+        <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => nav('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
       </div>
       {shown.map((p) => (
         <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className="recent sub">
@@ -174,9 +136,6 @@ function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
     </section>
   );
 }
-
-/** The rail header's Search button asks the chat list to open its filter (it may be in a drawer). */
-export const RAIL_SEARCH_EVENT = 'noevia:rail-search';
 
 function ChatRowMenu({
   chat, onPin, onRename, onMove, onExport, onArchive, onDelete,
@@ -244,6 +203,275 @@ function TagTree({ nodes, onPick, open, toggle }: { nodes: TagNode[]; onPick: (p
   );
 }
 
+let savedDesktopSidebarScrollTop: number | null = null;
+
+/**
+ * Windowed container for large sidebar chat histories (#4201). Mounts only the
+ * visible rows plus a small overscan inside the nearest scroll container
+ * (.side-scroll on desktop, .more-scroll in the mobile drawer), keeping DOM
+ * row counts bounded while preserving keyboard nav, scroll-to-active, and
+ * scroll position across navigation.
+ */
+function VirtualChatRows({
+  items,
+  activeId,
+  restoredId,
+  resetKey,
+  renderRow,
+}: {
+  items: ChatRow[];
+  activeId: string | null;
+  restoredId: string | null;
+  resetKey: string;
+  renderRow: (c: ChatRow) => ReactNode;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const rowHeightRef = useRef<number>(DESKTOP_ROW_HEIGHT);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const lastScrolledActiveRef = useRef<string | null>(null);
+  const lastScrolledRestoredRef = useRef<string | null>(null);
+  const restoredScrollOnMountRef = useRef(false);
+  const lastResetKeyRef = useRef(resetKey);
+
+  const [win, setWin] = useState<VirtualWindow>(() => computeVirtualWindow({
+    totalCount: items.length,
+    rowHeight: DESKTOP_ROW_HEIGHT,
+    scrollTop: 0,
+    listTop: 0,
+    viewportHeight: 600,
+    overscan: DEFAULT_OVERSCAN,
+  }));
+
+  const measureGeometry = useCallback((scroller: HTMLElement) => {
+    const box = boxRef.current;
+    if (!box) return { scrollTop: scroller.scrollTop, listTop: 0, viewportHeight: scroller.clientHeight || 600, rowHeight: rowHeightRef.current };
+    const isMobileSheet = scroller.classList.contains('more-scroll');
+    const firstItem = box.querySelector<HTMLElement>('[role="listitem"]');
+    const measuredH = firstItem ? Math.round(firstItem.getBoundingClientRect().height) : 0;
+    if (measuredH >= 16) {
+      rowHeightRef.current = measuredH;
+    } else if (isMobileSheet && rowHeightRef.current === DESKTOP_ROW_HEIGHT) {
+      rowHeightRef.current = MOBILE_ROW_HEIGHT;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    const listTop = scrollerRect.height > 0
+      ? Math.max(0, Math.round(boxRect.top - scrollerRect.top + scroller.scrollTop))
+      : 0;
+    const viewportHeight = scroller.clientHeight || 600;
+    return {
+      scrollTop: scroller.scrollTop,
+      listTop,
+      viewportHeight,
+      rowHeight: rowHeightRef.current,
+    };
+  }, []);
+
+  const syncWindow = useCallback((scroller: HTMLElement | null) => {
+    if (!scroller) return;
+    const g = measureGeometry(scroller);
+    const next = computeVirtualWindow({
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      overscan: DEFAULT_OVERSCAN,
+    });
+    setWin((prev) => (
+      prev.start === next.start
+      && prev.end === next.end
+      && prev.topPad === next.topPad
+      && prev.bottomPad === next.bottomPad
+      && prev.totalHeight === next.totalHeight
+        ? prev
+        : next
+    ));
+  }, [items.length, measureGeometry]);
+
+  // Attach passive scroll listener + ResizeObserver on the nearest scroll ancestor.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const scroller = findScrollParent(box);
+    if (!scroller) return undefined;
+
+    if (!restoredScrollOnMountRef.current) {
+      restoredScrollOnMountRef.current = true;
+      if (scroller.classList.contains('side-scroll') && savedDesktopSidebarScrollTop !== null && scroller.scrollTop === 0) {
+        scroller.scrollTop = savedDesktopSidebarScrollTop;
+      }
+    }
+
+    syncWindow(scroller);
+
+    const onScroll = () => {
+      if (scroller.classList.contains('side-scroll')) {
+        savedDesktopSidebarScrollTop = scroller.scrollTop;
+      }
+      syncWindow(scroller);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncWindow(scroller));
+      ro.observe(scroller);
+    }
+
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [syncWindow]);
+
+  // Reset scroll to top when the user switches archive/active filter or search query.
+  useLayoutEffect(() => {
+    if (lastResetKeyRef.current === resetKey) return;
+    lastResetKeyRef.current = resetKey;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    scroller.scrollTop = 0;
+    if (scroller.classList.contains('side-scroll')) {
+      savedDesktopSidebarScrollTop = 0;
+    }
+    syncWindow(scroller);
+  }, [resetKey, syncWindow]);
+
+  // Scroll an off-screen active chat (e.g., ⌘K jump or deep link) into view without disturbing
+  // scroll position when the user clicks an already-visible row.
+  useEffect(() => {
+    if (!activeId) {
+      lastScrolledActiveRef.current = null;
+      return;
+    }
+    if (lastScrolledActiveRef.current === activeId) return;
+    const idx = items.findIndex((c) => c.id === activeId);
+    if (idx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    lastScrolledActiveRef.current = activeId;
+    const g = measureGeometry(scroller);
+    const target = computeScrollTargetForIndex({
+      index: idx,
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      align: 'center',
+      stickyTopOffset: 44,
+    });
+    if (target !== null) {
+      scroller.scrollTop = target;
+      if (scroller.classList.contains('side-scroll')) {
+        savedDesktopSidebarScrollTop = scroller.scrollTop;
+      }
+      syncWindow(scroller);
+    }
+  }, [activeId, items, measureGeometry, syncWindow]);
+
+  // Scroll an unarchived/restored chat into view even when it lands deep in the list.
+  useEffect(() => {
+    if (!restoredId) {
+      lastScrolledRestoredRef.current = null;
+      return;
+    }
+    if (lastScrolledRestoredRef.current === restoredId) return;
+    const idx = items.findIndex((c) => c.id === restoredId);
+    if (idx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    if (!scroller) return;
+    lastScrolledRestoredRef.current = restoredId;
+    const g = measureGeometry(scroller);
+    const target = computeScrollTargetForIndex({
+      index: idx,
+      totalCount: items.length,
+      rowHeight: g.rowHeight,
+      scrollTop: g.scrollTop,
+      listTop: g.listTop,
+      viewportHeight: g.viewportHeight,
+      align: 'center',
+      stickyTopOffset: 44,
+    });
+    if (target !== null) {
+      scroller.scrollTop = target;
+      syncWindow(scroller);
+    }
+  }, [restoredId, items, measureGeometry, syncWindow]);
+
+  // Complete deferred focus move after React mounts the target row slice.
+  useLayoutEffect(() => {
+    const id = pendingFocusIdRef.current;
+    if (!id) return;
+    const link = boxRef.current?.querySelector<HTMLElement>(`[data-chat-row="${CSS.escape(id)}"] a`);
+    if (link) {
+      pendingFocusIdRef.current = null;
+      link.focus({ preventScroll: true });
+    }
+  }, [win.start, win.end, items]);
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('[role="menu"]')) return;
+    const rowEl = target.closest<HTMLElement>('[data-chat-row]');
+    const curId = rowEl?.dataset.chatRow;
+    if (!curId) return;
+    const curIdx = items.findIndex((c) => c.id === curId);
+    if (curIdx < 0) return;
+    const scroller = findScrollParent(boxRef.current);
+    const g = scroller ? measureGeometry(scroller) : { scrollTop: 0, listTop: 0, viewportHeight: 600, rowHeight: rowHeightRef.current };
+    const pageSize = Math.max(1, Math.floor(g.viewportHeight / g.rowHeight) - 1);
+    const nextIdx = nextVirtualFocusIndex({ key: e.key, currentIndex: curIdx, totalCount: items.length, pageSize });
+    if (nextIdx === null || nextIdx === curIdx) return;
+    e.preventDefault();
+    const nextId = items[nextIdx].id;
+    pendingFocusIdRef.current = nextId;
+    if (scroller) {
+      const nextScroll = computeScrollTargetForIndex({
+        index: nextIdx,
+        totalCount: items.length,
+        rowHeight: g.rowHeight,
+        scrollTop: g.scrollTop,
+        listTop: g.listTop,
+        viewportHeight: g.viewportHeight,
+        align: 'nearest',
+        stickyTopOffset: 44,
+      });
+      if (nextScroll !== null) {
+        scroller.scrollTop = nextScroll;
+        if (scroller.classList.contains('side-scroll')) {
+          savedDesktopSidebarScrollTop = scroller.scrollTop;
+        }
+        syncWindow(scroller);
+      }
+    }
+    const mountedLink = boxRef.current?.querySelector<HTMLElement>(`[data-chat-row="${CSS.escape(nextId)}"] a`);
+    if (mountedLink) {
+      pendingFocusIdRef.current = null;
+      mountedLink.focus({ preventScroll: true });
+    }
+  };
+
+  const slice = items.slice(win.start, win.end);
+  return (
+    <div
+      ref={boxRef}
+      role="list"
+      data-virtual-chat-list=""
+      onKeyDown={handleKeyDown}
+      style={{ paddingTop: `${win.topPad}px`, paddingBottom: `${win.bottomPad}px` }}
+      className="flex flex-col"
+    >
+      {slice.map((c, offset) => (
+        <div key={c.id} role="listitem" aria-setsize={items.length} aria-posinset={win.start + offset + 1}>
+          {renderRow(c)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
@@ -277,11 +505,6 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
 
-  useEffect(() => {
-    const open = () => { focusSearch.current = true; setQuery((q) => q ?? ''); if (searchRef.current) { searchRef.current.focus(); focusSearch.current = false; } };
-    window.addEventListener(RAIL_SEARCH_EVENT, open);
-    return () => window.removeEventListener(RAIL_SEARCH_EVENT, open);
-  }, []);
   // A tag chosen in the chat's Links panel filters the list the same way (only while chat organising is on).
   useEffect(() => {
     if (!framing) return;
@@ -333,13 +556,6 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
     return () => window.clearTimeout(id);
   }, [restoredShown, restored]);
   const tags = framing ? tagTree(rows) : [];
-  // C22: besides chats, typed text finds the places Noevia has, Settings pages (by name or task word) and files in the person's projects.
-  const navFacts = useNavFacts();
-  const shell = useContext(ShellContext);
-  const settingsPages = SETTINGS_PAGE_LIST.filter((n) => navFacts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
-  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
-  const fileMatches = !tagQuery && !showArchived ? fileHits(projects, textQuery) : [];
-  const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else if (shell) shell.openSettings(SETTINGS_PAGES[d.slug]); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
     <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
@@ -350,7 +566,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
           className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
-          onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) patch(c, { title }); setRenaming(null); }}
+          onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) { clearGeneratedTitle(c.id); patch(c, { title }); } setRenaming(null); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
             if (e.key === 'Escape') setRenaming(null);
@@ -431,40 +647,23 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           {!tagsClosed && <TagTree nodes={tags} onPick={(path) => setQuery(`#${path}`)} open={openTags} toggle={(path) => setOpenTags((o) => ({ ...o, [path]: !o[path] }))} />}
         </div>
       )}
-      {destinations.length > 0 && (
-        <div role="group" aria-label={t('rail.goTo')} className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.goTo')}</span>
-          {destinations.map((d) => (
-            <button key={`${d.kind}:${d.id}`} type="button" onClick={() => openDestination(d)} className={cn(LIST_ROW, 'text-fg-muted')} title={d.kind === 'settings' && d.via ? `${d.label} (${t('rail.matchesWord', { word: d.via })})` : d.label}>
-              <span className="min-w-0 flex-1 truncate text-left">{d.label}{d.kind === 'settings' && d.via ? <span className="text-fg-subtle"> · {t('rail.matchesWord', { word: d.via })}</span> : null}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {fileMatches.length > 0 && (
-        <div role="group" aria-label={t('rail.filesInProjects')} className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.filesInProjects')}</span>
-          {fileMatches.map((f) => (
-            <button key={`${f.projectId}:${f.file}`} type="button" onClick={() => go('projects', f.projectId)} className={cn(LIST_ROW_BASE, 'min-h-row py-1.5 text-fg-muted')} title={t('rail.fileInProject', { file: f.file, project: f.projectName })}>
-              {/* noevia#2964: file name and project are stacked, each truncating on its own line, so a long file name never hides the project. */}
-              <span className="flex min-w-0 flex-1 flex-col text-left" data-testid="rail-file-result">
-                <span className="truncate" data-testid="rail-file-name">{f.file}</span>
-                {/* Screen readers would run name and project together; the comma is read, not shown. */}
-                <span className="sr-only">, </span>
-                <span className="truncate text-xs text-fg-subtle" data-testid="rail-file-project">{f.projectName}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+
       {pinned.length > 0 && <div className="side-label"><span>{t('rail.pinned')}</span></div>}
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div>}
-      {rest.map(row)}
+      {rest.length >= VIRTUAL_CHAT_THRESHOLD ? (
+        <VirtualChatRows
+          items={rest}
+          activeId={surface === 'chat' ? openId : null}
+          restoredId={restoredShown ? restored : null}
+          resetKey={`${showArchived}:${activeOnly}:${q}`}
+          renderRow={row}
+        />
+      ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && !error && (
-        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
+        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
@@ -486,215 +685,455 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-/**
- * The rail's four sections in the order and visibility chosen in Settings → Layout. Collapsed rails
- * draw only the icon sections (quick actions, surfaces).
- */
-export function RailSections({
-  surface, collapsed, rail, onNavigate, omitSurfaces,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void; omitSurfaces?: Surface[] }) {
-  // The list of every place opens Engine as Models, in Classic mode, wherever the list is shown.
-  const nav: Nav = (s, sub) => { if (s === 'engine') setModeIntent(CLASSIC_MODE); go(s, sub); onNavigate?.(); };
-  const ids = visibleRailSections(rail, collapsed);
-  const projectsShown = ids.includes('projects');
-  // "New chat" and the "Chat" row went to the same place: the row stays only when Quick actions is switched off.
-  const newChatShown = ids.includes('quick');
-  return (
-    <div className="flex flex-col gap-3 pb-3">
-      {ids.map((id) => {
-        switch (id) {
-          case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
-          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} hideChat={newChatShown} omitSurfaces={omitSurfaces} />;
-          case 'projects': return <ProjectsList key={id} nav={nav} active={surface === 'projects'} />;
-          default: return <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />;
-        }
-      })}
-    </div>
-  );
+/** Focus the Agents composer once the page has drawn it (the rail's "New task" goes to the composer, not to a list). */
+function focusComposer(): void {
+  let tries = 0;
+  const tick = () => {
+    const el = document.querySelector<HTMLElement>('main textarea:not([disabled])');
+    if (el) { el.focus(); return; }
+    if (++tries < 30) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
-/** What Agent mode's rail needs from the shell: which embedded apps answer, which one is open, and how to open one (same as the workspace strip). */
+/** What the Agents list needs from the shell: whether the Sessions list shows. */
 export interface AgentNav {
-  health: Health;
-  active: Exclude<WorkspaceId, 'noevia'> | null;
-  onPick: (id: WorkspaceId) => void;
-  /** Settings > Layout: the movable rows in order, and whether Recent shows. Defaults: every row, in the Standard order. */
-  items?: AgentRailEntry[];
   recent?: 'show' | 'hide';
 }
 
-/**
- * Agent mode's rail (redesign 1G slice 09): the agent's own places first, then everything else one click away in a disclosure below them.
- * Every entry is an existing route or embedded app with its existing gate; nothing here grants access. Workflows (n8n) and Hermes show only
- * while their health check answers, the same rule as the workspace strip. The Classic list is the unchanged RailSections, so no route is lost.
- */
-export function AgentRailSections({
-  surface, collapsed, rail, agentNav, onNavigate,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void }) {
+/** Chat's list: projects, then chats, in the order Settings > Layout saved. Collapsed, only the Projects icon is drawn. */
+function ChatList({ surface, collapsed, rail, nav }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav }) {
   const t = useT();
-  const facts = useNavFacts();
-  const sub = useSubroute();
-  const { needsYou } = useActiveTasks();
-  const nav: Nav = (s, subroute) => { go(s, subroute); onNavigate?.(); };
-  const pick = (id: WorkspaceId) => { agentNav.onPick(id); onNavigate?.(); };
-  const onAgents = surface === 'agents' && !agentNav.active;
-  const onActivity = onAgents && sub === 'feed';
-  const parts = useHashParts();
-  // A run opened from Recent (#/agents/tasks/<run>) is the current row instead of Tasks, so one row is ever highlighted.
-  const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
-  const recent = useRecentRuns();
-  const workflows = WORKSPACES.find((w) => w.id === 'n8n');
-  const hermes = WORKSPACES.find((w) => w.id === 'hermes');
-  const stop = useAgentStop();
-  const [moreOpen, setMoreOpen] = useState(() => readPref<boolean>('railMore', false));
-  const toggleMore = () => { const next = !moreOpen; setMoreOpen(next); writePref('railMore', next); };
-  // Each movable row, drawn in the order Settings > Layout saved (the Standard order by default).
-  const agentRow: Record<AgentRailId, ReactNode> = {
-    tasks: (
-      <RailRow
-        icon={ListChecks}
-        label={t('rail.agent.tasks')}
-        collapsed={collapsed}
-        active={onAgents && !onActivity && !openRun}
-        onClick={() => nav('agents')}
-        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
-      />
-    ),
-    workflows: (
-      <>
-        {workflows && agentNav.health.n8n && (
-          <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={agentNav.active === 'n8n'} onClick={() => pick('n8n')} />
-        )}
-        {hermes && agentNav.health.hermes && (
-          <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />
-        )}
-      </>
-    ),
-    machines: (
-      <>
-        {surfaceVisible('engine', facts) && (
-          <RailRow icon={Cpu} label={surfaceLabel(t, 'engine')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
-            onClick={() => { setModeIntent(AGENT_MODE); nav('engine'); }} />
-        )}
-      </>
-    ),
-    activity: <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />,
-  };
+  if (collapsed) return <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed active={surface === 'projects'} onClick={() => nav('projects')} />;
   return (
-    <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
-      <section aria-label={t('rail.agent.section')} className="flex flex-col">
-        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
-        {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible && e.id !== 'activity').map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
-      </section>
-      {collapsed ? (
-        <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
-      ) : (
-        // The prototype's fold: the primary rows above stay short, every other place is one tap inside "More" (state is remembered).
-        <div className="more-fold">
-          <button type="button" className="nav-i" data-rail-more="" aria-expanded={moreOpen} aria-controls="rail-more" onClick={toggleMore}>
-            {moreOpen ? <ChevronDown className="i" strokeWidth={1.6} /> : <ChevronRight className="i" strokeWidth={1.6} />}
-            <span>{t('shell.nav.more')}</span>
-          </button>
-          <div id="rail-more" hidden={!moreOpen}>
-            <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
-          </div>
-        </div>
+    <>
+      {visibleRailSections(rail).map((id) => id === 'projects'
+        ? <ProjectsList key={id} nav={nav} active={surface === 'projects'} />
+        : <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />)}
+    </>
+  );
+}
+
+/** Isolated #Channels section inside the Agents rail: each channel owns its own backing store, memory namespace, persona, and worker lane. */
+function ChannelsList({
+  activeChannel,
+  runs,
+  onOpen,
+}: {
+  activeChannel: string | null;
+  runs: { channel: string; state: string }[];
+  onOpen: (name: string) => void;
+}) {
+  const t = useT();
+  const { channels, allowed, error } = useAgentChannels();
+  const [adding, setAdding] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [personaDraft, setPersonaDraft] = useState('');
+  const [formBusy, setFormBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<AgentChannel | null>(null);
+
+  if (!allowed) return null;
+
+  const needle = filterQuery.trim().toLowerCase();
+  const visible = needle ? channels.filter((c) => c.name.toLowerCase().includes(needle)) : channels;
+
+  const submitCreate = async () => {
+    const clean = nameDraft.trim().toLowerCase();
+    if (!isValidChannelName(clean) || formBusy) return;
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      const created = await createAgentChannel(clean, personaDraft);
+      setNameDraft('');
+      setPersonaDraft('');
+      setAdding(false);
+      onOpen(created.name);
+    } catch (e) {
+      setFormError(plainError(e, t('shell.make.channelsCreateError')));
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const confirmRemove = async (ch: AgentChannel) => {
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      await deleteAgentChannel(ch.id);
+      if (activeChannel === ch.name) go('agents');
+    } catch (e) {
+      setFormError(plainError(e, t('shell.make.channelsDeleteError')));
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const channelStatus = (name: string): 'needs-input' | 'running' | null => {
+    const mine = runs.filter((r) => r.channel === name);
+    if (mine.some((r) => r.state === 'needs-input')) return 'needs-input';
+    if (mine.some((r) => r.state === 'running' || r.state === 'queued')) return 'running';
+    return null;
+  };
+
+  return (
+    <section aria-label={t('rail.agent.channels')} data-agent-channels-rail="" className="flex flex-col">
+      <SectionLabel
+        trailing={
+          <span className="flex items-center gap-0.5">
+            {channels.length > 0 && (
+              <button
+                type="button"
+                className={cn('icon-btn xs', filterOpen && 'bg-selected text-fg')}
+                aria-label={t('rail.agent.filterChannels')}
+                aria-pressed={filterOpen}
+                onClick={() => { setFilterOpen((o) => !o); setFilterQuery(''); }}
+              >
+                <Search className="i s" strokeWidth={1.6} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-rail-add-channel=""
+              className="icon-btn xs"
+              aria-label={t('rail.agent.addChannel')}
+              aria-expanded={adding}
+              onClick={() => { setAdding((o) => !o); setFormError(null); }}
+            >
+              <Plus className="i s" strokeWidth={1.6} />
+            </button>
+          </span>
+        }
+      >
+        {t('rail.agent.channels')}
+      </SectionLabel>
+
+      {filterOpen && (
+        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
+          <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+          <input
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder={t('rail.agent.filterChannels')}
+            aria-label={t('rail.agent.filterChannels')}
+            className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle"
+          />
+        </label>
       )}
-      {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
-        <section aria-label={t('rail.recent')} data-agent-recent="">
-          <div className="side-label"><span>{t('rail.recent')}</span></div>
-          {recent.map((r) => (
+
+      {adding && (
+        <form
+          data-rail-channel-form=""
+          onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}
+          className="mx-1 mb-2 flex flex-col gap-1.5 rounded-lg bg-field p-2"
+        >
+          <input
+            autoFocus
+            maxLength={40}
+            data-rail-channel-name=""
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            placeholder={t('rail.agent.channelNamePlaceholder')}
+            aria-label={t('rail.agent.channelNamePlaceholder')}
+            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+          />
+          <input
+            maxLength={4096}
+            data-rail-channel-persona=""
+            value={personaDraft}
+            onChange={(e) => setPersonaDraft(e.target.value)}
+            placeholder={t('rail.agent.channelPersonaPlaceholder')}
+            aria-label={t('rail.agent.channelPersonaPlaceholder')}
+            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="submit"
+              data-rail-channel-submit=""
+              disabled={formBusy || !isValidChannelName(nameDraft)}
+              className="btn sm ink flex-1"
+            >
+              {t('rail.agent.channelCreate')}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAdding(false); setFormError(null); }}
+              className="btn sm ghost"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {formError && <p role="alert" className="px-2 py-1 text-xs text-danger">{formError}</p>}
+      {error && <p role="alert" className="px-2 py-1 text-xs text-danger">{error}</p>}
+
+      {visible.length === 0 ? (
+        <span className="px-2 py-1 text-xs text-fg-subtle">{t('rail.agent.channelsEmpty')}</span>
+      ) : (
+        visible.map((ch) => {
+          const st = channelStatus(ch.name);
+          const isCurrent = activeChannel === ch.name;
+          return (
+            <div key={ch.id} data-rail-channel-row={ch.name} className={cn(LIST_ROW, 'pr-1')}>
+              <a
+                href={`#/agents/channels/${encodeURIComponent(ch.name)}`}
+                data-rail-channel={ch.name}
+                aria-current={isCurrent ? 'page' : undefined}
+                onClick={(e) => { e.preventDefault(); onOpen(ch.name); }}
+                className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left"
+              >
+                <Hash className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
+                <span className="ell">{ch.name}</span>
+                {st && (
+                  <span
+                    aria-hidden
+                    className={cn('ml-auto size-1.5 shrink-0 rounded-full', st === 'needs-input' ? 'bg-warning' : 'bg-brand')}
+                  />
+                )}
+              </a>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t('rail.moreActions')}
+                    className="flex size-6 phone:min-h-touch phone:min-w-touch shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
+                  >
+                    <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" side="right">
+                  <DropdownMenuItem
+                    data-rail-channel-delete={ch.name}
+                    onSelect={() => setConfirmDelete(ch)}
+                    className="text-danger"
+                  >
+                    <Trash2 /> {t('rail.agent.deleteChannel')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          );
+        })
+      )}
+
+      <AlertDialog open={confirmDelete !== null} onOpenChange={(o) => { if (!o) setConfirmDelete(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('rail.agent.deleteChannelTitle', { name: confirmDelete?.name ?? '' })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('rail.agent.deleteChannelBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { const target = confirmDelete; setConfirmDelete(null); if (target) void confirmRemove(target); }}>
+              {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
+/** Agents' list: exact 3 top items (Everything in RailPrimary above, then Tasks and Make here), #Channels, Sessions, and Stop all agents. */
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean }) {
+  const t = useT();
+  const parts = useHashParts();
+  const onAgents = surface === 'agents';
+  const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
+  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
+  const agentsAvailable = useAgentsAvailable();
+  const recent = useRecentRuns();
+  const stop = useAgentStop();
+  const { needsYou } = useActiveTasks();
+  const [showAllSessions, setShowAllSessions] = useState(false);
+
+  const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
+  const hasMoreSessions = Boolean(recent && recent.length > RECENT_RUNS);
+
+  const stopSection = stop.shown && (
+    // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
+    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', sheet ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
+      {stop.paused
+        ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+            trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
+        : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+      {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
+      {stop.dialog}
+    </section>
+  );
+  return (
+    <>
+      {sheet && stopSection}
+      {/* Exact 3 top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Make (#/make). */}
+      <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
+        onClick={() => nav('agents', 'tasks')}
+        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
+      {!sheet && <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
+        onClick={() => nav('make')} />}
+      {!collapsed && agentsAvailable && (
+        <ChannelsList
+          activeChannel={activeChannel}
+          runs={recent ?? []}
+          onOpen={(name) => { goPath('agents', 'channels', name); onNavigate?.(); }}
+        />
+      )}
+      {!collapsed && agentNav.recent !== 'hide' && visibleSessions.length > 0 && (
+        <section aria-label={t('rail.agent.sessions')} data-agent-recent="" data-agent-sessions="" className="flex flex-col">
+          <div className="side-label"><span>{t('rail.agent.sessions')}</span></div>
+          {visibleSessions.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
-              onClick={() => { goPath('agents', 'tasks', r.id); window.dispatchEvent(new CustomEvent(FOCUS_RUN_EVENT, { detail: r.id })); onNavigate?.(); }}
+              onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
               className="recent">
               <span className="ell">{r.title}</span>
               {r.createdAt ? <span className="end">{shortAge(r.createdAt)}</span> : null}
             </button>
           ))}
+          {hasMoreSessions && (
+            <button
+              type="button"
+              data-sessions-show-all=""
+              onClick={() => setShowAllSessions((v) => !v)}
+              className={cn(LIST_ROW, 'text-xs text-fg-subtle')}
+            >
+              <span className="ell">{showAllSessions ? t('rail.agent.showLessSessions') : t('rail.agent.showAllSessions')}</span>
+            </button>
+          )}
         </section>
       )}
-      {stop.shown && (
-        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agent mode.
-        <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
-          {stop.paused
-            ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
-                trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-            : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
-          {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
-          {stop.dialog}
-        </section>
-      )}
+      {!sheet && stopSection}
+    </>
+  );
+}
+
+/** Diary's list: the two things you do in a diary. Sharing, Extras and Storage are settings, reached from Diary's own page. */
+function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
+  const t = useT();
+  const sub = useSubroute();
+  const onFiles = sub === 'files';
+  return (
+    <>
+      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => nav('diary')} />
+      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => nav('diary', 'files')} />
+    </>
+  );
+}
+
+/**
+ * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
+ * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
+ */
+export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
+  const t = useT();
+  const parts = useHashParts();
+  const surface = useSurface();
+  if (mode === 'diary') return null;
+  const agents = mode === 'agents';
+  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
+  return (
+    <RailRow
+      icon={agents ? Layers : SquarePen}
+      label={t(agents ? 'rail.agent.everything' : 'rail.newChat')}
+      collapsed={collapsed}
+      primary
+      active={onEverything}
+      onClick={() => { go(agents ? 'agents' : 'chat'); if (agents) focusComposer(); onNavigate?.(); }}
+    />
+  );
+}
+
+/** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet }: {
+  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void;
+  /** Drawn in the phone's More sheet: Stop all comes first (seen without scrolling) and pages that are already tiles are left out. */
+  sheet?: boolean;
+}) {
+  const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
+  return (
+    <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} />
+        : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
+        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} />}
     </div>
   );
 }
 
 /**
- * The signed-in person and their menu. `gear` adds a Settings button beside the name, only where nothing else in view opens Settings
- * (the phone's history sheet): the rail and the More sheet already have a Settings row.
+ * The one profile button (it replaces the separate Settings row and account row): avatar, name and a small engine status dot. Its menu holds
+ * Settings and Sign out, so exactly one control in the rail opens Settings.
  */
-export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed: boolean; onSettings: () => void; gear?: boolean }) {
+export function ProfileButton({ collapsed, onSettings }: { collapsed: boolean; onSettings: () => void }) {
   const { user, signOut } = useSession();
+  const stats = useEngineStats();
   const t = useT();
   const name = user.displayName || user.username;
+  const status = !stats ? '' : stats.up === false ? 'err' : 'ok';
   return (
-    <div className={cn('flex items-center gap-2', collapsed && 'flex-col')}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={t('rail.account', { name })} className="nav-i min-w-0 flex-1">
-            <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
-            {!collapsed && <span>{name}</span>}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top">
-          <DropdownMenuLabel>{user.role === 'admin' ? t('rail.userAdmin', { username: user.username }) : user.username}</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={onSettings}><Settings /> {t('common.settings')}</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {gear && (
-        <Button variant="ghost" size="icon-sm" aria-label={t('common.settings')} onClick={onSettings}>
-          <Settings strokeWidth={1.75} />
-        </Button>
-      )}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" data-profile-button="" aria-label={t('rail.account', { name })} className="profile">
+          <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
+          {!collapsed && <span className="who ell">{name}</span>}
+          {!collapsed && status && <span aria-label={status === 'err' ? t('rail.engineDown') : t('rail.engineIdle')} className={cn('dot ml-auto', status)} />}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top">
+        <DropdownMenuLabel>{user.role === 'admin' ? t('rail.userAdmin', { username: user.username }) : user.username}</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={onSettings}><Settings /> {t('common.settings')}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
+/** The search field at the top of the rail: it is the ⌘K palette's door, the same in every mode. */
+export function RailSearch({ collapsed }: { collapsed: boolean }) {
+  const t = useT();
+  const field = (
+    <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={openPalette}>
+      <Search className="i s" strokeWidth={1.6} aria-hidden />
+      {!collapsed && <span className="ell">{t('rail.searchChats')}</span>}
+      {!collapsed && <kbd aria-hidden>⌘K</kbd>}
+    </button>
+  );
+  if (!collapsed) return field;
+  return <Tooltip><TooltipTrigger asChild>{field}</TooltipTrigger><TooltipContent side="right">{t('rail.searchChats')}</TooltipContent></Tooltip>;
+}
+
+/**
+ * The sidebar, one skeleton in every mode (L38 PR 3): header, Search (⌘K), the mode's primary action, the mode's list, one profile button.
+ * Only the list changes with the mode, and a page that belongs to no mode (Settings, Engine) keeps the mode you were in.
+ */
 export function Rail({
-  surface, collapsed, rail, onToggle, onSettings, livePanel, agentNav,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; /** Set in Agent mode: the rail leads with the agent's places. */ agentNav?: AgentNav; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
+  surface, mode, collapsed, rail, onToggle, onSettings, agentNav, homeHref = '#/agents',
+}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string }) {
   const t = useT();
   return (
     <nav
       aria-label={t('shell.nav.main')}
+      data-rail-mode={mode}
       className={cn('side print:hidden transition-width duration-sheet ease-snap', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
       <div className="side-head">
-        {!collapsed && (
-          <>
-            <span className="brand"><NoeviaMark className="logo" />Noevia</span>
-            <span className="sp" />
-            <button type="button" className="icon-btn" aria-label={t('rail.searchChats')} data-rail-search title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.6} /></button>
-          </>
-        )}
-        {livePanel && !collapsed && (
-          <button type="button" className="icon-btn" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
-            <Activity className={cn('i', livePanel.open && 'text-fg')} strokeWidth={1.6} />
-          </button>
-        )}
+        {!collapsed && <a href={homeHref} data-brand-home="" aria-label={t('shell.nav.homeLink')} className="brand"><NoeviaMark className="logo" />Noevia</a>}
+        {!collapsed && <span className="sp" />}
         <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={onToggle}>
           {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
         </button>
       </div>
+      <div className="side-top">
+        <RailSearch collapsed={collapsed} />
+        <RailPrimary mode={mode} collapsed={collapsed} />
+      </div>
       <div className="side-scroll">
-        {agentNav
-          ? <AgentRailSections surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
-          : <RailSections surface={surface} collapsed={collapsed} rail={rail} />}
+        <RailList mode={mode} surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
       </div>
       <div className="side-foot">
-        <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />
-        <AccountRow collapsed={collapsed} onSettings={onSettings} />
+        <ProfileButton collapsed={collapsed} onSettings={onSettings} />
       </div>
     </nav>
   );

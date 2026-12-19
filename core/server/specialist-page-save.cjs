@@ -12,7 +12,9 @@ const NAME = 'space_page_save';
 const PROJECT_PREFIX = 'specialist-';
 // A write that needs a person to look at it every time: no "Allow for this chat", no account policy
 // that lets it run unasked (chat.cjs consults this).
-const NEVER_STANDING = new Set([NAME]);
+// `schedule_create` (L38 PR 6) is the same kind of write: it makes something that runs by itself, so the card is shown every time
+// (noevia-rs chat-prepare toolboxes.rs `never_standing` is the mirror of this set).
+const NEVER_STANDING = new Set([NAME, 'schedule_create']);
 
 const TOOL = Object.freeze({
   type: 'function',

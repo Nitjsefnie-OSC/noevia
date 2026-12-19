@@ -20,7 +20,7 @@ export const EN_GB_PROJECTS = {
   "projects.lib.restoreProject": "Restore project",
   "projects.lib.archiveProject": "Archive project…",
   "projects.lib.deleteProject": "Delete project…",
-  "projects.lib.noDescription": "No description yet.",
+  "projects.lib.noDescription": "No goal yet. One line here helps future you.",
   "projects.lib.restore": "Restore",
   "projects.lib.chats.one": "1 chat",
   "projects.lib.chats.other": "{count} chats",
@@ -423,6 +423,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.technical": "Technical name:",
   "projects.code.repository": "Repository",
   "projects.code.noHarness": "None set up on this server",
+  "projects.code.noHarnessSetup": "Set up a coding assistant in Settings → Providers.",
   "projects.code.prepares": "How it prepares",
   "projects.code.readPlan": "Let me read the plan before it runs",
   "projects.code.sandboxNet": "It runs in a sandbox: no passwords or keys, and no network except the sites listed below.",
@@ -595,5 +596,11 @@ export const EN_GB_PROJECTS = {
   "projects.edit.failed": "Could not save project details.",
   "projects.home.showAllChats": "Show all {count} chats",
   "projects.home.showFewerChats": "Show fewer chats",
+  "projects.files.preview": "Preview {label}",
+  "projects.files.previewPrefix": "Preview",
+  "projects.files.previewSource": "Show source",
+  "projects.files.previewFailed": "Could not open this file.",
+  "projects.files.previewEmpty": "This file has no text to show.",
+  "projects.files.previewCut": "Only the start of this long file is shown.",
 };
 export type ProjectsKey = keyof typeof EN_GB_PROJECTS;

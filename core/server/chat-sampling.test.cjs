@@ -120,7 +120,7 @@ function createHarness(t, { project = null } = {}) {
   const upstream = [];
   const fetch = async (url, init) => {
     upstream.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
-    return { ok: false, status: 500, json: async () => ({}), text: async () => '', body: null };
+    return new Response('', { status: 500 });
   };
   const rows = { default: { id: 'default', label: 'Synthetic Local', baseUrl: 'http://fixture.invalid' } };
   let lastJson = null;

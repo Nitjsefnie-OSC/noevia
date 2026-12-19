@@ -117,7 +117,7 @@ function PageEditor({ space, page, fresh, onBack }: { space: Space; page: Page; 
       <h1 ref={heading} tabIndex={-1} className="sr-only">{title}</h1>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <label className="sr-only" htmlFor="space-page-title">{t('spaces.ed.titleLabel')}</label>
-        <Input id="space-page-title" ref={titleInput} value={draft.title} placeholder={untitled()} className="min-w-0 flex-1 text-lg font-medium"
+        <Input id="space-page-title" data-field-size="large" ref={titleInput} value={draft.title} placeholder={untitled()} className="min-w-0 flex-1 text-lg font-medium"
           aria-invalid={problemFault === 'title-empty' || problemFault === 'title-long'} aria-describedby={faultShown ? faultId : undefined}
           onChange={(e) => controller.edit({ title: e.target.value })} />
         <p role="status" aria-live="polite" data-save-state={state.status} className={cn('flex shrink-0 items-center gap-1.5 text-xs', state.status === 'error' || state.status === 'conflict' ? 'text-danger' : 'text-fg-subtle')}>

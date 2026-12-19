@@ -70,20 +70,9 @@ async function runViewport(browser, opts) {
   await signIn(p);
 
   if (isMobile) {
-    // 1. History sheet: "Chats and projects" + AccountRow in footer
-    const histBtn = p.locator('button[aria-label="Chats and projects"]');
-    await histBtn.waitFor({ state: 'visible', timeout: 5000 });
-    await histBtn.tap();
+    // 1. No history sheet on a phone (L47): the chats and the one profile button are in More (checked below).
+    check((await p.locator('button[aria-label="Chats"]').count()) === 0, `${tag}: no history button (no sidebar)`);
     const dlg = p.locator('[role="dialog"]');
-    await dlg.waitFor({ state: 'visible', timeout: 5000 });
-    await p.waitForTimeout(250);
-    const titleText = await dlg.locator('h2').first().innerText();
-    const hasAccount = (await dlg.locator('button[aria-label^="Account:"]').count()) > 0;
-    const hasGear = (await dlg.locator('button[aria-label="Settings"]').count()) > 0;
-    check(titleText.trim() === 'Chats and projects' && hasAccount && hasGear, `${tag}: history sheet shows "Chats and projects" and footer AccountRow`);
-    await shot(p, `${tag}-history-sheet`);
-    await p.keyboard.press('Escape');
-    await p.waitForTimeout(250);
 
     // 2. More sheet: "More" heading + Workspace / System groups
     const moreBtn = p.locator('nav[aria-label="Main"] button', { hasText: 'More' });
@@ -92,17 +81,19 @@ async function runViewport(browser, opts) {
     await p.waitForTimeout(250);
     const moreTitle = await dlg.locator('h2').first().innerText();
     const dlgText = await dlg.innerText();
-    check(moreTitle.trim() === 'More' && dlgText.includes('Workspace') && dlgText.includes('System'), `${tag}: More sheet shows heading and Workspace/System groups`);
+    const hasAccount = (await dlg.locator('.more-foot button[aria-label^="Account:"]').count()) > 0;
+    const hasGear = (await dlg.locator('button[aria-label="Settings"]').count()) > 0;
+    check(moreTitle.trim() === 'More' && dlgText.includes('Projects') && dlgText.includes('Models') && hasAccount && !hasGear, `${tag}: More sheet shows its heading, the page tiles and the one profile button (no second Settings control)`);
     await shot(p, `${tag}-more-sheet`);
     await p.keyboard.press('Escape');
     await p.waitForTimeout(250);
   } else {
-    // Desktop rail: one Settings control, the item above AccountRow
+    // Desktop rail (L38 PR 3): no Settings row and no gear; the profile button at the foot is the one way in
     const nav = p.locator('nav[aria-label="Main"]');
     await nav.waitFor({ state: 'visible', timeout: 5000 });
-    const railSettings = nav.locator('button', { hasText: 'Settings' }).first();
+    const settingsRows = nav.locator('button', { hasText: /^Settings$/ });
     const accountGear = nav.locator('button[aria-label="Settings"]');
-    check((await railSettings.isVisible()) && (await accountGear.count()) === 0, `${tag}: desktop rail shows the Settings item and no second gear`);
+    check((await settingsRows.count()) === 0 && (await accountGear.count()) === 0 && (await nav.locator('[data-profile-button]').count()) === 1, `${tag}: desktop rail has no Settings row or gear, and one profile button`);
     await shot(p, `${tag}-desktop-rail`);
   }
 

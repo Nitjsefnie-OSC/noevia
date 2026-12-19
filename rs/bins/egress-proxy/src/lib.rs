@@ -12,6 +12,8 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub mod dns;
+pub mod ingress;
 mod native;
 
 use std::collections::HashMap;
@@ -331,11 +333,17 @@ impl ProxyBuilder {
     }
 }
 
+/// Parses a grants file with `publicAny` disabled (the safe default for all standard callers).
+pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
+    parse_grants_with_options(text, false)
+}
+
 /// Parses a grants file: one object or an array of objects
-/// `{"token": str, "task": str, "domains": [str], "expiresIdleMs"?: positive int}`.
+/// `{"token": str, "task": str, "domains"?: [str], "expiresIdleMs"?: positive int, "publicAny"?: bool, "static"?: bool}`.
 /// Unknown fields, short tokens, empty task ids and duplicate tokens/tasks are errors: a
 /// typo in a security grant should stop the proxy, not silently widen or narrow it.
-pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
+/// `"publicAny": true` is refused unless `allow_public_any` is explicitly enabled by the proxy instance.
+pub fn parse_grants_with_options(text: &str, allow_public_any: bool) -> Result<Vec<Grant>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("grants file: {e}"))?;
     let items = match v {
         Value::Array(a) => a,
@@ -348,7 +356,10 @@ pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
             return Err(format!("grant {i}: not an object"));
         };
         for k in o.keys() {
-            if !matches!(k.as_str(), "token" | "task" | "domains" | "expiresIdleMs") {
+            if !matches!(
+                k.as_str(),
+                "token" | "task" | "domains" | "expiresIdleMs" | "publicAny" | "static"
+            ) {
                 return Err(format!("grant {i}: unknown field {k:?}"));
             }
         }
@@ -366,15 +377,41 @@ pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty())
             .ok_or(format!("grant {i}: task must be a non-empty string"))?;
-        let domains = o
-            .get("domains")
-            .and_then(Value::as_array)
-            .ok_or(format!("grant {i}: domains must be an array"))?
-            .iter()
-            .map(|d| d.as_str().map(str::to_owned))
-            .collect::<Option<Vec<String>>>()
-            .ok_or(format!("grant {i}: domains must be strings"))?;
+        let public_any = match o.get("publicAny") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or(format!("grant {i}: publicAny must be a boolean"))?,
+        };
+        if public_any && !allow_public_any {
+            return Err(format!(
+                "grant {i}: publicAny requires explicit --allow-public-any / CODE_EGRESS_ALLOW_PUBLIC_ANY=1"
+            ));
+        }
+        let no_expire = match o.get("static") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or(format!("grant {i}: static must be a boolean"))?,
+        };
+        let domains = match o.get("domains") {
+            None if public_any => Vec::new(),
+            None => return Err(format!("grant {i}: domains must be an array")),
+            Some(v) => v
+                .as_array()
+                .ok_or(format!("grant {i}: domains must be an array"))?
+                .iter()
+                .map(|d| d.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or(format!("grant {i}: domains must be strings"))?,
+        };
+        if public_any && !domains.is_empty() {
+            return Err(format!(
+                "grant {i}: publicAny cannot be combined with a non-empty domains list"
+            ));
+        }
         let idle_ttl_ms = match o.get("expiresIdleMs") {
+            None if no_expire => 0,
             None => DEFAULT_TOKEN_TTL_MS,
             Some(v) => v.as_u64().filter(|&n| n > 0).ok_or(format!(
                 "grant {i}: expiresIdleMs must be a positive integer"
@@ -391,6 +428,8 @@ pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
             task_id: task.to_owned(),
             domains,
             idle_ttl_ms,
+            public_any,
+            no_expire,
         });
     }
     Ok(out)
@@ -588,6 +627,8 @@ impl Proxy {
                         task_id: g.task.clone(),
                         domains: g.hosts.clone(),
                         idle_ttl_ms: g.idle,
+                        public_any: false,
+                        no_expire: false,
                     },
                     now,
                 );

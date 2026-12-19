@@ -32,6 +32,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use zeroize::Zeroizing;
 
+/// Admin-only public status endpoint for the code-egress proxy (#3902).
+/// Separate from `/api/health` (whose Node-shaped body is untouched).
+pub const STATUS_PATH: &str = "/api/code/egress";
+
 const DEFAULT_TOKEN_TTL_MS: u64 = 6 * 60 * 60 * 1000;
 const DEFAULT_GRANT_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How often a failed bring-up (secrets not created yet, key directory not prepared) is retried.
@@ -280,7 +284,7 @@ impl Issuer {
     /// front: until it succeeds every request is refused.
     pub fn start(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             loop {
                 let attempt = Arc::clone(&me);
                 let opened = tokio::task::spawn_blocking(move || attempt.open_once()).await;
@@ -338,6 +342,12 @@ impl Issuer {
     }
 
     pub async fn grant(&self, task: &str, domains: &[String]) -> Result<Handle, ControlError> {
+        if crate::egress::check_external_egress_allowed_async()
+            .await
+            .is_err()
+        {
+            return Err(ControlError(Reason::Unavailable));
+        }
         self.client()?.grant(task, domains).await
     }
     pub async fn activity(&self, handle: &str, budget: Option<f64>) -> Result<Value, ControlError> {
@@ -443,6 +453,70 @@ pub async fn internal_op(issuer: Option<Arc<Issuer>>, op: &str, raw: &[u8]) -> (
 /// `status` for a deployment without egress.
 pub fn unconfigured_status() -> Value {
     json!({ "configured": false, "available": false, "endpoint": null })
+}
+
+/// Admin-facing code-egress status payload (#3902): never exposes internal endpoints, paths or keys.
+pub fn admin_status_body(issuer: Option<&Issuer>) -> Value {
+    match issuer {
+        None => json!({
+            "configured": false,
+            "available": false,
+            "state": "unconfigured",
+        }),
+        Some(issuer) => {
+            let available = issuer
+                .status()
+                .get("available")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json!({
+                "configured": true,
+                "available": available,
+                "state": if available { "ready" } else { "unavailable" },
+            })
+        }
+    }
+}
+
+/// `GET /api/code/egress` (#3902): admin-only status signal for the code-egress proxy.
+/// 401 when unauthenticated, 403 for non-admin or device tokens, 405 for non-GET/HEAD.
+pub async fn serve_status(
+    app: &Arc<crate::App>,
+    req: axum::http::Request<axum::body::Body>,
+    path: String,
+) -> axum::http::Response<axum::body::Body> {
+    use axum::http::{Method, StatusCode};
+    use axum::response::IntoResponse;
+
+    let (parts, _body) = req.into_parts();
+    let creds = crate::identity::creds_of(&parts);
+    let layer = Arc::clone(&app.identity);
+    let now = crate::identity::now_ms();
+    let id =
+        match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &path, now)).await {
+            Ok(Ok(id)) => id,
+            Ok(Err(rejection)) => return rejection.into_response(),
+            Err(_) => return crate::identity::Rejection::Unavailable.into_response(),
+        };
+    if id.user.role != server_auth::Role::Admin
+        || id.account_role != server_auth::Role::Admin
+        || id.is_device()
+    {
+        return crate::reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
+    }
+    if parts.method != Method::GET && parts.method != Method::HEAD {
+        return crate::reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
+    }
+    let mut res = crate::reply::json(
+        StatusCode::OK,
+        &admin_status_body(app.code_egress.as_deref()),
+        true,
+    );
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    res
 }
 
 #[cfg(test)]
@@ -557,5 +631,139 @@ mod tests {
         };
         let issuer = Issuer::with_transport(settings, Arc::new(TcpTransport)).unwrap();
         assert_eq!(issuer.master()().unwrap_err().0, Reason::Key);
+    }
+
+    #[test]
+    fn admin_status_reports_unconfigured_and_unavailable_without_endpoint() {
+        let off = admin_status_body(None);
+        assert_eq!(
+            off,
+            json!({ "configured": false, "available": false, "state": "unconfigured" })
+        );
+        assert!(off.get("endpoint").is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            data_dir: dir.path().into(),
+            ..with(&[]).unwrap().unwrap()
+        };
+        let issuer = Issuer::with_transport(settings, Arc::new(TcpTransport)).unwrap();
+        let down = admin_status_body(Some(&issuer));
+        assert_eq!(
+            down,
+            json!({ "configured": true, "available": false, "state": "unavailable" })
+        );
+        assert!(down.get("endpoint").is_none());
+    }
+
+    #[tokio::test]
+    async fn serve_status_enforces_auth_admin_and_method_gates() {
+        use axum::http::{Method, Request, StatusCode};
+        use http_body_util::BodyExt as _;
+        use server_store::{db_path, rusqlite::Connection};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let now = crate::identity::now_ms();
+        let admin_id = "00000000-0000-4000-8000-000000000011";
+        let member_id = "00000000-0000-4000-8000-000000000012";
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Admin','admin','Admin','admin','unused','wa1',?2,?2)",
+            (admin_id, now),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Member','member','Member','member','unused','wa2',?2,?2)",
+            (member_id, now),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
+            (
+                server_auth::js::digest("adm-tok"),
+                admin_id,
+                server_auth::js::digest("adm-csrf"),
+                now,
+                now + 60_000,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
+            (
+                server_auth::js::digest("mem-tok"),
+                member_id,
+                server_auth::js::digest("mem-csrf"),
+                now,
+                now + 60_000,
+            ),
+        )
+        .unwrap();
+        drop(db);
+
+        let cfg = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "TRUST_PROXY" => Some("true".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(cfg);
+
+        let call = |method: Method, cookie: Option<(&'static str, &'static str)>| {
+            let app = Arc::clone(&app);
+            async move {
+                let mut b = Request::builder()
+                    .method(method)
+                    .uri(STATUS_PATH)
+                    .header("origin", "https://noevia.example.test");
+                if let Some((sess, csrf)) = cookie {
+                    b = b.header(
+                        "cookie",
+                        format!("cowork_session={sess}; cowork_csrf={csrf}"),
+                    );
+                    b = b.header("x-csrf-token", csrf);
+                }
+                let res = serve_status(
+                    &app,
+                    b.body(axum::body::Body::empty()).unwrap(),
+                    STATUS_PATH.into(),
+                )
+                .await;
+                let st = res.status();
+                let cc = res
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                (st, cc, json)
+            }
+        };
+
+        assert_eq!(call(Method::GET, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(Method::GET, Some(("mem-tok", "mem-csrf"))).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(Method::POST, Some(("adm-tok", "adm-csrf"))).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        let (st, cc, body) = call(Method::GET, Some(("adm-tok", "adm-csrf"))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cc.as_deref(), Some("private, no-store"));
+        assert_eq!(
+            body,
+            json!({ "configured": false, "available": false, "state": "unconfigured" })
+        );
+        assert!(body.get("endpoint").is_none());
     }
 }

@@ -34,6 +34,7 @@ export interface ParsedFeedItem {
   agent?: string;
   action?: string;
   detail?: string;
+  arguments?: string;
   browser?: boolean;
   approval?: { id: string; state: 'open' | 'approved' | 'rejected' | 'expired' };
   diff?: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] };
@@ -121,6 +122,7 @@ export function parseFeedItem(raw: unknown): ParsedFeedItem | null {
   if (typeof raw.agent === 'string') item.agent = raw.agent;
   if (typeof raw.action === 'string') item.action = raw.action;
   if (typeof raw.detail === 'string') item.detail = raw.detail;
+  if (typeof raw.arguments === 'string') item.arguments = raw.arguments;
   if (raw.browser === true) item.browser = true;
   if (isObj(raw.approval) && typeof raw.approval.id === 'string') {
     const s = raw.approval.state;
@@ -152,7 +154,7 @@ export function parseRun(raw: unknown): ParsedRun | null {
   if (typeof raw.trigger === 'string') run.trigger = raw.trigger;
   if (typeof raw.kind === 'string') run.kind = raw.kind;
   if (typeof raw.createdAt === 'number') run.createdAt = raw.createdAt;
-  if (raw.reason === 'busy' || raw.reason === 'no-model' || raw.reason === 'needs_reconcile') run.reason = raw.reason;
+  if (raw.reason === 'busy' || raw.reason === 'no-model' || raw.reason === 'loading' || raw.reason === 'needs_reconcile') run.reason = raw.reason;
   return run;
 }
 
@@ -201,6 +203,7 @@ const errorText = (code: string): string | undefined => {
     case 'full_auto_unavailable': return t('agents.err.fullAuto');
     case 'bad_body': return t('agents.err.badBody');
     case 'bad_query': return t('agents.err.badQuery');
+    case 'channel_not_found': return t('agents.err.channelNotFound');
     default: return undefined;
   }
 };
@@ -245,18 +248,19 @@ export function hasLiveRun(runs: readonly { state: string; archived?: boolean }[
   return runs.some((r) => !r.archived && (r.state === 'queued' || r.state === 'running'));
 }
 
-export type QueuedReason = 'busy' | 'no-model';
+export type QueuedReason = 'busy' | 'no-model' | 'loading';
 export type RunReason = QueuedReason | 'needs_reconcile';
 
 /** `reason` from GET /api/agents/runs/{id}: only meaningful while the run is queued. Anything else is null. */
 export function parseRunReason(raw: unknown): QueuedReason | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = (raw as Record<string, unknown>).reason;
-  return r === 'busy' || r === 'no-model' ? r : null;
+  return r === 'busy' || r === 'no-model' || r === 'loading' ? r : null;
 }
 
 /** Short, readable text for why a queued run is waiting. */
 export function describeQueuedReason(reason: QueuedReason): string {
+  if (reason === 'loading') return t('agents.reason.loading');
   return reason === 'no-model' ? t('agents.reason.noModel') : t('agents.reason.busy');
 }
 

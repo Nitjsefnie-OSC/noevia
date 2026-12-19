@@ -1,0 +1,804 @@
+{
+  "schema_version": 1,
+  "constants": {
+    "active_plan_bump_milli": 20,
+    "aging_thread_bump_cap_milli": 200,
+    "aging_thread_bump_per_item_milli": 40,
+    "brief_after_delay_ms": 7200000,
+    "brief_after_quiet_milli": 150,
+    "day_ms": 86400000,
+    "day_quiet_drift_per_hr_milli": -50,
+    "default_wake_threshold_milli": 750,
+    "energy_alert_milli": 450,
+    "energy_drift_per_hr_milli": 20,
+    "failure_backoff_base_ms": 3600000,
+    "failure_backoff_max_ms": 86400000,
+    "failure_maintenance_bump_milli": 450,
+    "garden_energy_milli": 80,
+    "habituation_floor_milli": 150,
+    "habituation_lockout_relief_milli": 250,
+    "habituation_threshold_penalty_milli": 250,
+    "habituation_window_ms": 86400000,
+    "idle_need_drift_per_hr_milli": 10,
+    "max_action_history": 64,
+    "max_consecutive_failures": 10,
+    "max_delayed_effects": 32,
+    "max_effect_id_chars": 64,
+    "max_elapsed_minutes": 240,
+    "max_emitted_sigs": 32,
+    "max_failure_sig_chars": 64,
+    "max_note_chars": 200,
+    "max_now_json_bytes": 8192,
+    "max_tick_state_bytes": 32768,
+    "max_tool_slug_chars": 40,
+    "milli_scale": 1000,
+    "mood_buoyant_milli": 350,
+    "mood_cautious_milli": -350,
+    "need_balanced_max_milli": 350,
+    "night_end_hour": 8,
+    "night_quiet_drift_per_hr_milli": 150,
+    "night_start_hour": 22,
+    "pending_proposal_cooldown_ms": 21600000,
+    "quiet_suppress_milli": 700,
+    "schema_version": 1,
+    "setback_energy_milli": -100,
+    "setback_mood_milli": -300,
+    "setback_need_relief_milli": -100,
+    "setback_quiet_bump_milli": 250,
+    "wake_threshold_max_milli": 980,
+    "wake_threshold_min_milli": 300,
+    "win_energy_milli": -40,
+    "win_mood_milli": 40,
+    "win_need_relief_milli": 350
+  },
+  "rounding_cases": [
+    {
+      "name": "half_even_down_3505",
+      "raw": 0.3505,
+      "lo_milli": 0,
+      "hi_milli": 1000,
+      "expected_milli": 350
+    },
+    {
+      "name": "half_even_up_3515",
+      "raw": 0.3515,
+      "lo_milli": 0,
+      "hi_milli": 1000,
+      "expected_milli": 352
+    },
+    {
+      "name": "half_even_down_1225",
+      "raw": 0.1225,
+      "lo_milli": 0,
+      "hi_milli": 1000,
+      "expected_milli": 122
+    },
+    {
+      "name": "half_even_up_1235",
+      "raw": 0.1235,
+      "lo_milli": 0,
+      "hi_milli": 1000,
+      "expected_milli": 124
+    },
+    {
+      "name": "half_even_neg_3505",
+      "raw": -0.3505,
+      "lo_milli": -1000,
+      "hi_milli": 1000,
+      "expected_milli": -350
+    },
+    {
+      "name": "huge_float_1e306_clamp",
+      "raw": 1e+306,
+      "lo_milli": 0,
+      "hi_milli": 1000,
+      "expected_milli": 1000
+    },
+    {
+      "name": "huge_neg_float_clamp",
+      "raw": -1e+306,
+      "lo_milli": -1000,
+      "hi_milli": 1000,
+      "expected_milli": -1000
+    }
+  ],
+  "habituation_cases": [
+    {
+      "recent_count": 0,
+      "expected_relief": 1.0
+    },
+    {
+      "recent_count": 1,
+      "expected_relief": 0.5
+    },
+    {
+      "recent_count": 2,
+      "expected_relief": 0.25
+    },
+    {
+      "recent_count": 3,
+      "expected_relief": 0.15
+    },
+    {
+      "recent_count": 6,
+      "expected_relief": 0.15
+    }
+  ],
+  "loss_aversion_cases": [
+    {
+      "name": "single_verified_win",
+      "family": "passion_explore",
+      "start_mood": 0.2,
+      "ok": true,
+      "rejected_approval": false,
+      "expected_mood": 0.24
+    },
+    {
+      "name": "single_failure_7_5x_setback",
+      "family": "passion_explore",
+      "start_mood": 0.2,
+      "ok": false,
+      "rejected_approval": false,
+      "expected_mood": -0.1
+    },
+    {
+      "name": "rejected_approval_7_5x_setback",
+      "family": "tool_task:project-docs",
+      "start_mood": 0.2,
+      "ok": true,
+      "rejected_approval": true,
+      "expected_mood": -0.1
+    }
+  ],
+  "world_state_hash_cases": [
+    {
+      "name": "quiet_workspace",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0"
+    },
+    {
+      "name": "workspace_failure",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 11,
+        "run_all_exit_code": 2,
+        "failure_signature": "DEADBEEF1234",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_hash": "a43c63fc8456346649d1a95f238c85d03f8a261afe1b60afb5b4ba14d3c36426"
+    },
+    {
+      "name": "brief_pass",
+      "signals": {
+        "now_utc_ms": 1766000000000,
+        "local_hour": 8,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": true,
+        "gpu_idle": true
+      },
+      "expected_hash": "61483bbec90bb0a8d0f47a983742aa7f879ea226579712a3a1536dc801d3f25c"
+    }
+  ],
+  "hourly_drift_cases": [
+    {
+      "local_hour": 0,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 1,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 2,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 3,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 4,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 5,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 6,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 7,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 8,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 9,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 10,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 11,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 12,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 13,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 14,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 15,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 16,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 17,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 18,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 19,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 20,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 21,
+      "elapsed_minutes": 30,
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_quiet": 0.625,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 22,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "local_hour": 23,
+      "elapsed_minutes": 30,
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_quiet": 0.725,
+      "expected_curiosity": 0.855,
+      "expected_creation": 0.205,
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    }
+  ],
+  "step_cases": [
+    {
+      "name": "creation_need_wakes_with_flat_tool_task_wire_format",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": 0.2,
+          "energy": 0.6,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.2,
+          "curiosity": 0.3,
+          "creation": 0.85,
+          "follow_through": 0.2,
+          "quiet": 0.1
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "need_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 0,
+        "oldest_thread_hours": 0,
+        "passion_count": 1,
+        "active_plan_count": 3,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "propose",
+      "expected_reason_code": "need_threshold_crossed",
+      "expected_family": "tool_task:project-docs",
+      "expected_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d",
+      "expected_energy": 0.61,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward advancing a concrete build step."
+    },
+    {
+      "name": "habituation_locks_out_tool_task_at_need_1_0_even_when_unchanged",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": 0.2,
+          "energy": 0.6,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.2,
+          "curiosity": 0.3,
+          "creation": 1.0,
+          "follow_through": 0.2,
+          "quiet": 0.1
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d",
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [
+          {
+            "family": "tool_task:project-docs",
+            "at_utc_ms": 1765995000000,
+            "ok": true
+          },
+          {
+            "family": "tool_task:project-docs",
+            "at_utc_ms": 1765998000000,
+            "ok": true
+          }
+        ],
+        "family_failure_backoff": {},
+        "need_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 0,
+        "oldest_thread_hours": 0,
+        "passion_count": 1,
+        "active_plan_count": 3,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "habituation_cooled_down",
+      "expected_world_state_hash": "469fec0efb68ff0d9ae38073cdfb61ca2a0eeb57284c7a1d1dd68c635c7ea58d",
+      "expected_energy": 0.61,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward advancing a concrete build step."
+    },
+    {
+      "name": "quiet_0_70_suppresses_before_daytime_drift",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": -0.5,
+          "energy": 0.2,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.2,
+          "curiosity": 1.0,
+          "creation": 0.2,
+          "follow_through": 0.2,
+          "quiet": 0.7
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "need_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "quiet_suppressed",
+      "expected_world_state_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0",
+      "expected_energy": 0.21,
+      "expected_feeling_words": "Low morale; keep the next step small and concrete. Energy is moderate. Pull toward exploring an open curiosity."
+    },
+    {
+      "name": "gpu_busy_defers_non_urgent_wake",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": 0.2,
+          "energy": 0.6,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.2,
+          "curiosity": 0.9,
+          "creation": 0.2,
+          "follow_through": 0.2,
+          "quiet": 0.1
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "need_failure_backoff": {},
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "no_change_keep_going",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 0
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": false
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "gpu_busy_deferred",
+      "expected_world_state_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0",
+      "expected_energy": 0.61,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "name": "pending_proposal_blocks_reemission_while_waiting",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": 0.2,
+          "energy": 0.6,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.2,
+          "curiosity": 0.9,
+          "creation": 0.2,
+          "follow_through": 0.2,
+          "quiet": 0.1
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": null,
+        "emitted_failure_sigs_day": {},
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {},
+        "need_failure_backoff": {},
+        "pending_proposal": {
+          "family": "passion_explore",
+          "emitted_at_utc_ms": 1766000000000,
+          "cooldown_until_utc_ms": 1766021600000
+        },
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "need_threshold_crossed",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 1
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 0,
+        "failure_signature": "",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "pending_proposal_active",
+      "expected_world_state_hash": "aa8891761cb847c2a7b3b0cd77fa2982c31140dd1bcfcd71040e4d9747519be0",
+      "expected_energy": 0.61,
+      "expected_feeling_words": "Calm and even. Alert with room to work. Pull toward exploring an open curiosity."
+    },
+    {
+      "name": "need_backoff_blocks_sibling_wikigarden_after_healthcheck_rejection",
+      "state": {
+        "v": 1,
+        "updated_at_utc_ms": 1766000000000,
+        "feeling": {
+          "mood": -0.1,
+          "energy": 0.5,
+          "words": ""
+        },
+        "needs": {
+          "maintenance": 0.85,
+          "curiosity": 0.3,
+          "creation": 0.2,
+          "follow_through": 0.2,
+          "quiet": 0.2
+        },
+        "wake_threshold": 0.75,
+        "last_world_state_hash": null,
+        "last_failure_signature": "deadbeef01",
+        "emitted_failure_sigs_day": {
+          "deadbeef01": 20439
+        },
+        "last_brief_utc_day": null,
+        "action_history": [],
+        "family_failure_backoff": {
+          "health_check": {
+            "consecutive_failures": 1,
+            "cooldown_until_utc_ms": 1766003600000
+          }
+        },
+        "need_failure_backoff": {
+          "maintenance": {
+            "consecutive_failures": 1,
+            "cooldown_until_utc_ms": 1766003600000
+          }
+        },
+        "delayed_effects": [],
+        "last_habituation_note": null,
+        "last_reason_code": "new_failure_signature",
+        "wake_skipped_total": 0,
+        "proposals_emitted_total": 1
+      },
+      "signals": {
+        "now_utc_ms": 1766001800000,
+        "local_hour": 11,
+        "run_all_exit_code": 1,
+        "failure_signature": "deadbeef01",
+        "aging_thread_count": 1,
+        "oldest_thread_hours": 12,
+        "passion_count": 2,
+        "active_plan_count": 1,
+        "waiting_room_count": 0,
+        "is_brief_pass": false,
+        "gpu_idle": true
+      },
+      "expected_decision": "skip_keep_going",
+      "expected_reason_code": "failure_backoff_active",
+      "expected_world_state_hash": "e4d6723b960300fa032b5d2284a13f65a7b28c76230e9ee8dc2ce26d4c6f8f04",
+      "expected_energy": 0.51,
+      "expected_feeling_words": "Cautious after a recent setback. Alert with room to work. Pull toward checking health and tidying notes."
+    }
+  ],
+  "constants_digest": "a7837ed2c1d24799d00362a8a36844a1892b40e4a46398f563a43f7817e3c627"
+}

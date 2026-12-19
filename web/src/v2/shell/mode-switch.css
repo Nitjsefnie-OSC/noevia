@@ -2,7 +2,8 @@
 .mode-container { container-type: inline-size; flex: none; }
 .mode-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 11rem minmax(0, 1fr);
+  /* Two equal outer columns around the switch's own: the switch is centred in the window whatever the sides hold, and never moves with the width. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 0 8px;
   min-height: var(--topbar-h);
@@ -10,9 +11,10 @@
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
-.mode-header nav {
+/* The workspace tabs stay on one row; the two-row layout below takes over before they would not fit. */
+.mode-header nav:not(.mode-switch) {
   grid-area: 1 / 1;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   height: auto;
   padding-block: 0;
   gap: 0;
@@ -22,8 +24,9 @@
   min-block-size: 44px;
   height: auto;
   justify-content: center;
+  flex-shrink: 0;
 }
-.mode-header [data-workspace-new-tab] { grid-area: 1 / 3; overflow-wrap: anywhere; }
+.mode-header [data-workspace-new-tab], .mode-header [data-workspace-right] { grid-area: 1 / 3; overflow-wrap: anywhere; }
 .mode-header [data-workspace][aria-current] { position: relative; background: transparent; font-weight: 600; }
 .mode-header [data-workspace][aria-current]::after {
   content: '';
@@ -35,9 +38,13 @@
 }
 .mode-header .workspace-mark { display: none; }
 .mode-switch {
+  --mode-count: 2;
+  --mode-index: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--mode-count), minmax(0, 1fr));
   grid-area: 1 / 2;
+  /* A fixed width per segment: the same size at every window width and for every account. */
+  width: calc(var(--mode-count) * 5.5rem);
   position: relative;
   padding-inline: 2px;
   border-radius: var(--radius-full);
@@ -55,12 +62,12 @@
   box-shadow: inset 0 0 0 1px var(--border);
 }
 .mode-track::before {
-  inset: 2px 50% 2px 2px;
+  inset: 2px calc(100% - 100% / var(--mode-count)) 2px 2px;
   /* The moving accent identifies the selection even when the two surfaces have similar luminance. */
   background: linear-gradient(var(--accent) 0 0) center bottom 3px / 14px 2px no-repeat, var(--selected);
   transition: transform var(--dur-base) var(--ease-snap);
 }
-.mode-switch[data-agent="false"] .mode-track::before { transform: translateX(100%); }
+.mode-switch .mode-track::before { transform: translateX(calc(var(--mode-index) * (100% + 2px))); }
 .mode-switch button {
   position: relative;
   min-block-size: 44px;
@@ -73,24 +80,30 @@
   overflow-wrap: anywhere;
   touch-action: manipulation;
 }
-.mode-switch button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.mode-switch button[aria-current] { color: var(--text); font-weight: 600; }
+.mode-switch[data-pending] { visibility: hidden; min-block-size: 44px; }
 .mode-switch button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .mode-switch button:active { color: var(--accent); }
 @media (hover: hover) and (pointer: fine) {
   .mode-switch button:hover { color: var(--text); }
 }
 @media (forced-colors: active) {
-  .mode-switch button[aria-pressed="true"], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
+  .mode-switch button[aria-current], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
+}
+/* Hide the "Open in a new tab" text label below 64rem so [data-workspace-right] never collides with the centred 4-segment mode switch in English, German, French, Dutch, or Spanish. */
+@container (max-width: 64rem) {
+  .mode-header .workspace-new-tab-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
 @container (max-width: 48rem) {
-  .mode-header[data-workspace-bar] { grid-template-columns: 1fr 10rem auto; }
+  .mode-header[data-workspace-bar] { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .mode-header [data-workspace] { padding-inline: 4px; }
   .mode-header .workspace-mark { display: block; width: 20px; height: 20px; }
   .mode-header .workspace-name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
-@container (max-width: 23rem) {
+/* Three workspace tabs plus the 4-segment switch need about 44rem on one row across locales; below that the switch takes its own centred row and the tabs sit under it. */
+@container (max-width: 44rem) {
   .mode-header, .mode-header[data-workspace-bar] { grid-template-columns: 1fr auto; }
-  .mode-switch { grid-area: 1 / 1 / 2 / -1; justify-self: center; width: min(100%, 11rem); }
-  .mode-header nav { grid-area: 2 / 1; }
-  .mode-header [data-workspace-new-tab] { grid-area: 2 / 2; }
+  .mode-switch { grid-area: 1 / 1 / 2 / -1; justify-self: center; width: min(100%, calc(var(--mode-count) * 5.5rem)); }
+  .mode-header nav:not(.mode-switch) { grid-area: 2 / 1; }
+  .mode-header [data-workspace-new-tab], .mode-header [data-workspace-right] { grid-area: 2 / 2; }
 }

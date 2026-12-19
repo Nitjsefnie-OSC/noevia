@@ -168,6 +168,90 @@ fn a_member_own_row_is_cut_and_bound_to_the_frame() {
     assert!(matches!(plan(&stated, &f), Plan::Provider(_)));
 }
 
+/// noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) is refused on any row this front runs, whatever
+/// its address (a loopback or LAN one included); the same frame on any other turn is not refused for that.
+#[test]
+fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
+    let u = member();
+    let cloud = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let f = facts(Some(&u), Some(&cloud), "https://qa-provider.example");
+    let scoped = |set: &dyn Fn(&mut Prepared)| {
+        let mut p = frame(HOSTED);
+        set(&mut p);
+        p
+    };
+    assert!(
+        matches!(plan(&frame(HOSTED), &f), Plan::Provider(_)),
+        "control"
+    );
+    for (label, p) in [
+        ("space", scoped(&|p| p.space_id = Some("diary".into()))),
+        (
+            "diary… space",
+            scoped(&|p| p.space_id = Some("Diary-extras".into())),
+        ),
+        (
+            "trimmed Diary-notes space",
+            scoped(&|p| p.space_id = Some("  Diary-notes  ".into())),
+        ),
+        (
+            "unicode folded DIARY space",
+            scoped(&|p| p.space_id = Some("D\u{0130}ARY".into())),
+        ),
+        (
+            "BOM Diary space",
+            scoped(&|p| p.space_id = Some("\u{FEFF}Diary".into())),
+        ),
+        ("chat id", scoped(&|p| p.chat_id = Some("diary-abc".into()))),
+        (
+            "chat id, upper case",
+            scoped(&|p| p.chat_id = Some("Diary_abc".into())),
+        ),
+        (
+            "extras project",
+            scoped(&|p| p.project_id = Some("cowork-diary-extras".into())),
+        ),
+        (
+            "context project",
+            scoped(&|p| p.project_id = Some("cowork-chat-context-Diary_x".into())),
+        ),
+    ] {
+        assert_eq!(plan(&p, &f), Plan::Refuse(DIARY_ROW), "{label}");
+    }
+    // Not a Diary scope: a chat id that only begins with the word, another project, a plain space.
+    for (label, p) in [
+        (
+            "chat id without the separator",
+            scoped(&|p| p.chat_id = Some("diaryx".into())),
+        ),
+        (
+            "other project",
+            scoped(&|p| p.project_id = Some("cowork-chat-context-diaries-x".into())),
+        ),
+        ("free space", scoped(&|p| p.space_id = Some("free".into()))),
+    ] {
+        assert!(matches!(plan(&p, &f), Plan::Provider(_)), "{label}");
+    }
+    // No address makes a row fit the Diary: loopback (a proxy or tunnel can sit behind it) and a LAN one are refused too.
+    let lan = format!("http://{}.{}.{}.{}:11434/v1", 192, 168, 1, 20);
+    for (label, url) in [
+        ("localhost", "http://localhost:11434/v1"),
+        ("127.0.0.1", "http://127.0.0.1:11434/v1"),
+        ("::1", "http://[::1]:11434/v1"),
+        ("LAN", lan.as_str()),
+    ] {
+        let own = row(&own_row("", url, ""));
+        let of = facts(Some(&u), Some(&own), url);
+        let mut p = frame(HOSTED);
+        p.space_id = Some("diary".into());
+        assert_eq!(plan(&p, &of), Plan::Refuse(DIARY_ROW), "{label}");
+    }
+    // The default row is never this front's row: its turn is as before.
+    let mut local = scoped(&|p| p.space_id = Some("diary".into()));
+    local.provider.id = "default".into();
+    assert_eq!(plan(&local, &f), Plan::Plain);
+}
+
 #[test]
 fn a_frame_that_disagrees_with_the_row_is_refused() {
     let u = member();

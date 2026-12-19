@@ -47,11 +47,15 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' apps/web/server/dav-parse.lock)"
+          NOEVIA_RS_SUBTREE=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' apps/web/server/dav-parse.lock)
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
+          [[ -z "$NOEVIA_RS_SUBTREE" || "$NOEVIA_RS_SUBTREE" == "rs" ]] || { echo "::error::dav-parse.lock NOEVIA_RS_SUBTREE '$NOEVIA_RS_SUBTREE' is unsupported"; exit 1; }
           mkdir -p "$RUNNER_TEMP/rs"
           git merge-base --is-ancestor "$NOEVIA_RS_REF" HEAD || { echo "::error::dav-parse.lock NOEVIA_RS_REF $NOEVIA_RS_REF is not in this repo's history"; exit 1; }
-          git cat-file -e "$NOEVIA_RS_REF:Cargo.toml" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $NOEVIA_RS_REF is not a noevia-rs commit"; exit 1; }
-          git archive "$NOEVIA_RS_REF" | tar -x -C "$RUNNER_TEMP/rs"
+          cargo_blob="${NOEVIA_RS_REF}:${NOEVIA_RS_SUBTREE:+${NOEVIA_RS_SUBTREE}/}Cargo.toml"
+          git cat-file -e "$cargo_blob" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $NOEVIA_RS_REF has no $cargo_blob"; exit 1; }
+          archive_spec="${NOEVIA_RS_REF}${NOEVIA_RS_SUBTREE:+:${NOEVIA_RS_SUBTREE}}"
+          git archive "$archive_spec" | tar -x -C "$RUNNER_TEMP/rs"
           mkdir -p apps/web/server/wasm
           "$RUNNER_TEMP/rs/tools/build-dav-parse-wasm.sh" "$PWD/apps/web/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  apps/web/server/wasm/dav-parse.wasm" | sha256sum -c -

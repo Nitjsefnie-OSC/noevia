@@ -38,7 +38,7 @@ test('an administrator gets a Code tab with the repositories, what the task may 
     assert.equal(d.button('Start task').disabled, true);
     assert.equal(count(d.requests, /\/code$/, 'GET'), 1, 'the access check and the tab share one read');
     assert.match(d.text(), /No tasks yet/);
-    assert.match(d.text(), /sandbox: no passwords or keys, and no network except the sites listed below/);
+    assert.match(d.text(), /sandbox: no passwords or keys, and no network at all/);
   });
 });
 
@@ -96,6 +96,15 @@ test('no network proxy: Reach the network and Install things are off with the re
     await d.click(d.button('Start task'));
     await d.settle(100);
     assert.deepEqual(c.starts[0].capabilities, ['read_repository', 'edit_file']);
+  });
+});
+
+test('code-egress proxy down (networkState unavailable): shows proxy-down notice and disables network capabilities (#3902)', async () => {
+  const c = codeServer({ network: false, networkState: 'unavailable' });
+  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+    assert.equal(box(d, 'Reach the network').disabled, true);
+    assert.equal(box(d, 'Install dependencies').disabled, true);
+    assert.match(d.text(), /network proxy is not answering right now/i);
   });
 });
 

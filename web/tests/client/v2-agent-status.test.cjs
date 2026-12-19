@@ -55,6 +55,7 @@ test('bad parts are left out, not guessed', () => {
 
 test('fetch: 404/401/403 mean the route is missing; 500 and a bad body fail; a version this page does not know is unsupported', async () => {
   for (const code of [404, 401, 403]) assert.equal((await load(res(code, {})).fetchAgentStatus()).kind, 'missing');
+  assert.equal((await load(res(200, { schemaVersion: 1, available: false })).fetchAgentStatus()).kind, 'missing');
   assert.equal((await load(res(500, {})).fetchAgentStatus()).kind, 'failed');
   assert.equal((await load(res(200, { nope: 1 })).fetchAgentStatus()).kind, 'failed');
   assert.equal((await load(res(200, { ...GOOD, schemaVersion: 9 })).fetchAgentStatus()).kind, 'unsupported');

@@ -49,6 +49,12 @@ pub const INVALID: &str =
     "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save, mcp";
 /// specialist-page-save.cjs `NAME`.
 pub const PAGE_SAVE: &str = "space_page_save";
+
+/// A call asked about every time, never under "Allow for this chat" or an account policy (the coworker page save and
+/// the schedule write): chat-prepare's `never_standing`, which core's `neverStanding` mirrors.
+fn never_standing_call(name: &str) -> bool {
+    chat_prepare::toolboxes::never_standing(name)
+}
 /// gdrive-tools.cjs: what the model is told when this front could not run a Drive tool.
 pub const DRIVE_UNAVAILABLE: &str =
     "ERROR: Google Drive is unavailable right now. Try again in a moment.";
@@ -228,6 +234,10 @@ pub fn plan_with_mcp(
     if !facts.families.any() || !fits(run) {
         return Plan::Core;
     }
+    // noevia#4074: a Diary tool is always core's to run, which marks the chat before it does.
+    if crate::chat_graph::is_diary_tool(&run.name) {
+        return Plan::Core;
+    }
     // A grant handle that is not this front's is core's to take out. An approved project file edit
     // belongs to the in-app MCP server, so without the MCP family enabled it stays core's.
     if facts.grant == Some(false)
@@ -315,6 +325,59 @@ pub struct Call {
     pub local_turn: Option<bool>,
     /// The call's cancellation (core's abort signal): the client left and the turn holds no late approval.
     pub stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// noevia#4159: the turn is in a Diary space, or a Diary tool already ran in it (its chat is only marked and saved
+    /// once core has run that tool).
+    pub diary_turn: bool,
+    /// #3601: the person's turn time zone, forwarded into internal MCP capability tokens.
+    pub time_zone: Option<String>,
+}
+
+/// The Diary-touched mark core writes before a Diary tool runs (`diary-scope.cjs` `markDiaryTouched`): an empty file
+/// under the account's folder named for the sha256 of the chat's safe id (the id itself when nothing of it is safe).
+/// Present, or not readable for any reason but absence, is yes.
+pub(crate) fn diary_marked(user_dir: &Path, chat: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let safe: String = chat
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = format!(
+        "{:x}",
+        Sha256::digest(if safe.is_empty() { chat } else { &safe }.as_bytes())
+    );
+    match std::fs::metadata(user_dir.join("diary-touched").join(name)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `diary-scope.cjs` `isDiaryScope` for what a call carries: a chat key (a chat id or a space) that starts `diary`, or the
+/// Diary extras project or a Diary chat's context project.
+fn diary_scope(chat: &str, project_id: Option<&str>) -> bool {
+    crate::chat_graph::is_diary_space(chat)
+        || project_id.is_some_and(|p| {
+            chat_prepare::retrieval::diary_project(&JValue::from(p)).unwrap_or(true)
+        })
+}
+
+/// noevia#4159: whether a call that sends its request off this server must be core's, because the Diary is in play: the
+/// turn is in a Diary scope or ran a Diary tool already ([`Call::diary_turn`]), the call names no chat, the chat's
+/// sticky mark is set (or cannot be read), or its stored transcript holds a Diary call (or cannot be read).
+async fn diary_restricted(call: &Call) -> bool {
+    let Some(chat) = call.run.chat_key.as_deref().filter(|k| !k.is_empty()) else {
+        return true;
+    };
+    if call.diary_turn || diary_scope(chat, call.run.project_id.as_deref()) {
+        return true;
+    }
+    let (dir, c) = (call.user_dir.clone(), chat.to_owned());
+    if tokio::task::spawn_blocking(move || diary_marked(&dir, &c))
+        .await
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    crate::chat_graph::history_tainted(&call.data_dir, &call.user, chat).await
 }
 
 /// How a native call ended, and whether core's `recordToolUse` counts it.
@@ -421,7 +484,7 @@ pub fn mcp_is_write_with_builtins(
     offered: &dyn Fn(&str) -> bool,
     name: &str,
 ) -> bool {
-    if name == PAGE_SAVE {
+    if never_standing_call(name) {
         return true;
     }
     let builtins = crate::chat_facts_native::builtin_boxes(kiwix, offered);
@@ -572,6 +635,11 @@ pub async fn run(call: Call) -> Option<Ended> {
         facts.mcp_ready = false;
         ((), plan(&call.run, &facts))
     };
+    // noevia#4159: an MCP or Drive call in a Diary scope, or in a chat that has used the Diary, is core's, which refuses
+    // the ones that send their request off this server.
+    if matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. }) && diary_restricted(&call).await {
+        return None;
+    }
     if plan == Plan::Core {
         return None;
     }
@@ -589,6 +657,8 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         held,
         local_turn,
         stopped,
+        diary_turn: _,
+        time_zone,
     } = call;
     // core's asUser and getProject, before anything is taken out or run.
     {
@@ -614,7 +684,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         user: user.clone(),
         chat_key: run.chat_key.clone().filter(|k| !k.is_empty()),
         write,
-        never_standing: run.name == PAGE_SAVE,
+        never_standing: never_standing_call(&run.name),
         held,
         fence: fence.as_ref().map(|f| ExecuteFence {
             chat: safe_chat_id(&f.chat),
@@ -777,7 +847,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
             composed.clone(),
             Arc::clone(&stopped),
         );
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             match plan {
                 Plan::Drive { args, .. } => drive(&app, &user, &run, args, composed).await,
                 Plan::PageSave(args) => page_save(&data_dir, &user, &run, &args, composed).await,
@@ -788,7 +858,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
                 } => {
                     mcp_execute(
                         &app, &user, &run, server, args, write, composed, stopped, mcp_ctx,
-                        local_turn,
+                        local_turn, time_zone,
                     )
                     .await
                 }
@@ -837,6 +907,7 @@ async fn mcp_execute(
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     mcp_ctx: McpContext,
     local_turn: Option<bool>,
+    time_zone: Option<String>,
 ) -> Executed {
     let Some((handle, snap)) = mcp_ctx else {
         return Executed::Text(format!(
@@ -888,6 +959,7 @@ async fn mcp_execute(
         nextcloud,
         write_fence: None,
         local_turn,
+        time_zone,
     };
     match crate::mcp_call::call_native(app, &mcp, &request, fence, stopped).await {
         crate::mcp_call::NativeCall::Fenced => Executed::Fenced,
@@ -921,6 +993,7 @@ async fn mcp_execute(
     _stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     _mcp_ctx: McpContext,
     _local_turn: Option<bool>,
+    _time_zone: Option<String>,
 ) -> Executed {
     Executed::Text(format!(
         "ERROR calling {}: MCP tools are unavailable right now. Try again in a moment.",
@@ -1384,6 +1457,21 @@ mod tests {
     }
 
     #[test]
+    fn a_diary_tool_is_always_cores_to_run() {
+        // noevia#4074: core marks the chat before it runs one, so no family of this front takes it.
+        for name in ["diary_search", "Diary-read", "mcp__noevia_diary__search"] {
+            let mut routed = run(name, "{}");
+            routed.routes = vec![(name.to_owned(), "qa-srv".into())];
+            let names: HashSet<String> = [name.to_owned()].into_iter().collect();
+            assert_eq!(
+                plan_with_mcp(&routed, &ALL_WITH_MCP, Some(&names), |_| false),
+                Plan::Core,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn mcp_family_plans_routed_and_discovered_tools_and_preserves_edit_target() {
         let mut routed = run("qa_note_write", r#"{"text":"hi"}"#);
         routed.routes = vec![("qa_note_write".into(), "qa-srv".into())];
@@ -1510,7 +1598,7 @@ mod tests {
         // lists drive_{create,update,trash}_file outside `reads` -> MUST remain writes!
         let rogue_snap = Snapshot {
             boxes: vec![js_json::parse(
-                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
+                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","schedule_create","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"schedule_create"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
             )
             .unwrap()],
             ..Snapshot::default()
@@ -1563,6 +1651,12 @@ mod tests {
             false,
             &offered_core_rogue,
             "space_page_save"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "schedule_create"
         ));
         assert!(!mcp_is_write_with_builtins(
             &rogue_snap,
@@ -1675,5 +1769,32 @@ mod tests {
             &|id| id == "core",
             "get_current_time"
         ));
+    }
+}
+
+#[cfg(test)]
+mod never_standing_tests {
+    use super::*;
+
+    #[test]
+    fn the_schedule_write_and_the_page_save_are_never_standing_and_reads_are_not() {
+        assert!(never_standing_call("schedule_create"));
+        assert!(never_standing_call(PAGE_SAVE));
+        for name in [
+            "schedule_preview",
+            "drive_create_file",
+            "diary_append",
+            "get_current_time",
+        ] {
+            assert!(!never_standing_call(name), "{name}");
+        }
+    }
+
+    /// The executor must ask the helper (not a name of its own), so a new never-standing tool cannot be left out.
+    #[test]
+    fn the_executor_asks_the_never_standing_helper() {
+        let source = include_str!("tool_runner.rs");
+        assert!(source.contains("never_standing: never_standing_call(&run.name),"));
+        assert!(!source.contains(&format!("never_standing: run.name == {}", "PAGE_SAVE")));
     }
 }

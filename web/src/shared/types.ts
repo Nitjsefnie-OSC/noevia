@@ -347,13 +347,17 @@ export interface Provider {
   /** What the provider's API accepts (#675); the server fills a preset's default for older rows. */
   capabilities?: ProviderCapabilities;
   /** Sign in with ChatGPT (#447): the account's own private connection, sent to an external service. */
-  kind?: 'chatgpt-oauth';
+  kind?: 'chatgpt-oauth' | 'claude-cli' | 'codex-cli' | `${string}-cli`;
   external?: boolean;
   connection?: ChatGptConnectionState;
   /** S2a/S2b: registered driver id, assigned machine id, and enabled state when `aiProviders` is enabled. */
   driver?: string;
   machineId?: string | null;
   enabled?: boolean;
+  /** #4074: non-local chat source id ("cli:<rowId>" or "provider:<rowId>") when a chat may pick this provider directly. */
+  chatSource?: string;
+  /** Legacy #4074 boolean compatibility flag. */
+  plainChat?: boolean;
   /** Backend gap (S3c): the list colour the owner picked. Present (even null) only once the server stores it. */
   accentColor?: string | null;
 }
@@ -394,6 +398,10 @@ export interface ChatMeta {
    *  `routing: 'auto'` is true Auto. Absent means the chat follows its project (or the account default). `null` clears a stored value on a save. */
   routing?: 'auto' | 'manual' | null;
   model?: string | null;
+  /** #4074: per-chat source ('local' | 'cli:<rowId>' | 'provider:<rowId>'); null clears. */
+  source?: string | null;
+  /** #4074: per-chat thinking effort ('default' | 'low' | 'high'); null clears. */
+  effort?: 'default' | 'low' | 'high' | null;
 }
 
 export type ChatKind = 'search' | 'action' | 'idea' | 'question' | 'code';
@@ -561,6 +569,8 @@ export interface LiveStats {
   cpuPercent: number | null;
   gpuPercent: number | null;
   vramGb: number | null;
+  vramTotalGb?: number | null;
+  gpus?: { id: string; vramUsedGb: number | null; vramTotalGb: number | null }[];
   memoryGb: number | null;
 }
 

@@ -86,7 +86,7 @@ function world(t) {
   const handle = internal.createHandler({ key, definitions: tools, runAs: (_uid, fn) => fn() });
   const tokens = [];
   const { executeToolCall } = require('./toolboxes.cjs').createToolboxes({
-    scope, getProject: store.getProject,
+    scope, getProject: store.getProject, workspace: () => workspace, serverRemote: (id) => id !== 'noevia',
     mcpTools: () => new Map([...Object.keys(tools)].map((n) => [n, { serverId: 'noevia', readOnly: !tools[n].write }])),
     documentSources: { notice: () => '' },
     async executeMcp(name, args) {

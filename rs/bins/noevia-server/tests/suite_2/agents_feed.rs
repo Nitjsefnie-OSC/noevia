@@ -25,13 +25,13 @@ use tokio::{
     sync::oneshot,
 };
 
-const QA_A: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
-const QA_B: &str = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
-const QA_ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
-const COOKIE_A: &str = "cowork_session=qa-token-a; cowork_csrf=csrf";
-const COOKIE_B: &str = "cowork_session=qa-token-b; cowork_csrf=csrf";
-const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
-const ON: (&str, &str) = ("NOEVIA_AGENTS_FEED", "1");
+pub(crate) const QA_A: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
+pub(crate) const QA_B: &str = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
+pub(crate) const QA_ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
+pub(crate) const COOKIE_A: &str = "cowork_session=qa-token-a; cowork_csrf=csrf";
+pub(crate) const COOKIE_B: &str = "cowork_session=qa-token-b; cowork_csrf=csrf";
+pub(crate) const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
+pub(crate) const ON: (&str, &str) = ("NOEVIA_AGENTS_FEED", "1");
 
 fn hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
@@ -41,7 +41,7 @@ fn hex(s: &str) -> String {
 }
 
 /// One request; `csrf` false leaves the X-CSRF-Token header out.
-async fn send(
+pub(crate) async fn send(
     addr: std::net::SocketAddr,
     method: &str,
     target: &str,
@@ -97,7 +97,7 @@ async fn send_full(
     )
 }
 
-async fn call(
+pub(crate) async fn call(
     addr: std::net::SocketAddr,
     method: &str,
     target: &str,
@@ -108,7 +108,7 @@ async fn call(
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-fn seed_database(dir: &Path) {
+pub(crate) fn seed_database(dir: &Path) {
     let db = Connection::open(dir.join("cowork.db")).unwrap();
     db.execute_batch(include_str!(
         "../../../../crates/server-store/tests/fixtures/node-schema.sql"
@@ -129,7 +129,7 @@ fn seed_database(dir: &Path) {
     }
 }
 
-async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+pub(crate) async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -190,7 +190,7 @@ const PATHS: &[(&str, &str)] = &[
 ];
 
 /// Allows A (and only A) as the administrator would.
-async fn allow_a(addr: std::net::SocketAddr) {
+pub(crate) async fn allow_a(addr: std::net::SocketAddr) {
     let (s, v) = call(
         addr,
         "PUT",
@@ -202,7 +202,7 @@ async fn allow_a(addr: std::net::SocketAddr) {
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v,
-        json!({"enabled": true, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
+        json!({"enabled": true, "taskToolsEnabled": true, "maxConcurrentRuns": 1, "globalTokenCapPerDay": 300000, "allowedUsers": [QA_A]})
     );
 }
 
@@ -721,24 +721,30 @@ async fn run_brief_now_waits_without_a_model_shows_its_steps_and_the_kill_switch
 }
 
 #[tokio::test]
-async fn a_restart_marks_an_unfinished_run_interrupted() {
+async fn a_restart_resumes_a_queued_run_and_interrupts_a_started_one() {
     let d = tempfile::tempdir().unwrap();
     seed_database(d.path());
     let (addr, stop) = start(d.path(), &[ON]).await;
     allow_a(addr).await;
     let _ = stop.send(());
-    // A run the dead front left behind: queued, and nobody holds the run lock. (A run of a live front
-    // keeps the lock, and a front that starts meanwhile leaves it alone: runner tests.)
-    let run = server_agents::Store::open(d.path())
-        .unwrap()
+    // A run the dead front left behind, and nobody holds the run lock. (A run of a live front keeps the
+    // lock, and a front that starts meanwhile leaves it alone: runner tests.) A user has one active
+    // run at a time, so the two cases go one after the other. First one that had started.
+    let store = server_agents::Store::open(d.path()).unwrap();
+    let started = store
         .create_run(QA_A, "brief", "manual", "brief", "t", 1_000)
         .unwrap()
         .unwrap();
+    assert!(store
+        .set_state(QA_A, &started, "running", None, 1_001)
+        .unwrap());
+    drop(store);
     let (addr, stop) = start(d.path(), &[ON]).await;
+    // It is not replayed: interrupted by the restart.
     let detail = call(
         addr,
         "GET",
-        &format!("/api/agents/runs/{run}"),
+        &format!("/api/agents/runs/{started}"),
         COOKIE_A,
         "",
     )
@@ -746,6 +752,25 @@ async fn a_restart_marks_an_unfinished_run_interrupted() {
     .1;
     assert_eq!(detail["state"], "interrupted");
     assert_eq!(detail["errorCode"], "restart");
+    let _ = stop.send(());
+    // Then one that never started: it changed nothing, so it waits for its turn again (noevia#3897).
+    let queued = server_agents::Store::open(d.path())
+        .unwrap()
+        .create_run(QA_A, "brief", "manual", "brief", "t", 2_000)
+        .unwrap()
+        .unwrap();
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    let detail = call(
+        addr,
+        "GET",
+        &format!("/api/agents/runs/{queued}"),
+        COOKIE_A,
+        "",
+    )
+    .await
+    .1;
+    assert_eq!(detail["state"], "queued");
+    assert!(detail["errorCode"].is_null(), "{detail}");
     let _ = stop.send(());
 }
 
@@ -842,6 +867,22 @@ async fn free_text_task_dispatch_validates_scopes_audits_and_runs() {
     );
     assert_eq!(detail["task"]["effort"], "low");
     assert_eq!(detail["task"]["approval"], "ask");
+    // noevia#4039: a task lists its own steps, with no brief wording and no fact gathering.
+    let labels: Vec<(&str, &str)> = detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("budgets", "Check budgets"),
+            ("wait", "Wait for a free engine"),
+            ("write", "Do the task"),
+            ("post", "Post the result"),
+        ]
+    );
 
     let (s, _) = call(
         addr,
@@ -1077,5 +1118,830 @@ async fn task_dispatch_rejects_unsupported_non_auto_harness() {
     .await;
     assert_eq!(s, 400, "{v}");
     assert_eq!(v["code"], "harness_unsupported");
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn feed_reply_and_proposals_enforce_auth_csrf_allowlist_and_lifecycle() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    // 1. Unauthenticated -> 401 on GET messages, POST reply, POST proposal confirm/cancel
+    for (method, path) in [
+        ("GET", "/api/agents/feed/messages"),
+        ("POST", "/api/agents/feed/reply"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/confirm"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/cancel"),
+    ] {
+        let (s, _) = send(addr, method, path, "", "{}", true).await;
+        assert_eq!(s, 401, "unauthenticated {method} {path} must return 401");
+    }
+
+    // 2. Missing CSRF header on POST -> 403
+    for path in [
+        "/api/agents/feed/reply",
+        "/api/agents/feed/proposals/sp_demo/confirm",
+        "/api/agents/feed/proposals/sp_demo/cancel",
+    ] {
+        let (s, _) = send(addr, "POST", path, COOKIE_A, "{}", false).await;
+        assert_eq!(s, 403, "missing CSRF on POST {path} must return 403");
+    }
+
+    // 3. Non-allowed user B -> 404 on every new feed route
+    for (method, path) in [
+        ("GET", "/api/agents/feed/messages"),
+        ("POST", "/api/agents/feed/reply"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/confirm"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/cancel"),
+    ] {
+        let (s, _) = send(addr, method, path, COOKIE_B, "{}", true).await;
+        assert_eq!(s, 404, "non-allowed user {method} {path} must return 404");
+    }
+
+    // 4. End-to-end schedule proposal -> persisted GET -> confirm -> replay 409 -> cross-user 404
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/feed/reply",
+        COOKIE_A,
+        r#"{"text":"Move my brief to weekdays at 7am","timezone":"America/New_York"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let prop_id = v["proposalId"].as_str().unwrap().to_owned();
+    assert_eq!(v["proposal"]["status"], "pending");
+
+    // Allow B as well so we can verify cross-user 404 (not just allowlist 404)
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A, QA_B]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Allowed user B trying to confirm/cancel A's proposal gets 404!
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_B,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 404, "allowed user B must get 404 on user A proposal confirm");
+
+    // Owner confirms -> 200; replay -> 409; GET messages shows persisted confirmed status
+    let (s, v) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["status"], "confirmed");
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 409, "replay confirm must return 409");
+
+    let (s, msgs) = call(addr, "GET", "/api/agents/feed/messages", COOKIE_A, "").await;
+    assert_eq!(s, 200, "{msgs}");
+    let list = msgs["messages"].as_array().unwrap();
+    let prop_msg = list.iter().find(|m| m["action"] == "schedule_proposal").unwrap();
+    assert_eq!(prop_msg["proposal"]["status"], "confirmed");
+
+    // User B's GET messages must NOT see User A's messages
+    let (s, msgs_b) = call(addr, "GET", "/api/agents/feed/messages", COOKIE_B, "").await;
+    assert_eq!(s, 200, "{msgs_b}");
+    assert!(msgs_b["messages"].as_array().unwrap().is_empty());
+
+    let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn d6_run_outputs_and_steer_enforce_auth_csrf_ownership_and_traversal_through_serve() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed_database(tmp.path());
+    let (addr, stop) = start(tmp.path(), &[ON]).await;
+
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Create a real task run owned by QA_A
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Run synthetic check"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let run_id = v["runId"].as_str().unwrap().to_owned();
+
+    // 1. Signed-out -> 401 on all new routes
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = send(addr, method, &path, "", "{}", true).await;
+        assert_eq!(st, 401, "signed-out {method} {path} must return 401");
+    }
+
+    // 2. Missing CSRF token on POST /steer -> 403
+    let (st, _) = send(addr, "POST", &format!("/api/agents/runs/{run_id}/steer"), COOKIE_A, r#"{"text":"hi"}"#, false).await;
+    assert_eq!(st, 403, "POST /steer without CSRF must return 403");
+
+    // 3. Non-allowed user B -> 404
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = send(addr, method, &path, COOKIE_B, r#"{"text":"hi"}"#, true).await;
+        assert_eq!(st, 404, "non-allowed user {method} {path} must return 404");
+    }
+
+    // 4. Allow B too and verify cross-user 404 (owner check, not allowlist)
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A, QA_B]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = call(addr, method, &path, COOKIE_B, r#"{"text":"hijack"}"#).await;
+        assert_eq!(st, 404, "allowed user B {method} {path} must return 404");
+    }
+
+    // 5. Traversal & HTML probes by owner are refused (400/404)
+    for bad in ["..%2Ftask.json", "index.html", "evil.svg"] {
+        let (st, _) = call(addr, "GET", &format!("/api/agents/runs/{run_id}/outputs/{bad}"), COOKIE_A, "").await;
+        assert!(st == 400 || st == 404, "owner probe {bad} must be refused, got {st}");
+    }
+
+    // 6. Owner steer while queued succeeds (200, steerable=true)
+    let (st, vs) = call(addr, "POST", &format!("/api/agents/runs/{run_id}/steer"), COOKIE_A, r#"{"text":"Focus on logs"}"#).await;
+    assert_eq!(st, 200, "{vs}");
+    assert_eq!(vs["steerable"], true);
+
+    let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn admin_task_tools_switch_defaults_on_and_approvals_route_enforces_validation_and_ownership() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[("NOEVIA_AGENTS_FEED", "1")]).await;
+
+    // Default admin config has taskToolsEnabled = true (owner decision on #4245).
+    let (s, v) = call(addr, "GET", "/api/admin/agents", COOKIE_ADMIN, "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], true);
+
+    // Non-admin cannot read or flip taskToolsEnabled.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_A,
+        r#"{"taskToolsEnabled":false}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Invalid non-boolean value is rejected with 400.
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        r#"{"taskToolsEnabled":"yes"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    // Admin can toggle taskToolsEnabled OFF and back ON.
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "taskToolsEnabled": false, "allowedUsers": [QA_A]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], false);
+
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        r#"{"taskToolsEnabled":true}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["taskToolsEnabled"], true);
+
+    // POST /api/agents/approvals/:id validates id shape, body choice, and returns 404 when missing.
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"maybe"}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve","extra":true}"#,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+    // Disallowed user B gets 404 before body parsing.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{valid_id}"),
+        COOKIE_B,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    let _ = stop.send(());
+}
+
+
+#[tokio::test]
+async fn app_tool_host_enforces_workspace_scoping_live_policy_and_diary_refusal() {
+    use noevia_server::agents_tools::{AppToolHost, ToolDecision, ToolHost, decide_tool_call};
+
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+
+    // Seed QA_A's project with a synthetic text file, and QA_B's separate project.
+    let dir_a = d.path().join("users").join(QA_A);
+    let dir_b = d.path().join("users").join(QA_B);
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(
+        dir_a.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-a",
+                "name": "QA A Workspace",
+                "files": [
+                    { "name": "checklist.md", "content": "QA_A synthetic checklist line 1" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_b.join("projects.json"),
+        json!({
+            "projects": [{
+                "id": "proj-qa-b",
+                "name": "QA B Private Workspace",
+                "files": [
+                    { "name": "secret-b.md", "content": "QA_B private content" }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Seed a Code policy row for QA_A (`code:read_workspace = ask`, `code:network = block`).
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));").unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:read_workspace', 'ask', 1)",
+            [QA_A],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'code:network', 'block', 1)",
+            [QA_A],
+        )
+        .unwrap();
+    }
+
+    let env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().to_string_lossy().into_owned()),
+        ("NOEVIA_AGENTS_FEED", "1".to_string()),
+    ]);
+    let cfg = Config::from_lookup(|k: &str| env.get(k).cloned()).unwrap();
+    let app = App::new(cfg);
+    let host = AppToolHost(Arc::downgrade(&app));
+
+    // 1. Resolve for QA_A in QA_A's own project -> lists >0 governed tools, never Diary.
+    let resolved = host.resolve(QA_A, "synth-model", Some("proj-qa-a")).await;
+    assert!(!resolved.is_empty());
+    assert_eq!(resolved.project_id.as_deref(), Some("proj-qa-a"));
+    assert!(resolved.routes.contains_key("get_current_time"));
+    assert!(resolved.routes.contains_key("read_project_file"));
+    assert!(resolved.routes.contains_key("project_list_files"));
+    assert!(resolved.routes.contains_key("project_read_file"));
+    assert!(!resolved.routes.keys().any(|k| k.contains("diary")));
+
+    // 2. Live policy snapshot reads QA_A's Code policy from SQLite (`read_workspace = ask`).
+    let live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    let dec = decide_tool_call(
+        "read_project_file",
+        &js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &live,
+        "ask",
+    );
+    assert!(
+        matches!(dec, ToolDecision::Ask { .. }),
+        "expected Ask when code:read_workspace=ask, got {dec:?}"
+    );
+
+    // 3. Real tool execution reads QA_A's own project file and server clock.
+    let stopped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let read_route = resolved.routes.get("read_project_file").unwrap();
+    let read_out = host
+        .execute(
+            QA_A,
+            read_route,
+            resolved.project_id.as_deref(),
+            js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!read_out.failed, "read failed: {}", read_out.text);
+    assert!(read_out.text.contains("QA_A synthetic checklist line 1"), "{}", read_out.text);
+
+    let list_route = resolved.routes.get("project_list_files").unwrap();
+    let list_out = host
+        .execute(
+            QA_A,
+            list_route,
+            resolved.project_id.as_deref(),
+            js_json::JValue::Obj(Vec::new()),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(!list_out.failed, "list failed: {}", list_out.text);
+    assert!(list_out.text.contains("checklist.md"), "{}", list_out.text);
+
+    // 4. Cross-tenant isolation: QA_A cannot resolve or read QA_B's project.
+    let cross = host.resolve(QA_A, "synth-model", Some("proj-qa-b")).await;
+    assert_eq!(cross.project_id, None, "QA_A must not bind to QA_B's project");
+    let cross_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-b"),
+            js_json::wtf16::parse(r#"{"name":"secret-b.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(cross_out.failed, "cross-tenant read must fail: {}", cross_out.text);
+    assert!(!cross_out.text.contains("QA_B private content"));
+
+    // 5. Diary isolation at executor boundary: Diary project and Diary path are refused.
+    let diary_res = host
+        .resolve(QA_A, "synth-model", Some("cowork-diary-extras"))
+        .await;
+    assert_eq!(diary_res.project_id, None);
+    let diary_out = host
+        .execute(
+            QA_A,
+            read_route,
+            Some("proj-qa-a"),
+            js_json::wtf16::parse(r#"{"name":"diary/2026-12.md"}"#).unwrap(),
+            Arc::clone(&stopped),
+        )
+        .await;
+    assert!(diary_out.failed, "diary path must fail: {}", diary_out.text);
+
+    // 5b. Review r2 finding 3 (LOW): corrupt account-preferences.json fails closed (prefs=None -> web/storage OFF).
+    let qa_a_dir = host.user_dir(QA_A).unwrap();
+    std::fs::write(qa_a_dir.join("account-preferences.json"), "{corrupt_json").unwrap();
+    let corrupt_live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    assert!(
+        corrupt_live.prefs.is_none(),
+        "corrupt account-preferences.json must surface as prefs=None"
+    );
+    std::fs::remove_file(qa_a_dir.join("account-preferences.json")).unwrap();
+
+    // 6. Finding 2 (MED): simulated SQLite store error (tool_policies table missing) fails CLOSED
+    //    at both resolve (offers zero tools) and policy_snapshot/decide (DENY, no card).
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch("DROP TABLE tool_policies;").unwrap();
+    }
+    let broken_resolved = host.resolve(QA_A, "synth-model", Some("proj-qa-a")).await;
+    assert!(
+        broken_resolved.is_empty(),
+        "store error on tool_policies must fail closed at resolve"
+    );
+    let broken_live = host.policy_snapshot(QA_A, Some("proj-qa-a")).await;
+    assert!(broken_live.tool_policies.is_none());
+    let dec_time = decide_tool_call(
+        "get_current_time",
+        &js_json::JValue::Obj(Vec::new()),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &broken_live,
+        "ask",
+    );
+    assert!(
+        matches!(dec_time, ToolDecision::Deny { is_diary: false, .. }),
+        "store error must DENY get_current_time (no approval card), got {dec_time:?}"
+    );
+    let dec_read = decide_tool_call(
+        "read_project_file",
+        &js_json::wtf16::parse(r#"{"name":"checklist.md"}"#).unwrap(),
+        host.user_dir(QA_A).as_deref(),
+        Some("proj-qa-a"),
+        &resolved,
+        &broken_live,
+        "ask",
+    );
+    assert!(
+        matches!(dec_read, ToolDecision::Deny { is_diary: false, .. }),
+        "store error must DENY read_project_file (no approval card), got {dec_read:?}"
+    );
+}
+
+#[tokio::test]
+async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
+    // Finding 9a: end-to-end HTTP POST /api/agents/approvals/{id} against a real pending
+    // approval opened by a task run through the real App + AppToolHost + RouterEngine stack.
+    use axum::{Router as AxumRouter, routing::{get, post}};
+
+    let router_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router_addr = router_listener.local_addr().unwrap();
+    let mock_router = AxumRouter::new()
+        .route(
+            "/models",
+            get(|| async {
+                axum::Json(json!({
+                    "data": [{
+                        "id": "qa-chat-model",
+                        "status": { "value": "loaded" }
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                let has_tool_result = body
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|msgs| {
+                        msgs.iter()
+                            .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                    });
+                if !has_tool_result {
+                    axum::Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_http_read_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_project_file",
+                                        "arguments": "{\"projectId\":\"proj-qa-a\",\"filename\":\"notes.md\"}"
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "Finished reading notes.md after approval."
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                    }))
+                }
+            }),
+        );
+    let (router_stop, router_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(router_listener, mock_router)
+            .with_graceful_shutdown(async move {
+                let _ = router_rx.await;
+            })
+            .await;
+    });
+
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    // Force `read_project_file` to `ask` in `tool_policies` so the task opens a real approval card.
+    {
+        let db = Connection::open(d.path().join("cowork.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO tool_policies(user_id, tool, mode, updated_at) VALUES(?1, 'read_project_file', 'ask', 1)",
+            [QA_A],
+        )
+        .unwrap();
+    }
+    let user_a_dir = d.path().join("users").join(QA_A);
+    std::fs::create_dir_all(&user_a_dir).unwrap();
+    std::fs::write(
+        user_a_dir.join("projects.json"),
+        serde_json::to_string(&json!({
+            "projects": [{
+                "id": "proj-qa-a",
+                "name": "QA Project A",
+                "files": [{
+                    "name": "notes.md",
+                    "content": "QA_A_HTTP_APPROVAL_BODY"
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let router_url = format!("http://{router_addr}");
+    let (addr, stop) = start(
+        d.path(),
+        &[
+            ("NOEVIA_AGENTS_FEED", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("MODEL_MANAGER_BASE_URL", &router_url),
+        ],
+    )
+    .await;
+
+    // Allow both QA_A and QA_B in the agents rollout with task tools ON.
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({
+            "enabled": true,
+            "taskToolsEnabled": true,
+            "allowedUsers": [QA_A, QA_B]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+
+    // Helper: poll QA_A's feed until an open approval card for `run_id` appears.
+    async fn wait_open_approval(addr: std::net::SocketAddr, run_id: &str) -> String {
+        for _ in 0..100 {
+            let (s, feed) = call(addr, "GET", "/api/agents/feed", COOKIE_A, "").await;
+            assert_eq!(s, 200, "{feed}");
+            if let Some(items) = feed.get("items").and_then(Value::as_array) {
+                for item in items {
+                    let is_for_run = item
+                        .get("links")
+                        .and_then(Value::as_array)
+                        .is_some_and(|links| {
+                            links
+                                .iter()
+                                .any(|l| l.get("id").and_then(Value::as_str) == Some(run_id))
+                        });
+                    if is_for_run
+                        && item.get("kind").and_then(Value::as_str) == Some("approval")
+                        && item.pointer("/approval/state").and_then(Value::as_str) == Some("open")
+                    {
+                        if let Some(aid) = item.pointer("/approval/id").and_then(Value::as_str) {
+                            return aid.to_owned();
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        String::new()
+    }
+
+    // Start run 1 as QA_A.
+    let (s, created) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","effort":"low","approval":"ask","prompt":"Read notes.md"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{created}");
+    let run1 = created["runId"].as_str().unwrap().to_owned();
+    let aid1 = wait_open_approval(addr, &run1).await;
+    assert!(!aid1.is_empty(), "timed out waiting for open approval card for run 1");
+
+    // 1. Another allowed user (QA_B) gets 404 and cannot resolve QA_A's pending approval.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_B,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "another allowed user must get 404 on QA_A's pending approval");
+
+    // 2. Owner (QA_A) approves -> 200 {"state":"approved"}.
+    let (s, v) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["state"], "approved");
+
+    // 3. Replay of the same approval id by owner -> 404.
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid1}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "replay of decided approval must return 404");
+
+    // Wait for run 1 to complete so QA_A can start run 2.
+    let mut run1_done = false;
+    for _ in 0..100 {
+        let (s, r) = call(addr, "GET", &format!("/api/agents/runs/{run1}"), COOKIE_A, "").await;
+        assert_eq!(s, 200, "{r}");
+        if r.get("state").and_then(Value::as_str) == Some("done") {
+            run1_done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(run1_done, "run 1 should finish after approval");
+
+    // 4. Start run 2, cancel it while approval is open, then answer -> 404.
+    let (s, created2) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","effort":"low","approval":"ask","prompt":"Read notes.md again"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{created2}");
+    let run2 = created2["runId"].as_str().unwrap().to_owned();
+    let aid2 = wait_open_approval(addr, &run2).await;
+    assert!(!aid2.is_empty(), "timed out waiting for open approval card for run 2");
+
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/runs/{run2}/cancel"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/approvals/{aid2}"),
+        COOKIE_A,
+        r#"{"choice":"approve"}"#,
+    )
+    .await;
+    assert_eq!(s, 404, "answer after cancel must return 404");
+
+    let _ = stop.send(());
+    let _ = router_stop.send(());
+}
+
+#[tokio::test]
+async fn legacy_briefing_put_preserves_richer_rule_on_enabled_toggle_and_409_on_flatten() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[("NOEVIA_AGENTS_FEED", "1")]).await;
+    allow_a(addr).await;
+
+    // Create a richer brief via the schedules API (`0 8,18 * * *`).
+    let (s, created) = call(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        COOKIE_A,
+        r#"{"kind":"brief","rule":"0 8,18 * * *","timezone":"UTC","enabled":true}"#,
+    )
+    .await;
+    assert_eq!(s, 201, "create richer brief failed: {created}");
+
+    // Old PUT toggling only `enabled` -> 200 and keeps `0 8,18 * * *` intact.
+    let (s, toggled) = call(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        COOKIE_A,
+        r#"{"enabled":false}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "enabled-only legacy PUT must succeed: {toggled}");
+    let (s, listed) = call(addr, "GET", "/api/agents/schedules", COOKIE_A, "").await;
+    assert_eq!(s, 200);
+    let brief = listed["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "brief")
+        .unwrap();
+    assert_eq!(brief["rule"], "0 8,18 * * *");
+    assert_eq!(brief["enabled"], false);
+
+    // Old PUT attempting to change hour/days -> 409 Conflict, stored rule preserved.
+    let (s, conflict) = call(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        COOKIE_A,
+        r#"{"hour":9,"minute":0,"days":[1,2,3,4,5]}"#,
+    )
+    .await;
+    assert_eq!(s, 409, "flattening richer brief via legacy PUT must return 409: {conflict}");
+    assert_eq!(conflict["code"], "schedule_not_legacy");
+
+    let (s, listed2) = call(addr, "GET", "/api/agents/schedules", COOKIE_A, "").await;
+    assert_eq!(s, 200);
+    let brief2 = listed2["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "brief")
+        .unwrap();
+    assert_eq!(brief2["rule"], "0 8,18 * * *");
+    assert_eq!(brief2["enabled"], false);
+
     let _ = stop.send(());
 }

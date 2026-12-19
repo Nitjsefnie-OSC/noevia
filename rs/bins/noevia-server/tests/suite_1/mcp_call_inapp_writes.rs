@@ -121,6 +121,7 @@ fn request(server: &str, name: &str, write: bool, target: Option<&str>) -> Reque
         nextcloud: None,
         write_fence: None,
         local_turn: None,
+        time_zone: None,
     }
 }
 

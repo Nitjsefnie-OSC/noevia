@@ -50,6 +50,7 @@ test('typing "back" in the search box keeps focus in the box while the page swit
     }
     assert.equal(searchBox(d).value, 'back');
     assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Backups', 'the page followed the search');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'the Backups page is rendered');
   });
 });
 
@@ -58,7 +59,7 @@ test('Phone layout on a wide window: the list or the page is the one child that 
     phone(d);
     await mountPage(d);
     assert.match(d.q('[data-settings-page] nav').className, /\bsnav-list\b/);
-    await d.click(d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Memory'));
+    await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
     await d.settle(60);
     assert.match(d.q('[data-settings-page] .sbody').className, /\bsbody-only\b/);
   });
@@ -104,8 +105,8 @@ test('opening Settings from code on a named page lands on that page with its hea
     await shell(d);
     const nav = await d.ssr('/src/v2/shell/settings-nav.ts');
     await d.act(async () => { nav.openSettingsPage('Integrations'); });
-    await d.waitFor(() => d.q('[data-settings-page] h1'), { what: 'the heading' });
-    assert.equal(d.w.location.hash, '#/settings/integrations');
+    await d.waitFor(() => d.w.location.hash === '#/settings/integrations', { what: 'the Integrations page' });
+    await d.waitFor(() => d.q('[data-settings-section="integrations"]'), { what: 'its content' });
     assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Integrations');
   });
 });

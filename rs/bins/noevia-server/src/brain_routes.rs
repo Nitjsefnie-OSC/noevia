@@ -16,6 +16,13 @@ use axum::{
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use chat_graph_writer::changes::{apply_change, ChangeAction, ChangeError, MemoryChange};
+use chat_graph_writer::memory::{
+    load_graph, resolve, Item as MemItem, LoadConfig, MemoryError, MemoryView, Status, ALL_KINDS,
+};
+use chat_graph_writer::root::{Brain, Place};
+use chat_graph_writer::scope::Target;
+use chat_graph_writer::ReadLimits;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -25,7 +32,15 @@ use std::time::UNIX_EPOCH;
 
 pub const STATUS: &str = "/api/brain/status";
 pub const ACTIVITY: &str = "/api/brain/activity";
-pub const PATHS: [&str; 2] = [STATUS, ACTIVITY];
+/// The account's graph as the seven memory kinds with provenance: administrator-only, behind
+/// [`VIEWS_SWITCH`] (404 while off).
+pub const VIEWS: &str = "/api/brain/views";
+/// The strict-boolean env switch of [`VIEWS`] (default off).
+pub const VIEWS_SWITCH: &str = "NOEVIA_BRAIN_VIEWS_V1";
+/// `POST`: an administrator marks an item superseded or deleted (or takes that back), with a reason; the change is
+/// written to the graph's overlay page. Same switch, same administrator rule as [`VIEWS`].
+pub const VIEWS_CHANGE: &str = "/api/brain/views/change";
+pub const PATHS: [&str; 4] = [STATUS, ACTIVITY, VIEWS, VIEWS_CHANGE];
 /// One page by name (`/api/brain/pages/<name>`, a namespace's `/` stays a path separator, each segment
 /// percent-encoded). The route row takes any suffix, which the route patterns cannot express (like the storage
 /// browse): routes.rs decides it before the generic table.
@@ -297,9 +312,360 @@ pub fn scan(root: &Path) -> Scan {
     }
 }
 
+/// Most items one views answer lists, and the default.
+const VIEWS_MAX_LIMIT: usize = 1000;
+const VIEWS_DEFAULT_LIMIT: usize = 200;
+/// Most pages (and, separately, journals) one views answer reads.
+const VIEWS_MAX_PAGES: usize = 300;
+
+fn scope_json(t: &Target) -> serde_json::Value {
+    match t {
+        Target::Global => json!({"kind": "global"}),
+        Target::Project(p) => json!({"kind": "project", "id": p}),
+        Target::Chat(c) => json!({"kind": "chat", "id": c}),
+    }
+}
+
+/// The graph root a views request names: `scope` (`global`, `legacy`, `project`) and the project id. Without a
+/// scope the v2 global scope is used when its folder exists, else the v1 flat graph. The Diary's extras are
+/// never a Brain scope.
+fn pick_place<'a>(
+    root: &Path,
+    scope: Option<&str>,
+    project: Option<&'a str>,
+) -> Result<(Place<'a>, Target, &'static str), (StatusCode, &'static str)> {
+    let bad = |m: &'static str| (StatusCode::BAD_REQUEST, m);
+    if let Some(p) = project {
+        let ok = p.len() <= 128
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !ok {
+            return Err(bad("bad project id"));
+        }
+        // The Diary's extras are Diary, never Brain.
+        if p.eq_ignore_ascii_case(chat_graph_writer::scope::DIARY_EXTRAS) {
+            return Err((StatusCode::NOT_FOUND, "not found"));
+        }
+    }
+    Ok(match (scope, project) {
+        (Some("project"), Some(p)) | (None, Some(p)) => (
+            Place::Project { id: p, name: "" },
+            Target::Project(p.to_owned()),
+            "project",
+        ),
+        (Some("project"), None) => return Err(bad("project needs an id")),
+        (Some("global"), _) => (Place::Global, Target::Global, "global"),
+        (Some("legacy"), _) => (Place::Legacy, Target::Global, "legacy"),
+        (None | Some(""), None) => {
+            if is_real_dir(&root.join("global")) {
+                (Place::Global, Target::Global, "global")
+            } else {
+                (Place::Legacy, Target::Global, "legacy")
+            }
+        }
+        _ => return Err(bad("unknown scope")),
+    })
+}
+
+const OVERLAY_UNREADABLE: (StatusCode, &str) = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "the memory changes page cannot be read",
+);
+
+type LoadedView = (MemoryView, usize, bool);
+type ViewError = (StatusCode, &'static str);
+
+/// Load an account's graph root into a view (the items as the views endpoint lists them). `None`: no graph.
+/// `Some(Err(_))`: the overlay of changes is there but cannot be read whole, so nothing may be shown as active.
+fn load_view(
+    brain: &Brain,
+    place: &Place<'_>,
+    owner: &str,
+    scope: Target,
+) -> Option<Result<LoadedView, ViewError>> {
+    let reader = brain.reader(place).ok()?;
+    let cfg = LoadConfig {
+        owner,
+        scope,
+        current_chat: None,
+        max_item_chars: 2000,
+    };
+    let loaded = load_graph(&reader, &cfg, &ReadLimits::default(), VIEWS_MAX_PAGES);
+    if loaded.overlay_unreadable {
+        return Some(Err(OVERLAY_UNREADABLE));
+    }
+    let mut view = MemoryView::new();
+    for i in loaded.items {
+        let _ = view.insert(i);
+    }
+    Some(Ok((view, loaded.skipped, loaded.truncated)))
+}
+
+fn note_json(i: &MemItem) -> serde_json::Value {
+    match &i.note {
+        Some(n) => json!({"action": n.action, "reason": n.reason, "by": n.by, "atMs": n.at_ms}),
+        None => serde_json::Value::Null,
+    }
+}
+
+const CHANGE_MAX_BODY: usize = 8 * 1024;
+
+/// `POST /api/brain/views/change` body: `{"id", "action": "supersede"|"delete"|"undo", "reason", "of"?, "replacedBy"?,
+/// "scope"?, "project"?}`. `of` names what an undo takes back (`supersede` or `delete`). The author recorded is the
+/// session's account, never a field of the body.
+fn change(
+    user_dir: &Path,
+    owner: &str,
+    body: &[u8],
+    now_ms: i64,
+) -> Result<serde_json::Value, (StatusCode, &'static str)> {
+    let bad = |m: &'static str| (StatusCode::BAD_REQUEST, m);
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| bad("body must be JSON"))?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str());
+    let id = text("id")
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .ok_or_else(|| bad("id required"))?;
+    let reason = text("reason").unwrap_or("").trim();
+    let action = text("action").unwrap_or("");
+    let project = text("project").filter(|p| !p.is_empty());
+    let root = chat_graph::graph_root(user_dir);
+    let brain = Brain::new(&root);
+    let (place, scope, scope_name) = pick_place(&root, text("scope"), project)?;
+    let notfound = (StatusCode::NOT_FOUND, "not found");
+    // Nothing is created for a graph or an item that is not there.
+    let (mut view, _, _) = load_view(&brain, &place, owner, scope.clone()).ok_or(notfound)??;
+    let item_before = view.get(owner, id).ok_or(notfound)?.clone();
+    let writer = brain
+        .writer(&place)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "graph unavailable"))?;
+    let kind = |s: &str| match s {
+        "supersede" => Some(ChangeAction::Superseded),
+        "delete" => Some(ChangeAction::Deleted),
+        _ => None,
+    };
+    match action {
+        "supersede" | "delete" => {
+            if reason.is_empty() {
+                return Err(bad("reason required"));
+            }
+            let mc = MemoryChange {
+                target: id.to_owned(),
+                action: kind(action).ok_or_else(|| bad("unknown action"))?,
+                reason: reason.to_owned(),
+                by: owner.to_owned(),
+                at_ms: now_ms,
+                replaced_by: text("replacedBy")
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned),
+            };
+            apply_change(&writer, &mut view, owner, &mc).map_err(|e| match e {
+                ChangeError::View(MemoryError::NotFound) => notfound,
+                ChangeError::View(MemoryError::NotActive) => (
+                    StatusCode::CONFLICT,
+                    "item is already superseded or deleted",
+                ),
+                ChangeError::Graph(chat_graph_writer::GraphError::InvalidChange) => {
+                    bad("change needs an id and a reason")
+                }
+                ChangeError::Graph(chat_graph_writer::GraphError::ChangeLogFull) => (
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "the memory changes page is full; the change was not recorded",
+                ),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "change not written"),
+            })?;
+        }
+        "undo" => {
+            let of = text("of")
+                .and_then(kind)
+                .ok_or_else(|| bad("undo needs of: supersede or delete"))?;
+            if item_before.note.as_ref().map(|n| n.action.as_str()) != Some(of.as_str()) {
+                return Err((StatusCode::CONFLICT, "no such change to undo"));
+            }
+            writer
+                .undo_memory_change(id, of)
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "change not undone"))?;
+        }
+        _ => return Err(bad("action must be supersede, delete or undo")),
+    }
+    // Answer from a fresh read: what the graph says now, not what this request believes. A change that the next
+    // load does not show is never answered as done.
+    let (fresh, _, _) = load_view(&brain, &place, owner, scope).ok_or(notfound)??;
+    let it = fresh.get(owner, id).ok_or(notfound)?;
+    let status = match &it.status {
+        Status::Active => "active",
+        Status::Superseded { .. } => "superseded",
+        Status::Deleted { .. } => "deleted",
+    };
+    if let Some(refusal) = unfinished(
+        action,
+        status,
+        item_before.note.as_ref().map(|n| n.action.as_str()),
+        it.note.as_ref().map(|n| n.action.as_str()),
+    ) {
+        return Err(refusal);
+    }
+    Ok(
+        json!({"ok": true, "id": it.id, "status": status, "change": note_json(it), "scope": scope_name}),
+    )
+}
+
+/// `None` when the fresh read shows what the request asked for; else the refusal. A supersede is also done when a
+/// delete is in force (a delete wins, and a racing tab may have recorded one). An undo is done when the item no
+/// longer carries the change it undid. The answer never claims the graph was not changed: a block may be on the
+/// page even though the item does not show it.
+fn unfinished(
+    action: &str,
+    status: &str,
+    note_before: Option<&str>,
+    note_after: Option<&str>,
+) -> Option<(StatusCode, &'static str)> {
+    let done = match action {
+        "supersede" => matches!(status, "superseded" | "deleted"),
+        "delete" => status == "deleted",
+        _ => note_before != note_after,
+    };
+    if done {
+        return None;
+    }
+    Some(if action == "undo" {
+        (
+            StatusCode::CONFLICT,
+            "the item is still changed after the undo: another entry on the page (one this page does not own) holds it",
+        )
+    } else {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the change is not visible after a reload; check the item before trying again",
+        )
+    })
+}
+
+/// `GET /api/brain/views?scope=global|legacy|project&project=<id>&kind=<kind>&limit=<n>`: the account's own
+/// graph through the existing reader, as memory items. Without `scope` the v2 global scope is read when its
+/// folder exists, else the v1 flat graph. Errors are `(status, message)`.
+fn views(
+    user_dir: &Path,
+    owner: &str,
+    query: Option<&str>,
+    now_ms: i64,
+) -> Result<serde_json::Value, (StatusCode, &'static str)> {
+    let param = |k: &str| {
+        query
+            .into_iter()
+            .flat_map(|q| q.split('&'))
+            .find_map(|kv| kv.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+    };
+    let bad = |m: &'static str| (StatusCode::BAD_REQUEST, m);
+    let kind = match param("kind") {
+        None | Some("") => None,
+        Some(k) => Some(
+            ALL_KINDS
+                .into_iter()
+                .find(|c| c.as_str() == k)
+                .ok_or_else(|| bad("unknown kind"))?,
+        ),
+    };
+    let limit = match param("limit") {
+        None | Some("") => VIEWS_DEFAULT_LIMIT,
+        Some(n) => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=VIEWS_MAX_LIMIT).contains(n))
+            .ok_or_else(|| bad("limit must be 1 to 1000"))?,
+    };
+    let project = param("project").filter(|p| !p.is_empty());
+    let root = chat_graph::graph_root(user_dir);
+    let brain = Brain::new(&root);
+    let (place, scope, scope_name) = pick_place(&root, param("scope"), project)?;
+    let mut view = MemoryView::new();
+    let (mut skipped, mut truncated, exists) = (0, false, brain.reader(&place).is_ok());
+    if let Ok(reader) = brain.reader(&place) {
+        let cfg = LoadConfig {
+            owner,
+            scope,
+            current_chat: None,
+            max_item_chars: 2000,
+        };
+        let loaded = load_graph(&reader, &cfg, &ReadLimits::default(), VIEWS_MAX_PAGES);
+        if loaded.overlay_unreadable {
+            return Err(OVERLAY_UNREADABLE);
+        }
+        skipped = loaded.skipped;
+        truncated = loaded.truncated;
+        for i in loaded.items {
+            let _ = view.insert(i);
+        }
+    }
+    let all = view.items(owner);
+    let winners: std::collections::HashSet<&str> =
+        resolve(all.iter().copied().filter(|i| i.live(now_ms)))
+            .into_iter()
+            .map(|i| i.id.as_str())
+            .collect();
+    let mut shown: Vec<(&MemItem, bool)> = all
+        .iter()
+        .copied()
+        .filter(|i| kind.is_none_or(|k| i.kind == k))
+        .map(|i| (i, winners.contains(i.id.as_str())))
+        .collect();
+    shown.sort_by(|(a, ac), (b, bc)| {
+        bc.cmp(ac)
+            .then(b.prov.at_ms.cmp(&a.prov.at_ms))
+            .then(a.id.cmp(&b.id))
+    });
+    let total = shown.len();
+    let mut counts = serde_json::Map::new();
+    for k in ALL_KINDS {
+        let n = shown.iter().filter(|(i, cur)| *cur && i.kind == k).count();
+        counts.insert(k.as_str().to_owned(), json!(n));
+    }
+    let items: Vec<_> = shown
+        .iter()
+        .take(limit)
+        .map(|(i, current)| {
+            let (status, by) = match &i.status {
+                Status::Active => ("active", None),
+                Status::Superseded { by } => ("superseded", Some(by.as_str())),
+                Status::Deleted { .. } => ("deleted", None),
+            };
+            json!({
+                "id": i.id,
+                "kind": i.kind.as_str(),
+                "subject": i.subject,
+                "text": i.text,
+                "status": status,
+                "supersededBy": by,
+                "current": current,
+                "expiresAtMs": i.expires_at_ms,
+                "pinned": i.pinned,
+                "change": note_json(i),
+                "provenance": {
+                    "source": i.prov.source.as_str(),
+                    "atMs": (i.prov.at_ms > 0).then_some(i.prov.at_ms),
+                    "scope": scope_json(&i.prov.scope),
+                    "owner": i.prov.owner,
+                },
+            })
+        })
+        .collect();
+    Ok(json!({
+        "scope": scope_name,
+        "exists": exists,
+        "counts": counts,
+        "total": total,
+        "items": items,
+        "skipped": skipped,
+        "truncated": truncated,
+        "textIs": "untrusted",
+    }))
+}
+
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
-    let (parts, _) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let is_activity = path == ACTIVITY;
+    let is_change = path == VIEWS_CHANGE;
+    let is_views = path == VIEWS || is_change;
     let page_path = is_pages(&path).then(|| path.clone());
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
@@ -310,8 +676,15 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             Ok(Err(rejection)) => return rejection.into_response(),
             Err(_) => return identity::Rejection::Unavailable.into_response(),
         };
-    if parts.method != Method::GET {
+    if is_views && !app.config.brain_views_v1 {
+        return reply::error(StatusCode::NOT_FOUND, "not found", true);
+    }
+    let wanted = if is_change { Method::POST } else { Method::GET };
+    if parts.method != wanted {
         return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
+    }
+    if is_views && id.user.role != server_auth::Role::Admin {
+        return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
     }
     let Some(data_dir) = app.config.data_dir.clone() else {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
@@ -319,6 +692,42 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let Ok(user_dir) = server_projects::store::user_dir(&data_dir, &id.user.id) else {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
     };
+    if is_change {
+        let Ok(read) = crate::account_routes::read_body(body, CHANGE_MAX_BODY).await else {
+            return reply::error(StatusCode::BAD_REQUEST, "unreadable body", true);
+        };
+        if read.over {
+            return reply::error(StatusCode::PAYLOAD_TOO_LARGE, "body too large", true);
+        }
+        let (owner, now) = (id.user.id.clone(), identity::now_ms());
+        return match tokio::task::spawn_blocking(move || {
+            change(&user_dir, &owner, &read.bytes, now)
+        })
+        .await
+        {
+            Ok(Ok(body)) => reply::json_text(StatusCode::OK, body.to_string(), true),
+            Ok(Err((status, message))) => reply::error(status, message, true),
+            Err(_) => reply::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "change unavailable",
+                true,
+            ),
+        };
+    }
+    if is_views {
+        // The account comes from the session alone: no parameter can name another account's folder.
+        let (owner, query) = (id.user.id.clone(), parts.uri.query().map(str::to_owned));
+        let now = identity::now_ms();
+        return match tokio::task::spawn_blocking(move || {
+            views(&user_dir, &owner, query.as_deref(), now)
+        })
+        .await
+        {
+            Ok(Ok(body)) => reply::json_text(StatusCode::OK, body.to_string(), true),
+            Ok(Err((status, message))) => reply::error(status, message, true),
+            Err(_) => reply::error(StatusCode::INTERNAL_SERVER_ERROR, "views unavailable", true),
+        };
+    }
     if let Some(p) = page_path {
         let Some(name) = page_name(&p) else {
             return reply::error(StatusCode::BAD_REQUEST, "bad page name", true);
@@ -481,5 +890,44 @@ mod tests {
             .0
             .iter()
             .any(|e| e.page.len() == MAX_NAME));
+    }
+}
+
+#[cfg(test)]
+mod change_answer_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::unfinished;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn a_change_the_reload_does_not_show_is_a_500_never_an_ok() {
+        for (action, status) in [
+            ("supersede", "active"),
+            ("delete", "active"),
+            ("delete", "superseded"),
+        ] {
+            let (code, msg) = unfinished(action, status, None, None).unwrap();
+            assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{action}/{status}");
+            assert!(
+                !msg.contains("was not applied"),
+                "it may be on the page: {msg}"
+            );
+        }
+        assert!(unfinished("delete", "deleted", None, Some("deleted")).is_none());
+        assert!(unfinished("supersede", "superseded", None, Some("superseded")).is_none());
+    }
+
+    #[test]
+    fn a_stronger_change_from_another_tab_still_counts_as_done_for_a_supersede() {
+        assert!(unfinished("supersede", "deleted", None, Some("deleted")).is_none());
+    }
+
+    #[test]
+    fn an_undo_that_left_the_item_changed_is_a_409() {
+        let (code, _) = unfinished("undo", "deleted", Some("deleted"), Some("deleted")).unwrap();
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(unfinished("undo", "active", Some("deleted"), None).is_none());
+        // Another change shows through once this one is gone: still a successful undo.
+        assert!(unfinished("undo", "superseded", Some("deleted"), Some("superseded")).is_none());
     }
 }

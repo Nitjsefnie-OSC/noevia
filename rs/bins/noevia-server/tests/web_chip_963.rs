@@ -37,7 +37,7 @@ const MESSAGE: &str = "QA pb45 r3 repro: search the web for the latest news abou
 const ADMISSION: &str = "/internal/inference-admission/lease";
 const ANSWER: &str = "qa web answer";
 /// What the front answers a web call it refuses (web_chip_turns.rs `refused`).
-const REFUSED: &str = "ERROR: tavily_search was not run: Web search is off for this message (the Web chip), so nothing was sent to the web.";
+const REFUSED: &str = "ERROR: tavily_search was not run: Web search is off for this message, so nothing was sent to the web. Ask the user to set Web search to On or Auto in the Tools sheet.";
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
@@ -663,6 +663,9 @@ async fn a_relayed_web_search_reaches_the_client_marked_public() {
 struct Engine {
     addr: SocketAddr,
     chats: Mutex<Vec<serde_json::Value>>,
+    /// When non-empty, round 0 emits these `(tool_name, args_json)` tool calls verbatim even if a
+    /// tool was not offered, so tests can verify blocked tools are never callable when named by the model.
+    forced_calls: Mutex<Vec<(&'static str, &'static str)>>,
 }
 
 fn sse(body: String) -> Response<UpBody> {
@@ -678,6 +681,7 @@ async fn engine() -> Arc<Engine> {
     let engine = Arc::new(Engine {
         addr: listener.local_addr().unwrap(),
         chats: Mutex::new(Vec::new()),
+        forced_calls: Mutex::new(Vec::new()),
     });
     let e = Arc::clone(&engine);
     tokio::spawn(async move {
@@ -715,6 +719,26 @@ async fn engine() -> Arc<Engine> {
                         let answered = v["messages"]
                             .as_array()
                             .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+                        let forced = e.forced_calls.lock().unwrap().clone();
+                        if !forced.is_empty() && !answered {
+                            let calls: Vec<serde_json::Value> = forced
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (name, args))| {
+                                    serde_json::json!({
+                                        "index": idx,
+                                        "id": format!("call_qa_forced_{idx}"),
+                                        "type": "function",
+                                        "function": { "name": name, "arguments": args }
+                                    })
+                                })
+                                .collect();
+                            let call = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls},"finish_reason":null}]});
+                            let end = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+                            return Ok(sse(format!(
+                                "data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n"
+                            )));
+                        }
                         if offered && !answered {
                             let call = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_qa_1","type":"function","function":{"name":"tavily_search","arguments":"{\"query\":\"latest news Go programming language\"}"}}]},"finish_reason":null}]});
                             let end = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
@@ -825,13 +849,16 @@ async fn a_routing_mode_local_web_search_is_native_public_and_valid_json() {
     }
 }
 
-/// noevia-web#337 with the rs#963 shape: the same account's chip-OFF turn, now prepared here, offers no web search
-/// to the model and nothing reaches the web.
+/// noevia-web#337 with the rs#963 shape: the same account's turn with web search Off, now prepared here, offers no web
+/// search to the model and nothing reaches the web. Off is `webMode: "off"` (#3960), which the client sends with
+/// `webChip: false`; on a turn prepared here the chip's `false` alone is an older client's default, not a choice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
     let _serial = SERIAL.lock().await;
     let (s, engine) = native_setup(B, MEMBER).await;
-    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    let mut body = home_turn(Some(false));
+    body["webMode"] = serde_json::json!("off");
+    let (status, text) = chat(&s, &body).await;
     assert_eq!(status, 200, "{text}");
     assert!(
         s.core.turns.lock().unwrap().is_empty(),
@@ -853,7 +880,8 @@ async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
 }
 
 /// noevia-rs#978 (items 2 and 4, and PB48 live round 1) on a full request: an account on routing mode `local` with
-/// the Diary add-on, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
+/// the Diary add-on. Outside the Diary the Diary box is a personal one (#3983): an ordinary chat is offered it only
+/// once the person switched it on. With that saved, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
 /// picks no read for gets the grounding line in the model's system text; so does a turn that names the Diary
 /// itself with no read picked; one the gate requires a Diary read for does not; a request for new writing in that
 /// chat is offered no Diary tool and gets no line.
@@ -938,6 +966,16 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     };
     let diary_offered = |tools: &[String]| tools.iter().any(|t| t.starts_with("diary_"));
 
+    // Not switched on: an ordinary chat is offered no Diary tool, even when it names the Diary, and gets no line.
+    let (system, tools) = ask("qa-978-0", "What is in my dairy?", serde_json::json!([])).await;
+    assert!(!diary_offered(&tools), "{tools:?}");
+    assert!(!system.contains(line), "{system}");
+    std::fs::write(
+        home.join("account-preferences.json"),
+        r#"{"tools":{"personal":["diary"],"off":[]}}"#,
+    )
+    .unwrap();
+
     // Carried, and the gate picks nothing: the line is in the route note.
     let (system, tools) = ask("qa-978-1", "And the one after that?", history.clone()).await;
     assert!(diary_offered(&tools), "{tools:?}");
@@ -958,4 +996,373 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     let (system, tools) = ask("qa-978-4", "Write a short poem about autumn.", history).await;
     assert!(!diary_offered(&tools), "{tools:?}");
     assert!(!system.contains(line), "{system}");
+}
+
+/// One `POST /api/chat` as an API client: a service token and nothing else (no cookie, origin or CSRF token).
+async fn token_chat(s: &Setup, token: &str, body: &str) -> (u16, String) {
+    let addr = s.front.addr;
+    let mut t = TcpStream::connect(addr).await.unwrap();
+    t.write_all(format!("POST /api/chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(60), t.read_to_end(&mut out)).await;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, text)
+}
+
+/// The web tools the engine was offered since the last look, over all its requests of the turn.
+fn web_tools_offered(engine: &Engine, text: &str) -> Vec<String> {
+    let chats = std::mem::take(&mut *engine.chats.lock().unwrap());
+    assert!(!chats.is_empty(), "the model answered: {text}");
+    chats
+        .iter()
+        .flat_map(|c| c["tools"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .filter(|n| n.starts_with("tavily_"))
+        .collect()
+}
+
+/// An n8n workflow's chat (integrations/n8n: a service token, `webChip: false`, no `webMode`), prepared here: off is
+/// off, so the model is offered no web tool and nothing reaches the web. Deployed workflows send exactly this body.
+/// The older web client's same `webChip: false` is not a choice and stays automatic (#3960).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_api_clients_web_chip_false_is_off() {
+    let _serial = SERIAL.lock().await;
+    let (s, engine) = native_setup(A, ADMIN).await;
+    const TOKEN: &str = "nvs_qa-n8n-synthetic";
+    let now = noevia_server::identity::now_ms();
+    let db = server_store::rusqlite::Connection::open(s._dir.path().join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-n8n',?1,'service:n8n:chat',?2,?2,?3,'ip','ua')",
+        (A, now, now + 86400000),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-n8n','access',?2,?3,NULL,NULL)",
+        (hex(TOKEN), now, now + 86400000),
+    )
+    .unwrap();
+    drop(db);
+    let n8n = serde_json::json!({ "mode": "chat", "spaceId": "chat", "message": MESSAGE, "history": [], "webChip": false })
+        .to_string();
+
+    let (status, text) = token_chat(&s, TOKEN, &n8n).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        s.core.turns.lock().unwrap().is_empty(),
+        "prepared here: {text}"
+    );
+    assert_eq!(web_tools_offered(&engine, &text), Vec::<String>::new());
+    assert!(s.core.executed.lock().unwrap().is_empty());
+    assert_eq!(tool_calls(&s.up), 0);
+
+    // The same body from a signed-in browser.
+    let (status, text) = chat(&s, &serde_json::from_str(&n8n).unwrap()).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
+        "a browser's chip false stays automatic: {text}"
+    );
+}
+
+/// #3992: `webMode: "on"` (with no `webChip` field) enables web search on both deferred and native chat paths,
+/// and `webMode: "off"` refuses even when a stray `webChip: true` is present, with Tools-sheet wording (no "Web chip").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_mode_on_and_off_on_deferred_and_native_paths_3992() {
+    let _serial = SERIAL.lock().await;
+    // 1. Deferred path (Rust relay -> Node core).
+    let s = setup(A, ADMIN, "native").await;
+    let on_body = serde_json::json!({ "message": MESSAGE, "history": [], "webMode": "on" });
+    let (status, answer) = deferred(&s, on_body.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(answer["text"], ANSWER);
+    assert_eq!(tool_calls(&s.up), 1);
+    assert_eq!(
+        s.core.turns.lock().unwrap()[0]["webMode"],
+        serde_json::json!("on"),
+        "webMode must be relayed unchanged to core"
+    );
+
+    let off_body = serde_json::json!({
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "off",
+        "webChip": true
+    });
+    let (status, answer) = deferred(&s, off_body).await;
+    assert_eq!(status, 200);
+    let refused_text = answer["text"].as_str().unwrap_or("");
+    assert_eq!(refused_text, REFUSED);
+    assert!(
+        !refused_text.to_lowercase().contains("web chip"),
+        "refusal must not mention removed Web chip: {refused_text}"
+    );
+    assert!(
+        refused_text.contains("Tools sheet"),
+        "refusal must direct the user to the Tools sheet: {refused_text}"
+    );
+    assert_eq!(tool_calls(&s.up), 1, "off turn must not call upstream web");
+
+    // 2. Rust-native path: `webMode: "on"` without `webChip` offers tavily_search even on a plain prompt.
+    let (ns, engine) = native_setup(A, ADMIN).await;
+    let plain_on = serde_json::json!({
+        "mode": "chat",
+        "spaceId": "chat",
+        "message": "Write a haiku about cedar trees.",
+        "history": [],
+        "webMode": "on"
+    });
+    let (status, text) = chat(&ns, &plain_on).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        ns.core.turns.lock().unwrap().is_empty(),
+        "prepared natively: {text}"
+    );
+    assert!(
+        web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
+        "webMode=on must offer tavily_search natively: {text}"
+    );
+
+    // Rust-native `webMode: "off"` even with stray `webChip: true` offers no web tools.
+    let off_native = serde_json::json!({
+        "mode": "chat",
+        "spaceId": "chat",
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "off",
+        "webChip": true
+    });
+    let (status, text) = chat(&ns, &off_native).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(web_tools_offered(&engine, &text), Vec::<String>::new());
+    assert_eq!(tool_calls(&ns.up), 0);
+}
+
+/// #3992: Admin/account permissions always win over `webMode: "on"`.
+/// When all curated web-search tools are blocked in `tool_policies`, `webMode: "on"` must not enable web search
+/// on either the deferred relay path or the Rust-native path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_without_web_permission_plus_web_mode_on_stays_off_3992() {
+    let _serial = SERIAL.lock().await;
+    let block_web = |dir: &std::path::Path| {
+        let db = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
+        for tool in ["tavily_search", "tavily_extract", "tavily_research"] {
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, tool, "block"),
+            )
+            .unwrap();
+        }
+    };
+
+    // 1. Deferred relay path: even with webMode=on, front refuses the web tool call.
+    let s = setup(A, ADMIN, "native").await;
+    block_web(s._dir.path());
+    let on_body = serde_json::json!({
+        "message": MESSAGE,
+        "history": [],
+        "webMode": "on"
+    });
+    let (status, answer) = deferred(&s, on_body.clone()).await;
+    assert_eq!(status, 200);
+    let refused_text = answer["text"].as_str().unwrap_or("");
+    assert!(
+        refused_text.contains("not allowed for this account"),
+        "expected account-blocked refusal, got: {refused_text}"
+    );
+    assert!(
+        !refused_text.to_lowercase().contains("web chip"),
+        "refusal must not mention removed Web chip: {refused_text}"
+    );
+    assert_eq!(tool_calls(&s.up), 0, "blocked account must never reach web");
+
+    // 2. Rust-native path: even with webMode=on, no tavily_* tools are offered and nothing reaches web.
+    let (ns, engine) = native_setup(A, ADMIN).await;
+    block_web(ns._dir.path());
+    let (status, text) = chat(
+        &ns,
+        &serde_json::json!({
+            "mode": "chat",
+            "spaceId": "chat",
+            "message": MESSAGE,
+            "history": [],
+            "webMode": "on"
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        web_tools_offered(&engine, &text),
+        Vec::<String>::new(),
+        "blocked account must not be offered web tools even with webMode=on: {text}"
+    );
+    assert_eq!(tool_calls(&ns.up), 0);
+}
+
+/// #3992 follow-up: partial account web block with `webMode: "on"` on BOTH Rust-native and deferred relay paths.
+/// Covers:
+/// 1) `tavily_extract` blocked while `tavily_search` allowed
+/// 2) `tavily_search` blocked while `tavily_extract` allowed
+/// 3) `tavily_research` blocked while `tavily_search` allowed
+/// Asserts that the blocked tool is never offered, never callable even if the model names it, and
+/// never listed in the footer, while the allowed tool executes cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_account_web_block_native_and_deferred_3992() {
+    let _serial = SERIAL.lock().await;
+    let cases: [(&str, &str, &str, &str); 3] = [
+        (
+            "tavily_extract",
+            r#"{"urls":["https://qa.example/a"]}"#,
+            "tavily_search",
+            r#"{"query":"qa partial block search"}"#,
+        ),
+        (
+            "tavily_search",
+            r#"{"query":"qa partial block search"}"#,
+            "tavily_extract",
+            r#"{"urls":["https://qa.example/b"]}"#,
+        ),
+        (
+            "tavily_research",
+            r#"{"input":"qa partial block research"}"#,
+            "tavily_search",
+            r#"{"query":"qa partial block research fallback"}"#,
+        ),
+    ];
+
+    // 1. Rust-native path: full snapshot with all three Tavily tools; model explicitly attempts BOTH tools.
+    for (blocked_tool, blocked_args, allowed_tool, allowed_args) in cases {
+        let (ns, engine) = native_setup(A, ADMIN).await;
+        write_snapshot(
+            &ns.front,
+            ns._dir.path(),
+            serde_json::json!({ "boxes": [{
+                "id": "web-search",
+                "label": "Web search",
+                "description": "Search the web",
+                "source": "mcp",
+                "inApp": false,
+                "server": "tavily",
+                "tools": [
+                    { "name": "tavily_search", "description": "Search the web", "write": false },
+                    { "name": "tavily_extract", "description": "Extract a web page", "write": false },
+                    { "name": "tavily_research", "description": "Research a topic", "write": false }
+                ],
+            }] }),
+        );
+        {
+            let db =
+                server_store::rusqlite::Connection::open(ns._dir.path().join("cowork.db")).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, blocked_tool, "block"),
+            )
+            .unwrap();
+        }
+        *engine.forced_calls.lock().unwrap() =
+            vec![(blocked_tool, blocked_args), (allowed_tool, allowed_args)];
+
+        let (status, text) = chat(
+            &ns,
+            &serde_json::json!({
+                "mode": "chat",
+                "spaceId": "chat",
+                "message": MESSAGE,
+                "history": [],
+                "webMode": "on"
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case block={blocked_tool}: {text}");
+        assert!(
+            ns.core.turns.lock().unwrap().is_empty(),
+            "native path must not defer: {text}"
+        );
+        let offered = web_tools_offered(&engine, &text);
+        assert!(
+            !offered.iter().any(|t| t == blocked_tool),
+            "blocked {blocked_tool} must never be offered: {offered:?}"
+        );
+        assert!(
+            offered.iter().any(|t| t == allowed_tool),
+            "allowed {allowed_tool} must be offered: {offered:?}"
+        );
+        let executed: Vec<String> = ns
+            .core
+            .executed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !executed.iter().any(|t| t == blocked_tool),
+            "blocked {blocked_tool} must never execute even when model names it: {executed:?}"
+        );
+        assert!(
+            executed.iter().any(|t| t == allowed_tool),
+            "allowed {allowed_tool} must execute: {executed:?}"
+        );
+        let evs = events(&text);
+        for scope in evs.iter().filter(|e| e["type"] == "tools_scope") {
+            let scope_text = scope["text"].as_str().unwrap_or("");
+            assert!(
+                !scope_text.contains(blocked_tool),
+                "blocked tool name must not appear in footer: {scope}"
+            );
+        }
+    }
+
+    // 2. Rust deferred relay path (`POST /v1/mcp/call`): per-tool policy enforced fail-closed even while webMode=on.
+    for (blocked_tool, blocked_args, allowed_tool, allowed_args) in cases {
+        let s = setup(A, ADMIN, "native").await;
+        {
+            let db =
+                server_store::rusqlite::Connection::open(s._dir.path().join("cowork.db")).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_policies(user_id,tool,mode,updated_at) VALUES(?1,?2,?3,1)",
+                (A, blocked_tool, "block"),
+            )
+            .unwrap();
+        }
+        let before_calls = tool_calls(&s.up);
+        let blocked_body = serde_json::json!({
+            "server": "tavily",
+            "name": blocked_tool,
+            "arguments": serde_json::from_str::<serde_json::Value>(blocked_args).unwrap(),
+            "user": A,
+            "write": false,
+        })
+        .to_string();
+        let (st_blocked, ans_blocked) = store_call(s.front.store, &blocked_body).await;
+        assert_eq!(st_blocked, 200);
+        assert!(
+            ans_blocked["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not allowed for this account"),
+            "expected per-tool block refusal for {blocked_tool}, got {ans_blocked}"
+        );
+        assert_eq!(
+            tool_calls(&s.up),
+            before_calls,
+            "blocked {blocked_tool} must never reach upstream MCP server"
+        );
+
+        let allowed_body = serde_json::json!({
+            "server": "tavily",
+            "name": allowed_tool,
+            "arguments": serde_json::from_str::<serde_json::Value>(allowed_args).unwrap(),
+            "user": A,
+            "write": false,
+        })
+        .to_string();
+        let (st_allowed, ans_allowed) = store_call(s.front.store, &allowed_body).await;
+        assert_eq!(st_allowed, 200);
+        assert_eq!(
+            ans_allowed["text"], ANSWER,
+            "allowed {allowed_tool} must succeed while {blocked_tool} is blocked: {ans_allowed}"
+        );
+        assert_eq!(tool_calls(&s.up), before_calls + 1);
+    }
 }

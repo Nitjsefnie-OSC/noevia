@@ -48,6 +48,7 @@ pub mod vault_mirror;
 use js_json::JValue;
 use server_auth::{Authenticator, Creds};
 use server_store::{RustAuth, StoreError, Writer};
+pub use files::{tool_prefs, try_tool_prefs, ToolPrefs};
 pub use sharing::{configuration as dav_configuration, DavConfig, DavEnv};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

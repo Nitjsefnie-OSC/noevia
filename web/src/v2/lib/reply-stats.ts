@@ -54,8 +54,18 @@ export function statsLine(m: Pick<Message, 'stats' | 'replyExtras'>): string {
   ].filter(Boolean).join(' · ');
 }
 
-/** Engine metrics for a completed assistant reply: context used / context size and draft acceptance rate, with honest "not reported" when absent. */
-export function engineMetricsLine(m: Pick<Message, 'stats' | 'replyExtras'>): string {
+export interface EngineMetricsOptions {
+  /** Known context ceiling (e.g. from the chat context meter) used when the usage event omitted `contextSize`. */
+  contextLimit?: number | null;
+  /** Set false when `statsLine` already prints the plain-language speculative-decoding acceptance rate. */
+  includeDraft?: boolean;
+}
+
+/** Engine metrics for a completed assistant reply: context used / context size and (optionally) draft acceptance rate, with honest "not reported" when absent. */
+export function engineMetricsLine(
+  m: Pick<Message, 'stats' | 'replyExtras' | 'contextMeter'>,
+  opts?: EngineMetricsOptions,
+): string {
   const s = m.stats;
   const x = m.replyExtras;
   const used = x?.contextUsed != null
@@ -65,14 +75,36 @@ export function engineMetricsLine(m: Pick<Message, 'stats' | 'replyExtras'>): st
       : s?.promptTokens != null && s?.completionTokens != null
         ? s.promptTokens + s.completionTokens
         : null;
-  const size = x?.contextSize != null && x.contextSize > 0 ? x.contextSize : null;
+  const msgLimit = m.contextMeter?.meter?.limit;
+  const optLimit = opts?.contextLimit;
+  const size = x?.contextSize != null && x.contextSize > 0
+    ? x.contextSize
+    : typeof msgLimit === 'number' && Number.isFinite(msgLimit) && msgLimit > 0
+      ? msgLimit
+      : typeof optLimit === 'number' && Number.isFinite(optLimit) && optLimit > 0
+        ? optLimit
+        : null;
   const ctxPart = used != null && size != null
     ? t('chat.stats.contextUsedSize', { used: formatCount(used, undefined, 0), size: formatCount(size, undefined, 0) })
     : used != null
       ? t('chat.stats.contextUsedOnly', { used: formatCount(used, undefined, 0) })
       : t('chat.stats.contextNotReported');
+  if (opts?.includeDraft === false) return ctxPart;
   const draftPart = x?.mtpRate != null
     ? t('chat.stats.draftAcceptance', { percent: formatPct(Math.round(x.mtpRate * 100)) })
     : t('chat.stats.draftNotReported');
   return `${ctxPart} · ${draftPart}`;
+}
+
+/** Full completed-reply footer line: sender label, speed/stats, and engine metrics without duplicating speculative-decoding acceptance (#4033). */
+export function replyFooterLine(
+  m: Pick<Message, 'stats' | 'replyExtras' | 'contextMeter'>,
+  opts?: { senderLabel?: string; contextLimit?: number | null },
+): string {
+  const replyInfo = [opts?.senderLabel ?? '', statsLine(m)].filter(Boolean).join(' · ');
+  const metricsInfo = engineMetricsLine(m, {
+    contextLimit: opts?.contextLimit,
+    includeDraft: m.replyExtras?.mtpRate == null,
+  });
+  return [replyInfo, metricsInfo].filter(Boolean).join(' · ');
 }

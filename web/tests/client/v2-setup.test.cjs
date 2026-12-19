@@ -36,7 +36,8 @@ function world(over = {}) {
       return st.failReadSteps ? json({}, 500) : { setupDone: st.setupDone };
     }
     if (rel === '/api/providers/test' && method === 'POST') return st.failProvider ? json({ error: 'POST /api/providers/test failed: 502' }, 502) : { ok: true, models: ['m1'] };
-    if (rel === '/api/providers' && method === 'POST') return { id: 'p1', label: body.label };
+    if (rel === '/api/providers' && method === 'POST') { st.saved = [...(st.saved ?? []), { id: `p${(st.saved ?? []).length + 1}`, label: body.label }]; return st.saved[st.saved.length - 1]; }
+    if (/^\/api\/providers\/p\d+$/.test(rel) && method === 'DELETE') { if (st.failDelete) return json({ error: 'HTTP 500 /api/providers' }, 500); st.saved = (st.saved ?? []).filter((r) => `/api/providers/${r.id}` !== rel); return { ok: true }; }
     if (rel === '/api/integrations/storage' && method === 'PUT') return { kind: 'local', baseUrl: '', username: '', corpusRoot: '' };
     if (rel === '/api/routing-default' && method === 'PUT') return { routing: body.routing, updated: 1 };
     if (rel === '/api/admin/offsite-backup') return st.backup ? st.backup : json({ error: 'Forbidden.' }, 403);
@@ -59,7 +60,7 @@ async function gate(d, { passkeys = false } = {}) {
 }
 
 const heading = (d) => d.q('h1')?.textContent ?? '';
-const field = (d, label) => d.qa('label').find((l) => l.textContent.includes(label))?.querySelector('input');
+const field = (d, label) => { const l = d.qa('label').find((el) => el.textContent.includes(label)); return l ? (l.control ?? (l.htmlFor ? l.ownerDocument.getElementById(l.htmlFor) : null) ?? l.querySelector('input')) : undefined; };
 const button = (d, text) => d.qa('button').find((b) => b.textContent.trim() === text);
 const posts = (d, url) => d.requests.filter((r) => r.url === url && r.method !== 'GET');
 const adminCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/admin/'));
@@ -272,7 +273,21 @@ test('a failed account creation with only technical text shows the fixed plain l
   });
 });
 
-test('the AI service step proves the connection before keeping it, and shows plain words when it fails', async () => {
+test('if the saved service cannot be taken out after a failed test, the step says it was saved and where to remove it', async () => {
+  const { st, handler } = world({ configured: true, signedIn: true, failProvider: true, failDelete: true, user: { id: 'a1', username: 'boss', displayName: 'Boss', role: 'admin', disabled: false, diaryEnabled: false, onboarded: false } });
+  await withDom(server, { handler }, async (d) => {
+    await gate(d);
+    await d.setValue(field(d, 'Name'), 'My server');
+    await d.setValue(field(d, 'Web address of the service'), 'http://machine-a:11434/v1');
+    await d.click(button(d, 'Connect this service'));
+    await d.settle();
+    assert.match(d.text(), /It was saved, but the test failed and it could not be taken out again\. Remove it from the list/);
+    assert.doesNotMatch(d.text(), /\/api\/|500/);
+    assert.equal(st.saved.length, 1, 'the row is still there, and the message says so');
+  });
+});
+
+test('the AI service step keeps the service, proves it by its own id, takes it out when the test fails, and shows plain words', async () => {
   const { st, handler } = world({ configured: true, signedIn: true, failProvider: true, user: { id: 'a1', username: 'boss', displayName: 'Boss', role: 'admin', disabled: false, diaryEnabled: false, onboarded: false } });
   await withDom(server, { handler }, async (d) => {
     await gate(d);
@@ -284,11 +299,12 @@ test('the AI service step proves the connection before keeping it, and shows pla
     await d.settle();
     assert.match(d.text(), /could not connect to that service/);
     assert.doesNotMatch(d.text(), /\/api\/|502/);
-    assert.deepEqual(posts(d, '/api/providers'), [], 'a failed test saves nothing');
+    assert.deepEqual(st.saved, [], 'a failed test leaves nothing saved: the row was taken out again');
     st.failProvider = false;
     await d.click(button(d, 'Connect this service'));
     await d.settle();
-    assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers/test', '/api/providers/test', '/api/providers']);
+    assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/providers')).map((r) => `${r.method} ${r.url}`), ['POST /api/providers', 'POST /api/providers/test', 'DELETE /api/providers/p1', 'POST /api/providers', 'POST /api/providers/test']);
+    assert.ok(d.requests.filter((r) => r.url === '/api/providers/test').every((r) => /^p\d+$/.test(r.body.providerId)), 'tested by the saved row\u2019s own id');
     assert.equal(posts(d, '/api/providers')[0].body.apiKey, 'sk-secret-key');
     assert.match(heading(d), /Your Diary/);
     assert.doesNotMatch(storedText(d), /sk-secret-key/);
@@ -425,7 +441,7 @@ test('v2 reuses classic’s own calls and records, and shows nothing of its own 
   const fs = require('node:fs'); const path = require('node:path');
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', p), 'utf8');
   const wizard = read('shell/SetupWizard.tsx') + read('shell/SetupSteps.tsx');
-  for (const call of ['completeSetup', 'completeOnboarding', 'saveSetupSteps', 'loadSetupSteps', 'testProvider', 'createProvider', 'putRoutingDefault', 'updateFeatures', 'saveStorage', 'fetchBackupStatus', 'connectDrive', 'addPasskey']) assert.ok(wizard.includes(call), call);
+  for (const call of ['completeSetup', 'completeOnboarding', 'saveSetupSteps', 'loadSetupSteps', 'connectProvider', 'putRoutingDefault', 'updateFeatures', 'saveStorage', 'fetchBackupStatus', 'connectDrive', 'addPasskey']) assert.ok(wizard.includes(call), call);
   assert.doesNotMatch(wizard, /localStorage|sessionStorage/, 'the wizard keeps no secret or answer in browser storage itself');
   assert.doesNotMatch(wizard, /console\./, 'nothing is logged');
 });

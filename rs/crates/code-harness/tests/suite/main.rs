@@ -5,6 +5,7 @@ mod files;
 mod fixtures;
 mod pipeline_host;
 mod pipeline_service;
+mod policy;
 mod review_gate;
 mod review_service;
 mod session;

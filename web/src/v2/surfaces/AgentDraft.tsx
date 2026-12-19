@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, Eye, FileText, Paperclip, Plus, Shield, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, FileText, Paperclip, Plus, Shield, ShieldCheck, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useShell } from '../shell/shell-context';
@@ -11,6 +11,8 @@ import '../i18n/common';
 import './agent-draft.css';
 
 type Effort = 'auto' | 'low' | 'high';
+/** The two approval modes the server takes for a task (POST /api/agents/runs `approval`). */
+export type TaskApproval = 'ask' | 'auto';
 
 function initials(label: string) {
   const words = label.trim().split(/\s+/);
@@ -26,14 +28,18 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(bin);
 }
 
-/** Real free-text task composer wired to POST /api/agents/runs (kind: "task") and POST /api/agents/runs/{id}/attachments. */
-export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void } = {}) {
+/** Real free-text task composer wired to POST /api/agents/runs (kind: "task") and POST /api/agents/runs/{id}/attachments.
+ *  No project is needed: a task starts with a prompt, a harness, an effort and an approval mode, nothing else.
+ *  Approval is "ask" unless the server's agent settings allow full auto (`fullAuto`); then the person can pick "Approve for me", and the pick is what is sent. */
+export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId: string) => void; fullAuto?: boolean } = {}) {
   const t = useT();
   const shell = useShell();
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
   const [files, setFiles] = useState<File[]>([]);
-  const [readOnly, setReadOnly] = useState(false);
+  const [picked, setPicked] = useState<TaskApproval>('ask');
+  // A pick only counts while full auto is allowed: if the setting turns off after the pick, the task asks first again.
+  const approval: TaskApproval = fullAuto ? picked : 'ask';
   const [provider, setProvider] = useState<string | null>(null);
   const effortName = useId();
   const [effort, setEffort] = useState<Effort>('auto');
@@ -41,7 +47,7 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [startedRunId, setStartedRunId] = useState<string | null>(null);
-  const [registry, retry] = useHarnesses();
+  const [registry, retry] = useHarnesses(panel === 'provider');
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
   // Task dispatch runs on Auto only (POST /api/agents/runs rejects any other harness with harness_unsupported).
   const taskHarnessOk = (id: string) => id === 'auto';
@@ -61,7 +67,7 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
         prompt,
         harness: 'auto',
         effort: effort === 'auto' ? 'medium' : effort,
-        approval: 'ask',
+        approval,
       });
       const failed: string[] = [];
       for (const file of files) {
@@ -130,24 +136,32 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
               </button>
             </PopoverContent>
           </Popover>
-          <Popover open={panel === 'approval'} onOpenChange={open => setPanel(open ? 'approval' : null)}>
-            <PopoverTrigger asChild>
-              <button type="button" className="chip-btn" data-draft-approval="" aria-label={t('agents.draft.approval')} title={t('agents.draft.approval')}
-                aria-expanded={panel === 'approval'}>
-                {readOnly ? <Eye className="i s" aria-hidden /> : <Shield className="i s" aria-hidden />}
-                <span>{readOnly ? t('agents.draft.readOnly') : t('agents.draft.ask')}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.approval')}>
-              <p>{t('agents.draft.approval')}</p>
-              {[false, true].map(value => <button key={String(value)} type="button" data-draft-readonly={value ? '' : undefined}
-                aria-pressed={value === readOnly} onClick={() => { setReadOnly(value); setPanel(null); }}>
-                {value ? <Eye aria-hidden /> : <Shield aria-hidden />}
-                {value ? t('agents.draft.readOnly') : t('agents.draft.askLong')}
-                {value === readOnly && <Check aria-hidden />}
-              </button>)}
-            </PopoverContent>
-          </Popover>
+          {fullAuto ? (
+            <Popover open={panel === 'approval'} onOpenChange={open => setPanel(open ? 'approval' : null)}>
+              <PopoverTrigger asChild>
+                <button type="button" className="chip-btn" data-draft-approval={approval} aria-label={t('agents.draft.approval')} title={t('agents.draft.approval')}
+                  aria-expanded={panel === 'approval'}>
+                  {approval === 'auto' ? <ShieldCheck className="i s" aria-hidden /> : <Shield className="i s" aria-hidden />}
+                  <span>{approval === 'auto' ? t('agents.appr.chipAuto') : t('agents.draft.ask')}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.approval')}>
+                <p>{t('agents.draft.approval')}</p>
+                {(['ask', 'auto'] as const).map(value => <button key={value} type="button" data-draft-approval-choice={value}
+                  aria-pressed={value === approval} title={value === 'ask' ? t('agents.draft.askHint') : undefined} onClick={() => { setPicked(value); setPanel(null); }}>
+                  {value === 'auto' ? <ShieldCheck aria-hidden /> : <Shield aria-hidden />}
+                  {value === 'auto' ? t('agents.appr.chipAuto') : t('agents.draft.ask')}
+                  {value === approval && <Check aria-hidden />}
+                </button>)}
+              </PopoverContent>
+            </Popover>
+          ) : (
+            // The server only takes "ask" unless full auto is allowed, so there is nothing to choose: a plain label, not a control.
+            <span className="chip-btn" data-draft-approval="ask" title={t('agents.draft.approval')}>
+              <Shield className="i s" aria-hidden />
+              <span>{t('agents.draft.ask')}</span>
+            </span>
+          )}
           <span className="sp" />
           <Popover open={panel === 'provider'} onOpenChange={open => setPanel(open ? 'provider' : null)}>
             <PopoverTrigger asChild>
@@ -195,10 +209,10 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
             aria-label={sending ? t('agents.draft.sending') : t('agents.draft.send')}><ArrowUp className="i s" aria-hidden /></button>
         </div>
       </form>
-      {error && <p role="alert" data-draft-error="" data-agent-note="">{error}</p>}
+      {error && <p role="alert" data-draft-error="" data-agent-note="" className="under">{error}</p>}
       {startedRunId && (
-        <p role="status" data-draft-status="" data-agent-note="">
-          {t('agents.draft.started')}{ }
+        <p role="status" data-draft-status="" data-agent-note="" className="under">
+          {t('agents.draft.started')}{' '}
           <a href={`#/agents/tasks/${encodeURIComponent(startedRunId)}`} data-draft-open-task="">{t('agents.draft.openTask')}</a>
         </p>
       )}

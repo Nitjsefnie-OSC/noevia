@@ -574,7 +574,11 @@ impl Service {
         pace: Pace,
     ) -> Result<JValue, Fail> {
         let (me, app) = (Arc::clone(self), Arc::clone(app));
-        match tokio::spawn(async move { me.exclusive_task(&app, job, pace).await }).await {
+        match crate::egress::spawn_in_context(
+            async move { me.exclusive_task(&app, job, pace).await },
+        )
+        .await
+        {
             Ok(r) => r,
             Err(_) => Err(Fail::new(
                 "The backup destination could not be reached.",
@@ -751,7 +755,7 @@ impl Service {
     /// goes away cannot lose the copy it asked for.
     pub async fn run_now(self: &Arc<Self>, app: &Arc<App>, pace: Pace) -> Result<JValue, Fail> {
         let (me, app) = (Arc::clone(self), Arc::clone(app));
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let (outcome, saved) = me.exclusive_inner(&app, Job::Backup, pace.clone()).await;
             // Start the mirror only after the backup mark was released: the upload runs in the
             // background, so a slow Drive connection cannot hold the response. A stored snapshot is
@@ -759,7 +763,7 @@ impl Service {
             // snapshot is as good as any, and the next night's copy would be a day late.
             if saved && me.busy_label().is_empty() {
                 let copier = Arc::clone(&me);
-                tokio::spawn(async move {
+                crate::egress::spawn_in_context(async move {
                     let _ = copier.copy_to_drive(&pace).await;
                 });
             }
@@ -783,7 +787,7 @@ impl Service {
     /// is changed. Runs as a spawned task, so a client that leaves cannot half-do it.
     pub async fn new_store(self: &Arc<Self>, app: &Arc<App>) -> Result<JValue, Fail> {
         let (me, app) = (Arc::clone(self), Arc::clone(app));
-        match tokio::spawn(async move { me.new_store_task(&app).await }).await {
+        match crate::egress::spawn_in_context(async move { me.new_store_task(&app).await }).await {
             Ok(r) => r,
             Err(_) => Err(Fail::new(
                 "The backup destination could not be reached.",
@@ -855,7 +859,9 @@ impl Service {
             return Err(Fail::new(format!("A {busy} is already running."), 409));
         }
         let me = Arc::clone(self);
-        match tokio::spawn(async move { me.copy_to_drive(&Pace::none()).await }).await {
+        match crate::egress::spawn_in_context(async move { me.copy_to_drive(&Pace::none()).await })
+            .await
+        {
             Ok(Ok(Some(r))) => Ok(r),
             Ok(Ok(None)) => Ok(JValue::Null),
             Ok(Err(e)) => Err(e),
@@ -1000,7 +1006,7 @@ impl Service {
             && self.busy_label().is_empty()
         {
             let me = Arc::clone(self);
-            tokio::spawn(async move {
+            crate::egress::spawn_in_context(async move {
                 let _ = me.copy_to_drive(&Pace::none()).await;
             });
         }
@@ -1098,8 +1104,9 @@ impl Service {
                 ("quietZone", s(quiet_zone.name())),
             ],
         );
-        let (me, app) = (Arc::clone(self), Arc::clone(app));
-        tokio::spawn(async move {
+        let (me, app_bg) = (Arc::clone(self), Arc::clone(app));
+        crate::egress::spawn_for_app(app, async move {
+            let app = app_bg;
             let mut ticker = scheduler_interval(TICK);
             loop {
                 ticker.tick().await;
@@ -1213,6 +1220,11 @@ pub async fn serve(
     }
     let user = id.user.id.clone();
     let method = parts.method;
+    if method == Method::POST {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+            return refused;
+        }
+    }
     let not_allowed = || answer(405, &JValue::obj([("error", s("method not allowed"))]));
     if path == ROOT {
         return if method == Method::GET {

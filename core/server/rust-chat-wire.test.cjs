@@ -120,7 +120,11 @@ test('chat.cjs, diary-stream.cjs and index.cjs write the turn only through the w
     assert.doesNotMatch(src, /`data: \$\{/, `${f}: frames`);
   }
   const chat = read('chat.cjs');
-  assert.match(chat, /const eventWire = require\('\.\/rust-chat-wire\.cjs'\)\.createWire\(res, require\('\.\/rust-chat-turn\.cjs'\)\.relayedWire\(req\)\);/);
+  // #3627 (#4254) hoisted the wire so every error exit can stop its heartbeat: declared once as `let eventWire = null;`
+  // and assigned exactly once from the bridge-aware factory.
+  assert.match(chat, /let eventWire = null;/);
+  assert.equal((chat.match(/eventWire = require\('\.\/rust-chat-wire\.cjs'\)\.createWire\(res, require\('\.\/rust-chat-turn\.cjs'\)\.relayedWire\(req\)\);/g) || []).length, 1, 'one wire, made from the relayed wire');
+  assert.equal((chat.match(/^\s*eventWire = /gm) || []).length, 1, 'eventWire is assigned exactly once');
   assert.equal((chat.match(/eventWire\.open\(\);/g) || []).length, 2, 'the early stream and the normal one');
   assert.match(chat, /res\.write\(eventWire\.frame\(obj\)\)/);
   assert.match(chat, /withStorageCredential:diaryStorageRetry,wire:eventWire\}/);

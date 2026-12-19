@@ -755,6 +755,28 @@ pub fn router_with_app(
             }
         }),
     );
+    // L38 PR 6: the agent tool that creates a recurring schedule from a chat request (agents_routes::internal).
+    let schedule_store = store.clone();
+    let schedule_app = app.clone();
+    router = router.route(
+        "/v1/agent-schedules",
+        post(move |headers: HeaderMap, raw: Bytes| {
+            let store = schedule_store.clone();
+            let app = schedule_app.clone();
+            async move {
+                if !authorised(&store, &headers) {
+                    return error(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                let Some(app) = app else {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Schedules are unavailable.",
+                    );
+                };
+                crate::agents_routes::internal(app, &raw).await
+            }
+        }),
+    );
     // Port contract 2026-11-04 RS-1: the preset reload baseline's authority.
     router = router.merge(preset_baseline_routes(
         store.clone(),
@@ -856,6 +878,34 @@ pub fn router_with_app(
             }),
         );
     }
+    // L46: self-hosted web search sidecar adapter (local_search.rs), behind NOEVIA_FEATURE_LOCAL_SEARCH (default off).
+    {
+        let (store, app) = (store.clone(), app.clone());
+        router = router.route(
+            "/v1/local-search/tool",
+            post(move |headers: HeaderMap, raw: Bytes| {
+                let (store, app) = (store.clone(), app.clone());
+                async move {
+                    if !authorised(&store, &headers) {
+                        return error(StatusCode::UNAUTHORIZED, "unauthorised");
+                    }
+                    let src = app.as_ref().map(|a| Arc::clone(&a.egress_source));
+                    let uid = internal_op_user_id(&raw);
+                    match src {
+                        Some(source) => {
+                            crate::egress::scope_source(
+                                source,
+                                uid,
+                                crate::local_search::internal_op(app, &raw),
+                            )
+                            .await
+                        }
+                        None => crate::local_search::internal_op(app, &raw).await,
+                    }
+                }
+            }),
+        );
+    }
     // `rust-chat-mirror-v1`: Node's triggers for the chat mirror schedule (chat_mirror.rs), same secret.
     for op in ["schedule", "touch"] {
         let (store, app) = (store.clone(), app.clone());
@@ -907,6 +957,26 @@ pub fn router_with_app(
             }
         })
         .layer(DefaultBodyLimit::max(BODY_LIMIT)),
+    );
+    // Sign-in slice 3c: Node's chat runs a turn on the account's Claude subscription (cli_provider_routes.rs).
+    let (turn_store, turn_app) = (store.clone(), app.clone());
+    router = router.route(
+        "/v1/cli/turn",
+        post(move |headers: HeaderMap, raw: Bytes| {
+            let (store, app) = (turn_store.clone(), turn_app.clone());
+            async move {
+                if !authorised(&store, &headers) {
+                    return error(StatusCode::UNAUTHORIZED, "unauthorised");
+                }
+                let Some(app) = app else {
+                    return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+                };
+                crate::cli_provider_routes::internal_turn(&app, &headers, &raw).await
+            }
+        })
+        .layer(DefaultBodyLimit::max(
+            crate::cli_provider_routes::TURN_BODY_LIMIT,
+        )),
     );
     // Row V: the code-sandbox egress control (code_egress.rs), same secret.
     for op in ["status", "grant", "activity", "revoke", "forget"] {
@@ -1223,7 +1293,7 @@ async fn approvals_op(
             // #2958: what a Node turn's card shows, for the owner's other or reloaded tab. Only a write
             // question keeps one, and only the registry's own `show` rules decide (same owner, the card's
             // id is the question's, the caps again); anything else is opened without it.
-            let card = (kind == Kind::Write)
+            let card = matches!(kind, Kind::Write | Kind::Read | Kind::Network)
                 .then(|| {
                     body.get("card")
                         .filter(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
@@ -1382,6 +1452,20 @@ async fn approvals_op(
     }
 }
 
+/// Extracts optional tenant `user` / `userId` from an internal store-listener JSON body so
+/// `EGRESS_CTX` is scoped to that tenant (untainted members keep working while another tenant is
+/// tainted; missing user fails closed when any tenant is tainted, R6-2).
+fn internal_op_user_id(raw: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    val.get("user")
+        .or_else(|| val.get("userId"))
+        .or_else(|| val.get("user_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .map(str::to_owned)
+}
+
 async fn gdrive_op(
     store: Store,
     app: Option<Arc<crate::App>>,
@@ -1392,7 +1476,19 @@ async fn gdrive_op(
     if !authorised(&store, &headers) {
         return error(StatusCode::UNAUTHORIZED, "unauthorised");
     }
-    crate::connector_routes::internal_op(app, op, &raw).await
+    let src = app.as_ref().map(|a| Arc::clone(&a.egress_source));
+    let uid = internal_op_user_id(&raw);
+    match src {
+        Some(source) => {
+            crate::egress::scope_source(
+                source,
+                uid,
+                crate::connector_routes::internal_op(app, op, &raw),
+            )
+            .await
+        }
+        None => crate::connector_routes::internal_op(app, op, &raw).await,
+    }
 }
 
 async fn mcp_op(
@@ -1407,7 +1503,19 @@ async fn mcp_op(
     }
     #[cfg(feature = "rust-storage-reads")]
     {
-        crate::mcp_routes::internal_op(app, op, &raw).await
+        let src = app.as_ref().map(|a| Arc::clone(&a.egress_source));
+        let uid = internal_op_user_id(&raw);
+        match src {
+            Some(source) => {
+                crate::egress::scope_source(
+                    source,
+                    uid,
+                    crate::mcp_routes::internal_op(app, op, &raw),
+                )
+                .await
+            }
+            None => crate::mcp_routes::internal_op(app, op, &raw).await,
+        }
     }
     #[cfg(not(feature = "rust-storage-reads"))]
     {
@@ -1507,7 +1615,19 @@ async fn chatgpt_op(
     }
     #[cfg(feature = "rust-chatgpt-status")]
     {
-        crate::chatgpt_oauth_routes::internal_op(app, op, &raw).await
+        let src = app.as_ref().map(|a| Arc::clone(&a.egress_source));
+        let uid = internal_op_user_id(&raw);
+        match src {
+            Some(source) => {
+                crate::egress::scope_source(
+                    source,
+                    uid,
+                    crate::chatgpt_oauth_routes::internal_op(app, op, &raw),
+                )
+                .await
+            }
+            None => crate::chatgpt_oauth_routes::internal_op(app, op, &raw).await,
+        }
     }
     #[cfg(not(feature = "rust-chatgpt-status"))]
     {

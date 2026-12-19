@@ -2115,20 +2115,58 @@ fn the_live_chat_model_is_admitted_on_ms02s_automatic_budget() {
     assert_eq!(budget, 70.0);
     // Other services using 13 GiB leave 40.47 GiB, still above the limit.
     assert_eq!(ms02_auto_gib(13.0), 70.0);
-    // As the files are today (split: the estimate reads the first file's size), and with all the
-    // weights counted, which is the larger figure.
+    // Split model counts EVERY shard (#3595): the estimate matches a single file of the combined weight.
     let (split, split_total) = live_shaped(&SHARDS, budget);
     let (whole, whole_total) = live_shaped(&[SHARDS[0] + SHARDS[1]], budget);
     println!("live-shaped estimate: split {split_total} GiB, all weights {whole_total} GiB");
     assert_eq!(split, Decision::Proceed);
     assert_eq!(whole, Decision::Proceed);
-    assert!(split_total <= whole_total);
-    // More than the two cards hold: a budget of GPU memory alone would refuse it.
+    assert_eq!(split_total, whole_total);
+    // More than the two cards hold: a budget of GPU memory alone refuses BOTH the whole file and the split model.
     assert!(whole_total > 36.5 && whole_total < 45.0, "{whole_total}");
     assert_eq!(
         code(&live_shaped(&[SHARDS[0] + SHARDS[1]], 30.0).0),
         "inference_budget"
     );
+    // A 35 GiB budget would admit shard 1 alone (~30 GiB), so refusing here proves all shards were summed (#3595).
+    assert_eq!(code(&live_shaped(&SHARDS, 35.0).0), "inference_budget");
+}
+
+#[test]
+fn a_split_model_with_a_missing_part_cannot_be_estimated() {
+    let d = fence_dir();
+    let dir = d.path().join("chat");
+    std::fs::create_dir(&dir).unwrap();
+    let header = [
+        ("block_count", 41),
+        ("context_length", 1_048_576),
+        ("embedding_length", 2048),
+        ("attention.head_count", 16),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 256),
+        ("attention.value_length", 256),
+        ("full_attention_interval", 4),
+        ("expert_count", 256),
+        ("nextn_predict_layers", 1),
+    ];
+    // Write only shard 1 of 2; shard 2 is absent.
+    sparse_gguf(
+        &dir.join("chat-00001-of-00002.gguf"),
+        "qwen4exp",
+        &header,
+        SHARDS[0],
+    );
+    let ini = d.path().join("models.ini");
+    std::fs::write(
+        &ini,
+        "[chat]\nmodel = /models/chat/chat-00001-of-00002.gguf\nctx-size = 131072\ncache-ram = 0\n",
+    )
+    .unwrap();
+    let s = sizing(&[
+        ("LLAMACPP_PRESET_PATH", ini.to_str().unwrap()),
+        ("LLAMACPP_MODELS_PATH", d.path().to_str().unwrap()),
+    ]);
+    assert!(s.read_facts("chat", &Read2::Rejected).is_none());
 }
 
 #[test]

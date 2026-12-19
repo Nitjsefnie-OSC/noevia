@@ -79,11 +79,12 @@ impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let answers: Vec<SocketAddr> =
-                tokio::time::timeout(LOOKUP_DEADLINE, tokio::net::lookup_host((host.as_str(), 0)))
-                    .await
-                    .map_err(|_| std::io::Error::other("lookup timed out"))??
-                    .collect();
+            let answers: Vec<SocketAddr> = tokio::time::timeout(
+                LOOKUP_DEADLINE,
+                crate::egress::lookup_host(host.as_str(), 0),
+            )
+            .await
+            .map_err(|_| std::io::Error::other("lookup timed out"))??;
             let ips: Vec<String> = answers.iter().map(|a| a.ip().to_string()).collect();
             if !ssrf_policy::addresses_public(&ips) {
                 return Err(Box::new(std::io::Error::other(
@@ -125,7 +126,7 @@ impl Reply {
 
 /// The guarded client.
 pub struct Egress {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     qa_loopback: bool,
     /// An operator's own server (a LAN Nextcloud, the in-process server): any http(s) address the
     /// operator configured, not only a public one. Never used for a directory server.
@@ -142,9 +143,9 @@ pub struct Egress {
 
 impl Egress {
     pub fn new(qa_loopback: bool) -> Option<Arc<Egress>> {
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .dns_resolver(Arc::new(PublicOnly))
             .user_agent("noevia")
             .build()
@@ -178,9 +179,9 @@ impl Egress {
     }
 
     fn new_inner(qa_loopback: bool, unrestricted: bool, guarded: bool) -> Option<Egress> {
-        let mut builder = reqwest::Client::builder()
+        let mut builder = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent("noevia");
         if guarded {
             builder = builder.dns_resolver(Arc::new(PublicOnly));
@@ -195,6 +196,11 @@ impl Egress {
             #[cfg(test)]
             after_guard: None,
         })
+    }
+
+    /// A request on this client, to be sent with [`Egress::send`] (which checks the address).
+    pub fn request(&self, method: reqwest::Method, url: &str) -> crate::egress::RequestBuilder {
+        self.client.request(method, url)
     }
 
     pub fn qa_loopback(&self) -> bool {
@@ -229,11 +235,11 @@ impl Egress {
         match accepted.kind {
             ssrf_policy::Kind::Ip => true,
             ssrf_policy::Kind::Name => {
-                let lookup = tokio::net::lookup_host((accepted.host.as_str(), 0));
+                let lookup = crate::egress::lookup_host(accepted.host.as_str(), 0);
                 let Ok(Ok(found)) = tokio::time::timeout(LOOKUP_DEADLINE, lookup).await else {
                     return false;
                 };
-                let ips: Vec<String> = found.map(|a| a.ip().to_string()).collect();
+                let ips: Vec<String> = found.into_iter().map(|a| a.ip().to_string()).collect();
                 ssrf_policy::addresses_public(&ips)
             }
         }
@@ -243,7 +249,7 @@ impl Egress {
     /// no caller can forget the check), under `deadline`, with the body read up to `cap`.
     pub async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        request: crate::egress::RequestBuilder,
         url: &str,
         deadline: Duration,
         cap: usize,
@@ -714,7 +720,7 @@ impl Egress {
     /// check), and reads the head. A redirect is refused.
     async fn head(
         &self,
-        request: reqwest::RequestBuilder,
+        request: crate::egress::RequestBuilder,
         url: &str,
     ) -> Result<(Head, reqwest::Response), RpcFailure> {
         if !self.url_allowed(url).await {
@@ -725,7 +731,7 @@ impl Egress {
 }
 
 async fn head_of(
-    request: reqwest::RequestBuilder,
+    request: crate::egress::RequestBuilder,
 ) -> Result<(Head, reqwest::Response), RpcFailure> {
     let response = request.send().await.map_err(|_| RpcFailure::Refused)?;
     let status = response.status().as_u16();
@@ -1244,9 +1250,9 @@ mod tests {
 
     fn egress_with(deadline: Duration, queue_wait: Duration) -> Egress {
         Egress {
-            client: reqwest::Client::builder()
+            client: crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .unwrap(),
             qa_loopback: true,
@@ -2285,6 +2291,7 @@ mod tests {
             nextcloud: None,
             write_fence: None,
             local_turn: None,
+            time_zone: None,
         };
         let task = {
             let backend = Arc::clone(&backend);

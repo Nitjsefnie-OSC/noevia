@@ -75,14 +75,14 @@ test('switching pages inside Settings adds no entry, and a link out of Settings 
   await withDom(server, { role: 'member', hash: '#/chat/c0', handler }, async (d) => {
     await inSecondChat(d);
     await openSettings(d);
-    await d.click(d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Memory'));
+    await d.click(d.q('[data-settings-page-btn="general"]'));
     await d.settle(80);
-    assert.equal(d.w.location.hash, '#/settings/memory');
+    assert.equal(d.w.location.hash, '#/settings/general');
     const { go } = await d.ssr('/src/v2/shell/routes.ts');
-    await d.act(async () => { go('engine', 'connections'); });
-    await d.waitFor(() => d.w.location.hash === '#/engine/connections' && !dialog(d), { what: 'the other page, Settings left' });
+    await d.act(async () => { go('projects'); });
+    await d.waitFor(() => d.w.location.hash === '#/projects' && !dialog(d), { what: 'the other page, Settings left' });
     await back(d);
-    await d.waitFor(() => d.w.location.hash === '#/settings/memory', { what: 'Settings again, on the page that was open' });
+    await d.waitFor(() => d.w.location.hash === '#/settings/general', { what: 'Settings again, on the page that was open' });
     await back(d);
     await d.waitFor(() => d.w.location.hash === '#/chat/c1', { what: 'back in the chat (one entry for all the Settings pages)' });
   });

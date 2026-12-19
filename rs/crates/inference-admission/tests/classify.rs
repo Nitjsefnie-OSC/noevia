@@ -30,6 +30,7 @@ fn reads_that_cannot_load_pass_through() {
         ("/metrics", Some("model=route-code&autoload=false")),
         ("/props", Some("model=route-code&autoload=no")),
         ("/props", None),
+        ("/metrics", None),
         ("/models/sse", None),
         // An empty reload value is no reload for the router.
         ("/models", Some("reload=")),
@@ -39,53 +40,114 @@ fn reads_that_cannot_load_pass_through() {
             Class::Passthrough,
             "{path}?{query:?}"
         );
+        assert_eq!(
+            classify("HEAD", path, query, None),
+            Class::Passthrough,
+            "HEAD {path}?{query:?}"
+        );
     }
     assert_eq!(
-        classify("OPTIONS", "/v1/chat/completions", None, None),
-        Class::Passthrough
-    );
-    // A download of a new model loads nothing.
-    assert_eq!(
         classify("POST", "/models", None, Some(br#"{"model":"org/repo:Q4"}"#)),
-        Class::Passthrough
-    );
-}
-
-#[test]
-fn reads_that_wake_a_sleeping_model_are_counted_but_cannot_load() {
-    // The router's child wakes for these even with autoload off (only properties and metrics
-    // are answered asleep), so they run on the model and are counted.
-    assert_eq!(
-        classify("GET", "/slots", Some("model=route-code&autoload=0"), None),
-        without_autoload("route-code")
-    );
-    assert_eq!(
-        classify(
-            "GET",
-            "/lora-adapters",
-            Some("model=route-code&autoload=false"),
-            None
-        ),
-        without_autoload("route-code")
-    );
-}
-
-#[test]
-fn stream_resumes_run_on_their_session() {
-    assert_eq!(
-        classify("GET", "/v1/stream", Some("conv_id=abc&from=3"), None),
-        Class::Resume {
-            conv_id: Some("abc".into())
+        Class::Download {
+            model: "org/repo:Q4".into()
         }
     );
     assert_eq!(
-        classify("GET", "/v1/stream", None, None),
-        Class::Resume { conv_id: None }
+        classify(
+            "POST",
+            "/models",
+            None,
+            Some(br#"{"model":"org.1/model-2_gguf"}"#)
+        ),
+        Class::Download {
+            model: "org.1/model-2_gguf".into()
+        }
     );
-    let long = format!("conv_id={}", "c".repeat(300));
+    let over_256 = format!(r#"{{"model":"a/{}"}}"#, "b".repeat(255));
+    for bad_download in [
+        r#"{"model":"https://evil.example/model.gguf"}"#.as_bytes(),
+        r#"{"model":"../x"}"#.as_bytes(),
+        r#"{"model":"owner/../x"}"#.as_bytes(),
+        r#"{"model":"owner/.."}"#.as_bytes(),
+        r#"{"model":"-a/b"}"#.as_bytes(),
+        r#"{"model":"a./b"}"#.as_bytes(),
+        r#"{"model":"a/b-"}"#.as_bytes(),
+        r#"{"model":"a/.b"}"#.as_bytes(),
+        r#"{"model":"a/b:-q"}"#.as_bytes(),
+        r#"{"model":"a/b:q."}"#.as_bytes(),
+        r#"{"model":"owner/repo with spaces"}"#.as_bytes(),
+        r#"{"model":"bare-model"}"#.as_bytes(),
+        r#"{"model":"org/repo:"}"#.as_bytes(),
+        r#"{"model":"org/repo:Q4","extra":"nope"}"#.as_bytes(),
+        over_256.as_bytes(),
+    ] {
+        assert_eq!(
+            classify("POST", "/models", None, Some(bad_download)),
+            Class::Invalid(Refusal::InvalidModel),
+            "bad download body must be refused: {}",
+            String::from_utf8_lossy(bad_download)
+        );
+    }
+}
+
+#[test]
+fn disallowed_paths_and_methods_are_refused_with_403() {
+    // noevia#4178: strict client path allow-list.
+    for (method, path, query, body) in [
+        ("GET", "/slots", None, None),
+        ("GET", "/slots", Some("model=route-code&autoload=0"), None),
+        ("POST", "/slots/0", Some("action=save"), None),
+        ("POST", "/slots/ssd-kv/purge", None, None),
+        ("POST", "/props", None, Some(&b"{}"[..])),
+        ("PUT", "/props", None, Some(&b"{}"[..])),
+        ("POST", "/models", None, None),
+        ("POST", "/models", None, Some(&b"   "[..])),
+        ("GET", "/v1/stream", None, None),
+        ("GET", "/v1/stream", Some("conv_id=abc&from=1"), None),
+        ("DELETE", "/v1/stream", None, None),
+        ("DELETE", "/v1/stream", Some("conv_id=abc"), None),
+        (
+            "GET",
+            "/lora-adapters",
+            Some("model=route-code&autoload=false"),
+            None,
+        ),
+        (
+            "POST",
+            "/completion",
+            None,
+            Some(&br#"{"prompt":"hi"}"#[..]),
+        ),
+        (
+            "POST",
+            "/v1/completions",
+            None,
+            Some(&br#"{"model":"route-code"}"#[..]),
+        ),
+        ("OPTIONS", "/v1/chat/completions", None, None),
+        ("GET", "/v1/chat/completions", None, None),
+        ("GET", "/", None, None),
+    ] {
+        assert_eq!(
+            classify(method, path, query, body),
+            Class::Invalid(Refusal::PathNotAllowed),
+            "{method} {path}?{query:?}"
+        );
+    }
+    assert_eq!(Refusal::PathNotAllowed.http_status(), 403);
+    assert_eq!(Refusal::TokenRequired.http_status(), 401);
+}
+
+#[test]
+fn v1_stream_is_not_exposed_and_returns_403() {
+    // noevia#4178: /v1/stream has no in-repo/Hermes/pi-gate caller and is dropped.
     assert_eq!(
-        classify("GET", "/v1/stream", Some(&long), None),
-        Class::Resume { conv_id: None }
+        classify("GET", "/v1/stream", Some("conv_id=abc&from=3"), None),
+        Class::Invalid(Refusal::PathNotAllowed)
+    );
+    assert_eq!(
+        classify("DELETE", "/v1/stream", Some("conv_id=abc"), None),
+        Class::Invalid(Refusal::PathNotAllowed)
     );
 }
 
@@ -99,9 +161,10 @@ fn queries_too_large_to_check_are_refused() {
         Class::Invalid(Refusal::InvalidQuery)
     );
     keys.remove(0);
+    // 64 keys with model= and no autoload=false is refused as PathNotAllowed (not InvalidQuery).
     assert_eq!(
         classify("GET", "/props", Some(&keys.join("&")), None),
-        model("route-code", false)
+        Class::Invalid(Refusal::PathNotAllowed)
     );
     // Repeating one key does not count against the key limit, only the length does.
     let repeated = vec!["a=1"; 1000].join("&");
@@ -126,31 +189,34 @@ fn queries_too_large_to_check_are_refused() {
 }
 
 #[test]
-fn reads_that_may_load_are_admitted() {
-    for query in [
-        "model=route-code",
-        "model=route-code&autoload=true",
-        "model=route-code&autoload=1",
-        // The router reads the first value of a repeated key, so does the gate.
-        "model=route-code&autoload=1&autoload=false",
-        "autoload=true&model=route-code&model=route-smart",
-    ] {
+fn props_and_metrics_with_model_require_autoload_false() {
+    for path in ["/props", "/metrics"] {
+        for query in [
+            "model=route-code",
+            "model=route-code&autoload=true",
+            "model=route-code&autoload=1",
+            // The router reads the first value of a repeated key, so does the gate.
+            "model=route-code&autoload=1&autoload=false",
+            "autoload=true&model=route-code&model=route-smart",
+            "model=route%2Dcode&autoload=%74rue",
+        ] {
+            assert_eq!(
+                classify("GET", path, Some(query), None),
+                Class::Invalid(Refusal::PathNotAllowed),
+                "{path}?{query}"
+            );
+        }
         assert_eq!(
-            classify("GET", "/props", Some(query), None),
-            model("route-code", false),
-            "{query}"
+            classify("GET", path, Some("model=route%2Dcode&autoload=false"), None),
+            Class::Passthrough,
+            "{path}"
+        );
+        assert_eq!(
+            classify("GET", path, Some("model=&autoload=false"), None),
+            Class::Invalid(Refusal::InvalidModel),
+            "{path}"
         );
     }
-    // Escapes are decoded as the router decodes them.
-    assert_eq!(
-        classify(
-            "GET",
-            "/props",
-            Some("model=route%2Dcode&autoload=%74rue"),
-            None
-        ),
-        model("route-code", false)
-    );
 }
 
 #[test]
@@ -179,7 +245,7 @@ fn generations_and_embeddings_always_need_admission() {
         ),
         model("embed", false)
     );
-    // An unknown route that names a model is admitted too (no bypass through new routes).
+    // noevia#4178: an unknown route is refused with 403 even when it names a model.
     assert_eq!(
         classify(
             "POST",
@@ -187,7 +253,7 @@ fn generations_and_embeddings_always_need_admission() {
             None,
             Some(br#"{"model":"route-code"}"#)
         ),
-        model("route-code", false)
+        Class::Invalid(Refusal::PathNotAllowed)
     );
     assert_eq!(
         classify(
@@ -210,12 +276,27 @@ fn posts_without_a_model_pass_through() {
         br#""text""#,
     ] {
         assert_eq!(
+            classify("POST", "/v1/chat/completions", None, Some(body)),
+            Class::Passthrough,
+            "{:?}",
+            std::str::from_utf8(body)
+        );
+        assert_eq!(
             classify("POST", "/tokenize", None, Some(body)),
             Class::Passthrough,
             "{:?}",
             std::str::from_utf8(body)
         );
     }
+    assert_eq!(
+        classify(
+            "POST",
+            "/tokenize",
+            None,
+            Some(br#"{"model":"route-code","content":"hi"}"#)
+        ),
+        model("route-code", false)
+    );
 }
 
 #[test]
@@ -345,6 +426,10 @@ fn hostile_bodies_are_refused() {
         classify("DELETE", "/models", None, None),
         Class::Invalid(Refusal::InvalidModel)
     );
+    assert_eq!(
+        classify("POST", "/models", None, Some(br#"{}"#)),
+        Class::Invalid(Refusal::InvalidModel)
+    );
 }
 
 #[test]
@@ -374,30 +459,18 @@ fn hostile_paths_are_refused() {
         classify("GET", &long, None, None),
         Class::Invalid(Refusal::InvalidPath)
     );
-    assert_eq!(classify("GET", "/", None, None), Class::Passthrough);
+    assert_eq!(
+        classify("GET", "/", None, None),
+        Class::Invalid(Refusal::PathNotAllowed)
+    );
 }
 
 #[test]
-fn an_explicit_stream_stop_is_a_stop_of_its_session() {
-    // Loads nothing and is not counted: forwarded as is, it only ends the session hold.
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id=abc"), None),
-        Class::Stop {
-            conv_id: "abc".into()
-        }
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id=conv-synthetic"), None),
-        Class::Stop {
-            conv_id: "conv-synthetic".into()
-        }
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", None, None),
-        Class::Passthrough
-    );
-    assert_eq!(
-        classify("DELETE", "/v1/stream", Some("conv_id="), None),
-        Class::Passthrough
-    );
+fn explicit_stream_stop_is_refused_with_403() {
+    for q in [Some("conv_id=abc"), Some("conv_id="), None] {
+        assert_eq!(
+            classify("DELETE", "/v1/stream", q, None),
+            Class::Invalid(Refusal::PathNotAllowed)
+        );
+    }
 }

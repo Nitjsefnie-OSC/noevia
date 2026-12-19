@@ -83,6 +83,23 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
+/// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
+/// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
+/// and a path used only as a match pattern can be compiled away.
+pub const ROUTES: [&str; 11] = [
+    "/gate/v1",
+    "/gate/v1/agent-status",
+    "/gate/v1/health",
+    "/gate/v1/leases",
+    "/gate/v1/maintenance",
+    "/gate/v1/metrics",
+    "/gate/v1/queue",
+    "/gate/v1/status",
+    "/gate/v1/user-active",
+    "/gate/v1/user-waiting",
+    "/internal/queue",
+];
+
 /// How long after an accepted stop a router that has no row for the session is believed to have
 /// stopped it.
 const STOP_GRACE: Duration = Duration::from_secs(1);
@@ -141,6 +158,29 @@ pub struct GateConfig {
     /// Neither is ever logged.
     pub user_token: Option<String>,
     pub agent_token: Option<String>,
+    /// The Hermes instance's own agent credential (`INFERENCE_GATE_HERMES_AGENT_TOKEN`): the agent
+    /// ceiling, like the shared agent token, and it may read the people-waiting count. Its own
+    /// secret, so the Hermes instance can be revoked alone (unset: its requests fall to
+    /// `background` and the count answers 403). Never logged; its log label is `hermes-agent`.
+    pub hermes_agent_token: Option<String>,
+    /// When true (`INFERENCE_GATE_REQUIRE_TOKEN=1`), any request that can load, unload, reload,
+    /// lease, resume, stop, or run a model must carry a valid lane token (`x-noevia-class-token`)
+    /// or the admin token (`x-noevia-gate-admin`), else 401 `token_required` (noevia#4178).
+    pub require_token: bool,
+    /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
+    /// never trigger a GPU model load or evict the active GPU model.
+    pub automated_no_load: bool,
+    /// Optional sampler reasoning token budget applied when original requested effort is `"low"`
+    /// on scoped models/lanes and caller did not specify a budget (`GATE_LOW_REASONING_BUDGET_TOKENS`).
+    pub low_reasoning_budget_tokens: Option<u32>,
+    /// Optional explicit set of canonical model IDs to scope `low_reasoning_budget_tokens` to
+    /// (`GATE_LOW_REASONING_BUDGET_MODELS`). When empty, defaults to `Lane::HermesAgent` on
+    /// templates without `enable_thinking`.
+    pub low_reasoning_budget_models: HashSet<String>,
+    /// Whether `Lane::HermesAgent` requests keep `preserve_reasoning` enabled (`GATE_HERMES_PRESERVE_REASONING`,
+    /// default `true`). When `false`, injects `chat_template_kwargs.preserve_reasoning = false`
+    /// per-request only for `Lane::HermesAgent` on templates supporting `supports_preserve_reasoning`.
+    pub hermes_preserve_reasoning: bool,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -190,6 +230,12 @@ impl GateConfig {
             default_class: Priority::Background,
             user_token: None,
             agent_token: None,
+            hermes_agent_token: None,
+            require_token: false,
+            automated_no_load: false,
+            low_reasoning_budget_tokens: None,
+            low_reasoning_budget_models: HashSet::new(),
+            hermes_preserve_reasoning: true,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -240,6 +286,38 @@ struct Inner {
     /// Tickets of admitted requests whose answer has not started yet (the model is loading or
     /// reading the prompt).
     prefill: HashSet<String>,
+    /// The people-waiting endpoint's rate window: (start in ms, requests in it).
+    uw_windows: [(u64, u32); 3],
+    /// Per-model runtime capabilities learned from `/models` `status.args` and `/props` JSON
+    /// (vision/mmproj, tool support, preserve_reasoning, effective context size).
+    model_caps: HashMap<String, ModelRuntimeCaps>,
+    /// 60s negative cache for failed/timed-out/oversized `/props` runtime-cap probes.
+    props_neg_until: HashMap<String, Instant>,
+}
+
+/// Cached per-model runtime capabilities used for H3 capability checks and H6 per-request
+/// `preserve_reasoning` handling. Authoritative `/props` values are stored separately from
+/// heuristic `/models` `status.args` parses so periodic `/models` polls can never overwrite
+/// `/props` facts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModelRuntimeCaps {
+    pub(crate) props_observed: bool,
+    pub(crate) props_has_vision: Option<bool>,
+    pub(crate) props_ctx_size: Option<u32>,
+    pub(crate) listing_has_vision: Option<bool>,
+    pub(crate) listing_ctx_size: Option<u32>,
+    pub(crate) supports_tools: Option<bool>,
+    pub(crate) supports_preserve_reasoning: bool,
+}
+
+impl ModelRuntimeCaps {
+    pub(crate) fn effective_has_vision(&self) -> Option<bool> {
+        self.props_has_vision.or(self.listing_has_vision)
+    }
+
+    pub(crate) fn effective_ctx_size(&self) -> Option<u32> {
+        self.props_ctx_size.or(self.listing_ctx_size)
+    }
 }
 
 /// Most conversation ids remembered.
@@ -292,6 +370,8 @@ pub(crate) struct Gate {
     unknown_read: tokio::sync::Mutex<()>,
     /// How many such reads have started.
     unknown_reads: AtomicU64,
+    /// Cached per-model `reasoning_effort` template capabilities (10 min TTL; cleared on unload/reload).
+    pub(crate) effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
 }
 
 impl Gate {
@@ -326,6 +406,9 @@ impl Gate {
                 hold: None,
                 hold_waiters: 0,
                 prefill: HashSet::new(),
+                uw_windows: [(0, 0); 3],
+                model_caps: HashMap::new(),
+                props_neg_until: HashMap::new(),
             }),
             cfg,
             start: Instant::now(),
@@ -337,6 +420,7 @@ impl Gate {
             hold_ended: Notify::new(),
             unknown_read: tokio::sync::Mutex::new(()),
             unknown_reads: AtomicU64::new(0),
+            effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache::new(),
         })
     }
 
@@ -475,6 +559,204 @@ impl Gate {
         match tokio::time::timeout(Duration::from_secs(30), self.client.request(request)).await {
             Ok(Ok(response)) => unload_outcome(response.status().as_u16()),
             _ => UnloadOutcome::Failed,
+        }
+    }
+
+    /// True when `model` is currently the loaded holder in the gate scheduler.
+    /// Used to guarantee `GET /props?model=<id>&autoload=false` never triggers a model load or swap.
+    pub(crate) fn is_model_loaded(&self, model: &str) -> bool {
+        let inner = self.lock();
+        let canon = inner.sched.canon(model);
+        inner.sched.holder().is_some_and(|h| h == canon)
+    }
+
+    /// Canonical model id from the scheduler.
+    pub(crate) fn canon_model(&self, model: &str) -> String {
+        self.lock().sched.canon(model)
+    }
+
+    pub(crate) fn model_runtime_caps(&self, canon: &str) -> ModelRuntimeCaps {
+        self.lock()
+            .model_caps
+            .get(canon)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Merge heuristic `/models` `status.args` capabilities without ever overwriting
+    /// authoritative `/props` values.
+    pub(crate) fn merge_listing_caps(
+        &self,
+        canon: &str,
+        has_vision: Option<bool>,
+        ctx_size: Option<u32>,
+    ) {
+        let mut inner = self.lock();
+        let entry = inner.model_caps.entry(canon.to_owned()).or_default();
+        if has_vision.is_some() {
+            entry.listing_has_vision = has_vision;
+        }
+        if ctx_size.is_some() {
+            entry.listing_ctx_size = ctx_size;
+        }
+    }
+
+    /// Merge authoritative `/props` capabilities (always takes precedence over `/models` heuristics).
+    pub(crate) fn merge_props_caps(&self, canon: &str, update: ModelRuntimeCaps) {
+        let mut inner = self.lock();
+        inner.props_neg_until.remove(canon);
+        let entry = inner.model_caps.entry(canon.to_owned()).or_default();
+        entry.props_observed = true;
+        if update.props_has_vision.is_some() {
+            entry.props_has_vision = update.props_has_vision;
+        }
+        if update.props_ctx_size.is_some() {
+            entry.props_ctx_size = update.props_ctx_size;
+        }
+        if update.supports_tools.is_some() {
+            entry.supports_tools = update.supports_tools;
+        }
+        if update.supports_preserve_reasoning {
+            entry.supports_preserve_reasoning = true;
+        }
+    }
+
+    pub(crate) fn invalidate_model_caps(&self, canon: &str) {
+        self.effort_caps.invalidate(canon);
+        let mut inner = self.lock();
+        inner.model_caps.remove(canon);
+        inner.props_neg_until.remove(canon);
+    }
+
+    pub(crate) fn clear_model_caps(&self) {
+        self.effort_caps.clear();
+        let mut inner = self.lock();
+        inner.model_caps.clear();
+        inner.props_neg_until.clear();
+    }
+
+    /// Probe `GET /props?model=<canon>&autoload=false` if `/props` runtime caps have not yet been
+    /// observed for `canon` (even when `effort_caps` holds a partial 400-retry entry). Bounded by
+    /// 1 s timeout, 256 KiB cap, and 60 s negative cache; never triggers a load.
+    pub(crate) async fn ensure_runtime_props(&self, model: &str) -> ModelRuntimeCaps {
+        use chat_template_caps::reasoning_effort::{encode_query_component, EffortCaps};
+        use http_body_util::BodyExt as _;
+
+        let canon = self.canon_model(model);
+        {
+            let inner = self.lock();
+            if let Some(mc) = inner.model_caps.get(&canon) {
+                if mc.props_observed {
+                    return mc.clone();
+                }
+            }
+            if inner
+                .props_neg_until
+                .get(&canon)
+                .is_some_and(|until| Instant::now() < *until)
+            {
+                return inner.model_caps.get(&canon).cloned().unwrap_or_default();
+            }
+        }
+        if !self.is_model_loaded(&canon) {
+            return self.model_runtime_caps(&canon);
+        }
+        let encoded = encode_query_component(&canon);
+        let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
+        let probe = async {
+            let req = axum::http::Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .ok()?;
+            let resp = self.client.request(req).await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let collected = http_body_util::Limited::new(resp.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
+            let effort = EffortCaps::from_props_json(&val);
+            let runtime = parse_props_runtime_caps(&val);
+            Some((effort, runtime))
+        };
+        match tokio::time::timeout(Duration::from_secs(1), probe).await {
+            Ok(Some((maybe_caps, runtime))) => {
+                self.merge_props_caps(&canon, runtime);
+                if let Some(caps) = maybe_caps {
+                    self.effort_caps.insert(canon.clone(), caps);
+                }
+            }
+            _ => {
+                self.lock()
+                    .props_neg_until
+                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+            }
+        }
+        self.model_runtime_caps(&canon)
+    }
+
+    /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
+    /// is already loaded, under a single 1 s total timeout with 60 s negative caching on failure.
+    pub(crate) async fn fetch_effort_caps(
+        &self,
+        model: &str,
+    ) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
+        use chat_template_caps::reasoning_effort::{
+            encode_query_component, CacheLookup, EffortCaps,
+        };
+        use http_body_util::BodyExt as _;
+
+        let canon = self.canon_model(model);
+        match self.effort_caps.lookup(&canon) {
+            CacheLookup::Hit(cached) => return Some(cached),
+            CacheLookup::NegativeHit => return None,
+            CacheLookup::Miss => {}
+        }
+        if !self.is_model_loaded(&canon) {
+            return None;
+        }
+        let encoded = encode_query_component(&canon);
+        let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
+        let probe = async {
+            let req = axum::http::Request::builder()
+                .method(axum::http::Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .ok()?;
+            let resp = self.client.request(req).await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let collected = http_body_util::Limited::new(resp.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
+            let effort = EffortCaps::from_props_json(&val);
+            let runtime = parse_props_runtime_caps(&val);
+            Some((effort, runtime))
+        };
+        match tokio::time::timeout(Duration::from_secs(1), probe).await {
+            Ok(Some((maybe_caps, runtime))) => {
+                self.merge_props_caps(&canon, runtime);
+                if let Some(caps) = maybe_caps {
+                    self.effort_caps.insert(canon, caps.clone());
+                    Some(caps)
+                } else {
+                    self.effort_caps.insert_negative(canon);
+                    None
+                }
+            }
+            _ => {
+                self.lock()
+                    .props_neg_until
+                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+                self.effort_caps.insert_negative(canon);
+                None
+            }
         }
     }
 
@@ -644,8 +926,15 @@ impl Gate {
                         match tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
                         {
                             Ok(Ok(collected)) => {
-                                match inference_admission::parse_listing(&collected.to_bytes()) {
-                                    Some(listing) => Read::Listing(listing),
+                                let raw = collected.to_bytes();
+                                match inference_admission::parse_listing(&raw) {
+                                    Some(listing) => {
+                                        let parsed_caps = parse_listing_runtime_caps(&raw);
+                                        for (id, has_vision, ctx_size) in parsed_caps {
+                                            self.merge_listing_caps(&id, has_vision, ctx_size);
+                                        }
+                                        Read::Listing(listing)
+                                    }
                                     None => Read::Failed,
                                 }
                             }
@@ -695,6 +984,12 @@ impl Gate {
         let a = Sha256::digest(given.as_bytes());
         let b = Sha256::digest(token.as_bytes());
         a.as_slice().ct_eq(b.as_slice()).into()
+    }
+
+    /// Whether the caller proved a configured lane token or the admin token (noevia#4178).
+    pub(crate) fn has_valid_token(&self, headers: &HeaderMap) -> bool {
+        crate::queue::lane_of_request(self, headers) != crate::queue::Lane::Unproven
+            || self.admin(headers)
     }
 }
 
@@ -1019,6 +1314,11 @@ pub async fn run(
             ("default_class", gate.cfg.default_class.as_str().into()),
             ("user_token", gate.cfg.user_token.is_some().into()),
             ("agent_token", gate.cfg.agent_token.is_some().into()),
+            (
+                "hermes_agent_token",
+                gate.cfg.hermes_agent_token.is_some().into(),
+            ),
+            ("require_token", gate.cfg.require_token.into()),
             ("slots", gate.cfg.policy.slots.into()),
         ],
     );
@@ -1396,6 +1696,90 @@ pub(crate) fn client_label(headers: &HeaderMap) -> String {
         .to_owned()
 }
 
+fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
+    let props_has_vision = v
+        .get("modalities")
+        .and_then(|m| m.get("vision"))
+        .and_then(serde_json::Value::as_bool);
+    let caps = v
+        .get("chat_template_caps")
+        .and_then(serde_json::Value::as_object);
+    let supports_tools = caps
+        .and_then(|c| c.get("supports_tools"))
+        .and_then(serde_json::Value::as_bool);
+    let supports_preserve_reasoning = caps
+        .and_then(|c| c.get("supports_preserve_reasoning"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let props_ctx_size = v
+        .get("default_generation_settings")
+        .and_then(|d| d.get("n_ctx"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0);
+    ModelRuntimeCaps {
+        props_observed: true,
+        props_has_vision,
+        props_ctx_size,
+        listing_has_vision: None,
+        listing_ctx_size: None,
+        supports_tools,
+        supports_preserve_reasoning,
+    }
+}
+
+fn parse_listing_runtime_caps(body: &[u8]) -> Vec<(String, Option<bool>, Option<u32>)> {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(data) = val.get("data").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in data.iter().take(inference_admission::listing::MAX_ROWS) {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let args: Option<Vec<&str>> = item
+            .get("status")
+            .and_then(|s| s.get("args"))
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect());
+        let mut has_vision = None;
+        let mut ctx_size = None;
+        if let Some(ref args) = args {
+            let mmproj = args
+                .iter()
+                .any(|a| *a == "--mmproj" || *a == "-mm" || a.starts_with("--mmproj="));
+            has_vision = Some(mmproj);
+            let flag_u32 = |names: &[&str]| -> Option<u32> {
+                for (i, arg) in args.iter().enumerate() {
+                    for name in names {
+                        if *arg == *name {
+                            if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) {
+                                return Some(v);
+                            }
+                        } else if let Some(rest) = arg.strip_prefix(&format!("{name}=")) {
+                            if let Ok(v) = rest.parse::<u32>() {
+                                return Some(v);
+                            }
+                        }
+                    }
+                }
+                None
+            };
+            let ctx = flag_u32(&["--ctx-size", "-c"]).filter(|&n| n > 0);
+            let unified = args.iter().any(|a| *a == "--kv-unified" || *a == "-kvu");
+            let parallel = flag_u32(&["--parallel", "-np"]).unwrap_or(1).max(1);
+            ctx_size = ctx.map(|c| if unified { c } else { (c / parallel).max(1) });
+        }
+        if has_vision.is_some() || ctx_size.is_some() {
+            out.push((id.to_owned(), has_vision, ctx_size));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1474,5 +1858,30 @@ mod tests {
         assert_eq!(client_label(&h), "web");
         h.insert("x-noevia-client", "Web\"x".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
+    }
+}
+
+#[cfg(test)]
+mod route_list {
+    use super::ROUTES;
+
+    #[test]
+    fn every_route_in_the_source_is_listed() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "/-_".contains(c);
+        for entry in std::fs::read_dir(src).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            for part in text.split('"') {
+                let route = (part.starts_with("/gate/v1") || part.starts_with("/internal/"))
+                    && !part.ends_with('/')
+                    && part.chars().all(plain);
+                if route {
+                    assert!(ROUTES.contains(&part), "add {part} to ROUTES");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > ROUTES.len(), "the sources were not read: {seen}");
     }
 }

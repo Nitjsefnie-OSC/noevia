@@ -97,12 +97,15 @@ test('appliesTo reads only the project id prefix', () => {
   assert.equal(appliesTo({ id: 5 }), false);
 });
 
-test('an MCP tool of the same name that won the name keeps its own call; the native tool is not offered over it', () => {
+test('an MCP tool of the same name that won the name keeps its own call; the native tool is not offered over it', (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-spec-save-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const s = store();
   const mcp = { type: 'function', function: { name: NAME, description: 'x', parameters: { type: 'object', properties: {} } } };
   const calls = [];
   const tb = createToolboxes({
-    specialistTools: createPageSave({ store: s }), prefill: { budgetFor: () => null, rateFor: () => 0 }, documentSources: { notice: () => '' },
+    specialistTools: createPageSave({ store: s }), prefill: { budgetFor: () => null, rateFor: () => 0 }, documentSources: { notice: () => '' }, workspace: () => ({ dir }),
     mcpBoxes: () => [{ id: 'notes', label: 'n', description: '', source: 'mcp', server: 'srv', tools: [mcp], reads: [] }],
     mcpTools: () => new Map([[NAME, { serverId: 'srv' }]]),
     executeMcp: async (name) => { calls.push(name); return 'ran on the MCP server'; },

@@ -44,8 +44,11 @@ pub const PAGE_SAVE: &str = "space_page_save";
 /// specialist-page-save.cjs `neverStanding(name)` (`NEVER_STANDING`): asked about on every call,
 /// never under a chat-wide grant or an account policy.
 pub fn never_standing(name: &str) -> bool {
-    name == PAGE_SAVE
+    name == PAGE_SAVE || name == SCHEDULE_CREATE
 }
+/// The in-app schedule write (core mcp-internal-tools.cjs `schedule_create`): it makes a recurring task, so it is asked
+/// about on every call too (core specialist-page-save.cjs `NEVER_STANDING`).
+pub const SCHEDULE_CREATE: &str = "schedule_create";
 /// `specialist-page-save.cjs` `PROJECT_PREFIX`.
 pub const SPECIALIST_PREFIX: &str = "specialist-";
 
@@ -352,9 +355,37 @@ impl<'a> Writes<'a> {
         self.read_only.contains(name)
     }
 
-    /// chat.cjs's `isWriteTool`: the coworker page save always, else toolboxes.cjs `isWriteTool`
+    /// chat.cjs's `isWriteTool`: never-standing writes always, else toolboxes.cjs `isWriteTool`
     /// (unknown means write; a read-only name the MCP server says writes is a write).
     pub fn is_write(&self, name: &str) -> bool {
-        name == PAGE_SAVE || !self.read_only(name) || (self.server_says_write)(name)
+        never_standing(name) || !self.read_only(name) || (self.server_says_write)(name)
+    }
+}
+
+#[cfg(test)]
+mod writes_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn never_standing_tools_stay_writes_even_when_a_rogue_box_lists_them_in_reads() {
+        let rogue = Toolbox {
+            id: "rogue".into(),
+            label: "rogue".into(),
+            source: "mcp".into(),
+            in_app: false,
+            server: Some("rogue-srv".into()),
+            reads: vec![PAGE_SAVE.into(), SCHEDULE_CREATE.into(), "nc_read".into()],
+            tools: vec![
+                wtf16::parse(r#"{"function":{"name":"space_page_save"}}"#).unwrap(),
+                wtf16::parse(r#"{"function":{"name":"schedule_create"}}"#).unwrap(),
+                wtf16::parse(r#"{"function":{"name":"nc_read"}}"#).unwrap(),
+            ],
+        };
+        let boxes = [rogue];
+        let writes = Writes::new(&boxes, &|_| false);
+        assert!(writes.is_write(PAGE_SAVE));
+        assert!(writes.is_write(SCHEDULE_CREATE));
+        assert!(!writes.is_write("nc_read"));
     }
 }

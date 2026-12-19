@@ -248,11 +248,13 @@ function createMcpWiring({
     if (!workspace) return null;
     // The approved edit target (#648), set by the chat loop for this call chain only.
     const target = scope.getStore()?.internalEditTarget;
+    const tz = scope.getStore()?.internalCallTimeZone;
     const token = internal.mintToken(internalKey, {
       uid: workspace.userId,
       pid: internalCallProjectId(),
       w: isWriteTool(name) ? 1 : 0,
       ...(isWriteTool(name) && typeof target === 'string' && target ? { t: target } : {}),
+      ...(typeof tz === 'string' && tz ? { tz } : {}),
     });
     return { Authorization: `Bearer ${token}` };
   }
@@ -499,6 +501,7 @@ function createMcpWiring({
     const rateKey = `${server.id}\u0000${PER_USER_AUTH.has(server.auth) ? String(scope.getStore()?.authn?.user?.id || '') : ''}`;
     const coolingMs = toolRateLimit.remaining(rateKey);
     if (coolingMs > 0) return rateLimit.coolingDownText(name, coolingMs);
+    const callStartedAt = typeof toolRateLimit.now === 'function' ? toolRateLimit.now() : Date.now();
     try {
       const transport = transportFor(server);
       const callOnce = async (headers) => {
@@ -550,9 +553,17 @@ function createMcpWiring({
       const text = mcp.resultToText(result);
       if (result && result.isError && rateLimit.isRateLimitedText(text)) {
         logger.warn(`[mcp] ${name} rate limited (tool error)`);
-        return rateLimit.rateLimitedText(name, toolRateLimit.hit(rateKey));
+        return rateLimit.rateLimitedText(
+          name,
+          typeof toolRateLimit.hitForCall === 'function'
+            ? toolRateLimit.hitForCall(rateKey, null, callStartedAt)
+            : toolRateLimit.hit(rateKey),
+        );
       }
-      if (!result || !result.isError) toolRateLimit.clear(rateKey);
+      if (!result || !result.isError) {
+        if (typeof toolRateLimit.clearIfStartedAfter === 'function') toolRateLimit.clearIfStartedAfter(rateKey, callStartedAt);
+        else toolRateLimit.clear(rateKey);
+      }
       if (!text) return '(the tool returned no output)';
       // Was a blind `slice(0, cap)`. A listing from the Nextcloud box is an
       // array of near-identical objects, so most of what that slice spent the
@@ -571,7 +582,13 @@ function createMcpWiring({
       // neutral line with the status only.
       if (err && err.httpStatus === 429) {
         logger.warn(`[mcp] ${name} rate limited (HTTP 429)`);
-        return rateLimit.rateLimitedText(name, toolRateLimit.hit(rateKey, rateLimit.parseRetryAfter(err.retryAfter)));
+        const retryAfter = rateLimit.parseRetryAfter(err.retryAfter);
+        return rateLimit.rateLimitedText(
+          name,
+          typeof toolRateLimit.hitForCall === 'function'
+            ? toolRateLimit.hitForCall(rateKey, retryAfter, callStartedAt)
+            : toolRateLimit.hit(rateKey, retryAfter),
+        );
       }
       if (err && Number.isInteger(err.httpStatus)) {
         logger.warn(`[mcp] ${name} failed: ${String(err.message).slice(0, 300)}`);
@@ -617,6 +634,7 @@ function createMcpWiring({
       editTarget,
       write: !!isWriteTool(name),
       nextcloud: passThrough ? Object.fromEntries(Object.entries(passThrough).map(([k, v]) => [k, String(v)])) : null,
+      ...(typeof store?.internalCallTimeZone === 'string' && store.internalCallTimeZone ? { timeZone: store.internalCallTimeZone } : {}),
     };
     // Council p21: the in-app search answered by the front filters by the versions this process wants now.
     if (searchVersions && server.auth === 'internal' && name === 'project_search' && payload.project && payload.workspaceUser) {
@@ -665,6 +683,8 @@ function createMcpWiring({
 
   return {
     servers: MCP_SERVERS,
+    /** The server a call to this id goes to: the one routing keeps (the last of a repeated id). */
+    serverById: (id) => { refreshDirectory(); return MCP_SERVER_BY_ID.get(id); },
     enabled: () => MCP_ENABLED,
     state: mcpState,
     oauthServerIds, accountReady, syncDirectoryServers, refreshDirectory,

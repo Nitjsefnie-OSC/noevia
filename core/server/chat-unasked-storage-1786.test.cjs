@@ -28,6 +28,9 @@ const UNASKED = /does not ask about the person's stored files/;
 
 async function turn(t, message, gateDecision, { connected = ['gdrive'], tools = [DRIVE_TOOL, CORE_TOOL] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-1786-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   const res = new EventEmitter();
   res.writeHead = () => {}; res.write = () => {}; res.end = () => { res.writableEnded = true; res.emit('finish'); };
   const requests = [], gateCalls = [];

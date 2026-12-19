@@ -98,6 +98,8 @@ pub const CLOUD_UNREAD: &str = "the account's routing cloud provider could not b
 pub const NO_CATALOGUE: &str = "the runtime tool catalogue could not be read or offers no tool";
 pub const UNSUPPORTED: &str =
     "the row is not one the provider host takes (default, machine or sign-in transport)";
+/// noevia#4176: why a Diary turn on a row that is not on this box is refused here.
+pub const DIARY_ROW: &str = "This provider is not on this box's private list: Diary chats only use the built-in model or your Inference machines.";
 /// Why a provider-row turn has no client (see [`provider_client`]).
 pub const NO_CLIENT: &str = "the redirect-refusing engine client could not be built";
 /// noevia-rs#953: what the client is told when the row's address fails the address rules.
@@ -172,6 +174,12 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     let Some(row) = f.row else {
         return Plan::Refuse(ROW_MISSING);
     };
+    // noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) goes only to the built-in router or an Inference
+    // machine, and neither is this front's row: any row that gets here is refused for it, whatever its address (a loopback
+    // address says where the first hop is, not where the text ends up). Core refuses these first; this is the front's own check.
+    if diary_frame(p) {
+        return Plan::Refuse(DIARY_ROW);
+    }
     if p.manager_enabled || p.model_lease || p.title.enabled {
         return Plan::Refuse(LOCAL_ENGINE);
     }
@@ -237,6 +245,19 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
         },
         None => Plan::Provider(Box::new(c)),
     }
+}
+
+/// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
+fn diary_frame(p: &Prepared) -> bool {
+    p.space_id
+        .as_deref()
+        .is_some_and(policy_leaves::diary_scope::is_diary_space)
+        || p.chat_id
+            .as_deref()
+            .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
+        || p.project_id.as_deref().is_some_and(|id| {
+            chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
+        })
 }
 
 /// core provider-egress.cjs `withoutUserinfo(url)`: the address without its user information (unchanged when it
@@ -441,7 +462,7 @@ pub enum Setup {
 pub struct ProviderTurn {
     cut: Cut,
     rows: FrontRows<AppAccounts>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     default_id: String,
     /// #844 PR-B: an external row's or a cloud route's egress gate.
     egress: Option<chat_turn::egress::Egress>,
@@ -455,7 +476,7 @@ impl ProviderTurn {
     }
 
     /// The engine client the front host of this turn must use (no proxy, no redirect followed).
-    pub fn client(&self) -> reqwest::Client {
+    pub fn client(&self) -> crate::egress::Client {
         self.client.clone()
     }
 
@@ -803,7 +824,7 @@ pub fn read_facts<A: Accounts>(
 pub async fn row_client(
     data_dir: Option<&Path>,
     url: &str,
-) -> Result<reqwest::Client, &'static str> {
+) -> Result<crate::egress::Client, &'static str> {
     use crate::provider_probe::{check_row_address, pinned_client, Refusal};
     let deadline = tokio::time::Instant::now() + ADDRESS_DEADLINE;
     match check_row_address(data_dir, url, deadline).await {
@@ -821,13 +842,13 @@ pub async fn row_client(
 /// client that follows redirects.
 ///
 /// [`ProviderHost`]: chat_upstream::host::ProviderHost
-pub fn provider_client() -> Option<reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+pub fn provider_client() -> Option<crate::egress::Client> {
+    static CLIENT: std::sync::OnceLock<Option<crate::egress::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })

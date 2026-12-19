@@ -13,7 +13,7 @@ function DropdownMenuContent({ className, sideOffset = 6, collisionPadding = 8, 
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        className={cn('z-overlay min-w-44 rounded-lg bg-popover p-1 text-popover-foreground shadow-overlay', className)}
+        className={cn('z-overlay max-h-(--radix-dropdown-menu-content-available-height) min-w-44 overflow-y-auto overscroll-contain rounded-lg scroll-cue-y p-1 text-popover-foreground shadow-overlay', className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>

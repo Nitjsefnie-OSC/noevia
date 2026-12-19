@@ -6,9 +6,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
-import { ConnectorsSection } from './ConnectorsSection';
 import { MfaSection } from './MfaSection';
-import { StorageSection } from './StorageSection';
+export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import '../i18n/engine';
 import {
@@ -34,7 +33,6 @@ import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
-import { go } from './routes';
 
 // Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
 // StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
@@ -300,27 +298,6 @@ export function AccountPane() {
 
 export { ConnectorsSection } from './ConnectorsSection';
 
-/** Integrations: storage and Google Drive, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
- *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
-export function IntegrationsPane() {
-  return (
-    <>
-      <StorageSection />
-      <ConnectorsSection />
-      <AiServicesMoved />
-    </>
-  );
-}
-
-function AiServicesMoved() {
-  const t = useT();
-  return (
-    <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
-      <Button variant="secondary" className="self-start" onClick={() => { go('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
-    </Section>
-  );
-}
-
 export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const t = useT();
   const session = useContext(SessionContext);
@@ -399,9 +376,11 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           </Row>
         )}
       </Section>
-      <Section title={t('settingsPage.yourData')} hint={t('settings.privacy.dataHint')}>
+      {/* No heading of its own: "Your data" is the section below. */}
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-fg-subtle">{t('settings.privacy.dataHint')}</p>
         {onOpenData && <Button variant="secondary" className="self-start" onClick={onOpenData}>{t('settings.privacy.openData')}</Button>}
-      </Section>
+      </div>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
   );
@@ -435,9 +414,17 @@ export function EnginePane() {
       <AutoRolesEditor />
       <Section title={t('settings.engine.thinking')} hint={admin ? t('settings.engine.thinkingHint') : t('settings.engine.thinkingMember')}>
         {reasoningError ? <LoadFailed /> : (
-          <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
-            onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
-            options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+          <>
+            <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
+              onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
+              options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+            <div className="flex flex-col gap-1">
+              <Choice label={t('settings.engine.maxEffort')} value={(reasoning?.maxEffort ?? 'high') as 'low' | 'default' | 'high'} disabled={!reasoning?.admin}
+                onChange={(v) => void put('/api/reasoning-settings', { maxEffort: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, maxEffort: v }); setStatus(t('settings.saved')); }).catch(fail)}
+                options={[['low', t('settings.engine.effortLow')], ['default', t('settings.engine.effortAuto')], ['high', t('settings.engine.effortHigh')]] as const} />
+              <p className="text-xs text-fg-subtle">{t('settings.engine.maxEffortHint')}</p>
+            </div>
+          </>
         )}
       </Section>
       <Section title={t('settings.engine.sampling')}>
@@ -468,7 +455,7 @@ export function AdvancedPane() {
   const [on, setOn] = useUnfinishedSetting();
   return (
     <Section title="Unfinished features (this browser only)" hint="For testing the parts of Noevia that are not connected yet. Saved in this browser only: it changes nothing on the server and nothing for anyone else. The server's own feature switches are under Features.">
-      <Row label="Show unfinished features in this browser" hint="Shows previews with sample data (marked Sample or Preview): the Agents composer and access rules, the Diary preview, Vault notes and more. Off keeps only what works.">
+      <Row label="Show unfinished features in this browser" hint="Shows features that work but are still in beta: the Stream and Console layouts and the Run panel on Agents, and Diary for an account that has it off. Off keeps only the finished ones.">
         <Switch aria-label="Show unfinished features in this browser" checked={on} onCheckedChange={setOn} />
       </Row>
     </Section>

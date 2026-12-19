@@ -110,7 +110,7 @@ impl Kind {
 
 /// The per-process directory: its HTTP client and the hour-long answer cache.
 pub struct Directory {
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     sources: Sources,
     cache: Mutex<HashMap<String, (Instant, Vec<JValue>)>>,
 }
@@ -131,8 +131,8 @@ pub enum SkillFetch {
 
 impl Directory {
     pub fn new(sources: Sources) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .timeout(DEADLINE)
             .build()
@@ -208,14 +208,12 @@ impl Directory {
             .host_str()
             .ok_or(SkillFetch::Unreachable)?
             .to_string();
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let mut builder = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .timeout(DEADLINE);
         let pinned = vet_skill_target(&parsed, qa, |name, port| async move {
-            Ok(tokio::net::lookup_host((name.as_str(), port))
-                .await?
-                .collect())
+            crate::egress::lookup_host(name.as_str(), port).await
         })
         .await?;
         if let Some(found) = pinned {

@@ -190,7 +190,7 @@ test('#1863 already loaded: the turn is unchanged (no load, same request)', asyn
   assert.deepEqual(out.engine.loads(), []);
   assert.equal(out.events.some((e) => e.type === 'status' && e.id === 'loadingModel'), false);
   const control = await turn(t, { roles: TWO, states: { 'synthetic-fast': 'loaded', 'synthetic-smart': 'unloaded' } });
-  const chat = (o) => { const b = o.upstream.find((r) => r.url.includes('/chat/completions')).body; return JSON.stringify({ ...b, model: null }); };
+  const chat = (o) => { const b = o.upstream.find((r) => r.url.includes('/chat/completions')).body; const m = b.model; return JSON.stringify({ ...b, model: null }).replaceAll(m, '<MODEL>'); };
   assert.equal(chat(out), chat(control), 'same upstream request apart from the model name');
 });
 

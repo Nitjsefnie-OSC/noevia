@@ -16,10 +16,16 @@ fn shapes() -> &'static [Regex] {
             // Google access and refresh tokens.
             r"ya29\.[A-Za-z0-9_\-\.]+",
             r"1//[A-Za-z0-9_\-]{8,}",
+            // OpenAI keys (`sk-…`, `sk-proj-…`); `sk-ant-` is caught above first.
+            r"sk-[A-Za-z0-9_\-]{20,}",
+            // OpenAI OAuth refresh tokens (`rt_…`), in case an upstream error ever echoes one.
+            r"rt_[A-Za-z0-9_\-\.]{20,}",
             // A bearer header.
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=+/]{8,}",
             // A JWT.
             r"eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*",
+            // Credentials in a URL (`//user:secret@`), e.g. the egress grant in a proxy URL a CLI prints.
+            r"//[^\s/@:]+:[^\s/@]{8,}@",
         ]
         .iter()
         .filter_map(|p| Regex::new(p).ok())
@@ -122,6 +128,25 @@ mod tests {
     }
 
     #[test]
+    fn openai_key_and_refresh_token_shapes_are_redacted() {
+        let s = "k sk-proj-AbCdEf0123456789_xyz-ABCDEFGH o sk-0123456789abcdefghijKL r rt_0123456789abcdef.ghij-KLMN e";
+        let r = redact(s);
+        for t in ["sk-proj-", "sk-0123", "rt_0123"] {
+            assert!(!r.contains(t), "{t} in {r}");
+        }
+        assert_eq!(r.matches(MARK).count(), 3, "{r}");
+        // Short look-alikes and the device code stay readable.
+        for keep in [
+            "sk-short",
+            "rt_short",
+            "SYNT-H3TIC",
+            "https://auth.openai.com/codex/device",
+        ] {
+            assert_eq!(redact(keep), keep);
+        }
+    }
+
+    #[test]
     fn the_tail_after_the_last_space_is_held() {
         assert_eq!(held_tail("Paste code > "), 0);
         assert_eq!(held_tail("token sk-ant-o"), 8);
@@ -137,5 +162,19 @@ mod tests {
         assert!(v.contains("\nhttps://claude.ai/oauth?x=1\n"));
         assert!(v.contains("click"));
         assert!(!v.contains('\x1b'));
+    }
+}
+
+#[cfg(test)]
+mod url_credential_tests {
+    #[test]
+    fn a_proxy_url_s_grant_token_is_redacted() {
+        let tok = "0123456789abcdef".repeat(4);
+        let out = super::redact(&format!("proxy http://cli:{tok}@cli-egress:8041 ok"));
+        assert!(!out.contains(&tok), "{out}");
+        assert!(out.contains("[redacted]cli-egress:8041"), "{out}");
+        // A sign-in URL without credentials is untouched.
+        let url = "https://claude.ai/oauth/authorize?code=true&state=s1";
+        assert_eq!(super::redact(url), url);
     }
 }

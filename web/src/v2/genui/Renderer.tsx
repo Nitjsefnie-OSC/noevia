@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, CircleDashed, Loader2, X } from 'lucide-react';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
@@ -19,7 +18,7 @@ import '../i18n/chat';
 /** What became of an answer the card handed over (see use-chat answerUi). */
 export type AnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 type Submit = (nodeId: string, event: UiAnswerEvent, value: Record<string, unknown>) => void;
-/** `locked`: answered, closed, a preview or waiting for its reply to finish (controls disabled). `busy`: the answer is on its way
+/** `locked`: answered, closed, waiting for its reply to finish (controls disabled). `busy`: the answer is on its way
  *  (controls ignore input but keep focus, so a failed send leaves focus where it was). */
 interface Ctl { locked: boolean; busy: boolean; answer?: UiAnswer; submit: Submit }
 
@@ -365,10 +364,6 @@ export interface GenUiProps {
   fallback?: string;
   /** The reply read outside content (web, mail, files) before this card. */
   untrusted?: boolean;
-  /** Also draw the experimental types (Show unfinished). The server never sends them. */
-  experimental?: boolean;
-  /** A front-end preview (the switch is off, Show unfinished is on): drawn read-only with a Preview badge. */
-  preview?: boolean;
   /** The answer the user turn after this reply gave (and whether it is still on its way). */
   answer?: UiAnswer;
   answerPending?: boolean;
@@ -383,8 +378,8 @@ export interface GenUiProps {
 type Phase = 'idle' | 'sending' | 'failed' | 'invalid' | 'refused';
 
 /** A `ui` message part. An invalid spec renders the plain-text fallback instead (never throws). */
-export function GenUi({ uiId, spec, fallback, untrusted, experimental = false, preview = false, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
-  const result = useMemo(() => validateSpec(spec, { experimental }), [spec, experimental]);
+export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
+  const result = useMemo(() => validateSpec(spec), [spec]);
   const [phase, setPhase] = useState<Phase>('idle');
   const busyRef = useRef(false);
   const asked = useRef(false);
@@ -413,12 +408,11 @@ export function GenUi({ uiId, spec, fallback, untrusted, experimental = false, p
       if (r !== 'locked') asked.current = false; // focus stays on the control that sent it
     }, () => { busyRef.current = false; asked.current = false; setPhase('failed'); });
   };
-  const ctl: Ctl = { locked: preview || waiting || answered || shut, busy: sending, answer: answered ? answer : undefined, submit };
-  const status = preview || waiting ? '' : answered ? answeredText(s, answer!) : sending ? t('chat.genui.sending') : shut ? t('chat.genui.notAnswered') : '';
+  const ctl: Ctl = { locked: waiting || answered || shut, busy: sending, answer: answered ? answer : undefined, submit };
+  const status = waiting ? '' : answered ? answeredText(s, answer!) : sending ? t('chat.genui.sending') : shut ? t('chat.genui.notAnswered') : '';
   const problem = answered || sending || shut ? '' : phase === 'failed' ? t('chat.genui.sendFailed') : phase === 'invalid' ? t('chat.genui.answerInvalid') : '';
   return (
     <div data-genui={uiId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
-      {preview && <div><Badge variant="outline" title={t('chat.genui.previewTitle')}>{t('chat.genui.preview')}</Badge></div>}
       {untrusted && <p role="note" data-genui-untrusted className="m-0 text-xs text-fg-muted">{t('chat.genui.untrustedNote')}</p>}
       {s.nodes.map((n, i) => <Node key={i} n={n} ctl={ctl} />)}
       {status && <p ref={statusRef} tabIndex={-1} role="status" data-genui-status className="m-0 text-sm text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">{status}</p>}

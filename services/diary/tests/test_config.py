@@ -97,3 +97,12 @@ def test_app_state_gives_each_role_its_own_setting_keys_and_fallback_2099(monkey
     finally:
         state.llm_main.close()
         state.llm_aux.close()
+
+from pathlib import Path
+
+
+def test_default_diary_system_prompt_identifies_novie_inside_noevia():
+    prompt_path = Path(__file__).resolve().parent.parent / "config" / "prompts" / "system.md"
+    text = prompt_path.read_text(encoding="utf-8")
+    assert "You are Novie" in text
+    assert "living inside Noevia" in text

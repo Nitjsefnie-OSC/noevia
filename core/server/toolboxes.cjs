@@ -134,6 +134,8 @@ function createToolboxes({
   documentSources, workspace = () => null, executeMcp = async (name) => `ERROR: unknown tool "${name}"`,
   // A coworker conversation's page tool (specialist-page-save.cjs): offered by the PROJECT, never by a box.
   specialistTools = null,
+  // noevia#4159: whether an MCP server id answers off this server (diary-scope.cjs `remoteServer`).
+  serverRemote = () => true,
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -362,7 +364,7 @@ function createToolboxes({
     return [...new Set(ids)];
   }
 
-  async function runToolCall(project, name, rawArgs, allowed, signal, fail, { editTarget, chatKey, exchangeKey, routes } = {}) {
+  async function runToolCall(project, name, rawArgs, allowed, signal, fail, { editTarget, chatKey, exchangeKey, routes, timeZone } = {}) {
     // A model can name a tool it was never offered — by hallucination, or from
     // a box the project has since deselected mid-conversation. Enforce the
     // resolved list here rather than trusting that whatever was sent upstream is
@@ -388,7 +390,8 @@ function createToolboxes({
     // survive — and two interleaved chats each keep their own project (see the scope test).
     // An approved project file edit also carries the digest of the path its card showed (#648);
     // only noevia's own server receives it, inside its capability token.
-    const runMcp = (serverId) => scope.run({ ...scope.getStore(), internalCallProject: project || null, internalEditTarget: typeof editTarget === 'string' ? editTarget : null }, () => executeMcp(name, args, signal, serverId));
+    const tz = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : (scope.getStore()?.internalCallTimeZone || null);
+    const runMcp = (serverId) => scope.run({ ...scope.getStore(), internalCallProject: project || null, internalEditTarget: typeof editTarget === 'string' ? editTarget : null, ...(tz ? { internalCallTimeZone: tz } : {}) }, () => executeMcp(name, args, signal, serverId));
     // A name the resolved list took from an MCP box goes to THAT box's server (#865), never to
     // whichever server or built-in first claims the name: the model was shown that server's tool.
     // Only where it was offered: an MCP tool of the same name that won the name (routes) keeps its own call.
@@ -454,6 +457,30 @@ function createToolboxes({
   // Drive, MCP) report failure with their own fixed prefixes ("ERROR: " /
   // "ERROR from tool: "), matched exactly and case-sensitively, so a successful
   // result that merely begins with the word "Error" is never a failure.
+  /** Whether `name` goes to an MCP server that answers off this server, by the route the offer gave or the server that
+   *  offers the name. A Drive tool is one; a built-in, a Kiwix tool or an unknown name is not. */
+  function remoteMcp(name, options) {
+    const route = options?.routes instanceof Map ? options.routes.get(name) : undefined;
+    if (typeof route === 'string' && route) return serverRemote(route) === true;
+    if (kiwixTools?.names.has(name)) return false;
+    // The owner's Google account is off this server: Drive is held back like any remote tool (pending the owner's confirmation).
+    if (driveTools?.names.has(name)) return true;
+    const offered = mcpTools().get(name);
+    return !!offered && serverRemote(offered.serverId) === true;
+  }
+  /** Diary scope or a chat that has used the Diary; any doubt about either counts as yes. */
+  async function diaryRestricted(project, chatKey, options) {
+    const diary = require('./diary-scope.cjs');
+    try {
+      // The turn's own answer first (chat.cjs reads the space, the project and the chat id together); then the same
+      // rule over what the call carries: the chat key as chat and as space, and the turn's space and project.
+      if (options?.diaryScope === true) return true;
+      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id || options?.projectId, chatId: chatKey })) return true;
+      if (diary.isDiaryScope({ spaceId: options?.spaceId })) return true;
+      return await diary.diaryTouched({ workspace: workspace(), chatId: chatKey, spaceId: chatKey, history: [] });
+    } catch { return true; }
+  }
+
   async function executeToolCall(project, name, rawArgs, allowed, signal, outcome = {}, options = {}) {
     let flagged = false;
     const fail = (text) => { flagged = true; return text; };
@@ -461,7 +488,26 @@ function createToolboxes({
     try {
       // The fence is checked as the call is dispatched, and again at each delegated executor's outbound write.
       const fence = require('./tool-write-fence.cjs');
-      text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
+      // noevia#4074: the chat is marked before a Diary tool runs, so no pick can carry its result off this box
+      // later. A call that cannot be marked is not run.
+      const diary = require('./diary-scope.cjs');
+      let unmarked = false;
+      if (diary.isDiaryTool(name)) {
+        try {
+          diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
+        } catch { unmarked = true; }
+      }
+      // noevia#4159: a tool that sends its request off this server is not run in a Diary scope or a chat that has used the
+      // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
+      const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
+      const heldBack = remote && await diaryRestricted(project, options?.chatKey, options);
+      if (unmarked) {
+        outcome.notRun = true;
+        text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');
+      } else if (heldBack) {
+        outcome.notRun = true;
+        text = fail(diary.REMOTE_TOOL_TEXT);
+      } else text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;
       outcome.notRun = true;

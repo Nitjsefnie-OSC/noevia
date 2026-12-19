@@ -27,14 +27,14 @@ test('no model installed: the home says so; an administrator gets a way to Engin
   await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerFor([]) }, async (d) => {
     await screen(d);
     assert.match(d.text(), /No model is installed on this server yet, so replies cannot start\./);
-    await d.click(d.byText('button', 'Open Engine to add one'));
+    await d.click(d.byText('button', 'Open Models to add one'));
     assert.equal(d.w.location.hash, '#/engine');
   });
   await withDom(server, { role: 'member', hash: '#/chat', handler: handlerFor([]) }, async (d) => {
     await screen(d);
     assert.match(d.text(), /No model is installed on this server yet/);
     assert.match(d.text(), /Ask an administrator to add one\./);
-    assert.equal(d.byText('button', 'Open Engine to add one'), undefined);
+    assert.equal(d.byText('button', 'Open Models to add one'), undefined);
   });
 });
 

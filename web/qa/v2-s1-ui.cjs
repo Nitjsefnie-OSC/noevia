@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Playwright verification for S1-UI (#247, #248, #249, #250, #251, #252):
-// - 1.1: Composer toolbar single-row check (mode toggle/menu top == paperclip top) at 360, 480, 640, 768, 1024 px (sidebar closed and open)
+// - 1.1: Composer toolbar single-row check (model picker top == paperclip top) at 360, 480, 640, 768, 1024 px (sidebar closed and open)
 // - 1.2 + 1.4: Models tab with fixture Chat models, Failed to load row, collapsed->expanded Helper models, and TelemetryStrip (null gpuPercent)
 // - 1.3 + 1.5: Connections (merged single machine card, real host names, plain status labels, cloud unoffered warning + local fallback)
 'use strict';
@@ -58,11 +58,8 @@ async function measureToolbar(p) {
   return p.evaluate(() => {
     const attach = document.querySelector('button[aria-label*="Attach"]');
     const composer = attach ? attach.closest('.rounded-xl') : null;
-    const seg = document.querySelector('[data-mode="chat"]')?.closest('[role="radiogroup"]');
-    const candidates = [
-      document.querySelector('button[data-mode-trigger]'),
-      seg,
-    ].filter(Boolean);
+    // The Chat | Task switch is gone (L38 PR 7a): the toolbar row is measured against the model picker, the control on the right of the same row.
+    const candidates = [document.querySelector('[data-control="model"] button')].filter(Boolean);
     const visibleToggle = candidates.find((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none';
@@ -79,7 +76,7 @@ async function measureToolbar(p) {
       ok: true,
       vw: window.innerWidth,
       composerW: Math.round(cr.width * 10) / 10,
-      toggleKind: visibleToggle.hasAttribute('data-mode-trigger') ? 'menu' : 'segmented',
+      toggleKind: 'model',
       paperclipTop: Math.round(ar.top * 10) / 10,
       toggleTop: Math.round(tr.top * 10) / 10,
       topDiff: Math.round(Math.abs(tr.top - ar.top) * 10) / 10,
@@ -113,37 +110,24 @@ async function measureToolbar(p) {
     for (const w of [360, 480, 640, 768, 1024]) {
       await p.setViewportSize({ width: w, height: 800 });
       await p.waitForTimeout(250);
-      for (const sidebar of ['closed', 'open']) {
+      // A phone has no sidebar (L47), so there is only the one state below the breakpoint.
+      for (const sidebar of w >= 768 ? ['closed', 'open'] : ['closed']) {
         if (w >= 768) {
           await setDesktopSidebar(p, sidebar === 'open');
-        } else {
-          const closeSheet = p.locator('[data-slot="sheet-close"]');
-          if (await closeSheet.count() && await closeSheet.isVisible()) { await closeSheet.click(); await p.waitForTimeout(200); }
-          if (sidebar === 'open') {
-            const hist = p.locator('button[aria-label*="Chats"], button[aria-label*="History"], button[aria-label*="sidebar" i], button[aria-label*="menu" i]').first();
-            if (await hist.count() && await hist.isVisible()) { await hist.click(); await p.waitForTimeout(250); }
-          }
         }
         const m = await measureToolbar(p);
         measurements.push({ width: w, sidebar, ...m });
         check(m.ok && m.topDiff <= 2 && m.sendInsideComposer, `1.1 composer w=${w} sidebar=${sidebar} (${m.toggleKind}, composerW=${m.composerW}, paperclipTop=${m.paperclipTop}, toggleTop=${m.toggleTop}, diff=${m.topDiff}, sendIn=${m.sendInsideComposer})`);
         await shot(p, `after-composer-${w}-${sidebar}`);
-        if (w < 768 && sidebar === 'open') {
-          await p.keyboard.press('Escape');
-          await p.waitForTimeout(200);
-        }
       }
     }
     if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'after-composer-measurements.json'), JSON.stringify(measurements, null, 2));
 
-    // Verify collapsed 2-item Mode menu actually opens at w=480
+    // The Chat | Task switch (segmented control and collapsed menu) is no longer drawn at any width.
     await p.setViewportSize({ width: 480, height: 800 });
     await p.waitForTimeout(200);
-    await p.locator('button[data-mode-trigger]').click();
-    await p.waitForTimeout(200);
-    const menuItems = await p.locator('[role="menuitem"]').count();
-    check(menuItems === 2, `1.1 collapsed mode menu opens with 2 items (got ${menuItems})`);
-    await p.keyboard.press('Escape');
+    check(await p.locator('button[data-mode-trigger], [role="radiogroup"][aria-label="What the next message does"]').count() === 0, '1.1 no Chat | Task switch at w=480');
+    check(!(await p.locator('body').innerText()).includes('Task runs inside a project'), '1.1 no "Task runs inside a project" banner');
 
     // ── 1.2 + 1.4 Models tab + Telemetry strip with fixtures ────────────────────────────
     await p.setViewportSize({ width: 1280, height: 900 });
@@ -202,7 +186,8 @@ async function measureToolbar(p) {
     await p.waitForSelector('[data-model="alpha-27b-q4"]', { timeout: 10000 });
     await p.waitForTimeout(400);
 
-    const modelsText = await p.locator('main').textContent();
+    // The Engine address opens the Settings dialog's Models page (outside main).
+    const modelsText = await p.locator((await p.locator('[data-settings-modal]').count()) ? '[data-settings-modal]' : 'main').textContent();
     check(/GpuNode · Engine up/.test(modelsText), '1.4 telemetry strip prefixes engine host from machines data');
     check(/No active reply/.test(modelsText), '1.3/1.4 telemetry strip replaces bare idle with No active reply');
     check(/GPU: not measured yet/.test(modelsText), '1.4 telemetry strip replaces bare dash with GPU: not measured yet');

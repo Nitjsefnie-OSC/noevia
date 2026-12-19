@@ -14,6 +14,12 @@
 //! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
 //! - The sign-in terminal is SSE down (`GET …/login/{id}/events`) and gated POSTs up
 //!   (`input`, `resize`, `cancel`); PTY bytes are relayed, never logged or kept here.
+//! - Slice 3b, behind `cliTurns` as well: `POST …/claude/turn` runs one owner-started turn in the caller's own
+//!   signed-in Claude Code (the runner's per-account sidecar) and answers SSE: `data: {"t":"turn","ev":{…}}` per event,
+//!   then `data: {"t":"end"}`. `POST …/claude/turn/cancel` stops it; a browser that goes away mid-turn cancels it too.
+//!   The body is exactly `{prompt, model?, effort?}`: any other field (a space, a project, a chat, Diary data) is 400,
+//!   so nothing but what the person typed reaches the CLI. A person at a browser only (session + Origin + CSRF; a
+//!   device token is refused); no schedule, background job or `/v1` caller can start one. The prompt is never logged.
 
 use crate::{identity, reply, App};
 use axum::body::Body;
@@ -21,7 +27,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, Stat
 use axum::response::IntoResponse;
 use cli_runner_proto::{
     Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
-    MAX_INPUT_BYTES,
+    RevokeFailure, TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -33,12 +39,45 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub const PREFIX: &str = "/api/cli-providers";
 /// The runner's answer limit (contract §9: 504 `runner_timeout`).
 const RUNNER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Logout answer limit: above cli-runner's 20 s logout timeout so a timed-out provider revoke still
+/// deletes the local home and returns `revokeConfirmed: false` rather than 504 (#4110).
+const LOGOUT_RUNNER_TIMEOUT: Duration = Duration::from_secs(25);
+/// Account wipe answer limit: covers up to three signed-in CLIs each timing out at 20 s (#4110).
+const WIPE_RUNNER_TIMEOUT: Duration = Duration::from_secs(70);
 /// SSE keep-alive (contract §5.1).
 const PING: Duration = Duration::from_secs(20);
 /// A capability's life: long enough for one request.
 const CAP_MS: i64 = 30_000;
 /// The most an input or resize body may be before it is refused unread.
 const BODY_LIMIT: usize = 16 * 1024;
+/// The most a turn body may be: a prompt of [`MAX_TURN_PROMPT`] bytes with every byte JSON-escaped (`\u00XX`), plus
+/// the other fields. The prompt's own limit is checked after parsing, on the prompt itself (T2 #3975).
+pub(crate) const TURN_BODY_LIMIT: usize = 6 * MAX_TURN_PROMPT + 4 * 1024;
+/// A turn's keep-alive: short, because a write is how a browser that went away is noticed (and its turn cancelled).
+const TURN_PING: Duration = Duration::from_secs(1);
+/// A frame the reader has not taken within this long means it is gone: a connected reader that stopped reading
+/// would otherwise hold the turn, its runner connection and an admission permit (T2 #3975 L1).
+const TURN_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// No turn runs longer: it is cancelled and its stream ends with `{"t":"end","error":"too_long"}` (T2 #3975 L1).
+const TURN_MAX: Duration = Duration::from_secs(30 * 60);
+const TURN_LIMITS: TurnLimits = TurnLimits {
+    ping: TURN_PING,
+    send: TURN_SEND_TIMEOUT,
+    max: TURN_MAX,
+};
+/// How long a turn may take to start: the runner may first start the account's sidecar (up to 15 s), then the CLI.
+const TURN_START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A turn's body: exactly these fields (`deny_unknown_fields`), so no space, project, chat or Diary data rides along.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnBody {
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
 
 /// Where the runner listens and its key file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +117,12 @@ enum Target {
     Input(Cli, String),
     Resize(Cli, String),
     Cancel(Cli, String),
+    /// `POST …/claude/turn` (slice 3b).
+    Turn(Cli),
+    /// `POST …/claude/turn/cancel`.
+    TurnCancel(Cli),
+    /// `PUT …/{cli}/enabled` (S4a): the account's own switch for one sign-in.
+    Enabled(Cli),
 }
 
 impl Target {
@@ -102,6 +147,10 @@ impl Target {
             [_, "login", _, "input"] => Target::Input(cli, login(2)?),
             [_, "login", _, "resize"] => Target::Resize(cli, login(2)?),
             [_, "login", _, "cancel"] => Target::Cancel(cli, login(2)?),
+            // Turns for the CLIs that have them (Claude, Codex, agy).
+            [_, "turn"] if has_turns(cli) => Target::Turn(cli),
+            [_, "turn", "cancel"] if has_turns(cli) => Target::TurnCancel(cli),
+            [_, "enabled"] if has_turns(cli) => Target::Enabled(cli),
             _ => return None,
         })
     }
@@ -111,6 +160,7 @@ impl Target {
         match self {
             Target::List | Target::Events(..) => "GET",
             Target::LoginOne(..) => "DELETE",
+            Target::Enabled(..) => "PUT",
             _ => "POST",
         }
     }
@@ -120,6 +170,7 @@ impl Target {
             Target::List => m == Method::GET || m == Method::HEAD,
             Target::Events(..) => m == Method::GET,
             Target::LoginOne(..) => m == Method::DELETE,
+            Target::Enabled(..) => m == Method::PUT,
             _ => m == Method::POST,
         }
     }
@@ -182,6 +233,21 @@ fn refused(r: Refusal) -> Response<Body> {
             "Something went wrong with the sign-in.",
             "internal",
         ),
+        Refusal::Unavailable => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This program cannot reach its provider from this server right now.",
+            "provider_unreachable",
+        ),
+        Refusal::Starting => {
+            let mut res = coded(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The sign-in service is still starting. Try again in a moment.",
+                "starting",
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            res
+        }
     }
 }
 
@@ -201,6 +267,99 @@ fn unavailable() -> Response<Body> {
     )
 }
 
+/// The account's switches for its sign-ins (S4a). No data directory means no per-account store to hold a
+/// switch (and the switch route answers 503), so nothing is off; a switch file that cannot be read turns every
+/// sign-in off (fail closed: a damaged file never turns a switched-off sign-in back on).
+fn switches(app: &App, user: &str) -> server_projects::cli_provider_prefs::Prefs {
+    use server_projects::cli_provider_prefs::{read_user, Prefs};
+    let Some(root) = app.config.data_dir.as_ref() else {
+        return Prefs::Off(Vec::new());
+    };
+    match server_projects::store::user_dir(root, user) {
+        Ok(dir) => read_user(&dir),
+        Err(_) => Prefs::Unreadable,
+    }
+}
+
+/// The provider object with the account's switch: `enabled` is `true` unless the account switched this sign-in
+/// off. A program that runs no turns (Freebuff) has no switch and is always `true`.
+fn with_enabled(mut v: Value, off: &server_projects::cli_provider_prefs::Prefs) -> Value {
+    let cli = v.get("cli").and_then(Value::as_str);
+    let switchable =
+        cli.is_some_and(|c| server_projects::cli_provider_prefs::SWITCHABLE.contains(&c));
+    let enabled = !switchable || !cli.is_some_and(|c| off.is_off(c));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("enabled".to_owned(), Value::Bool(enabled));
+    }
+    v
+}
+
+/// A turn on a sign-in the account switched off is refused before it reaches the runner.
+fn switched_off() -> Response<Body> {
+    coded(
+        StatusCode::CONFLICT,
+        "This sign-in is turned off in Settings.",
+        "provider_disabled",
+    )
+}
+
+/// `PUT /api/cli-providers/{cli}/enabled` with exactly `{"enabled": true|false}`: the account's switch. It only
+/// records the choice. The sign-in itself (the CLI's credentials in the runner) is never read, signed out or
+/// deleted by it, so turning a sign-in back on needs no new sign-in. It needs no runner, so a person can switch a
+/// sign-in off while the runner is down.
+async fn set_enabled(app: &Arc<App>, user: &str, cli: Cli, body: Body) -> Response<Body> {
+    use server_projects::store::StoreError;
+    let doc = match json_body(body).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let Some(enabled) = doc
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("enabled"))
+        .and_then(Value::as_bool)
+    else {
+        return refused(Refusal::BadRequest);
+    };
+    let Some(root) = app.config.data_dir.clone() else {
+        return unavailable();
+    };
+    let (user, name) = (user.to_owned(), cli.as_str());
+    let done = tokio::task::spawn_blocking(move || {
+        let dir = server_projects::store::user_dir(&root, &user)?;
+        server_projects::cli_provider_prefs::set_enabled(
+            &dir,
+            server_store::RustProjects::owned(),
+            name,
+            enabled,
+        )
+    })
+    .await;
+    match done {
+        Ok(Ok(_)) => reply::json(
+            StatusCode::OK,
+            &json!({"cli": name, "enabled": enabled}),
+            true,
+        ),
+        Ok(Err(StoreError::Busy)) => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Settings are busy. Try again in a moment.",
+            "busy",
+        ),
+        Ok(Err(StoreError::Gone)) => coded(StatusCode::GONE, "This account is gone.", "gone"),
+        Ok(Err(StoreError::Corrupt | StoreError::Unsupported)) => coded(
+            StatusCode::CONFLICT,
+            "This account's sign-in switches cannot be read, so every sign-in stays off. Turn one off to reset them all to off, then turn on the ones you want.",
+            "switches_unreadable",
+        ),
+        _ => coded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Something went wrong saving the switch.",
+            "internal",
+        ),
+    }
+}
+
 fn timed_out() -> Response<Body> {
     coded(
         StatusCode::GATEWAY_TIMEOUT,
@@ -215,6 +374,7 @@ pub fn provider(f: &Facts) -> Value {
         Cli::Claude => ("Claude (your subscription)", "Claude Code"),
         Cli::Agy => ("Gemini (your Google account)", "Google Antigravity"),
         Cli::Freebuff => ("Freebuff", "terminal only"),
+        Cli::Codex => ("ChatGPT (your subscription)", "OpenAI Codex"),
     };
     let email = f.email.as_deref().and_then(mask);
     json!({
@@ -230,6 +390,39 @@ pub fn provider(f: &Facts) -> Value {
         "canSignIn": f.installed && f.cli != Cli::Freebuff,
         "loginId": f.login_id,
     })
+}
+
+/// Static plain-English revoke warning for `POST /api/cli-providers/{cli}/logout` when the runner
+/// could not confirm remote revocation (#4110). Never includes CLI stdout/stderr or token text.
+pub fn revoke_warning_text(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => "Signed out on this device; the provider did not confirm the revoke. Claude may still have access until you revoke it in your Claude account settings (claude.ai).",
+        Cli::Codex => "Signed out on this device; the provider did not confirm the revoke. OpenAI may still have access until you revoke it in your OpenAI account settings (chatgpt.com).",
+        Cli::Agy => "Signed out on this device; the provider did not confirm the revoke. Google may still have access until you revoke it in your Google Account security settings (myaccount.google.com).",
+        Cli::Freebuff => "Signed out on this device; the provider did not confirm the revoke. The provider may still have access until you revoke this app in your provider account settings.",
+    }
+}
+
+/// Attaches `#4110` revoke confirmation metadata to a logout response. Fails closed (`false`) if an
+/// older runner answer omitted `revoke_confirmed`.
+pub fn apply_logout_revoke(v: &mut Value, cli: Cli, answer: &Answer) {
+    let confirmed = answer.revoke_confirmed.unwrap_or(false);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("revokeConfirmed".into(), Value::Bool(confirmed));
+        if !confirmed {
+            let reason = answer.revoke_failure.unwrap_or(RevokeFailure::Failed);
+            let reason_str = match reason {
+                RevokeFailure::Failed => "failed",
+                RevokeFailure::TimedOut => "timed_out",
+                RevokeFailure::Unavailable => "unavailable",
+            };
+            o.insert("revokeFailure".into(), Value::String(reason_str.into()));
+            o.insert(
+                "revokeWarning".into(),
+                Value::String(revoke_warning_text(cli).into()),
+            );
+        }
+    }
 }
 
 #[cfg(feature = "rust-chatgpt-status")]
@@ -272,12 +465,22 @@ async fn call(
     cli: Option<Cli>,
     req: RunnerRequest,
 ) -> Result<Conn, CallError> {
+    call_within(RUNNER_TIMEOUT, paths, user, op, cli, req).await
+}
+
+async fn call_within(
+    limit: Duration,
+    paths: &RunnerPaths,
+    user: &str,
+    op: Op,
+    cli: Option<Cli>,
+    req: RunnerRequest,
+) -> Result<Conn, CallError> {
     // A runner that restarted made a new key: one more try with the key read again.
     for attempt in 0..2 {
-        let conn =
-            tokio::time::timeout(RUNNER_TIMEOUT, call_once(paths, user, op, cli, req.clone()))
-                .await
-                .map_err(|_| CallError::Timeout)??;
+        let conn = tokio::time::timeout(limit, call_once(paths, user, op, cli, req.clone()))
+            .await
+            .map_err(|_| CallError::Timeout)??;
         if conn.answer.refusal == Some(Refusal::Forbidden) && attempt == 0 {
             continue;
         }
@@ -338,10 +541,11 @@ fn call_failed(e: CallError) -> Response<Body> {
 
 /// A JSON body of at most [`BODY_LIMIT`] bytes (`Err`: its response).
 async fn json_body(body: Body) -> Result<Value, Box<Response<Body>>> {
-    let bytes = match http_body_util::Limited::new(body, BODY_LIMIT)
-        .collect()
-        .await
-    {
+    json_body_within(body, BODY_LIMIT).await
+}
+
+async fn json_body_within(body: Body, limit: usize) -> Result<Value, Box<Response<Body>>> {
+    let bytes = match http_body_util::Limited::new(body, limit).collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) if e.is::<http_body_util::LengthLimitError>() => return Err(Box::new(too_large())),
         Err(_) => return Err(Box::new(refused(Refusal::BadRequest))),
@@ -373,6 +577,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let Some(target) = Target::parse(&path) else {
         return not_found();
     };
+    if matches!(target, Target::Turn(_) | Target::TurnCancel(_)) && !app.config.cli_turns {
+        return not_found();
+    }
     if !target.takes(&method) {
         let mut res = reply::json(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -383,14 +590,26 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
-    // A subscription sign-in needs a person at a browser, never a device token.
-    if id.is_device() {
+    if matches!(
+        target,
+        Target::Turn(_) | Target::Login(_) | Target::Input(..) | Target::Refresh(_)
+    ) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
+    // A subscription sign-in needs a person at a browser: a session, never a device token or the legacy shared
+    // token (which skips CSRF; T2 #4006 M1).
+    if !crate::provider_routes::is_browser(&id.credential) {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    }
+    let user = id.user.id.clone();
+    if let Target::Enabled(cli) = &target {
+        return set_enabled(app, &user, *cli, body).await;
     }
     let Some(paths) = app.config.cli_runner.clone() else {
         return unavailable();
     };
-    let user = id.user.id.clone();
     let ok_json = |status: StatusCode, v: Value| reply::json(status, &v, true);
     let no_content = || {
         let mut res = Response::new(Body::empty());
@@ -402,12 +621,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Target::List => match call(&paths, &user, Op::Status, None, RunnerRequest::default()).await
         {
             Ok(c) if c.answer.ok => {
+                let off = switches(app, &user);
                 let list: Vec<Value> = c
                     .answer
                     .providers
                     .unwrap_or_default()
                     .iter()
-                    .map(provider)
+                    .map(|f| with_enabled(provider(f), &off))
                     .collect();
                 ok_json(StatusCode::OK, json!({ "providers": list }))
             }
@@ -418,15 +638,31 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if let Err(res) = json_body(body).await {
                 return *res;
             }
-            let op = if matches!(target, Target::Refresh(_)) {
-                Op::Refresh
+            let is_logout = matches!(target, Target::Logout(_));
+            let (op, limit) = if is_logout {
+                (Op::Logout, LOGOUT_RUNNER_TIMEOUT)
             } else {
-                Op::Logout
+                (Op::Refresh, RUNNER_TIMEOUT)
             };
-            match call(&paths, &user, op, Some(cli), RunnerRequest::default()).await {
+            match call_within(
+                limit,
+                &paths,
+                &user,
+                op,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
                 Ok(c) if c.answer.ok => {
                     match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
-                        Some(f) => ok_json(StatusCode::OK, provider(f)),
+                        Some(f) => {
+                            let mut v = with_enabled(provider(f), &switches(app, &user));
+                            if is_logout {
+                                apply_logout_revoke(&mut v, cli, &c.answer);
+                            }
+                            ok_json(StatusCode::OK, v)
+                        }
                         None => refused(Refusal::Internal),
                     }
                 }
@@ -538,7 +774,195 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Target::Events(cli, login) => {
             events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
         }
+        Target::Turn(cli) => {
+            // R3-1: Refuse frontier cloud CLI turns while this tenant is Diary-tainted.
+            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
+            let v = match json_body_within(body, TURN_BODY_LIMIT).await {
+                Ok(v) => v,
+                Err(res) => return *res,
+            };
+            let Ok(t) = serde_json::from_value::<TurnBody>(v) else {
+                return refused(Refusal::BadRequest);
+            };
+            let capped_effort = if id.user.role == server_auth::Role::Admin {
+                t.effort
+            } else {
+                let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+                cap_cli_effort(id.user.role, t.effort, &max_effort)
+            };
+            let turn = TurnRequest {
+                prompt: t.prompt,
+                model: t.model,
+                effort: capped_effort,
+            };
+            if !turn.is_valid() {
+                return refused(Refusal::BadRequest);
+            }
+            if switches(app, &user).is_off(cli.as_str()) {
+                return switched_off();
+            }
+            turn_stream(&paths, &user, cli, turn).await
+        }
+        // Answered above, before the runner is needed.
+        Target::Enabled(_) => not_found(),
+        Target::TurnCancel(cli) => {
+            match call(
+                &paths,
+                &user,
+                Op::TurnCancel,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
+                Ok(c) if c.answer.ok => no_content(),
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
     }
+}
+
+/// One owner-started turn, relayed as SSE (see the module notes). A browser that goes away before the end cancels the
+/// turn in the runner, so a closed tab never leaves the CLI working.
+async fn turn_stream(
+    paths: &RunnerPaths,
+    user: &str,
+    cli: Cli,
+    turn: TurnRequest,
+) -> Response<Body> {
+    let req = RunnerRequest {
+        turn: Some(turn),
+        ..RunnerRequest::default()
+    };
+    let conn = match call_within(TURN_START_TIMEOUT, paths, user, Op::Turn, Some(cli), req).await {
+        Ok(c) if c.answer.ok => c,
+        Ok(c) => return refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+        Err(e) => return call_failed(e),
+    };
+    let turn_id = conn.answer.turn_id;
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
+    let (paths, user) = (paths.clone(), user.to_owned());
+    crate::egress::spawn_in_context(async move {
+        let mut lines = conn.rest.lines();
+        let how = relay(&mut lines, &tx, TURN_LIMITS).await;
+        drop(lines);
+        drop(tx);
+        if how != Relayed::Ended {
+            // Only this turn: a cancel that arrives after it ended never stops the account's next one (L2).
+            let _ = call(
+                &paths,
+                &user,
+                Op::TurnCancel,
+                Some(cli),
+                RunnerRequest {
+                    turn_id,
+                    ..RunnerRequest::default()
+                },
+            )
+            .await;
+        }
+    });
+    sse_response(rx)
+}
+
+#[derive(Clone, Copy)]
+struct TurnLimits {
+    ping: Duration,
+    send: Duration,
+    max: Duration,
+}
+
+/// How a relayed turn finished. Anything but `Ended` cancels the turn in the runner.
+#[derive(Debug, PartialEq, Eq)]
+enum Relayed {
+    /// The runner's `End` reached the reader.
+    Ended,
+    /// The reader went away, or stopped reading for `send` (L1).
+    Gone,
+    /// It ran for `max`: the stream ends with `{"t":"end","error":"too_long"}` (L1).
+    TooLong,
+    /// The runner's lines stopped with no `End` (it restarted, or a line did not parse): the stream ends with
+    /// `{"t":"end","error":"interrupted"}`, never silently (L3).
+    Interrupted,
+}
+
+fn sse_frame(data: &Value) -> bytes::Bytes {
+    bytes::Bytes::from(format!("data: {data}\n\n"))
+}
+
+/// Relays the runner's turn lines to `tx` as SSE frames, with a keep-alive, until the turn ends one way or another.
+/// Every write is bounded by `limits.send`, and the whole turn by `limits.max`.
+async fn relay<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+    tx: &tokio::sync::mpsc::Sender<bytes::Bytes>,
+    limits: TurnLimits,
+) -> Relayed {
+    let put = |b: bytes::Bytes| async move { tx.send_timeout(b, limits.send).await.is_ok() };
+    let deadline = tokio::time::sleep(limits.max);
+    tokio::pin!(deadline);
+    let mut ping = tokio::time::interval(limits.ping);
+    ping.tick().await;
+    let why = loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Ok(Some(line)) = line else { break Relayed::Interrupted };
+                let Ok(l) = serde_json::from_str::<TurnLine>(&line) else { break Relayed::Interrupted };
+                let (data, end) = match l {
+                    TurnLine::Turn { ev } => (json!({"t": "turn", "ev": ev}), false),
+                    TurnLine::End => (json!({"t": "end"}), true),
+                };
+                if !put(sse_frame(&data)).await {
+                    return Relayed::Gone;
+                }
+                if end {
+                    return Relayed::Ended;
+                }
+            }
+            _ = ping.tick() => {
+                if !put(bytes::Bytes::from_static(b": ping\n\n")).await {
+                    return Relayed::Gone;
+                }
+            }
+            () = tx.closed() => return Relayed::Gone,
+            () = &mut deadline => break Relayed::TooLong,
+        }
+    };
+    let error = if why == Relayed::TooLong {
+        "too_long"
+    } else {
+        "interrupted"
+    };
+    if put(sse_frame(&json!({"t": "end", "error": error}))).await {
+        why
+    } else {
+        Relayed::Gone
+    }
+}
+
+/// An SSE response fed by `rx`.
+fn sse_response(rx: tokio::sync::mpsc::Receiver<bytes::Bytes>) -> Response<Body> {
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
+    });
+    let mut res = Response::new(Body::from_stream(stream));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    res
 }
 
 /// `Last-Event-ID`, else `?after=`.
@@ -605,7 +1029,7 @@ async fn events(
         Err(e) => return call_failed(e),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let mut ping = tokio::time::interval(PING);
         ping.tick().await;
@@ -631,48 +1055,428 @@ async fn events(
             }
         }
     });
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
-    });
-    let mut res = Response::new(Body::from_stream(stream));
-    let h = res.headers_mut();
-    reply::security_headers(h, true);
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/event-stream"),
+    sse_response(rx)
+}
+
+/// The CLIs an owner can run turns on.
+fn has_turns(cli: Cli) -> bool {
+    matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy)
+}
+
+/// The body of Node's internal turn call: the account and exactly what its owner typed (`deny_unknown_fields`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InternalTurnBody {
+    #[serde(rename = "userId")]
+    user_id: String,
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    /// Which subscription: `claude` (the default), `codex` or `agy` (Gemini).
+    #[serde(default)]
+    cli: Option<String>,
+}
+
+/// `POST /v1/cli/turn` on the internal store listener (project_store.rs: loopback, `x-noevia-store-token`; slice 3c).
+/// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
+/// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
+/// The same rules as `POST …/{claude,codex}/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly
+/// `{userId, prompt, model?, effort?, cli?}` (400 otherwise), and the same SSE answer; the caller going away cancels
+/// the turn.
+pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return not_found();
+    }
+    if raw.len() > TURN_BODY_LIMIT {
+        return too_large();
+    }
+    let Ok(b) = serde_json::from_slice::<InternalTurnBody>(raw) else {
+        return refused(Refusal::BadRequest);
+    };
+    if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
+        return refused(Refusal::BadRequest);
+    }
+    // R5-2: Refuse CLI subscription turns for Diary-tainted tenants before touching the runner.
+    if app
+        .egress_source
+        .is_tainted_async(Some(b.user_id.clone()))
+        .await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
+    // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
+    // only when that is a browser session of exactly this account. A device or service token's turn carries none.
+    let Some(role) = browser_session_of(app, headers, &b.user_id).await else {
+        return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    };
+    let cli = match b.cli.as_deref() {
+        None | Some("claude") => Cli::Claude,
+        Some("codex") => Cli::Codex,
+        Some("agy") => Cli::Agy,
+        Some(_) => return refused(Refusal::BadRequest),
+    };
+    let capped_effort = if role == server_auth::Role::Admin {
+        b.effort
+    } else {
+        let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+        cap_cli_effort(role, b.effort, &max_effort)
+    };
+    let turn = TurnRequest {
+        prompt: b.prompt,
+        model: b.model,
+        effort: capped_effort,
+    };
+    if !turn.is_valid() {
+        return refused(Refusal::BadRequest);
+    }
+    if switches(app, &b.user_id).is_off(cli.as_str()) {
+        return switched_off();
+    }
+    turn_stream(&paths, &b.user_id, cli, turn).await
+}
+
+/// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
+/// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
+/// Enforces the admin-configured member thinking cap for CLI turns (#4202 MED-1, LOW-2).
+/// - Admins keep their requested effort untouched.
+/// - Non-admins who omit `effort` (`None`) under a `low` cap get `Some("low")`, and under a
+///   `default` cap get `Some("medium")`, so the CLI never falls back to an uncapped provider
+///   default. Under `high` (or missing/corrupt row = uncapped by design), `None` stays `None`.
+/// - Non-admins who send a valid effort above the cap are clamped explicitly to `"low"` or
+///   `"medium"` (never `None`). Invalid effort strings pass through so `TurnRequest::is_valid()`
+///   still rejects them with 400 Bad Request.
+fn cap_cli_effort(
+    role: server_auth::Role,
+    effort: Option<String>,
+    max_effort: &str,
+) -> Option<String> {
+    if role == server_auth::Role::Admin {
+        return effort;
+    }
+    match effort {
+        None => match server_reasoning_settings::cap_effort("high", max_effort) {
+            "low" => Some("low".to_owned()),
+            "default" => Some("medium".to_owned()),
+            _ => None,
+        },
+        Some(raw) => {
+            if !matches!(raw.as_str(), "low" | "medium" | "high" | "xhigh" | "max") {
+                return Some(raw);
+            }
+            let mapped = match raw.as_str() {
+                "low" => "low",
+                "medium" => "default",
+                _ => "high",
+            };
+            let clamped = server_reasoning_settings::cap_effort(mapped, max_effort);
+            if clamped == mapped {
+                Some(raw)
+            } else if clamped == "default" {
+                Some("medium".to_owned())
+            } else {
+                Some("low".to_owned())
+            }
+        }
+    }
+}
+
+async fn browser_session_of(
+    app: &App,
+    headers: &HeaderMap,
+    user: &str,
+) -> Option<server_auth::Role> {
+    let cookies: Vec<Vec<u8>> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.as_bytes().to_vec())
+        .collect();
+    if cookies.is_empty() {
+        return None;
+    }
+    let creds = server_auth::request::Creds::from_headers(
+        "GET",
+        cookies.iter().map(|v| ("cookie", v.as_slice())),
     );
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    h.insert(
-        header::HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    res
+    let (layer, user) = (Arc::clone(&app.identity), user.to_owned());
+    tokio::task::spawn_blocking(move || {
+        layer
+            .gate_blocking(&creds, BROWSER_TURN_PATH, identity::now_ms())
+            .ok()
+            .filter(|id| {
+                !id.is_device()
+                    && matches!(
+                        id.credential,
+                        server_auth::identity::Credential::Session { .. }
+                    )
+                    && id.user.id == user
+            })
+            .map(|id| id.user.role)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The browser turn path (the session check above reads as a request to it).
+const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
+
+/// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
+const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether `user` may see `cli`'s subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
+/// configured, and the runner says this account is signed in to that CLI and, for codex and agy, that it can run its
+/// turns (a runner image older than their turns cannot). Anything else, the runner down or slow included, is `false`.
+pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return false;
+    }
+    // Switched off by the account: not listed, not pickable (the sign-in itself stays).
+    if switches(app, user).is_off(cli.as_str()) {
+        return false;
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return false;
+    };
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        Some(cli),
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f.cli == cli && f.state == "signed_in" && (cli == Cli::Claude || f.turns)),
+        _ => false,
+    }
+}
+
+/// The CLIs `user` is signed in to, by the runner's own status for each (the CLI's own status command in the
+/// account's private home), for the harness registry (`GET /api/code/harnesses`). Needs only `cliSignIn` and a
+/// runner, not the turns flag. A CLI the account switched off is left out (the sign-in itself stays, as in
+/// [`turns_signed_in`]). The runner down or slow, or either missing, is no CLI.
+pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
+    if !app.config.cli_sign_in {
+        return Vec::new();
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return Vec::new();
+    };
+    let off = switches(app, user);
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .filter(|f| f.state == "signed_in")
+            .map(|f| f.cli)
+            .filter(|cli| !off.is_off(cli.as_str()))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The runner could not wipe an account (unreachable, or it refused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;
 
+/// Result of a completed CLI account wipe (#4110): local homes are always deleted and the uid is
+/// retired, while `revoke_confirmed` / `unconfirmed_revokes` report whether any provider logout failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WipeOutcome {
+    pub revoke_confirmed: bool,
+    pub unconfirmed_revokes: Vec<Cli>,
+}
+
 /// Account deletion (admin_user_routes.rs `cleanup`): every login cancelled, every CLI's own logout,
 /// the account's homes deleted and its uid retired. Runs whenever a runner is configured, flag or
 /// not, so a flag turned off later cannot leave a deleted account's sign-ins behind.
-pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
+pub async fn wipe(app: &App, user: &str) -> Result<WipeOutcome, WipeFailed> {
     let Some(paths) = app.config.cli_runner.as_ref() else {
-        return Ok(());
+        return Ok(WipeOutcome {
+            revoke_confirmed: true,
+            unconfirmed_revokes: Vec::new(),
+        });
     };
-    match call(paths, user, Op::Wipe, None, RunnerRequest::default()).await {
-        Ok(c) if c.answer.ok => Ok(()),
+    match call_within(
+        WIPE_RUNNER_TIMEOUT,
+        paths,
+        user,
+        Op::Wipe,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => {
+            let unconfirmed_revokes = c.answer.unconfirmed_revokes.unwrap_or_default();
+            let revoke_confirmed =
+                c.answer.revoke_confirmed.unwrap_or(false) && unconfirmed_revokes.is_empty();
+            Ok(WipeOutcome {
+                revoke_confirmed,
+                unconfirmed_revokes,
+            })
+        }
         _ => Err(WipeFailed),
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    const QUICK: TurnLimits = TurnLimits {
+        ping: Duration::from_secs(60),
+        send: Duration::from_millis(100),
+        max: Duration::from_secs(60),
+    };
+
+    /// Runs `relay` over `input` (the runner's side stays open while `hold`), giving up after 5 s; the frames sent, as
+    /// JSON (`null` for a keep-alive).
+    async fn relayed(
+        input: &str,
+        hold: bool,
+        limits: TurnLimits,
+        cap: usize,
+    ) -> (Relayed, Vec<Value>) {
+        let (mut runner, ours) = tokio::io::duplex(1 << 20);
+        runner.write_all(input.as_bytes()).await.unwrap();
+        let _keep = hold.then_some(runner);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(cap);
+        let mut lines = tokio::io::BufReader::new(ours).lines();
+        let how = tokio::time::timeout(Duration::from_secs(5), relay(&mut lines, &tx, limits))
+            .await
+            .expect("relay returns");
+        drop(tx);
+        let mut frames = Vec::new();
+        while let Some(b) = rx.recv().await {
+            let text = String::from_utf8(b.to_vec()).unwrap();
+            frames.push(
+                text.strip_prefix("data: ")
+                    .map_or(Value::Null, |d| serde_json::from_str(d.trim_end()).unwrap()),
+            );
+        }
+        (how, frames)
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_with_end_and_a_runner_that_stops_without_it_says_interrupted() {
+        let ev = r#"{"t":"turn","ev":{"type":"text","text":"hi"}}"#;
+        let (how, frames) = relayed(&format!("{ev}\n{{\"t\":\"end\"}}\n"), true, QUICK, 32).await;
+        assert_eq!(how, Relayed::Ended);
+        assert_eq!(
+            frames,
+            [
+                json!({"t": "turn", "ev": {"type": "text", "text": "hi"}}),
+                json!({"t": "end"})
+            ]
+        );
+        // L3: lines that stop with no End (EOF), or a line that does not parse: an end frame with a reason, never
+        // silence.
+        for input in [format!("{ev}\n"), format!("{ev}\nnot json\n")] {
+            let (how, frames) = relayed(&input, false, QUICK, 32).await;
+            assert_eq!(how, Relayed::Interrupted, "{input}");
+            assert_eq!(frames.len(), 2, "{frames:?}");
+            assert_eq!(frames[1], json!({"t": "end", "error": "interrupted"}));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_past_its_limit_ends_too_long() {
+        let limits = TurnLimits {
+            max: Duration::from_millis(150),
+            ..QUICK
+        };
+        let (how, frames) = relayed("", true, limits, 32).await;
+        assert_eq!(how, Relayed::TooLong);
+        assert_eq!(frames, [json!({"t": "end", "error": "too_long"})]);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_stops_reading_is_gone_within_the_send_limit() {
+        // A connected reader that takes nothing: a one-frame channel fills, and the next write gives up after `send`.
+        let many: String = (0..50)
+            .map(|i| format!("{{\"t\":\"turn\",\"ev\":{{\"type\":\"text\",\"text\":\"{i}\"}}}}\n"))
+            .collect();
+        let started = std::time::Instant::now();
+        let (how, frames) = relayed(&many, true, QUICK, 1).await;
+        assert_eq!(how, Relayed::Gone);
+        assert_eq!(frames.len(), 1, "only what the channel held");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn turns_are_post_paths_and_take_exactly_three_fields() {
+        assert_eq!(
+            Target::parse("/api/cli-providers/codex/turn"),
+            Some(Target::Turn(Cli::Codex))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/codex/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Codex))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/claude/turn"),
+            Some(Target::Turn(Cli::Claude))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/claude/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Claude))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/agy/turn"),
+            Some(Target::Turn(Cli::Agy))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/agy/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Agy))
+        );
+        for bad in [
+            "/api/cli-providers/freebuff/turn",
+            "/api/cli-providers/claude/turn/x",
+            "/api/cli-providers/claude/turns",
+        ] {
+            assert_eq!(Target::parse(bad), None, "{bad}");
+        }
+        assert!(Target::Turn(Cli::Claude).takes(&Method::POST));
+        assert!(!Target::Turn(Cli::Claude).takes(&Method::GET));
+        assert_eq!(Target::TurnCancel(Cli::Claude).allow(), "POST");
+        let parse = |v: Value| serde_json::from_value::<TurnBody>(v).is_ok();
+        assert!(parse(json!({"prompt": "hi"})));
+        assert!(parse(
+            json!({"prompt": "hi", "model": "sonnet", "effort": "low"})
+        ));
+        for extra in ["space", "projectId", "chatId", "diary", "context", "tools"] {
+            assert!(!parse(json!({"prompt": "hi", extra: "x"})), "{extra}");
+        }
+        assert!(!parse(json!({})), "a prompt is needed");
+    }
 
     #[test]
     fn paths_parse_to_their_targets_and_nothing_else() {
@@ -717,6 +1521,7 @@ mod tests {
             email: Some("synthetic.user@example.com".into()),
             checked_at: Some(1),
             login_id: None,
+            turns: false,
         };
         let p = provider(&f);
         assert_eq!(p["email"], "s\u{2026}@example.com");
@@ -757,5 +1562,68 @@ mod tests {
         })
         .unwrap();
         assert!(s.contains("\"replay\":true"));
+    }
+
+    #[test]
+    fn apply_logout_revoke_maps_ok_failures_and_fails_closed_when_omitted_4110() {
+        let facts = Facts {
+            cli: Cli::Claude,
+            installed: true,
+            version: Some("9.9.9".into()),
+            state: "signed_out".into(),
+            plan: None,
+            email: None,
+            checked_at: Some(1),
+            login_id: None,
+            turns: true,
+        };
+        // Confirmed -> revokeConfirmed=true, no warning/failure keys.
+        let mut ok_v = provider(&facts);
+        apply_logout_revoke(
+            &mut ok_v,
+            Cli::Claude,
+            &Answer {
+                revoke_confirmed: Some(true),
+                ..Answer::ok()
+            },
+        );
+        assert_eq!(ok_v["revokeConfirmed"], json!(true));
+        assert!(ok_v.get("revokeWarning").is_none());
+        assert!(ok_v.get("revokeFailure").is_none());
+
+        // Each failure kind -> revokeConfirmed=false, exact revokeFailure, plain warning with revoke hint.
+        for (kind, expect) in [
+            (RevokeFailure::Failed, "failed"),
+            (RevokeFailure::TimedOut, "timed_out"),
+            (RevokeFailure::Unavailable, "unavailable"),
+        ] {
+            let mut v = provider(&facts);
+            apply_logout_revoke(
+                &mut v,
+                Cli::Claude,
+                &Answer {
+                    revoke_confirmed: Some(false),
+                    revoke_failure: Some(kind),
+                    ..Answer::ok()
+                },
+            );
+            assert_eq!(v["revokeConfirmed"], json!(false));
+            assert_eq!(v["revokeFailure"], json!(expect));
+            let warn = v["revokeWarning"].as_str().expect("warning string");
+            assert!(
+                warn.contains("Signed out on this device; the provider did not confirm the revoke")
+            );
+            assert!(warn.contains("claude.ai"));
+        }
+
+        // Legacy runner answer omitting revoke_confirmed -> fails closed to false.
+        let mut legacy = provider(&facts);
+        apply_logout_revoke(&mut legacy, Cli::Codex, &Answer::ok());
+        assert_eq!(legacy["revokeConfirmed"], json!(false));
+        assert_eq!(legacy["revokeFailure"], json!("failed"));
+        assert!(legacy["revokeWarning"]
+            .as_str()
+            .unwrap()
+            .contains("chatgpt.com"));
     }
 }

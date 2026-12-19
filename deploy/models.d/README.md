@@ -20,7 +20,11 @@ setting that reaches production is a reviewed commit on the default branch.
   keys), KV f16, `moe-cache-mib = 7600` split 4400,3200, MTP draft kept and not pinned to a card. Loaded 2026-12-09 on
   both cards (10065 / 15253 MiB), eval20 20/20; decode was 28% slower at 8k and 20% slower at 32k than the 131k section.
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.131k.ini`: the rollback, the section as it was (ctx 131072).
-- `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini`: ctx 131072, `parallel = 1`, `f16` KV, DFlash2 draft, and `cache-ram = 8192` (raised from `0` after A/B/A proof: 70K owner follow-up after 3 interleaved 3.4K background prompts dropped from 78.0–79.9 s to 0.89 s with 99.94% KV reuse, short-chat median flat +3.5%, ~44 GiB host RAM remaining; `4096` evicted at ~4.4 GiB and `-np 2` was rejected for +43% short-chat TTFT regression / 109 graph reallocs). Rollback: set `cache-ram = 0` and recreate the inference container.
+- `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini`: ctx 131072, `parallel = 1`, `f16` KV, `tensor-split = 45,55`, DFlash2 draft (`spec-draft-sampling = probabilistic`), `cache-ram = 8192` (raised from `0` after A/B/A proof: 70K owner follow-up after 3 interleaved 3.4K background prompts dropped from 78.0–79.9 s to 0.89 s with 99.94% KV reuse, short-chat median flat +3.5%, ~44 GiB host RAM remaining; `4096` evicted at ~4.4 GiB and `-np 2` was rejected for +43% short-chat TTFT regression / 109 graph reallocs), and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
+- `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini`: active abliterated Flash-Next section, ctx 262144, `f16` KV, `moe-cache-mib = 11000` (`7800,3200`), MTP draft (`spec-draft-n-max = 3`, `spec-draft-sampling = probabilistic`, `spec-draft-p-min = 0`), `cache-ram = 12288`, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
+- `gemma-4-26B-A4B-it-abliterated-Q4_K.16k.ini`: ctx 16384, dual-GPU layer split (`50,50`), vision `mmproj`, `q8_0` KV, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
+- `gemma-4-E4B-it-abliterated-Q4_K.48k.ini`: ctx 49152, single-GPU (`SYCL0`, `ONEAPI_DEVICE_SELECTOR = level_zero:0`), vision `mmproj`, `q8_0` KV, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
+- `Inkling-2-Mini-abliterated-IQ4_NL.64k.ini`: ctx 65536, dual-GPU layer split (`13,87`), vision `mmproj`, `f16` KV, `kv-unified = true`, `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`, and `env.GGML_SYCL_FASTPATH_ARCH = inkling2`.
 
 ```
 python3 deploy/tools/models-ini-apply.py --ini <live models.ini> --section deploy/models.d/<file> --check   # diff, writes nothing
@@ -80,3 +84,14 @@ Measured across the 8-task local-builder trial suite (555 gateway calls):
 - Full task packs span `5.2K` to `60.2K` estimated tokens (`13 KB`–`180 KB` across 1–3 files); observed prompt calls peaked at `21,032` tokens during file reads.
 - Active presets `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini` (`ctx-size = 262144`) and `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini` (`ctx-size = 131072`) already exceed the `>= 65536` minimum required by `tools/local-builder`.
 - **Proposed `models.ini` rule (not applied live here):** any model section routed to a builder role (`smart` / `code`) must set `ctx-size >= 65536` (never `16384` or `8192`). Any live `models.ini` edit requires a separate Overseer GO and an idle GPU-slot window.
+
+## SYCL fastpath AUTO=1 rollout (all 5 live sections synced)
+
+All five active dual-card / single-card SYCL chat and vision sections (`Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS`,
+`Qwen4-35B-A3B-abliterated-UD-Q4_K_XL`, `gemma-4-26B-A4B-it-abliterated-Q4_K`, `gemma-4-E4B-it-abliterated-Q4_K`, and
+`Inkling-2-Mini-abliterated-IQ4_NL`) run with `env.GGML_SYCL_FASTPATH_AUTO = 1` and
+`env.GGML_SYCL_FASTPATH_REPORT = 1`. Manual env flags now owned by the fastpath registry (`GGML_SYCL_SPARSE_FA`,
+`GGML_SYCL_INDEXER_DPAS`, `GGML_SYCL_ASYNC_H2D`, `GGML_SYCL_ASYNC_EVENT_WAIT`, `GGML_SYCL_MMID_GLU_FUSED`,
+`GGML_SYCL_F32_MMV_FAST`, `GGML_SYCL_Q8_1_CACHE`, `GGML_SYCL_MMID_GROUPED`, `GGML_SYCL_HC_FUSED`) are omitted from
+those sections so runtime capability selection stays in one place; per-model guardrails (`ONEAPI_DEVICE_SELECTOR = level_zero:0`
+on `gemma-4-E4B`, `FASTPATH_ARCH = inkling2` on `Inkling-2-Mini`) remain explicit.

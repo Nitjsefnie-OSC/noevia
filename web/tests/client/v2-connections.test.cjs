@@ -488,7 +488,7 @@ test('Storage: with the Diary off the editor is not offered (as in classic); a m
 async function openProviders(d) { await fresh(d); const { ProvidersSection } = await d.ssr('/src/v2/shell/ProvidersSection.tsx'); await d.mount(d.React.createElement(ProvidersSection)); await d.settle(); }
 const field = (d, label) => [...d.qa('label')].find((l) => l.textContent.startsWith(label))?.querySelector('input,select');
 
-test('AI services: adding one tests it first, then saves it; a refused test reads as a fixed sentence and nothing is created', async () => {
+test('AI services: adding one saves it, then tests it by its own id; a refused test takes the row out again and reads as a fixed sentence', async () => {
   const { st, handler } = world();
   await withDom(server, { handler }, async (d) => {
     await openProviders(d);
@@ -503,12 +503,15 @@ test('AI services: adding one tests it first, then saves it; a refused test read
     await d.settle();
     assert.match(d.q('[role="alert"]').textContent, /could not connect to that service/);
     assert.ok(!d.text().includes('/api/providers'), 'no route name');
-    assert.equal(d.requests.filter((r) => r.url === '/api/providers' && r.method === 'POST').length, 0, 'nothing is created when the test fails');
+    assert.equal(d.requests.filter((r) => r.url === '/api/providers' && r.method === 'POST').length, 1, 'kept first, so its own address can be tested');
+    assert.equal(d.requests.filter((r) => r.method === 'DELETE').length, 1, 'the row saved for the test is taken out again');
+    assert.ok(!st.providers.some((p) => p.label === 'Home Ollama'), 'nothing is left behind');
     st.testError = null;
     await d.click(button(d, 'Connect this service'));
     await d.settle();
     const order = d.requests.filter((r) => r.url.startsWith('/api/providers') && r.method === 'POST').map((r) => r.url);
-    assert.deepEqual(order.slice(-2), ['/api/providers/test', '/api/providers']);
+    assert.deepEqual(order.slice(-2), ['/api/providers', '/api/providers/test']);
+    assert.ok(d.requests.filter((r) => r.url === '/api/providers/test').every((r) => /^p-new\d+$/.test(r.body.providerId)), 'tested by the new row\u2019s id');
     const created = d.requests.find((r) => r.url === '/api/providers' && r.method === 'POST');
     assert.equal(created.body.apiKey, 'sk-secret-key-123');
     assert.equal(created.body.shared, true === false);
@@ -630,13 +633,13 @@ test('Integrations as a whole page: a member sends zero /api/admin/*, sees no Ch
   for (const role of ['admin', 'member']) {
     await withDom(server, { role, handler }, async (d) => {
       await fresh(d);
-      const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
-      await d.mount(d.React.createElement(IntegrationsPane));
+      const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx');
+      const { ConnectorsSection } = await d.ssr('/src/v2/shell/ConnectorsSection.tsx');
+      await d.mount(d.React.createElement(d.React.Fragment, null, d.React.createElement(StorageSection), d.React.createElement(ConnectorsSection)));
       await d.settle(150);
-      for (const re of [/Storage/, /Google Drive/, /AI services/]) assert.match(d.text(), re);
-      // Since 2026-12-01 the ChatGPT card and AI services live on Models & connections; Integrations only points there.
+      for (const re of [/Storage/, /Google Drive/]) assert.match(d.text(), re);
+      // Storage and Google Drive connectors live cleanly here with no duplicate ChatGPT card.
       assert.doesNotMatch(d.text(), /ChatGPT subscription/);
-      assert.match(d.text(), /Open Models & connections/);
       assert.equal(adminCalls(d).length, 0);
       assert.equal(d.qa('a').filter((a) => /^\/(settings|customise)/.test(a.getAttribute('href') || '')).length, 0, 'no link out to the classic pages');
     });

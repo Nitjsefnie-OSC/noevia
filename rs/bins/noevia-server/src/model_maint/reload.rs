@@ -12,7 +12,8 @@
 //!
 //! The baseline lives in `native-preset-reload-<hash>.json` (`{text, view}`, or `{}` for
 //! "unknown"), under a lock file (`<file>.lock`, created exclusively; one holding it longer than
-//! [`LOCK_STALE`] is taken over) and replaced atomically, the format and lock Core uses too.
+//! kernel `flock(2)` on a persistent `<file>.lock` inode that is never unlinked) and replaced
+//! atomically, the format and lock Core uses too.
 //!
 //! [`Guard`] is its one in-memory authority (port contract 2026-11-04, RS-1): one thread performs
 //! every write in the order asked (a generation each), a failed write leaves it unknown until a
@@ -1174,124 +1175,59 @@ fn read_baseline(file: &Path) -> Option<Baseline> {
     })
 }
 
-/// The lock file beside a state file.
+/// The persistent lock file beside a state file (Unix-only: `reload.rs` uses `O_NOFOLLOW`,
+/// mode `0600`, and `flock(2)`). Never unlinked, renamed, or hard-linked (sbstndalton/noevia#3562):
+/// every writer opens the same inode and serializes via kernel `flock(2)`. A crashed holder
+/// releases automatically when the OS closes its file descriptor, so no stale-timeout takeover or
+/// `lstat -> unlink` path exists.
 fn lock_path(file: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", file.display()))
 }
 
-/// The lock file and what this writer wrote in it. Removed only while it still says that: a writer
-/// that overran [`LOCK_STALE`] may have lost it to another.
-struct Lock(PathBuf, String);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        if std::fs::read_to_string(&self.0).is_ok_and(|held| held == self.1) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+/// Open the persistent lock file (creating it mode `0600` if absent, refusing symlinks via
+/// `O_NOFOLLOW` on Unix). Never unlinked.
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
+    opts.open(path)
+}
+
+/// An exclusive OS advisory lock (`flock(2)` on Unix) on the persistent lock file. Dropping the
+/// `File` closes the fd and releases the kernel lock automatically; the lock file stays on disk.
+struct Lock {
+    _file: std::fs::File,
 }
 
 static LOCK_SERIAL: AtomicU64 = AtomicU64::new(0);
 
+/// Acquires the exclusive kernel lock on `<file>.lock`, waiting at most `wait`.
+///
+/// Lock order: never called while holding `Shared.state` and never held across `.await`.
 fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
-    take_lock_with(file, wait, LOCK_STALE, |_| {})
-}
-
-/// [`take_lock`] with the stale age and a hook that runs between "this lock is stale" and the
-/// takeover, which is where another writer's own takeover and fresh lock can land (tests use it).
-fn take_lock_with(
-    file: &Path,
-    wait: Duration,
-    stale_after: Duration,
-    before_takeover: impl Fn(&Path),
-) -> std::io::Result<Lock> {
     let path = lock_path(file);
+    let f = open_lock_file(&path)?;
     let started = Instant::now();
     loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                let owner = format!(
-                    "{}:{}:{}",
-                    std::process::id(),
-                    LOCK_SERIAL.fetch_add(1, Ordering::Relaxed),
-                    crate::identity::now_ms()
-                );
-                let _ = write!(f, "{owner}");
-                return Ok(Lock(path, owner));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > stale_after);
-                // A takeover that moved nothing (the lock cannot be renamed) falls through to the
-                // wait, so a lock that can never be taken over cannot spin this loop.
-                if stale {
-                    before_takeover(&path);
-                    if take_over(&path, stale_after) {
-                        continue;
-                    }
-                }
+        match f.try_lock() {
+            Ok(()) => return Ok(Lock { _file: f }),
+            Err(std::fs::TryLockError::WouldBlock) => {
                 if started.elapsed() > wait {
-                    return Err(e);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "preset reload lock busy",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(e),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
     }
-}
-
-/// Takes over a lock that looked stale (sbstndalton/noevia#2216). Deleting it by path could remove a
-/// lock another writer made in the moment since it was seen, so the file is first renamed to a name
-/// of this writer's own (atomic: it moves whatever is there now) and judged again: still stale, it
-/// is deleted; fresh, it is a live writer's and is put back (`hard_link` fails rather than replace a
-/// lock made in the meantime). False when nothing could be moved, so the caller waits instead.
-///
-/// Left: a writer that releases its lock inside the rename-to-link window finds no lock to remove,
-/// and the lock put back then stays until it is stale. That fails closed (writers wait, then the
-/// baseline is unknown), never two writers at once.
-fn take_over(path: &Path, stale_after: Duration) -> bool {
-    let claimed = PathBuf::from(format!(
-        "{}.stale.{}.{}",
-        path.display(),
-        std::process::id(),
-        LOCK_SERIAL.fetch_add(1, Ordering::Relaxed)
-    ));
-    match std::fs::rename(path, &claimed) {
-        Ok(()) => {}
-        // Gone already: another writer took it over (or its writer released it).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-    }
-    let stale = std::fs::metadata(&claimed)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age > stale_after);
-    if !stale {
-        match std::fs::hard_link(&claimed, path) {
-            // Put back; or a newer lock is there, which stays.
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
-                // A filesystem without hard links: the live writer's lock cannot be put back.
-                // Class only (the path names no person), and the write it guards still settles.
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "[models] a live reload lock could not be put back after a takeover ({:?})",
-                    e.kind()
-                );
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&claimed);
-    true
 }
 
 /// Atomic replace of `file` with `bytes` (0600) while holding its lock file.
@@ -1324,7 +1260,12 @@ fn write_locked_unless_changed(
 /// The atomic replace itself (0600, fsync, rename); the caller holds the lock.
 fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let temp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
+    let temp = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        file.display(),
+        std::process::id(),
+        LOCK_SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -1765,61 +1706,130 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_writer_does_not_remove_a_lock_another_writer_took_over() {
+    fn persistent_lockfile_is_never_unlinked_and_keeps_same_inode() {
+        use std::os::unix::fs::MetadataExt;
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("state.json");
-        let lock = take_lock(&file, LOCK_WAIT).unwrap();
-        // Its lock went stale while it worked; another writer took it over.
-        std::fs::write(lock_path(&file), "another-writer").unwrap();
-        drop(lock);
-        assert_eq!(
-            std::fs::read_to_string(lock_path(&file)).unwrap(),
-            "another-writer"
-        );
-        std::fs::remove_file(lock_path(&file)).unwrap();
-        // Its own it does remove.
-        drop(take_lock(&file, LOCK_WAIT).unwrap());
-        assert!(!lock_path(&file).exists());
-    }
-
-    fn make_stale_lock(lock: &Path) {
-        std::fs::write(lock, "dead").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(lock)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
-            .unwrap();
+        let lock = lock_path(&file);
+        let first = take_lock(&file, LOCK_WAIT).unwrap();
+        let meta1 = std::fs::symlink_metadata(&lock).unwrap();
+        assert_eq!(meta1.mode() & 0o777, 0o600);
+        // Second acquire while held times out with WouldBlock.
+        let err = take_lock(&file, Duration::from_millis(40)).err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        drop(first);
+        // Persistent lockfile stays on disk and keeps the exact same (dev, ino).
+        assert!(lock.exists(), "persistent lockfile must never be unlinked");
+        let second = take_lock(&file, LOCK_WAIT).unwrap();
+        let meta2 = std::fs::symlink_metadata(&lock).unwrap();
+        assert_eq!((meta1.dev(), meta1.ino()), (meta2.dev(), meta2.ino()));
+        drop(second);
+        assert!(lock.exists(), "persistent lockfile must never be unlinked");
     }
 
     #[test]
-    fn a_stale_takeover_never_removes_a_lock_another_writer_just_made() {
-        // sbstndalton/noevia#2216: two writers see the same stale lock; the other one takes it
-        // over and makes a fresh lock first; this one must not delete that fresh lock.
+    fn unlocked_leftover_lockfile_is_acquired_immediately_with_no_stale_wait() {
+        // sbstndalton/noevia#3562: an unlocked file left on disk (e.g. from a crashed writer or
+        // previous run) holds no kernel flock and is acquired immediately without rename/unlink.
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("native-preset-reload-x.json");
         let lock = lock_path(&file);
-        make_stale_lock(&lock);
-        let Err(err) = take_lock_with(&file, Duration::from_millis(100), LOCK_STALE, |p| {
-            // The other writer's takeover and fresh lock land after this one decided "stale".
-            std::fs::remove_file(p).unwrap();
-            std::fs::write(p, "live-writer").unwrap();
-        }) else {
-            panic!("the live writer's lock must be respected");
-        };
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "live-writer");
-        // A lock that is still stale at takeover is removed and taken.
-        std::fs::remove_file(&lock).unwrap();
-        make_stale_lock(&lock);
-        drop(take_lock(&file, Duration::from_millis(100)).unwrap());
-        assert!(!lock.exists());
+        std::fs::write(&lock, "leftover-bytes").unwrap();
+        let started = Instant::now();
+        let guard = take_lock(&file, Duration::from_millis(200)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "unlocked persistent lockfile must not wait on stale timeout"
+        );
+        drop(guard);
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn symlink_at_lock_path_is_refused_by_o_nofollow() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("state.json");
+        let target = d.path().join("victim.txt");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, lock_path(&file)).unwrap();
+        let err = take_lock(&file, Duration::from_millis(50)).err().unwrap();
+        assert_ne!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock,
+            "symlink must fail closed immediately, not spin until timeout"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn concurrent_writers_serialize_cleanly_under_contention() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("state.json");
+        let mut handles = Vec::new();
+        for tid in 0..8usize {
+            let f = file.clone();
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..5usize {
+                    let payload = format!(r#"{{"tid":{tid},"iter":{iter}}}"#);
+                    write_locked(&f, payload.as_bytes()).unwrap();
+                    // Every observed state on disk must be complete valid JSON (never torn).
+                    let raw = std::fs::read_to_string(&f).unwrap();
+                    let parsed: Value = serde_json::from_str(&raw).unwrap();
+                    assert!(parsed.get("tid").is_some());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Zero leftover .tmp or .stale files.
         let leftovers: Vec<_> = std::fs::read_dir(d.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(".stale."))
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.contains(".tmp") || n.contains(".stale.")
+            })
             .collect();
-        assert!(leftovers.is_empty(), "claimed lock files left behind");
+        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    }
+
+    #[test]
+    fn crashed_child_process_releases_kernel_lock_automatically() {
+        // Spawn an external process holding flock(LOCK_EX) on `<file>.lock`, prove Rust blocks,
+        // kill it with SIGKILL, and prove Rust acquires immediately without any stale timeout.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("state.json");
+        let lock = lock_path(&file);
+        let mut child = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl,os,sys,time; fd=os.open(sys.argv[1], os.O_RDWR|os.O_CREAT, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); sys.stdout.write('READY\\n'); sys.stdout.flush(); time.sleep(60)",
+                lock.to_str().unwrap(),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        assert_eq!(line.trim(), "READY");
+        // While child holds flock, Rust times out with WouldBlock.
+        let err = take_lock(&file, Duration::from_millis(60)).err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        // Simulate hard crash (SIGKILL): kernel releases flock immediately.
+        child.kill().unwrap();
+        let _ = child.wait();
+        let started = Instant::now();
+        let acquired = take_lock(&file, Duration::from_millis(200)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "lock after SIGKILL must release immediately"
+        );
+        drop(acquired);
     }
 
     /// Fast clocks for the tests: no heal unless asked, a short lock wait.
@@ -1871,8 +1881,8 @@ mod tests {
         let listing = [row("a", "unloaded", "p")];
         assert!(guard.record(Some("text"), &listing, Some("text")));
         assert!(guard.known());
-        // A live writer holds the lock past the wait.
-        std::fs::write(lock_path(&file), "other").unwrap();
+        // A live writer holds the kernel lock past the wait.
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         assert!(!guard.forget());
         assert!(
             disk(&file).contains("text"),
@@ -1883,8 +1893,7 @@ mod tests {
             guard.verdict(Some("text"), Some(&listing), &[]).reason,
             "unknown"
         );
-        assert_eq!(disk(&lock_path(&file)), "other", "a lock not mine stays");
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         assert!(
             !guard.known(),
             "the failure is sticky once the lock is free"
@@ -1899,9 +1908,9 @@ mod tests {
         let (g, file) = fast(d.path(), 200);
         let rows = vec![row("A", "loaded", "p")];
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
-        std::fs::write(lock_path(&file), "other").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         assert!(!g.record(Some(BASE), &rows, Some(BASE)));
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         wait_for("the heal tombstone", || disk(&file) == "{}");
         // A restart now finds `{}`: the old baseline cannot come back.
         assert!(!guard(d.path()).known());
@@ -2106,14 +2115,14 @@ mod tests {
         let (g, file) = fast(d.path(), 200);
         let rows = vec![row("A", "loaded", "p")];
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
-        std::fs::write(lock_path(&file), "node").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         assert!(!g.forget());
         // Node, holding the lock, replaces the file with its own new baseline, then lets go.
         let node =
             serde_json::to_string(&json!({"text": "[*]\n", "view": engine_view(&rows).unwrap()}))
                 .unwrap();
         std::fs::write(&file, &node).unwrap();
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(disk(&file), node, "heal did not overwrite Node's baseline");
         assert!(guard(d.path()).known(), "a fresh start trusts it");
@@ -2175,11 +2184,11 @@ mod tests {
         let rows = vec![row("A", "loaded", "p")];
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
         let recorded = disk(&file);
-        std::fs::write(lock_path(&file), "other").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         assert!(!g.forget());
         // A reload begins (a newer gen) before the first heal try.
         let t = g.begin("rust");
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(disk(&file), recorded, "no heal write after the newer gen");
         assert!(!g.known());
@@ -2214,7 +2223,7 @@ mod tests {
         let rows = vec![row("A", "loaded", "p")];
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
         let recorded = disk(&file);
-        std::fs::write(lock_path(&file), "another-writer").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         let a = {
             let (g, rows) = (g.clone(), rows.clone());
             std::thread::spawn(move || g.record(Some(BASE), &rows, Some(BASE)))
@@ -2227,7 +2236,7 @@ mod tests {
         wait_for("the forget to be queued", || gen_of(&g) == 3);
         assert_eq!(disk(&file), recorded, "the old baseline is still on disk");
         assert!(!g.known(), "a pending write never trusts the old baseline");
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         assert!(a.join().unwrap());
         assert!(b.join().unwrap());
         assert_eq!(disk(&file), "{}", "the later call wins");
@@ -2407,7 +2416,7 @@ mod tests {
                 .0,
             200
         );
-        std::fs::write(lock_path(&file), "another-writer").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         let started = Instant::now();
         let (status, answer) = g.bridge("invalidate", &js(r#"{"origin":"calibration"}"#));
         let took = started.elapsed();
@@ -2432,7 +2441,7 @@ mod tests {
         let started = Instant::now();
         assert!(!g.forget());
         assert!(started.elapsed() >= Duration::from_millis(800));
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
     }
 
     #[test]
@@ -2446,20 +2455,20 @@ mod tests {
             200
         );
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
-        std::fs::write(lock_path(&file), "other").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         let (status, answer) = g.bridge("invalidate", &js(r#"{"origin":"calibration"}"#));
         assert_eq!(status, 200);
         assert_eq!(answer.get("saved"), &JValue::Bool(false));
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         assert!(!g.known());
         g.session("boot-1");
         assert!(!g.known(), "the same session keeps its failure");
         g.session("boot-2");
         assert!(g.known(), "a Node restart lifts the failure Node caused");
         // A failure of the front's own is lifted only by a later write (or a front restart).
-        std::fs::write(lock_path(&file), "other").unwrap();
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         assert!(!g.forget());
-        std::fs::remove_file(lock_path(&file)).unwrap();
+        drop(held);
         g.session("boot-3");
         assert!(!g.known());
         assert!(g.record(Some(BASE), &rows, Some(BASE)));
@@ -2631,11 +2640,18 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let names: Vec<String> = std::fs::read_dir(d.path())
+        let mut names: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["native-preset-reload-x.json"]);
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "native-preset-reload-x.json",
+                "native-preset-reload-x.json.lock"
+            ]
+        );
     }
 
     #[test]
@@ -2859,25 +2875,18 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_lock_is_taken_over_and_a_live_one_is_waited_for() {
+    fn an_unlocked_file_does_not_block_and_a_live_lock_is_waited_for() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("s.json");
         let lock = lock_path(&file);
         std::fs::write(&lock, "999999").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&lock)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
-            .unwrap();
         write_locked(&file, b"{}").unwrap();
-        assert!(!lock.exists(), "the lock is released");
-        // A live lock released by its holder lets the write through.
-        std::fs::write(&lock, "1").unwrap();
-        let l2 = lock.clone();
+        assert!(lock.exists(), "the persistent lockfile stays on disk");
+        // A live kernel lock released by its holder lets the write through.
+        let held = take_lock(&file, LOCK_WAIT).unwrap();
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(150));
-            std::fs::remove_file(l2).unwrap();
+            drop(held);
         });
         write_locked(&file, b"{\"a\":1}").unwrap();
         t.join().unwrap();

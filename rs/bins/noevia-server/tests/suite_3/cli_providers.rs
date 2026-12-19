@@ -92,10 +92,21 @@ impl World {
     }
 
     async fn runner(&self) -> cli_runner::Handle {
+        self.runner_with(false).await
+    }
+
+    /// With the account sidecars of slice 3a: the fake sidecar under python3 (no egress proxy in tests).
+    async fn runner_with(&self, sidecar: bool) -> cli_runner::Handle {
         let mut cfg =
             cli_runner::config::Config::defaults(self.homes.clone(), self.run.clone(), fixtures());
         cfg.admission.meminfo = self.meminfo.clone();
         cfg.admission.cgroup_dir = self.run.join("no-cgroup");
+        if sidecar {
+            cfg.sidecar_node = python3();
+            cfg.sidecar_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../cli-runner/tests/fixtures/sidecar/fake-sidecar.py");
+            cfg.sidecar_allow_no_proxy = true;
+        }
         cli_runner::start(cfg).await.unwrap()
     }
 
@@ -104,10 +115,34 @@ impl World {
     }
 }
 
+fn python3() -> PathBuf {
+    for d in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        let p = Path::new(d).join("python3");
+        if p.is_file() {
+            return p;
+        }
+    }
+    panic!("python3 is needed for the turn tests");
+}
+
 async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
+    front_with(w, flag, false).await
+}
+
+async fn front_with(w: &World, flag: bool, turns: bool) -> std::net::SocketAddr {
+    front_env(w, flag, turns, &[]).await
+}
+
+/// [`front_with`] with more settings (`extra`).
+async fn front_env(
+    w: &World,
+    flag: bool,
+    turns: bool,
+    extra: &[(&'static str, String)],
+) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
         ("UI_DATA_DIR", w.data.display().to_string()),
         ("PUBLIC_ORIGIN", format!("http://{addr}")),
@@ -124,10 +159,15 @@ async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
             if flag { "1" } else { "0" }.to_string(),
         ),
         (
+            "NOEVIA_FEATURE_CLI_TURNS",
+            if turns { "1" } else { "0" }.to_string(),
+        ),
+        (
             "NOEVIA_CLI_RUNNER_SOCKET",
             w.run.join("runner.sock").display().to_string(),
         ),
     ]);
+    env.extend(extra.iter().cloned());
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     {
         use server_account::feature_context::{
@@ -927,4 +967,1216 @@ async fn deleting_an_account_wipes_its_sign_ins() {
     );
     let state = std::fs::read_to_string(w.homes.join(".runner/state.json")).unwrap();
     assert!(!state.contains(&hex(B)), "the uid is retired");
+}
+
+// ---- Slice 3b: owner-started Claude turns (`cliTurns`) ----
+
+const TURN: &str = "/api/cli-providers/claude/turn";
+
+/// Shuts the runner down when dropped, a failing test's panic included, so no account sidecar outlives its test.
+struct Shutdown(Option<cli_runner::Handle>);
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.shutdown();
+        }
+    }
+}
+
+/// A turn POST read as SSE until `until` arrives (or the stream ends, or `secs`). Returns the status and the text.
+async fn turn_sse(
+    addr: std::net::SocketAddr,
+    cookie: &str,
+    body: &str,
+    until: &str,
+    secs: u64,
+) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request(addr, "POST", TURN, cookie, "", body, true).as_bytes())
+        .await
+        .unwrap();
+    read_until(&mut s, until, secs).await
+}
+
+async fn read_until(s: &mut TcpStream, until: &str, secs: u64) -> (u16, String) {
+    let mut got = Vec::new();
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut buf = [0u8; 8192];
+    while Instant::now() < end {
+        match tokio::time::timeout(Duration::from_millis(100), s.read(&mut buf)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                got.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&got).contains(until) {
+                    break;
+                }
+            }
+            Ok(Err(_)) => break,
+            Err(_) => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&got).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+/// The `data:` payloads of an SSE text.
+fn data_frames(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|v| serde_json::from_str(v).ok())
+        .collect()
+}
+
+fn sidecar_home(w: &World) -> PathBuf {
+    w.homes.join(format!("{FIRST_UID}/claude"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turns_need_their_own_flag_a_post_and_exactly_the_typed_prompt() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let sign_in_only = front_with(&w, true, false).await;
+    let turns_without_sign_in = front_with(&w, false, true).await;
+    let on = front_with(&w, true, true).await;
+    // No session: 401 first; no CSRF: 403; then the flags.
+    assert_eq!(
+        call(on, "POST", TURN, ANON, r#"{"prompt":"x"}"#)
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        raw(on, "POST", TURN, MEMBER, r#"{"prompt":"x"}"#, false)
+            .await
+            .status,
+        403
+    );
+    for addr in [sign_in_only, turns_without_sign_in] {
+        for p in [TURN, "/api/cli-providers/claude/turn/cancel"] {
+            let r = call(addr, "POST", p, MEMBER, r#"{"prompt":"x"}"#).await;
+            assert_eq!(r.status, 404, "{p}: {}", r.body);
+        }
+    }
+    // Both flags on: not for a CLI without turns, POST only.
+    assert_eq!(
+        call(
+            on,
+            "POST",
+            "/api/cli-providers/freebuff/turn",
+            MEMBER,
+            r#"{"prompt":"x"}"#
+        )
+        .await
+        .status,
+        404
+    );
+    let r = call(on, "GET", TURN, MEMBER, "").await;
+    assert_eq!(r.status, 405);
+    assert!(r.headers.contains("allow: post"), "{}", r.headers);
+    // Exactly the prompt the person typed (and model, effort): any other field, an empty prompt or a bad effort is 400,
+    // and nothing reaches the sidecar.
+    for body in [
+        r#"{"prompt":"x","space":"diary"}"#,
+        r#"{"prompt":"x","projectId":"p1"}"#,
+        r#"{"prompt":"x","chatId":"c1"}"#,
+        r#"{"prompt":""}"#,
+        r#"{"prompt":"x","effort":"turbo"}"#,
+        r#"{"prompt":"x","model":"bad model"}"#,
+        r#"{}"#,
+        "not json",
+    ] {
+        let r = call(on, "POST", TURN, MEMBER, body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_started_turn_streams_only_the_glue_s_events_then_end() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let (status, text) = turn_sse(
+        on,
+        MEMBER,
+        r#"{"prompt":"hello","model":"sonnet","effort":"low"}"#,
+        r#""t":"end""#,
+        20,
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
+        "{text}"
+    );
+    let frames = data_frames(&text);
+    let kinds: Vec<String> = frames
+        .iter()
+        .map(|f| match f["t"].as_str().unwrap() {
+            "turn" => f["ev"]["type"].as_str().unwrap().to_owned(),
+            t => t.to_owned(),
+        })
+        .collect();
+    assert_eq!(kinds, ["init", "text", "result", "end"], "{text}");
+    assert_eq!(frames[0]["ev"]["model"], "sonnet");
+    assert_eq!(frames[1]["ev"]["text"], "echo:hello");
+    assert!(
+        !text.contains("never relayed"),
+        "an unknown event kind is dropped"
+    );
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(sent["prompt"], "hello");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_a_running_turn_and_a_closed_browser_cancels_it_too() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let cancelled = sidecar_home(&w).join("cancelled");
+    // Cancel through the route.
+    let slow = tokio::spawn(turn_sse(
+        on,
+        MEMBER,
+        r#"{"prompt":"slow"}"#,
+        r#""t":"end""#,
+        20,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sidecar_home(&w).join("turns.jsonl").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the turn never reached the sidecar"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/claude/turn/cancel",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    let (status, text) = slow.await.unwrap();
+    assert_eq!(status, 200);
+    let frames = data_frames(&text);
+    assert_eq!(frames.last().unwrap()["t"], "end", "{text}");
+    assert!(frames.iter().any(|f| f["ev"]["type"] == "error"), "{text}");
+    assert!(cancelled.exists());
+    std::fs::remove_file(&cancelled).unwrap();
+    // A browser that goes away mid-turn: the turn is cancelled in the runner.
+    let mut s = TcpStream::connect(on).await.unwrap();
+    s.write_all(request(on, "POST", TURN, MEMBER, "", r#"{"prompt":"slow"}"#, true).as_bytes())
+        .await
+        .unwrap();
+    let (status, text) = read_until(&mut s, r#""type":"init""#, 20).await;
+    assert_eq!(status, 200, "{text}");
+    drop(s);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cancelled.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "closing the browser did not cancel the turn"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// ---- Slice 3c (server half): the account's Claude subscription row ----
+
+async fn claude_rows(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/providers", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["id"] == "claude-cli" || p["kind"] == "claude-cli")
+        .cloned()
+        .collect()
+}
+
+/// The row is listed only for an account signed in to Claude Code through the runner, only with `cliSignIn` and
+/// `cliTurns` on, and only to that account. A row stored on disk under that id or kind is never listed (and so never
+/// reaches slots or `/v1`, which read the same view).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claude_subscription_row_is_its_signed_in_owner_s_only_with_both_flags() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let on = front_with(&w, true, true).await;
+    let sign_in_only = front_with(&w, true, false).await;
+    // A hand-made stored row claiming the id, and another claiming the kind, in the member's own file.
+    std::fs::write(
+        w.data.join("users").join(B).join("providers.json"),
+        r#"{"providers":[{"id":"claude-cli","label":"planted","baseUrl":"http://127.0.0.1:9/v1"},{"id":"prov-planted","kind":"claude-cli","label":"planted too","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
+    assert!(
+        claude_rows(on, MEMBER).await.is_empty(),
+        "not signed in: no row, and no stored one"
+    );
+    let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let rows = claude_rows(on, MEMBER).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["id"], "claude-cli");
+    assert_eq!(row["label"], "Claude (your subscription)");
+    assert_eq!(row["shared"], false);
+    assert_eq!(row["interactiveOnly"], true);
+    assert_eq!(row["class"], "cloud_frontier");
+    // noevia#4074: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(row.get("chatSource").is_none(), "{row}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    assert_eq!(
+        claude_rows(per_chat, MEMBER).await[0]["chatSource"],
+        "cli:claude-cli"
+    );
+    assert!(
+        row.get("baseUrl").is_none() && row.get("apiKeyMasked").is_none(),
+        "{row}"
+    );
+    assert!(
+        claude_rows(sign_in_only, MEMBER).await.is_empty(),
+        "cliTurns off: no row"
+    );
+    assert!(
+        claude_rows(on, ADMIN).await.is_empty(),
+        "another account (not signed in): no row"
+    );
+}
+
+/// A project can pick the Claude row exactly where the listing shows it; a stored row under that id
+/// never makes it pickable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_takes_the_claude_row_only_where_the_listing_shows_it() {
+    const PICK: &str = r#"{"provider":"claude-cli","routing":"manual","model":"claude-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let on = front_with(&w, true, true).await;
+    let sign_in_only = front_with(&w, true, false).await;
+    for uid in [A, B] {
+        std::fs::write(
+            w.data.join("users").join(uid).join("projects.json"),
+            r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        w.data.join("users").join(B).join("providers.json"),
+        r#"{"providers":[{"id":"claude-cli","label":"planted","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+    let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let r = call(sign_in_only, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "cliTurns off: {}", r.body);
+    let r = call(on, "POST", PATH, ADMIN, PICK).await;
+    assert_eq!(r.status, 400, "another account: {}", r.body);
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let stored =
+        std::fs::read_to_string(w.data.join("users").join(B).join("projects.json")).unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["projects"][0]["provider"], "claude-cli", "{stored}");
+}
+
+/// Codex turns: the row and the project pick appear only for the account signed in to codex, and the browser and
+/// internal turn paths run on codex.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
+    const PICK: &str = r#"{"provider":"codex-cli","routing":"manual","model":"codex-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    std::fs::write(
+        w.data.join("users").join(B).join("projects.json"),
+        r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+    )
+    .unwrap();
+    assert!(!call(on, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body
+        .contains("codex-cli"));
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+
+    let r = call(on, "POST", "/api/cli-providers/codex/login", MEMBER, "").await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    // The fake's browser step: approve the device code.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let home = loop {
+        let found = std::fs::read_dir(&w.homes)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("codex"))
+            .find(|p| p.join("flags.seen").exists());
+        if let Some(home) = found {
+            break home;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "codex login did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    std::fs::write(home.join("approve"), b"").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
+        if listed.contains(r#""id":"codex-cli""#) {
+            assert!(!listed.contains("claude-cli"), "{listed}");
+            assert!(listed.contains("\"interactiveOnly\":true"), "{listed}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no row: {listed}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
+    assert!(!listed.contains("codex-cli"), "another account: {listed}");
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/codex/turn",
+        MEMBER,
+        r#"{"prompt":"synthetic question"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("from codex"), "{}", r.body);
+
+    // Node's internal call names the CLI; anything but claude or codex is refused.
+    let router = store_router(&w, true);
+    let ask = |cli: &str| format!(r#"{{"userId":"{B}","prompt":"again","cli":"{cli}"}}"#);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("codex")).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("from codex"), "{body}");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("freebuff")).await;
+    assert_eq!(status, 400, "{body}");
+}
+
+/// Gemini turns: the row and the project pick appear only for the account signed in to agy, and the browser and
+/// internal turn paths run on agy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gemini_subscription_shows_its_row_and_runs_a_turn() {
+    const PICK: &str = r#"{"provider":"gemini-cli","routing":"manual","model":"gemini-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    std::fs::write(
+        w.data.join("users").join(B).join("projects.json"),
+        r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+    )
+    .unwrap();
+    assert!(!call(on, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body
+        .contains("gemini-cli"));
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+
+    let (login, _) = sign_in(on, MEMBER, "agy", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("agy", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
+    assert!(listed.contains(r#""id":"gemini-cli""#), "{listed}");
+    // Like the Claude and ChatGPT rows: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(!listed.contains("chatSource"), "{listed}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    let listed = call(per_chat, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body;
+    assert!(
+        listed.contains(r#""chatSource":"cli:gemini-cli""#),
+        "{listed}"
+    );
+    let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
+    assert!(!listed.contains("gemini-cli"), "another account: {listed}");
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/agy/turn",
+        MEMBER,
+        r#"{"prompt":"synthetic question"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("from agy"), "{}", r.body);
+
+    let router = store_router(&w, true);
+    let ask = format!(r#"{{"userId":"{B}","prompt":"again","cli":"agy"}}"#);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("from agy"), "{body}");
+}
+
+// ---- Slice 3c: Node's internal turn path (POST /v1/cli/turn on the store listener) ----
+
+const STORE_TOKEN: &str = "synthetic-store-token-0123456789abcdef";
+
+fn store_router(w: &World, turns: bool) -> axum::Router {
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", w.data.display().to_string()),
+        (
+            "NOEVIA_START_ID",
+            "0123456789abcdef0123456789abcdef".to_string(),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
+        ("NOEVIA_FEATURE_CLI_SIGN_IN", "1".to_string()),
+        (
+            "NOEVIA_FEATURE_CLI_TURNS",
+            if turns { "1" } else { "0" }.to_string(),
+        ),
+        (
+            "NOEVIA_CLI_RUNNER_SOCKET",
+            w.run.join("runner.sock").display().to_string(),
+        ),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let store = noevia_server::project_store::Store {
+        data_dir: w.data.clone(),
+        token: STORE_TOKEN.into(),
+        switch: server_store::RustProjects::owned(),
+        start_id: "0123456789abcdef0123456789abcdef".into(),
+    };
+    noevia_server::project_store::router_with_app(store, None, Some(app))
+}
+
+/// Node's internal turn call, carrying the member's (account B's) browser session cookie as chat.cjs forwards it.
+async fn internal_turn(router: &axum::Router, token: Option<&str>, body: &str) -> (u16, String) {
+    internal_turn_as(router, token, Some(MEMBER), body).await
+}
+
+async fn internal_turn_as(
+    router: &axum::Router,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    body: &str,
+) -> (u16, String) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/cli/turn")
+        .header("content-type", "application/json");
+    if let Some(t) = token {
+        req = req.header(noevia_server::project_store::TOKEN_HEADER, t);
+    }
+    if let Some(c) = cookie {
+        req = req.header("cookie", c);
+    }
+    let res = router
+        .clone()
+        .oneshot(req.body(axum::body::Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let bytes = tokio::time::timeout(Duration::from_secs(20), res.into_body().collect())
+        .await
+        .expect("the answer ended")
+        .unwrap()
+        .to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The internal path Node's chat uses: the store secret, both flags, exactly `{userId, prompt, model?, effort?}`, and
+/// the same SSE answer as the browser route, in the named account's own sidecar.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_s_internal_turn_needs_the_secret_both_flags_and_exactly_the_typed_prompt() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = store_router(&w, true);
+    let off = store_router(&w, false);
+    let ok = format!(r#"{{"userId":"{B}","prompt":"hi"}}"#);
+    assert_eq!(internal_turn(&on, None, &ok).await.0, 401);
+    assert_eq!(
+        internal_turn(&on, Some("wrong-token-0123456789abcdef0123"), &ok)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(internal_turn(&off, Some(STORE_TOKEN), &ok).await.0, 404);
+    for bad in [
+        format!(r#"{{"userId":"{B}","prompt":"hi","space":"diary"}}"#),
+        format!(r#"{{"userId":"{B}","prompt":"hi","messages":[]}}"#),
+        format!(r#"{{"userId":"{B}","prompt":""}}"#),
+        r#"{"userId":"","prompt":"hi"}"#.to_owned(),
+        r#"{"prompt":"hi"}"#.to_owned(),
+        "not json".to_owned(),
+    ] {
+        assert_eq!(
+            internal_turn(&on, Some(STORE_TOKEN), &bad).await.0,
+            400,
+            "{bad}"
+        );
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &ok).await;
+    assert_eq!(status, 200, "{text}");
+    let frames = data_frames(&text);
+    assert_eq!(frames.last().unwrap()["t"], "end", "{text}");
+    assert!(
+        frames.iter().any(|f| f["ev"]["text"] == "echo:hi"),
+        "{text}"
+    );
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(sent["prompt"], "hi");
+}
+
+/// T2 #3975: the prompt cap is on the prompt itself. A prompt of `MAX_TURN_PROMPT` bytes that JSON escapes to six times
+/// its size (every byte `\u0001`) reaches the sidecar whole, on the browser route and on Node's internal route; one
+/// byte more is 400.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prompt_cap_is_measured_on_the_prompt_not_on_its_encoding() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let max = cli_runner_proto::MAX_TURN_PROMPT;
+    let prompt = |n: usize| "\u{1}".repeat(n);
+    let body = serde_json::json!({"prompt": prompt(max)}).to_string();
+    assert!(body.len() >= 6 * max, "every byte escaped");
+    let (status, text) = turn_sse(on, MEMBER, &body, r#""t":"end""#, 30).await;
+    assert_eq!(status, 200, "{}", &text[..text.len().min(300)]);
+    assert_eq!(
+        data_frames(&text).last(),
+        Some(&serde_json::json!({"t": "end"}))
+    );
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        sent["prompt"].as_str().map(str::len),
+        Some(max),
+        "the whole prompt"
+    );
+    let over = serde_json::json!({"prompt": prompt(max + 1)}).to_string();
+    assert_eq!(call(on, "POST", TURN, MEMBER, &over).await.status, 400);
+    // Node's internal route: the same cap, the same answer.
+    let router = store_router(&w, true);
+    let internal = serde_json::json!({"userId": B, "prompt": prompt(max)}).to_string();
+    let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
+    assert_eq!(status, 200, "{}", &text[..text.len().min(300)]);
+    assert_eq!(
+        data_frames(&text).last(),
+        Some(&serde_json::json!({"t": "end"}))
+    );
+    let over = serde_json::json!({"userId": B, "prompt": prompt(max + 1)}).to_string();
+    assert_eq!(
+        internal_turn(&router, Some(STORE_TOKEN), &over).await.0,
+        400
+    );
+}
+
+/// T2 #3997 H1: owner-started only. The internal path runs a turn only with a browser session of exactly the named
+/// account (Node forwards it); without one, or with another account's, nothing reaches a sidecar.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_account_s_own_browser_session_runs_a_subscription_turn() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let router = store_router(&w, true);
+    let body = format!(r#"{{"userId":"{B}","prompt":"hi"}}"#);
+    for (label, cookie) in [
+        ("no session", None),
+        ("another account's session", Some(ADMIN)),
+        (
+            "an unknown session",
+            Some("cowork_session=not-a-session; cowork_csrf=csrf"),
+        ),
+    ] {
+        let (status, text) = internal_turn_as(&router, Some(STORE_TOKEN), cookie, &body).await;
+        assert_eq!(status, 403, "{label}: {text}");
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body).await;
+    assert_eq!(status, 200, "{text}");
+}
+
+/// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_name_that_starts_with_a_dash_is_refused() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    for model in ["-x", "--dangerously-skip-permissions"] {
+        let body = serde_json::json!({"prompt": "x", "model": model}).to_string();
+        assert_eq!(
+            call(on, "POST", TURN, MEMBER, &body).await.status,
+            400,
+            "{model}"
+        );
+    }
+    assert!(!sidecar_home(&w).join("turns.jsonl").exists());
+}
+
+/// T2 #4006 M1: the legacy shared token (UI_AUTH_TOKEN with LEGACY_AUTH_COMPAT; it skips CSRF and acts as the oldest
+/// admin) never reaches a subscription sign-in: no list, no Codex login (its one-time code), no logout. A wrong token
+/// is 401, so the 403 is the browser-only rule, not a failed sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_legacy_shared_token_never_reaches_a_sign_in() {
+    const LEGACY: &str = "synthetic-legacy-shared-token-0123456789";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let addr = front_env(
+        &w,
+        true,
+        true,
+        &[
+            ("UI_AUTH_TOKEN", LEGACY.to_owned()),
+            ("LEGACY_AUTH_COMPAT", "true".to_owned()),
+        ],
+    )
+    .await;
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let send = |method: &'static str, path: &'static str, extra: String| async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(request(addr, method, path, "", &extra, "{}", false).as_bytes())
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await;
+        let text = String::from_utf8(bytes).unwrap();
+        let (h, b) = text.split_once("\r\n\r\n").unwrap();
+        let status: u16 = h.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, b.to_owned())
+    };
+    let (st, body) = send("GET", "/api/cli-providers", bearer("not-the-token")).await;
+    assert_eq!(st, 401, "a wrong token is not signed in: {body}");
+    for (m, p) in [
+        ("GET", "/api/cli-providers"),
+        ("POST", "/api/cli-providers/codex/login"),
+        ("POST", "/api/cli-providers/claude/login"),
+        ("POST", "/api/cli-providers/codex/logout"),
+        ("POST", "/api/cli-providers/codex/refresh"),
+    ] {
+        let (st, body) = send(m, p, bearer(LEGACY)).await;
+        assert_eq!(st, 403, "{m} {p}: {body}");
+        assert!(
+            !body.contains("loginId") && !body.contains("providers"),
+            "{m} {p}: {body}"
+        );
+    }
+    // The same routes still work for a person at a browser.
+    let r = call(addr, "GET", "/api/cli-providers", ADMIN, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+// ---- S4a: the account's switch for each subscription sign-in ----
+
+async fn cli_list(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/cli-providers", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["providers"].as_array().unwrap().clone()
+}
+
+fn switch_of(list: &[Value], cli: &str) -> Value {
+    list.iter().find(|p| p["cli"] == cli).unwrap()["enabled"].clone()
+}
+
+async fn signed_in_to_claude(addr: std::net::SocketAddr) {
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+}
+
+const SWITCH: &str = "/api/cli-providers/claude/enabled";
+
+/// A sign-in the account switched off is out of the picker and takes no turn (browser or Node's internal path),
+/// while the sign-in itself is untouched: still signed in, same credentials, and switching back on needs no new
+/// sign-in. Another account's switch is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switched_off_sign_in_takes_no_turns_and_is_not_listed_but_stays_signed_in() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    signed_in_to_claude(on).await;
+    let canary = w.token(FIRST_UID, "claude");
+    let internal = format!(r#"{{"userId":"{B}","prompt":"again"}}"#);
+
+    // On until someone switches it.
+    let list = cli_list(on, MEMBER).await;
+    for cli in ["claude", "codex", "agy", "freebuff"] {
+        assert_eq!(switch_of(&list, cli), true, "{cli}");
+    }
+    assert_eq!(claude_rows(on, MEMBER).await.len(), 1);
+
+    // Off.
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({"cli": "claude", "enabled": false})
+    );
+    assert!(
+        claude_rows(on, MEMBER).await.is_empty(),
+        "not offered as a model source"
+    );
+    let r = call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["code"], "provider_disabled", "{}", r.body);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("provider_disabled"), "{body}");
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "no turn reached the runner"
+    );
+    // The sign-in itself is untouched: listed as off, still signed in, same credentials.
+    let list = cli_list(on, MEMBER).await;
+    assert_eq!(switch_of(&list, "claude"), false);
+    assert_eq!(
+        switch_of(&list, "codex"),
+        true,
+        "each sign-in has its own switch"
+    );
+    let claude = list.iter().find(|p| p["cli"] == "claude").unwrap();
+    assert_eq!(claude["state"], "signed_in", "{claude}");
+    assert_eq!(w.token(FIRST_UID, "claude"), canary, "credentials kept");
+    // Signing out and in again stay open while it is off (a person can still repair or remove it).
+    assert!(
+        call(
+            on,
+            "POST",
+            "/api/cli-providers/claude/refresh",
+            MEMBER,
+            "{}"
+        )
+        .await
+        .status
+            < 300
+    );
+
+    // Another account's switch is its own.
+    assert_eq!(switch_of(&cli_list(on, ADMIN).await, "claude"), true);
+
+    // Back on: no new sign-in; the row and the turn are back.
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(claude_rows(on, MEMBER).await.len(), 1);
+    let r = call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("echo:hello"), "{}", r.body);
+    assert_eq!(w.token(FIRST_UID, "claude"), canary);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_takes_exactly_a_bool_from_a_signed_in_browser_for_a_cli_that_runs_turns() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let off = front(&w, false).await;
+    // Same order as the other routes: 401, then CSRF, then the flag.
+    assert_eq!(
+        call(on, "PUT", SWITCH, ANON, r#"{"enabled":false}"#)
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        raw(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#, false)
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        call(off, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#)
+            .await
+            .status,
+        404
+    );
+    // Not a CLI that runs turns, and the wrong method.
+    assert_eq!(
+        call(
+            on,
+            "PUT",
+            "/api/cli-providers/freebuff/enabled",
+            MEMBER,
+            r#"{"enabled":false}"#
+        )
+        .await
+        .status,
+        404
+    );
+    let r = call(on, "GET", SWITCH, MEMBER, "").await;
+    assert_eq!(r.status, 405);
+    assert!(r.headers.contains("allow: put"), "{}", r.headers);
+    // Exactly {"enabled": true|false}.
+    for bad in [
+        r#"{}"#,
+        r#"{"enabled":"no"}"#,
+        r#"{"enabled":0}"#,
+        r#"{"enabled":null}"#,
+        r#"{"enabled":false,"extra":1}"#,
+        r#"[false]"#,
+        r#"not json"#,
+    ] {
+        let r = call(on, "PUT", SWITCH, MEMBER, bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(
+        switch_of(&cli_list(on, MEMBER).await, "claude"),
+        true,
+        "nothing changed"
+    );
+    assert!(!w
+        .data
+        .join("users")
+        .join(B)
+        .join("cli-provider-prefs.json")
+        .exists());
+}
+
+/// A switch file that cannot be read turns every sign-in off for that read and is never replaced, so damage can
+/// never quietly turn a switched-off sign-in back on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_switch_file_fails_closed_and_is_kept() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    signed_in_to_claude(on).await;
+    let file = w.data.join("users").join(B).join("cli-provider-prefs.json");
+    std::fs::write(&file, "not json").unwrap();
+    assert!(claude_rows(on, MEMBER).await.is_empty());
+    assert_eq!(
+        call(on, "POST", TURN, MEMBER, r#"{"prompt":"hello"}"#)
+            .await
+            .status,
+        409
+    );
+    let internal = format!(r#"{{"userId":"{B}","prompt":"again"}}"#);
+    assert_eq!(
+        internal_turn(&router, Some(STORE_TOKEN), &internal).await.0,
+        409
+    );
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["code"], "switches_unreadable");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+}
+
+// ---- the harness registry's `signedIn` (GET /api/code/harnesses) ----
+
+/// Code mode on, by the admin setting (the boot facts these fronts register know no environment switch).
+fn code_mode_on(w: &World) {
+    let db = Connection::open(w.data.join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings VALUES('feature:codeHarness','true')",
+        [],
+    )
+    .unwrap();
+}
+
+async fn harness_rows(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/code/harnesses", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["harnesses"].as_array().unwrap().clone()
+}
+
+fn signed_in_of(rows: &[Value], id: &str) -> Value {
+    rows.iter().find(|h| h["id"] == id).unwrap()["signedIn"].clone()
+}
+
+/// `signedIn` is the account's own, from the runner's status for the harness's CLI; nobody else's, and
+/// nothing without the sign-in flag.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
+    let rows = harness_rows(addr, MEMBER).await;
+    assert_eq!(signed_in_of(&rows, "claude-code"), false);
+    signed_in_to_claude(addr).await;
+    let mine = harness_rows(addr, MEMBER).await;
+    assert_eq!(signed_in_of(&mine, "claude-code"), true, "{mine:?}");
+    for other in ["opencode", "qwen-code", "pi", "deepseek", "codex"] {
+        assert_eq!(signed_in_of(&mine, other), false, "{other}");
+    }
+    // Another account has its own state.
+    let theirs = harness_rows(addr, ADMIN).await;
+    assert_eq!(signed_in_of(&theirs, "claude-code"), false);
+    // The answer carries nothing the runner knows about the login.
+    let text = call(addr, "GET", "/api/code/harnesses", MEMBER, "")
+        .await
+        .body;
+    for private in ["example.com", "token", "canary", "plan", "email"] {
+        assert!(!text.to_lowercase().contains(private), "{private}: {text}");
+    }
+}
+
+/// The account's per-CLI switch: a switched-off login is `signedIn: false` (the sign-in itself stays), and
+/// switching back on needs no new sign-in. Another account's switch is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_does_not_show_a_switched_off_login_as_signed_in() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
+    signed_in_to_claude(addr).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        false
+    );
+    // Still signed in underneath: the list of sign-ins says so.
+    let list = cli_list(addr, MEMBER).await;
+    assert_eq!(switch_of(&list, "claude"), false);
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_shows_no_sign_in_while_the_sign_in_flag_is_off() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let on = front_env(&w, true, false, &[]).await;
+    signed_in_to_claude(on).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(on, MEMBER).await, "claude-code"),
+        true
+    );
+    let off = front_env(&w, false, false, &[]).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(off, MEMBER).await, "claude-code"),
+        false
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_down_runner_leaves_the_registry_readable_with_nobody_signed_in() {
+    let w = World::new();
+    code_mode_on(&w);
+    let down = front_env(&w, true, false, &[]).await;
+    let rows = harness_rows(down, MEMBER).await;
+    assert!(rows.iter().all(|h| h["signedIn"] == false), "{rows:?}");
+    assert_eq!(rows.len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_and_account_delete_report_unconfirmed_provider_revoke_without_token_leak_4110() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+
+    // 1. Normal sign-out: revokeConfirmed=true, no warning, home removed.
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let r_ok = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/logout",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r_ok.status, 200, "{}", r_ok.body);
+    let ok_json = r_ok.json();
+    assert_eq!(ok_json["state"], "signed_out");
+    assert_eq!(ok_json["revokeConfirmed"], true);
+    assert!(ok_json.get("revokeWarning").is_none());
+    assert!(ok_json.get("revokeFailure").is_none());
+    assert!(!w.homes.join(format!("{FIRST_UID}/claude")).exists());
+
+    // 2. Failed provider logout: revokeConfirmed=false + revokeWarning + home deleted + no token leak.
+    let (login2, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done2) = sse(
+        addr,
+        &events_path("claude", &login2),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done2.contains("\"state\":\"signed_in\""), "{done2}");
+    let canary = w.token(FIRST_UID, "claude");
+    std::fs::write(w.homes.join(format!("{FIRST_UID}/fail-logout")), b"").unwrap();
+    let r_fail = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/logout",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r_fail.status, 200, "{}", r_fail.body);
+    let fail_json = r_fail.json();
+    assert_eq!(fail_json["state"], "signed_out");
+    assert_eq!(fail_json["revokeConfirmed"], false);
+    assert_eq!(fail_json["revokeFailure"], "failed");
+    let warn = fail_json["revokeWarning"]
+        .as_str()
+        .expect("revokeWarning present");
+    assert!(
+        warn.contains("Signed out on this device; the provider did not confirm the revoke"),
+        "{warn}"
+    );
+    assert!(warn.contains("claude.ai"), "{warn}");
+    assert!(
+        !r_fail.body.contains(&canary),
+        "canary token leaked in logout body"
+    );
+    assert!(
+        !r_fail.body.contains("SECRETTOKEN4110"),
+        "CLI stdout/stderr token leaked in logout body"
+    );
+    assert!(
+        !w.homes.join(format!("{FIRST_UID}/claude")).exists(),
+        "local home must still be deleted"
+    );
+
+    // 3. Account deletion while provider logout fails: HTTP 200 with ok=true + revokeConfirmed=false + unconfirmedRevokes=["claude"].
+    let _ = std::fs::remove_file(w.homes.join(format!("{FIRST_UID}/fail-logout")));
+    let (login3, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done3) = sse(
+        addr,
+        &events_path("claude", &login3),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done3.contains("\"state\":\"signed_in\""), "{done3}");
+    let canary3 = w.token(FIRST_UID, "claude");
+    std::fs::write(w.homes.join(format!("{FIRST_UID}/fail-logout")), b"").unwrap();
+    let body = serde_json::json!({ "username": B }).to_string();
+    let r_del = call(
+        addr,
+        "DELETE",
+        &format!("/api/admin/users/{B}"),
+        ADMIN,
+        &body,
+    )
+    .await;
+    assert_eq!(r_del.status, 200, "{}", r_del.body);
+    let del_json = r_del.json();
+    assert_eq!(del_json["ok"], true);
+    assert_eq!(del_json["revokeConfirmed"], false);
+    assert_eq!(
+        del_json["unconfirmedRevokes"],
+        serde_json::json!(["claude"])
+    );
+    assert!(del_json["revokeWarning"]
+        .as_str()
+        .unwrap_or("")
+        .contains("did not confirm the revoke"));
+    assert!(
+        !r_del.body.contains(&canary3),
+        "canary token leaked in account delete body"
+    );
+    assert!(
+        !r_del.body.contains("SECRETTOKEN4110"),
+        "CLI token leaked in account delete body"
+    );
+    assert!(
+        !w.homes.join(FIRST_UID.to_string()).exists(),
+        "account homes must still be deleted"
+    );
 }

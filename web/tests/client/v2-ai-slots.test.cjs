@@ -50,10 +50,10 @@ const PSTATUS = { providers: [{ id: 'default', status: 'ready', checkedAt: 1, mo
 ] }] };
 const DRIVERS = { drivers: [{ id: 'noevia-engine', label: 'Engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }] };
 
-function makeHandler({ flags = { aiPane: true, aiProviders: true }, slots = () => adminBody(), put, del, status = () => STATUS } = {}) {
+function makeHandler({ flags = { aiPane: true, aiProviders: true }, slots = () => adminBody(), put, del, status = () => STATUS, providers = PROVIDERS } = {}) {
   return (rel, method, body) => {
     if (rel === '/api/features') return { flags };
-    if (rel === '/api/providers' && method === 'GET') return PROVIDERS;
+    if (rel === '/api/providers' && method === 'GET') return providers;
     if (rel === '/api/providers/drivers') return DRIVERS;
     if (rel === '/api/providers/status') return PSTATUS;
     if (rel === '/api/models/machines') return { machines: [], services: [] };
@@ -329,6 +329,34 @@ test('device_conflict with another problem: the conflict is the one placement no
   });
 });
 
+test('#3977: a personal sign-in row is never offered as a provider or as a cloud hand-over; another cloud row is, and overflow_unavailable has words', async () => {
+  const providers = { providers: [...PROVIDERS.providers,
+    { id: 'chatgpt-oauth', label: 'ChatGPT sign-in', kind: 'chatgpt-oauth', driver: 'chatgpt', enabled: true, external: true },
+    { id: 'claude-cli', label: 'Claude (your subscription)', kind: 'claude-cli', driver: 'anthropic', enabled: true, external: true },
+    { id: 'gemini-cli', label: 'Gemini (your subscription)', kind: 'gemini-cli', enabled: true, external: true },
+    { id: 'cloud-key', label: 'Cloud key', baseUrl: 'https://cloud.invalid/v1', driver: 'openai', enabled: true, external: true },
+  ] };
+  const body = adminBody();
+  Object.assign(body.slots.find((r) => r.slot === 'fast_worker'), { problems: ['overflow_unavailable'] });
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body, providers }) }, async (d) => {
+    await openAiWho(d);
+    await d.waitFor(() => d.q('[data-slot-overflow-add="creative"]'), { what: 'the hand-over picker' });
+    const values = (sel) => [...d.q(sel).options].map((o) => o.value).filter(Boolean);
+    const overflow = values('[data-slot-overflow-add="creative"]');
+    assert.ok(overflow.includes('cloud:cloud-key'), 'a cloud key row is offered');
+    assert.ok(!overflow.includes('cloud:chatgpt-oauth'), 'the sign-in row is not offered as a hand-over');
+    assert.ok(!values('[data-slot-provider="cloud_frontier"]').includes('chatgpt-oauth'), 'nor as a provider');
+    assert.ok(!overflow.includes('cloud:claude-cli') && !values('[data-slot-provider="cloud_frontier"]').includes('claude-cli'), 'nor the Claude subscription');
+    // The server sends the Gemini row with no driver, so the slots that take any provider are where it would show.
+    const selects = d.qa('[data-slot-provider]');
+    assert.ok(selects.length > 1, 'the provider lists are there');
+    assert.ok(!overflow.includes('cloud:gemini-cli') && selects.every((s) => ![...s.options].some((o) => o.value === 'gemini-cli')), 'nor the Gemini subscription, in any list');
+    const line = d.q('[data-slot-row="fast_worker"] [data-slot-problem="overflow_unavailable"]');
+    assert.ok(line, 'the problem line');
+    assert.match(line.textContent, /hand-over list can't be used here any more/);
+  });
+});
+
 test('a problem code this screen does not know (or a non-text entry) reads as a general line, never a raw code or an empty line, and nothing breaks', async () => {
   const body = adminBody();
   body.slots.find((r) => r.slot === 'creative').problems = ['brand_new_problem', 42, ''];
@@ -497,7 +525,7 @@ test('flag off or a 404: nothing new; the Who answers what tab keeps its old lin
     assert.equal(d.q('[data-host]').textContent, '');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/providers/slots')).length, 0);
   });
-  // A server without the routes (404): #/ai/who shows the providers list as before, and the tab goes to Connections.
+  // A server without the routes (404): #/ai/who shows the providers list as before, and the tab goes to the roles table.
   await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => json({ error: 'not found' }, 404) }) }, async (d) => {
     await openAiWho(d);
     await d.waitFor(() => d.q('[data-provider-detail]'), { what: 'the providers list' });
@@ -505,7 +533,7 @@ test('flag off or a 404: nothing new; the Who answers what tab keeps its old lin
     assert.equal(d.q('[data-slots-editor]'), null);
     assert.equal(d.q('[data-ai-tab="providers"]').getAttribute('aria-current'), 'page');
     await d.click(d.q('[data-ai-tab="who"]'));
-    assert.equal(d.w.location.hash, '#/engine/connections');
+    assert.equal(d.w.location.hash, '#/engine/roles', 'the tab goes to the roles table');
   });
 });
 

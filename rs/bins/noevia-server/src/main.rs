@@ -250,11 +250,114 @@ fn main() -> ExitCode {
     if command.as_deref() == Some(OsStr::new("--ensure-schema")) {
         return ensure_schema_cli(|k| std::env::var(k).ok(), &mut io::stderr().lock());
     }
+    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
+    if command.as_deref() == Some(OsStr::new("--features")) {
+        return feature_probe(&mut io::stdout().lock());
+    }
+    // Follow-up to sbstndalton/noevia#4174 / #4182: disable core dumps (RLIMIT_CORE=0) and
+    // set PR_SET_DUMPABLE=0 before reading the store secret into memory, so same-UID children
+    // cannot inspect /proc/<pid>/{mem,environ,fd} or attach via ptrace/process_vm_readv.
+    if let Err(e) = noevia_server::store_token::harden_process_memory() {
+        eprintln!("noevia-server: {e}");
+        return ExitCode::from(2);
+    }
+    // sbstndalton/noevia#4174: consume and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE) at
+    // process start before spawning any Tokio worker threads or child processes, and remove all
+    // store-token env keys while single-threaded so no child process inherits NOEVIA_PROJECT_STORE_TOKEN_FD.
+    let raw_store_fd = std::env::var(noevia_server::store_token::STORE_TOKEN_FD_ENV).ok();
+    let raw_loop_fd = std::env::var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).ok();
+    let preloaded_store_token =
+        match noevia_server::store_token::resolve_store_token(&|k| std::env::var(k).ok()) {
+            Ok(token) => token,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FD_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FILE_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_ENV);
+    // Owner-account loop Slice 1: consume and close NOEVIA_OWNER_LOOP_SECRET_FD before Tokio
+    // starts, and scrub all loop-secret env keys while single-threaded.
+    let preloaded_loop_secret =
+        match noevia_server::owner_loop::resolve_loop_secret_from_fd(&|k| std::env::var(k).ok()) {
+            Ok(secret) => secret,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV);
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV);
+    std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV);
+    // Pre-network self-check used by AT-3/AT-46 tests to prove from inside the hardened binary
+    // that both inherited FDs are closed and env keys scrubbed, without ever printing secret bytes.
+    if command.as_deref() == Some(OsStr::new("--check-secret-handoff")) {
+        let fd_is_closed = |raw: &Option<String>| -> &'static str {
+            let Some(s) = raw.as_deref().filter(|v| !v.is_empty()) else {
+                return "none";
+            };
+            #[cfg(target_os = "linux")]
+            let fd_path = format!("/proc/self/fd/{s}");
+            #[cfg(not(target_os = "linux"))]
+            let fd_path = format!("/dev/fd/{s}");
+            if std::fs::symlink_metadata(&fd_path).is_err() {
+                "1"
+            } else {
+                "0"
+            }
+        };
+        #[cfg(unix)]
+        let rlimit_core = {
+            let lim = rustix::process::getrlimit(rustix::process::Resource::Core);
+            format!(
+                "{}/{}",
+                lim.current.unwrap_or(u64::MAX),
+                lim.maximum.unwrap_or(u64::MAX)
+            )
+        };
+        #[cfg(not(unix))]
+        let rlimit_core = "n/a".to_owned();
+        #[cfg(target_os = "linux")]
+        let dumpable = match rustix::process::dumpable_behavior() {
+            Ok(rustix::process::DumpableBehavior::NotDumpable) => "0",
+            Ok(_) => "1",
+            Err(_) => "err",
+        };
+        #[cfg(not(target_os = "linux"))]
+        let dumpable = "n/a";
+        let env_store_scrubbed = std::env::var_os(noevia_server::store_token::STORE_TOKEN_FD_ENV)
+            .is_none()
+            && std::env::var_os(noevia_server::store_token::STORE_TOKEN_ENV).is_none()
+            && std::env::var_os(noevia_server::store_token::STORE_TOKEN_FILE_ENV).is_none();
+        let env_loop_scrubbed =
+            std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).is_none()
+                && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV).is_none()
+                && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV)
+                    .is_none();
+        let mut stdout = io::stdout().lock();
+        let res = writeln!(
+            stdout,
+            "rlimit_core={rlimit_core}\ndumpable={dumpable}\nstore_loaded={}\nstore_fd_closed={}\nstore_env_scrubbed={}\nloop_loaded={}\nloop_fd_closed={}\nloop_env_scrubbed={}",
+            u8::from(preloaded_store_token.is_some()),
+            fd_is_closed(&raw_store_fd),
+            u8::from(env_store_scrubbed),
+            u8::from(preloaded_loop_secret.is_some()),
+            fd_is_closed(&raw_loop_fd),
+            u8::from(env_loop_scrubbed),
+        )
+        .and_then(|()| stdout.flush());
+        return if res.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(server_main()),
+        Ok(runtime) => runtime.block_on(server_main(preloaded_store_token, preloaded_loop_secret)),
         Err(e) => {
             eprintln!("noevia-server: runtime: {e}");
             ExitCode::FAILURE
@@ -262,12 +365,27 @@ fn main() -> ExitCode {
     }
 }
 
-async fn server_main() -> ExitCode {
-    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
-    if std::env::args().nth(1).as_deref() == Some("--features") {
-        return feature_probe(&mut io::stdout().lock());
-    }
-    let config = match Config::from_lookup(|k| std::env::var(k).ok()) {
+async fn server_main(
+    preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+    preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+) -> ExitCode {
+    // sbstndalton/noevia#4174: hand every post-boot subsystem (config, budget_watch, etc.) the
+    // preloaded store token via this wrapper rather than raw std::env::var (the env var is never
+    // set under the FD supervisor and was removed above).
+    let env_lookup = |k: &str| {
+        if k == noevia_server::store_token::STORE_TOKEN_ENV {
+            preloaded_store_token
+                .as_ref()
+                .map(|t| t.as_str().to_owned())
+        } else {
+            std::env::var(k).ok()
+        }
+    };
+    let config = match Config::from_lookup_with_preloaded_secrets(
+        |k| std::env::var(k).ok(),
+        preloaded_store_token.clone(),
+        preloaded_loop_secret,
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("noevia-server: {e}");
@@ -459,9 +577,12 @@ async fn server_main() -> ExitCode {
         println!("{}", noevia_server::chat_grants::STARTUP_LOG);
     }
     // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
-    let get = |k: &str| std::env::var(k).ok();
-    noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)
-        .await;
+    noevia_server::code_relay::boot(
+        &app,
+        &env_lookup,
+        noevia_server::code_relay::interface_addresses,
+    )
+    .await;
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }
@@ -497,7 +618,7 @@ async fn server_main() -> ExitCode {
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
     let budget_watch = noevia_server::model_maint::budget_watch::spawn(
         &app.config.maint,
-        &|k: &str| std::env::var(k).ok(),
+        &env_lookup,
         stop_rx.clone(),
     );
     let mut stop_wait = stop_rx.clone();
@@ -516,6 +637,14 @@ async fn server_main() -> ExitCode {
     // POST /v1/mcp/discovery nor the front's warm pass can race ahead of the loopback bind.
     #[cfg(feature = "rust-storage-reads")]
     let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
+    let _hermes_diary_internal =
+        match noevia_server::hermes_diary_bridge::start_internal(&app, stop_rx.clone()).await {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(1);
+            }
+        };
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (
@@ -567,14 +696,13 @@ async fn server_main() -> ExitCode {
     noevia_server::mcp_discovery_backend::warm(&app);
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);
-    let embedding_background =
-        match noevia_server::embedding_background::start(&app, |key| std::env::var(key).ok()) {
-            Ok(worker) => worker,
-            Err(error) => {
-                eprintln!("noevia-server: optional embedding background idle: {error}");
-                None
-            }
-        };
+    let embedding_background = match noevia_server::embedding_background::start(&app, env_lookup) {
+        Ok(worker) => worker,
+        Err(error) => {
+            eprintln!("noevia-server: optional embedding background idle: {error}");
+            None
+        }
+    };
     // `rust-chat-mirror-v1`: the change-journal consumer and the mirror schedule.
     if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start(
         std::sync::Arc::clone(&app.config.research),
@@ -876,7 +1004,7 @@ mod tests {
     #[test]
     fn server_main_binds_mcp_internal_before_project_store_and_warm() {
         let src = include_str!("main.rs");
-        let main_body = src.split("async fn server_main()").nth(1).unwrap();
+        let main_body = src.split("async fn server_main(").nth(1).unwrap();
         let bind_pos = main_body.find("mcp_internal_server::start").unwrap();
         let store_pos = main_body.find("project_store::serve_with_context").unwrap();
         let warm_pos = main_body.find("mcp_discovery_backend::warm").unwrap();

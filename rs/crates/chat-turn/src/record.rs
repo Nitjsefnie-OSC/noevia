@@ -198,6 +198,9 @@ pub struct TurnRecord {
     stats: Option<JValue>,
     paused: Option<Paused>,
     failed: bool,
+    /// #4160: failure note from a `repetition_loop` error event, so `assistant_entry()` matches
+    /// Node `assistantEntry()` (keeping the trimmed reply + `error: true` + `failure`).
+    repetition_failure: Option<JValue>,
     /// The JS array's elements by index (holes are absent keys) and its `length`.
     tools: BTreeMap<u32, Slot>,
     len: u64,
@@ -222,6 +225,7 @@ impl TurnRecord {
             stats: None,
             paused: None,
             failed: false,
+            repetition_failure: None,
             tools: BTreeMap::new(),
             len: 0,
         }
@@ -285,7 +289,20 @@ impl TurnRecord {
                 stats.push(("elapsedMs".into(), elapsed.into()));
                 self.stats = Some(JValue::Obj(stats));
             }
-            "error" => self.failed = true,
+            "error" => {
+                if ev.get("code").as_str() == Some("repetition_loop") {
+                    if ev.get("repetitionSource").as_str() != Some("reasoning") {
+                        self.trim_repeated_content(ev.get("trimmedContent").as_str());
+                    }
+                    let text = ev.get("text");
+                    self.repetition_failure = Some(if text.truthy() {
+                        text.clone()
+                    } else {
+                        JValue::from(crate::native::text::REPETITION_STOP_WARNING)
+                    });
+                }
+                self.failed = true;
+            }
             _ => {}
         }
     }
@@ -413,6 +430,84 @@ impl TurnRecord {
         }
     }
 
+    /// #4160: replace `self.content` with the repetition-cut trimmed text (`trimmedContent` from
+    /// the server's terminal event when present, else `trim_repeated_tail(&self.content)`).
+    pub fn trim_repeated_content(&mut self, trimmed_override: Option<&str>) {
+        self.content = match trimmed_override {
+            Some(t) => t.to_owned(),
+            None => crate::repetition::trim_repeated_content_tail(&self.content),
+        };
+    }
+
+    /// #4160: the reply saved when the repetition guard cuts a looping turn — trimmed content
+    /// (prefix plus at most one copy of the repeated unit) alongside `error: true` and the
+    /// "stopped repeating" `failure` note, matching what the web client shows live.
+    pub fn repetition_entry(&self, failure: &JValue) -> JValue {
+        let calls = self.settled();
+        let applied = calls.iter().filter(|c| c.applied).count();
+        let text = if js_trim(&self.content).is_empty() {
+            self.narration.as_str()
+        } else {
+            js_trim_start(&self.content)
+        };
+        let content = if js_trim(text).is_empty() { "" } else { text };
+        let mut entry = vec![
+            ("role".to_owned(), JValue::from("assistant")),
+            ("content".to_owned(), str_value(content)),
+        ];
+        if let Some(model) = self.model.as_deref() {
+            entry.push(("model".into(), str_value(model)));
+        }
+        if self.routing_decision.truthy() && !content.is_empty() {
+            entry.push(("routingDecision".into(), self.routing_decision.clone()));
+        }
+        if let Some(target) = &self.route_target {
+            entry.push(("routeTarget".into(), target.clone()));
+        }
+        if let Some(list) = self
+            .route_fallbacks
+            .as_ref()
+            .filter(|_| !content.is_empty())
+        {
+            entry.push(("routeFallbacks".into(), JValue::Arr(list.clone())));
+        }
+        if !self.reasoning.is_empty() && !content.is_empty() {
+            entry.push(("reasoning".into(), str_value(&self.reasoning)));
+        }
+        if !calls.is_empty() {
+            let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
+            entry.push(("toolCalls".into(), JValue::Arr(list)));
+        }
+        if let Some(stats) = &self.stats {
+            entry.push(("stats".into(), stats.clone()));
+        }
+        if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
+            if !content.is_empty() {
+                entry.push(("sources".into(), JValue::Arr(sources.clone())));
+            }
+        }
+        let note = match &self.paused {
+            Some(p) => Some(p.to_value()),
+            None => (applied > 0).then(|| {
+                JValue::obj([
+                    ("reason", JValue::from("stopped")),
+                    ("applied", JValue::Num(applied as f64)),
+                ])
+            }),
+        };
+        if let Some(note) = note {
+            entry.push(("paused".into(), note));
+        }
+        entry.push(("error".into(), JValue::Bool(true)));
+        entry.push(("failure".into(), failure.clone()));
+        JValue::Obj(entry)
+    }
+
+    /// The names of the tools this reply has called so far.
+    pub fn tool_names(&self) -> impl Iterator<Item = &str> {
+        self.tools.values().map(|c| c.name.as_str())
+    }
+
     /// The tool calls with nothing left running or waiting (settleToolCalls in the client).
     fn settled(&self) -> Vec<Slot> {
         self.tools
@@ -440,6 +535,11 @@ impl TurnRecord {
         };
         let mut entry = vec![("role".to_owned(), JValue::from("assistant"))];
         if self.failed {
+            // #4160: match Node assistantEntry(): a repetition-cut turn keeps its (trimmed)
+            // content plus `error: true` and the "stopped repeating" `failure` note.
+            if let Some(failure) = &self.repetition_failure {
+                return Some(self.repetition_entry(failure));
+            }
             // A failed reply is kept only as the record of the changes it saved (#658).
             if applied == 0 {
                 return None;
@@ -918,5 +1018,58 @@ mod tests {
         // length is now 2^32 - 1: an append lands on a property, as in JS.
         r.observe(&ev(r#"{"type":"tool","name":"qa_append"}"#));
         assert_eq!(r.assistant_entry().unwrap().get("toolCalls"), &calls);
+    }
+
+    /// #4160 (MED #2): Rust `TurnRecord::assistant_entry()` matches Node `assistantEntry()`
+    /// when `failed && repetition`, and preserves streamed content on a reasoning-loop cut.
+    #[test]
+    fn repetition_cut_assistant_entry_matches_node_and_preserves_reasoning_cut_csv_4160() {
+        let note = crate::native::text::REPETITION_STOP_WARNING;
+        let unit = "The quick brown fox jumps over the lazy dog. ";
+        let mut r = TurnRecord::at(1_794_571_200_000);
+        r.observe(&JValue::obj([
+            ("type", JValue::from("delta")),
+            (
+                "text",
+                JValue::from(format!("Summary:\n{}", unit.repeat(96))),
+            ),
+        ]));
+        r.observe(&JValue::obj([
+            ("type", JValue::from("error")),
+            ("code", JValue::from("repetition_loop")),
+            ("repetitionSource", JValue::from("content")),
+            ("text", JValue::from(note)),
+            (
+                "trimmedContent",
+                JValue::from("Summary:\nThe quick brown fox jumps over the lazy dog."),
+            ),
+        ]));
+        let entry = r.assistant_entry().unwrap();
+        assert_eq!(
+            js_json::wtf16::stringify(&entry).unwrap(),
+            format!(
+                r#"{{"role":"assistant","content":"Summary:\nThe quick brown fox jumps over the lazy dog.","error":true,"failure":"{note}"}}"#
+            )
+        );
+
+        // Reasoning-loop cut after a 300-row CSV keeps all 300 rows untouched.
+        let header = "date,item,qty,price,status,warehouse\n";
+        let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+        let csv = format!("{header}{}", row.repeat(300));
+        let mut r_csv = TurnRecord::at(1_794_571_200_000);
+        r_csv.observe(&JValue::obj([
+            ("type", JValue::from("delta")),
+            ("text", JValue::from(csv.as_str())),
+        ]));
+        r_csv.observe(&JValue::obj([
+            ("type", JValue::from("error")),
+            ("code", JValue::from("repetition_loop")),
+            ("repetitionSource", JValue::from("reasoning")),
+            ("text", JValue::from(note)),
+        ]));
+        let csv_entry = r_csv.assistant_entry().unwrap();
+        assert_eq!(csv_entry.get("content").as_str(), Some(csv.as_str()));
+        assert_eq!(csv_entry.get("error"), &JValue::Bool(true));
+        assert_eq!(csv_entry.get("failure").as_str(), Some(note));
     }
 }

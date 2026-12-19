@@ -961,6 +961,7 @@ impl LegacyJournal {
         Ok(found.is_some())
     }
 
+    #[cfg(test)]
     fn is_applied(&self, id: &str) -> Result<bool, String> {
         let conn = self.conn()?;
         let applied: Option<i64> = conn
@@ -970,6 +971,39 @@ impl LegacyJournal {
             .optional()
             .map_err(|e| e.to_string())?;
         Ok(applied.unwrap_or(0) != 0)
+    }
+
+    /// Retired by [`Self::quarantine`]: `applied = 1` so replay skips it, but nothing was written
+    /// (sbstndalton/noevia#3561, #2377).
+    fn is_quarantined(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let row: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT applied, last_error FROM journal WHERE id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(row.is_some_and(|(applied, err)| {
+            applied != 0 && err.is_some_and(|e| e.starts_with("quarantined:"))
+        }))
+    }
+
+    /// Applied for real: `applied = 1` and not set aside by a quarantine (sbstndalton/noevia#3561).
+    fn is_saved(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let row: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT applied, last_error FROM journal WHERE id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(row.is_some_and(|(applied, err)| {
+            applied != 0 && !err.is_some_and(|e| e.starts_with("quarantined:"))
+        }))
     }
 
     fn record_failure(&self, id: &str, err: &str, transient: bool) -> Result<(), String> {
@@ -3089,7 +3123,7 @@ fn log_exchange_txn(
         ("month_label", PyVal::Str(&label)),
     ]);
     journal.mark_dirty(&document)?;
-    journal.enqueue("exchange", &payload)?;
+    let exchange_jid = journal.enqueue("exchange", &payload)?;
     if state.layout.layout.index_enabled && !state.layout.layout.daily {
         let idx_path = state.layout.index_path();
         journal.mark_dirty(&idx_path)?;
@@ -3097,6 +3131,12 @@ fn log_exchange_txn(
         journal.enqueue("index_month", &mp)?;
     }
     apply_pending_txn(state);
+    if journal.is_quarantined(&exchange_jid)? {
+        // sbstndalton/noevia#3561, #2377: set aside, never written; returning Ok would let
+        // /api/append answer 202 "queued", /api/external-sources/import answer 200 "imported",
+        // and chat logging report a saved exchange.
+        return Err(crate::writes::QUARANTINED.to_owned());
+    }
     Ok((xid, document))
 }
 
@@ -3349,8 +3389,16 @@ fn edit_txn(
         return Err(Box::new(server::error(502, "edit failed")));
     };
     apply_pending_txn(state);
-    if !journal.is_applied(&jid).unwrap_or(false) {
-        return Err(Box::new(server::error(503, EDIT_QUEUED)));
+    match journal.is_quarantined(&jid) {
+        // sbstndalton/noevia#3561, #2377: set aside (block vanished or malformed); never 200 saved.
+        Ok(true) => return Err(Box::new(server::error(404, MALFORMED))),
+        Ok(false) => {}
+        Err(_) => return Err(Box::new(server::error(502, "edit failed"))),
+    }
+    match journal.is_saved(&jid) {
+        Ok(true) => {}
+        Ok(false) => return Err(Box::new(server::error(503, EDIT_QUEUED))),
+        Err(_) => return Err(Box::new(server::error(502, "edit failed"))),
     }
     Ok((doc, day_iso, new_hash))
 }
@@ -3980,7 +4028,8 @@ fn dispatch_blocking(
                     }),
                 );
             }
-            let day = chrono::Local::now().date_naive();
+            let tz = query_param(query, "tz");
+            let day = server::today_for_tz(tz.as_deref());
             let today_log = day_text_legacy(&state.backend, &state.layout, day, 12_000, true);
             let standing = standing_sections_legacy(&state.backend, &state.layout, 4_000);
             server::json_response(
@@ -6334,6 +6383,187 @@ mod tests {
         assert!(journal.is_applied(&good_id).unwrap());
         let (text, _) = state.backend.get_text("2026-11.md").unwrap().unwrap();
         assert!(cw::has_marker(&text, "xid-good"));
+        assert!(journal.is_applied(&bad_id).unwrap());
+        assert!(journal.is_quarantined(&bad_id).unwrap());
+        assert!(!journal.is_saved(&bad_id).unwrap());
+        assert!(journal.is_applied(&dep_id).unwrap());
+        assert!(journal.is_quarantined(&dep_id).unwrap());
+        assert!(!journal.is_saved(&dep_id).unwrap());
+        assert!(journal.is_saved(&good_id).unwrap());
+        assert!(!journal.is_quarantined(&good_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn r_3561_quarantined_append_returns_503_not_202_queued() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "35610000-0000-4000-8000-000000000001";
+        let state = test_legacy_state(&tmp, uid, false);
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
+
+        let poison_xid = "35610001-1111-4111-8111-111111111111";
+        // Poison an older pending row sharing `poison_xid` so apply_pending_txn quarantines it
+        // permanently and cascades quarantine to the append's own newly-enqueued row.
+        journal
+            .enqueue(
+                "exchange",
+                &json!({
+                    "xid": poison_xid,
+                    "day": "not-a-date",
+                    "sub_header": "09:00",
+                    "body": "bad",
+                    "document": "2026-11.md"
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let day = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let now = NaiveTime::from_hms_opt(9, 15, 0).unwrap();
+        let req = AppendReq {
+            text: "synthetic quarantined note".into(),
+            title: "Note".into(),
+            request_id: poison_xid.into(),
+            now: FixedOffset::east_opt(0)
+                .unwrap()
+                .from_utc_datetime(&day.and_time(now)),
+            day,
+        };
+        let resp = handle_append(&app, &state, &req);
+        assert_eq!(
+            resp.status().as_u16(),
+            503,
+            "quarantined append must return 503, never 202 queued"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["error"], crate::writes::QUARANTINED);
+        assert!(
+            state
+                .backend
+                .get_text("2026-11.md")
+                .unwrap()
+                .is_none_or(|(t, _)| !cw::has_marker(&t, poison_xid)),
+            "quarantined append must not be written to storage"
+        );
+
+        // A normal append after quarantine still saves (200, queued=false).
+        let ok_req = AppendReq {
+            text: "synthetic normal note".into(),
+            title: "Note".into(),
+            request_id: "35610002-2222-4222-8222-222222222222".into(),
+            now: FixedOffset::east_opt(0)
+                .unwrap()
+                .from_utc_datetime(&day.and_time(now)),
+            day,
+        };
+        let ok_resp = handle_append(&app, &state, &ok_req);
+        assert_eq!(ok_resp.status().as_u16(), 200);
+        let ok_body = axum::body::to_bytes(ok_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let ok_parsed: Value = serde_json::from_slice(&ok_body).unwrap();
+        assert_eq!(ok_parsed["queued"], false);
+
+        // A genuinely queued append (during transient cooldown, not quarantined) still answers 202.
+        *state.transient_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        let queued_req = AppendReq {
+            text: "synthetic transient queued note".into(),
+            title: "Note".into(),
+            request_id: "35610003-3333-4333-8333-333333333333".into(),
+            now: FixedOffset::east_opt(0)
+                .unwrap()
+                .from_utc_datetime(&day.and_time(now)),
+            day,
+        };
+        let q_resp = handle_append(&app, &state, &queued_req);
+        assert_eq!(q_resp.status().as_u16(), 202);
+        let q_body = axum::body::to_bytes(q_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let q_parsed: Value = serde_json::from_slice(&q_body).unwrap();
+        assert_eq!(q_parsed["queued"], true);
+    }
+
+    #[tokio::test]
+    async fn r_3561_quarantined_edit_returns_404_not_200_saved() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "35610000-0000-4000-8000-000000000002";
+        let state = test_legacy_state(&tmp, uid, false);
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let day = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let now = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+
+        let (xid, doc) = log_exchange_legacy(
+            &state,
+            day,
+            now,
+            "Topic",
+            "original synthetic me",
+            "original synthetic claude",
+            None,
+        )
+        .unwrap();
+
+        // Seed a poisoned pending row sharing `xid` so edit_txn's pre-check finds the existing
+        // exchange, enqueues `exchange_edit`, and apply_pending_txn quarantines the edit row.
+        let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
+        journal
+            .enqueue(
+                "exchange",
+                &json!({
+                    "xid": xid,
+                    "day": "not-a-date",
+                    "sub_header": "10:05",
+                    "body": "bad",
+                    "document": doc
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let req = EditReq {
+            xid: xid.clone(),
+            me: "edited synthetic me".into(),
+            assistant: "edited synthetic claude".into(),
+            month: Some("2026-11".into()),
+            base_hash: None,
+        };
+        let resp = handle_edit(&app, &state, &req);
+        assert_eq!(
+            resp.status().as_u16(),
+            404,
+            "quarantined edit must return 404, never 200 saved"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["error"], MALFORMED);
+
+        let conn = Connection::open(&state.index_db_path).unwrap();
+        let edit_jid: String = conn
+            .query_row(
+                "SELECT id FROM journal WHERE kind = 'exchange_edit' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(journal.is_applied(&edit_jid).unwrap());
+        assert!(journal.is_quarantined(&edit_jid).unwrap());
+        assert!(!journal.is_saved(&edit_jid).unwrap());
+
+        let (text, _) = state.backend.get_text(&doc).unwrap().unwrap();
+        assert!(text.contains("original synthetic me"));
+        assert!(!text.contains("edited synthetic me"));
+
+        // A clean follow-up edit succeeds (200) and marks is_saved=true.
+        let ok_resp = handle_edit(&app, &state, &req);
+        assert_eq!(ok_resp.status().as_u16(), 200);
+        let (after, _) = state.backend.get_text(&doc).unwrap().unwrap();
+        assert!(after.contains("edited synthetic me"));
     }
 
     #[test]

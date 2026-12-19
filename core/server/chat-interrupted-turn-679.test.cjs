@@ -567,6 +567,16 @@ test('nothing is written when the reply finishes, when someone already saved pas
   // its leftover transcript goes too, under the store's lock; Node removes nothing itself.
   await tick();
   assert.equal(fs.existsSync(path.join(deleted.a.dir, 'history-chat-679.json')), false);
+  // #4134 regression guard: a non-tombstoned chat must NOT be swept by deleteChat at turn end.
+  const kept = harness(t);
+  store(kept.a, 'chat-679', [USER]);
+  kept.state.turns.push([say('Still here'), DISCONNECT]);
+  await kept.send({ message: USER.content });
+  assert.equal(kept.a.transcripts.calls.some((c) => c.url === '/v1/chat/delete'), false, 'non-tombstoned turn must not call deleteChat');
+  const keptHistory = readStored(kept.a, 'chat-679');
+  assert.equal(keptHistory.length, 2);
+  assert.equal(keptHistory[1].content, 'Still here');
+  assert.equal(keptHistory[1].interrupted, true);
 });
 
 test('the reply is kept in the requesting account\'s workspace only', async (t) => {
@@ -583,9 +593,9 @@ test('an error caused by the disconnect (an aborted round-2 compaction) does not
   const context = require('./chat-context.cjs');
   const realMeasure = context.measure;
   let rounds = 0, h = null;
-  // Round 2 needs compacting; the client leaves during it and the compaction fails as aborted.
-  t.mock.method(context, 'measure', (...args) => { const m = realMeasure(...args); return ++rounds === 2 ? { ...m, used: m.threshold + 1 } : m; });
-  t.mock.method(context, 'compactContinuation', async () => { h.state.res.emit('close'); await tick(); throw new Error('This operation was aborted'); });
+  // Round 2 exceeds hardCeiling and needs overflow compaction (#3811); the client leaves during it and compaction fails as aborted.
+  t.mock.method(context, 'measure', (...args) => { const m = realMeasure(...args); return ++rounds === 2 ? { ...m, used: m.limit + 1 } : m; });
+  t.mock.method(context, 'compactOverflow', async () => { h.state.res.emit('close'); await tick(); throw new Error('This operation was aborted'); });
   h = harness(t);
   store(h.a, 'chat-679', [USER]);
   h.state.turns.push([say('I will read the notes first.'), toolCall('synthetic_read', { name: 'qa-679.md' }, 'call-r')], [say('never requested')]);
@@ -705,7 +715,7 @@ test('S9: a revoke during executor setup is stopped, never declined or audited a
   const gate = createApprovalRegistry({ approvals: async op => ({ status:200, body: op === 'granted'
     ? { granted:true, ticket:'synthetic-ticket' }
     : { redeemed:true, protocol:REGISTRY_PROTOCOL, window_ms:2000 } }) });
-  const tools = require('./toolboxes.cjs').createToolboxes({
+  const tools = require('./toolboxes.cjs').createToolboxes({ serverRemote: () => false,
     scope: new (require('node:async_hooks').AsyncLocalStorage)(),
     mcpTools: () => new Map([['synthetic_append', {}]]),
     executeMcp: async () => {

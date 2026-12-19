@@ -82,9 +82,9 @@ test('the Settings dialog lists Members and Features for an administrator only, 
       };
       await d.mount(d.React.createElement(Host));
       await d.settle();
-      const nav = [...d.w.document.querySelectorAll('button')].map((b) => b.textContent.trim());
-      assert.equal(nav.includes('Members'), shows, nav.join('|'));
-      assert.equal(nav.includes('Features'), shows);
+      assert.equal(Boolean(d.q('[data-settings-section="members"]')), shows);
+      assert.equal(Boolean(d.q('[data-settings-page-btn="members"]')), shows);
+      assert.equal(Boolean(d.q('[data-settings-page-btn="features"]')), shows);
       if (shows) assert.match(d.text(), /People with access/);
       else assert.doesNotMatch(d.text(), /People with access/);
       assert.equal(adminRequests(d.requests).length > 0, shows);
@@ -298,4 +298,27 @@ test('plainError hides "failed: 403" status text', async () => {
   const { plainError } = await server.ssrLoadModule('/src/v2/lib/errors.ts');
   assert.equal(plainError(new Error('Delete failed: 403'), 'Fallback.'), 'Fallback.');
   assert.equal(plainError(new Error('Only an administrator can do this.'), 'Fallback.'), 'Only an administrator can do this.');
+});
+
+test('removing a person shows a revoke warning when provider revoke was not confirmed (#4110)', async () => {
+  const { st, handler: base } = world();
+  const handler = (rel, method, body) => {
+    if (method === 'DELETE' && rel === '/api/admin/users/u2') {
+      st.users = st.users.filter((u) => u.id !== 'u2');
+      return { ok: true, revokeConfirmed: false, unconfirmedRevokes: ['claude', 'codex'], revokeWarning: 'raw-token-SECRET' };
+    }
+    return base(rel, method, body);
+  };
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    await pane(d, 'MembersPane');
+    await d.settle();
+    await d.click(d.q('button[aria-label="Remove Ana Reyes"]'));
+    await d.setValue(d.q('[role="alertdialog"] input'), 'ana');
+    await d.click([...d.w.document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Remove for good'));
+    await d.settle();
+    const warn = d.q('[data-admin-revoke-warning]');
+    assert.ok(warn, 'admin revoke warning must render');
+    assert.match(warn.textContent, /Removed Ana Reyes on this device; the provider did not confirm the revoke \(claude, codex\)/);
+    assert.equal(warn.textContent.includes('SECRET'), false, 'must never echo raw server strings');
+  });
 });

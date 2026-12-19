@@ -57,6 +57,10 @@ pub fn state(raw: Option<&str>) -> Value {
             if truthy(&m["unresolved"]) {
                 row["unresolved"] = true.into()
             }
+            // Switched off by an administrator (S4a); on is the absence of the field.
+            if m["enabled"] == false {
+                row["enabled"] = false.into()
+            }
             row
         })
         .collect();
@@ -250,23 +254,66 @@ pub fn address(v: &Value) -> Result<String, Refusal> {
 pub fn machine<'a>(s: &'a Value, id: &str) -> Option<&'a Value> {
     s["machines"].as_array()?.iter().find(|m| m["id"] == id)
 }
+/// Whether an added machine is on (S4a). Only an explicit `false` switches one off. Everything that sends a
+/// turn or a run to a machine asks this first; the machine's row, address and assignments are kept either way.
+pub fn enabled(m: &Value) -> bool {
+    m["enabled"] != false
+}
 pub fn assignment(s: &Value, service: &str) -> Value {
     s["assignments"]
         .get(service)
         .cloned()
         .unwrap_or_else(|| json!({"machine":"local"}))
 }
-pub fn target(s: &Value, role: &str) -> Value {
-    let service = match role {
+fn role_service(role: &str) -> Option<&'static str> {
+    Some(match role {
         "fast" => "chatFast",
         "smart" => "chatSmart",
         "code" => "chatCode",
         "creative" => "chatCreative",
         "vision" => "vision",
-        _ => return Value::Null,
+        _ => return None,
+    })
+}
+/// The machine a chat role is assigned to when an administrator has switched that machine off. The role then
+/// answers on the local engine, and the turn says so (`machineOff` in its meta frame) instead of looking like a
+/// silent move. `None` when the role is not on a machine, or the machine is on.
+pub fn switched_off_for(s: &Value, role: &str) -> Option<Value> {
+    let a = assignment(s, role_service(role)?);
+    let m = machine(s, &text(&a["machine"]))?;
+    (!enabled(m)).then(|| json!({"id": m["id"], "name": m["name"]}))
+}
+/// The address a runtime service (OCR, documents, decision, sensitivity ...) is reached at, or null: not on a
+/// machine, or on one that is switched off. Node reads every machine address through this answer.
+pub fn url_for(s: &Value, service: &str) -> Value {
+    if chat(service) || service == "embedding" {
+        return Value::Null;
+    }
+    let a = assignment(s, service);
+    machine(s, &text(&a["machine"]))
+        .filter(|m| enabled(m))
+        .map(|m| Value::from(format!("{}:{}", text(&m["address"]), a["port"])))
+        .unwrap_or(Value::Null)
+}
+/// Where the reranker answers (`{url, protocol}`), or null while it is local or its machine is switched off.
+pub fn rerank_target(s: &Value) -> Value {
+    let a = assignment(s, "reranker");
+    machine(s, &text(&a["machine"]))
+        .filter(|m| enabled(m))
+        .map(|m| json!({"url": format!("{}:{}", text(&m["address"]), a["port"]), "protocol": a["protocol"]}))
+        .unwrap_or(Value::Null)
+}
+pub fn target(s: &Value, role: &str) -> Value {
+    let Some(service) = role_service(role) else {
+        return Value::Null;
     };
     let a = assignment(s, service);
-    let Some(m) = a["machine"].as_str().and_then(|id| machine(s, id)) else {
+    // A machine that is switched off takes no turns: the role reads as not on a machine.
+    let Some(m) = a["machine"]
+        .as_str()
+        .and_then(|id| machine(s, id))
+        .filter(|m| enabled(m))
+    else {
         return Value::Null;
     };
     let mut t = json!({"role":role,"service":service,"machine":{"id":m["id"],"name":m["name"],"address":m["address"]},"port":a["port"],"model":a["model"],"baseUrl":format!("{}:{}",m["address"].as_str().unwrap_or_default(),a["port"])});
@@ -289,6 +336,10 @@ pub fn view(s: &Value) -> Value {
     for m in s["machines"].as_array().into_iter().flatten() {
         let mut m = m.clone();
         m["services"] = json!(on(m["id"].as_str().unwrap_or_default()));
+        // Like the stored row: a machine that is on has no flag, so the list reads as before for every deployment that never uses the switch.
+        if !enabled(&m) {
+            m["enabled"] = false.into();
+        }
         machines.push(m)
     }
     let services = SERVICES
@@ -398,6 +449,10 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
             if unresolved {
                 m["unresolved"] = true.into()
             }
+            // An edit never turns a switched-off machine back on.
+            if old.as_ref().is_some_and(|o| !enabled(o)) {
+                m["enabled"] = false.into()
+            }
             let mut rows = rows;
             if action == "update" {
                 for row in &mut rows {
@@ -411,6 +466,42 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
             s["machines"] = rows.into();
             let mut out = view(s);
             out["machine"] = m;
+            Ok(out)
+        }
+        "enable" => {
+            let id = coerce(&body["id"])?;
+            let Some(on) = body["enabled"].as_bool() else {
+                return Err(fail(
+                    400,
+                    "invalidEnabled",
+                    "enabled must be true or false.",
+                ));
+            };
+            if matches!(id.as_str(), "local" | "web" | "engine") {
+                return Err(fail(
+                    400,
+                    "notSwitchable",
+                    "This machine is the server itself and cannot be turned off here.",
+                ));
+            }
+            if machine(s, &id).is_none() {
+                return Err(unknown());
+            }
+            // Only the flag changes: the machine's row, address and every assignment stay as they are.
+            for row in s["machines"].as_array_mut().into_iter().flatten() {
+                if row["id"] == id {
+                    if on {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.remove("enabled");
+                        }
+                    } else {
+                        row["enabled"] = false.into();
+                    }
+                }
+            }
+            let mut out = view(s);
+            out["machine"] = machine(s, &id).cloned().unwrap_or(Value::Null);
+            out["machine"]["enabled"] = on.into();
             Ok(out)
         }
         "remove" => {
@@ -456,6 +547,13 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
                 || (!chat(&service) && id == "web");
             if !builtin_reset && machine(s, &id).is_none() {
                 return Err(unknown());
+            }
+            if !builtin_reset && machine(s, &id).is_some_and(|m| !enabled(m)) {
+                return Err(fail(
+                    409,
+                    "machineDisabled",
+                    "Turn this machine on before giving it a service.",
+                ));
             }
             if service == "embedding" {
                 return Err(fail(
@@ -1278,5 +1376,161 @@ mod host_identity_tests {
         );
         assert_eq!(with_addr["machines"][1]["name"], "llama");
         assert_eq!(with_addr["machines"][1]["address"], "http://llama");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod enabled_tests {
+    use super::*;
+
+    fn registry() -> Value {
+        json!({
+            "version": 1,
+            "machines": [{"id": "m1", "name": "Rock", "address": "http://machine-a"}],
+            "assignments": {
+                "chatSmart": {"machine": "m1", "port": 8080, "model": "synthetic-27b"},
+                "ocr": {"machine": "m1", "port": 9}
+            }
+        })
+    }
+
+    fn switch(s: &mut Value, id: &str, on: serde_json::Value) -> Result<Value, Refusal> {
+        mutate(
+            s,
+            &json!({"action": "enable", "id": id, "enabled": on}),
+            "x",
+            false,
+        )
+    }
+
+    #[test]
+    fn node_gets_no_address_for_a_machine_that_is_off_and_the_turn_can_say_where_it_went() {
+        let mut s = registry();
+        s["assignments"]["decision"] = json!({"machine": "m1", "port": 8040});
+        s["assignments"]["reranker"] = json!({"machine": "m1", "port": 7, "protocol": "tei"});
+        assert_eq!(url_for(&s, "ocr"), json!("http://machine-a:9"));
+        assert_eq!(url_for(&s, "decision"), json!("http://machine-a:8040"));
+        assert_eq!(rerank_target(&s)["url"], json!("http://machine-a:7"));
+        assert!(switched_off_for(&s, "smart").is_none());
+        switch(&mut s, "m1", json!(false)).unwrap();
+        for service in ["ocr", "documents", "decision", "sensitivity"] {
+            assert!(url_for(&s, service).is_null(), "{service}");
+        }
+        assert!(rerank_target(&s).is_null());
+        assert_eq!(
+            switched_off_for(&s, "smart"),
+            Some(json!({"id": "m1", "name": "Rock"}))
+        );
+        assert!(
+            switched_off_for(&s, "fast").is_none(),
+            "a role that is not on the machine has nothing to say"
+        );
+        // Switching on again gives the addresses back, and the assignments were never touched.
+        switch(&mut s, "m1", json!(true)).unwrap();
+        assert_eq!(url_for(&s, "ocr"), json!("http://machine-a:9"));
+        assert!(switched_off_for(&s, "smart").is_none());
+    }
+
+    #[test]
+    fn a_machine_that_is_off_takes_no_turns_but_keeps_its_row_and_its_assignments() {
+        let mut s = registry();
+        assert!(!target(&s, "smart").is_null());
+        let before = s["assignments"].clone();
+        switch(&mut s, "m1", json!(false)).unwrap();
+        assert!(
+            target(&s, "smart").is_null(),
+            "a role on it reads as not on a machine"
+        );
+        assert_eq!(s["assignments"], before, "assignments are kept");
+        assert!(machine(&s, "m1").is_some(), "the row is kept");
+        assert_eq!(machine(&s, "m1").unwrap()["address"], "http://machine-a");
+        // The registry reads it back off as stored (the state read keeps the flag).
+        let stored = state(Some(&encode_json(&s)));
+        assert!(target(&stored, "smart").is_null());
+        assert_eq!(machine(&stored, "m1").unwrap()["enabled"], false);
+        assert_eq!(stored["assignments"], before);
+        // Back on: the same row, no flag left behind.
+        let mut stored = stored;
+        switch(&mut stored, "m1", json!(true)).unwrap();
+        assert!(!target(&stored, "smart").is_null());
+        assert!(machine(&stored, "m1").unwrap().get("enabled").is_none());
+    }
+
+    #[test]
+    fn an_edit_never_turns_a_machine_back_on() {
+        let mut s = registry();
+        switch(&mut s, "m1", json!(false)).unwrap();
+        mutate(
+            &mut s,
+            &json!({"action": "update", "id": "m1", "name": "Rock two", "address": "http://machine-b"}),
+            "x",
+            false,
+        )
+        .unwrap();
+        assert_eq!(machine(&s, "m1").unwrap()["name"], "Rock two");
+        assert!(!enabled(machine(&s, "m1").unwrap()));
+    }
+
+    #[test]
+    fn only_added_machines_switch_and_enabled_must_be_true_or_false() {
+        let mut s = registry();
+        for id in ["local", "web", "engine"] {
+            let e = switch(&mut s, id, json!(false)).unwrap_err();
+            assert_eq!(
+                (e.0, e.1["code"].as_str()),
+                (400, Some("notSwitchable")),
+                "{id}"
+            );
+        }
+        let e = switch(&mut s, "nope", json!(false)).unwrap_err();
+        assert_eq!((e.0, e.1["code"].as_str()), (404, Some("unknownMachine")));
+        for bad in [json!("no"), json!(0), json!(null)] {
+            let e = switch(&mut s, "m1", bad).unwrap_err();
+            assert_eq!((e.0, e.1["code"].as_str()), (400, Some("invalidEnabled")));
+        }
+        let e = mutate(&mut s, &json!({"action": "enable", "id": "m1"}), "x", false).unwrap_err();
+        assert_eq!(e.0, 400);
+        assert!(enabled(machine(&s, "m1").unwrap()), "nothing changed");
+    }
+
+    #[test]
+    fn nothing_new_is_given_to_a_machine_that_is_off_but_a_role_can_leave_it() {
+        let mut s = registry();
+        switch(&mut s, "m1", json!(false)).unwrap();
+        let e = mutate(
+            &mut s,
+            &json!({"action": "assign", "service": "chatFast", "machine": "m1", "port": 8081, "model": "synthetic-flash"}),
+            "x",
+            false,
+        )
+        .unwrap_err();
+        assert_eq!((e.0, e.1["code"].as_str()), (409, Some("machineDisabled")));
+        mutate(
+            &mut s,
+            &json!({"action": "assign", "service": "chatSmart", "machine": "local"}),
+            "x",
+            false,
+        )
+        .unwrap();
+        assert!(s["assignments"].get("chatSmart").is_none());
+    }
+
+    #[test]
+    fn the_view_says_which_machines_are_on() {
+        let mut s = registry();
+        let on = view(&s);
+        assert!(
+            on["machines"][0].get("enabled").is_none(),
+            "the built-in machine"
+        );
+        assert!(
+            on["machines"][1].get("enabled").is_none(),
+            "on has no flag, as before the switch"
+        );
+        switch(&mut s, "m1", json!(false)).unwrap();
+        let off = view(&s);
+        assert_eq!(off["machines"][1]["enabled"], false);
+        assert_eq!(off["machines"][1]["services"], json!(["chatSmart", "ocr"]));
     }
 }

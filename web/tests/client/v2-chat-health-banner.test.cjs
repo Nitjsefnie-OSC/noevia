@@ -38,7 +38,7 @@ test('A8: empty Chat shows unreachable-model banner when /api/health reports inf
     await mountChat(d);
     const banner = await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'unreachable banner on empty chat', timeout: 2500 });
     assert.match(banner.textContent, /not responding/i);
-    assert.ok(d.byText('[data-chat-health-banner="down"] button', 'Open Engine'), 'admin sees Open Engine link');
+    assert.ok(d.byText('[data-chat-health-banner="down"] button', 'Open Models'), 'admin sees Open Models link');
     const retry = d.byText('[data-chat-health-banner="down"] button', 'Retry');
     assert.ok(retry, 'Retry button present');
     const beforeHits = healthHits;
@@ -61,7 +61,7 @@ test('A8: member sees unreachable banner without admin Open Engine button; healt
   await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
     await mountChat(d);
     await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'member sees banner', timeout: 2500 });
-    assert.equal(d.byText('[data-chat-health-banner="down"] button', 'Open Engine'), undefined, 'member does not see Open Engine');
+    assert.equal(d.byText('[data-chat-health-banner="down"] button', 'Open Models'), undefined, 'member does not see Open Models');
   });
 
   up = true;
@@ -171,5 +171,25 @@ test('A8: checkHealth overlap guard prevents concurrent /api/health requests', a
     assert.equal(healthHits, 2, 'in-flight guard blocks overlapping focus check');
     resolveSecond();
     await d.waitFor(() => !d.q('[data-chat-health-banner="down"]'), { what: 'banner cleared after in-flight check resolves', timeout: 2500 });
+  });
+});
+
+test('A8: the unreachable-model banner clears by itself when the model comes back (no Retry, no focus)', async () => {
+  let up = false;
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return WS;
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/models/installed') return [{ name: 'Synth-8B', labels: [] }];
+    if (rel === '/api/health') return { inferenceUp: up, lemonadeUp: up, diaryUp: null, ragAvailable: true, retrieval: 'available' };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    // The page re-checks every 15 s while the notice shows; the test runs the same timer fast.
+    const real = d.w.setInterval.bind(d.w);
+    d.w.setInterval = (fn, ms) => real(fn, ms === 15000 ? 60 : ms);
+    await mountChat(d);
+    await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'banner while the model is down', timeout: 2500 });
+    up = true;
+    await d.waitFor(() => !d.q('[data-chat-health-banner="down"]'), { what: 'banner cleared on its own', timeout: 3000 });
   });
 });

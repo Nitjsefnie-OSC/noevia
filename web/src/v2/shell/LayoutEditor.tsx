@@ -8,7 +8,6 @@ import {
   DEFAULT_LAYOUT,
   exportLayoutJson,
   importLayoutJson,
-  type AgentRailId,
   type Layout,
   type LayoutPreset,
   type useLayout,
@@ -16,16 +15,7 @@ import {
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/settings';
-import { useT, type Translate } from '../i18n';
-
-function agentItemLabel(t: Translate, id: AgentRailId): string {
-  switch (id) {
-    case 'tasks': return t('rail.agent.tasks');
-    case 'workflows': return t('settings.agentRail.workflows');
-    case 'machines': return t('rail.agent.machines');
-    case 'activity': return t('rail.agent.activity');
-  }
-}
+import { useT } from '../i18n';
 
 function PresetMiniature({ id, active }: { id: LayoutPreset; active: boolean }) {
   const accent = active ? 'bg-brand/70' : 'bg-fg/20';
@@ -206,8 +196,7 @@ export function LayoutHistoryBar({ layoutState }: { layoutState: ReturnType<type
 export function LayoutPreview({ layout }: { layout: Layout }) {
   const t = useT();
   const [device, setDevice] = useState<'desktop' | 'phone'>('desktop');
-  const visibleNav = layout.agentRail.filter((e) => e.visible);
-  const visibleNames = visibleNav.map((e) => agentItemLabel(t, e.id));
+  const visibleNames = [t('rail.agent.everything'), t('rail.agent.tasks'), t('shell.make.title')];
   const densityText = layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable');
   const phoneTabs = visibleNames.slice(0, 3);
 
@@ -255,15 +244,15 @@ export function LayoutPreview({ layout }: { layout: Layout }) {
         >
           <div className="flex min-h-32">
             <div className="flex w-28 shrink-0 flex-col gap-1 border-r border-border bg-surface p-2">
-              {visibleNav.map((e, i) => (
+              {visibleNames.map((label, i) => (
                 <span
-                  key={e.id}
+                  key={label}
                   className={cn(
                     'truncate rounded-sm px-1.5 py-0.5 text-xs',
                     i === 0 ? 'bg-surface-2 text-fg' : 'text-fg-muted',
                   )}
                 >
-                  {agentItemLabel(t, e.id)}
+                  {label}
                 </span>
               ))}
               {layout.agentRecent === 'show' && (
@@ -344,14 +333,14 @@ export function LayoutSavedSection({ layoutState }: { layoutState: ReturnType<ty
       {savedLayouts.length > 0 && (
         <ul className="flex flex-col gap-1.5" data-layout-saved-list="">
           {savedLayouts.map((s) => {
-            const visible = s.layout.agentRail.filter((e) => e.visible).map((e) => agentItemLabel(t, e.id));
             const density = s.layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable');
+            const summary = s.layout.agentRecent === 'show' ? `${density} · ${t('settings.agentRail.recent')}` : density;
             return (
               <li key={s.id} className="flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm text-fg">{s.name}</div>
                   <div className="truncate text-xs text-fg-subtle">
-                    {visible.length > 0 ? `${density} · ${visible.join(', ')}` : density}
+                    {summary}
                   </div>
                 </div>
                 <Button

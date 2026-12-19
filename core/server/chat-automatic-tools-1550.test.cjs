@@ -62,6 +62,9 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
   roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null,
   toolResult = (name) => `synthetic result of ${name}` } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-automatic-tools-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // L38 F8: personal boxes (Nextcloud here) come from a project list, a turn pick or a saved opt-in, not from the message's wording. These
+  // tests are about Automatic adding the box a message names, so this person has opted in (chat-personal-gate-l38.test.cjs covers the gate).
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail', 'gdrive'] } }));
   const events = [], res = new EventEmitter();
   res.writeHead = () => {}; res.write = (line) => { if (String(line).startsWith('data: ')) events.push(JSON.parse(String(line).slice(6))); };
   res.end = () => { res.writableEnded = true; res.emit('finish'); };

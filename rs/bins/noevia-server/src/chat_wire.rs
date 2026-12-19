@@ -133,10 +133,31 @@ pub async fn stream(res: Response<Body>) -> Response<Body> {
     res
 }
 
+/// Completion signals shared with the admission lease and detach drain (#2494, #3627).
+pub struct WireSignals {
+    /// Set once `done` or `error` has been accepted by the wire (no failure frame on lease loss, #2494).
+    pub completed: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the final frame of a terminal `error` event has been popped out of the wire (#3627).
+    pub errored: Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// [`stream`], with the flag that is set once the turn is complete (for the lease's body, #2494).
 pub async fn stream_with_completion(
     res: Response<Body>,
 ) -> (Response<Body>, Arc<std::sync::atomic::AtomicBool>) {
+    let (res, signals) = stream_with_signals(res, true).await;
+    (res, signals.completed)
+}
+
+/// [`stream`], returning [`WireSignals`]. When `close_on_error` is `false` (detached turns wrapped
+/// by `chat_detach::drain`), `EventWire` stops heartbeats and silences trailing upstream output on
+/// `error` while keeping `inner` alive until upstream EOF so the drain guard and admission lease
+/// stay held until `drive_prepared` finishes persisting; `signals.errored` tells `chat_detach::drain`
+/// to close the client HTTP body as soon as the error frame has been forwarded (#3627).
+pub async fn stream_with_signals(
+    res: Response<Body>,
+    close_on_error: bool,
+) -> (Response<Body>, WireSignals) {
     let (mut parts, body) = res.into_parts();
     for name in [
         header::CONTENT_TYPE,
@@ -148,14 +169,14 @@ pub async fn stream_with_completion(
     for (name, value) in SSE_HEADERS {
         parts.headers.insert(name, HeaderValue::from_static(value));
     }
-    let mut wire = EventWire::new(body);
+    let mut wire = EventWire::with_mode(body, Arc::clone(&BUDGET), HEARTBEAT, close_on_error);
     std::future::poll_fn(|cx| wire.fill(cx)).await;
     if wire.complete {
         wire.completed
             .store(true, std::sync::atomic::Ordering::Release);
     }
-    let completed = wire.completed();
-    (Response::from_parts(parts, Body::new(wire)), completed)
+    let signals = wire.signals();
+    (Response::from_parts(parts, Body::new(wire)), signals)
 }
 
 /// Permits of the holdback budget, one per byte; given back when dropped.
@@ -384,6 +405,14 @@ enum DecSt {
     Bad,
 }
 
+/// Which terminal event completed the turn (#3627: `error` closes the stream immediately; `done`
+/// still allows a trailing `title`, contract §1.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completion {
+    Done,
+    Error,
+}
+
 /// One JSON string (a relayed frame's line, Core's `JSON.stringify` of it) decoded a byte at a time
 /// into the bytes Node would have written for it: UTF-8, a lone surrogate escape as U+FFFD (what
 /// Node's UTF-8 write makes of one). Raw control characters and invalid UTF-8 are refused, as
@@ -601,8 +630,8 @@ struct Json {
     type_value: bool,
     done_match: Option<u8>,
     error_match: Option<u8>,
-    /// The last top-level `type` is `done` or `error`.
-    completes: bool,
+    /// The last top-level `type` (`done` or `error`), when it completes the turn.
+    completion: Option<Completion>,
     /// A `\u` escape's value so far.
     hex: u32,
     /// UTF-8: continuation bytes still due, and the range the next one must fall in.
@@ -633,7 +662,7 @@ impl Json {
             type_value: false,
             done_match: None,
             error_match: None,
-            completes: false,
+            completion: None,
             hex: 0,
             need: 0,
             lo: 0,
@@ -652,10 +681,10 @@ impl Json {
         true
     }
 
-    /// The whole line has been read: `None` unless it was one object, else whether it completes the
-    /// turn.
-    fn finish(&self) -> Option<bool> {
-        (self.st == St::End).then_some(self.completes)
+    /// The whole line has been read: `None` unless it was one object, else which terminal event
+    /// (if any) completes the turn.
+    fn finish(&self) -> Option<Option<Completion>> {
+        (self.st == St::End).then_some(self.completion)
     }
 
     fn word(&self, i: usize) -> Option<&u64> {
@@ -757,7 +786,13 @@ impl Json {
         }
         if self.type_value {
             self.type_value = false;
-            self.completes = self.done_match == Some(4) || self.error_match == Some(5);
+            self.completion = if self.done_match == Some(4) {
+                Some(Completion::Done)
+            } else if self.error_match == Some(5) {
+                Some(Completion::Error)
+            } else {
+                None
+            };
         }
         self.after_value()
     }
@@ -768,7 +803,7 @@ impl Json {
             self.done_match = Some(0);
             self.error_match = Some(0);
             // A `type` that is not a string completes nothing.
-            self.completes = false;
+            self.completion = None;
         }
         match b {
             b'{' => self.push(true),
@@ -919,8 +954,8 @@ impl Json {
 /// What checking one whole line found.
 #[derive(Debug, PartialEq, Eq)]
 enum Checked {
-    /// One JSON object; whether it completes the turn.
-    Event(bool),
+    /// One JSON object; which terminal event (if any) completes the turn.
+    Event(Option<Completion>),
     /// Not one JSON object in UTF-8.
     Malformed,
     /// Its nesting needs more of the budget than is left (`reservation` draws on it): it cannot be
@@ -933,16 +968,16 @@ fn check_line(pieces: &[&[u8]], reservation: Reservation) -> Checked {
     let read = pieces.iter().all(|p| json.feed(p));
     match (read, json.finish()) {
         _ if json.over_budget => Checked::OverBudget,
-        (true, Some(completes)) => Checked::Event(completes),
+        (true, Some(completion)) => Checked::Event(completion),
         _ => Checked::Malformed,
     }
 }
 
 /// One whole event line (its pieces in order, nothing copied): `None` when it is not one JSON object
-/// in UTF-8 or its nesting is over the budget, else whether the event completes the turn.
-fn event_line(pieces: &[&[u8]], reservation: Reservation) -> Option<bool> {
+/// in UTF-8 or its nesting is over the budget, else which terminal event (if any) completes the turn.
+fn event_line(pieces: &[&[u8]], reservation: Reservation) -> Option<Option<Completion>> {
     match check_line(pieces, reservation) {
-        Checked::Event(completes) => Some(completes),
+        Checked::Event(completion) => Some(completion),
         Checked::Malformed | Checked::OverBudget => None,
     }
 }
@@ -951,16 +986,16 @@ fn event_line(pieces: &[&[u8]], reservation: Reservation) -> Option<bool> {
 /// (api.ts reads that line alone; a data line that is not JSON completes nothing). `None` when that
 /// line's nesting is over the budget: then whether it completes the turn is unknown, and the frame
 /// must not go out as one that does not (the caller fails the stream before it is sent).
-fn frame_completes(frame: &[u8], reservation: Reservation) -> Option<bool> {
+fn frame_completes(frame: &[u8], reservation: Reservation) -> Option<Option<Completion>> {
     let Some(data) = frame
         .split(|&b| b == b'\n')
         .find_map(|l| l.strip_prefix(b"data: "))
     else {
-        return Some(false);
+        return Some(None);
     };
     match check_line(&[data], reservation) {
-        Checked::Event(completes) => Some(completes),
-        Checked::Malformed => Some(false),
+        Checked::Event(completion) => Some(completion),
+        Checked::Malformed => Some(None),
         Checked::OverBudget => None,
     }
 }
@@ -985,6 +1020,13 @@ pub struct EventWire {
     complete: bool,
     /// `complete`, shared with whoever holds the stream (the admission lease's body, #2494).
     completed: Arc<std::sync::atomic::AtomicBool>,
+    /// #3627: whether a terminal `error` ends `inner` immediately (`true`, non-detached) or keeps
+    /// `inner` draining silently until upstream EOF while `chat_detach` closes the client body (`false`).
+    close_on_error: bool,
+    /// #3627: a terminal `error` frame has been queued in `pending`.
+    error_queued: bool,
+    /// #3627: set when the last chunk of the terminal `error` frame has been yielded by `poll_frame`.
+    errored: Arc<std::sync::atomic::AtomicBool>,
     /// The event streaming through, checked as it goes.
     json: Json,
     done: bool,
@@ -1167,6 +1209,15 @@ impl EventWire {
     }
 
     fn with(inner: Body, budget: Arc<Semaphore>, period: Duration) -> Self {
+        Self::with_mode(inner, budget, period, true)
+    }
+
+    fn with_mode(
+        inner: Body,
+        budget: Arc<Semaphore>,
+        period: Duration,
+        close_on_error: bool,
+    ) -> Self {
         EventWire {
             inner,
             held: Held::new(Arc::clone(&budget)),
@@ -1178,6 +1229,9 @@ impl EventWire {
             beat_due: false,
             complete: false,
             completed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            close_on_error,
+            error_queued: false,
+            errored: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             json: Json::new(Reservation {
                 budget: Arc::clone(&budget),
                 bytes: 0,
@@ -1198,6 +1252,14 @@ impl EventWire {
         Arc::clone(&self.completed)
     }
 
+    /// Completion and terminal-error signals shared with the admission lease and detach drain (#3627).
+    pub fn signals(&self) -> WireSignals {
+        WireSignals {
+            completed: Arc::clone(&self.completed),
+            errored: Arc::clone(&self.errored),
+        }
+    }
+
     /// The stream ends here with [`FAILED_FRAME`] (unless an event's start is already out, or the
     /// turn is already complete: no failure event follows `done`, #2494); Core's socket closes.
     fn fail(&mut self) {
@@ -1213,6 +1275,25 @@ impl EventWire {
         self.inner = Body::empty();
     }
 
+    fn note_completion(&mut self, completion: Option<Completion>) {
+        if let Some(c) = completion {
+            self.complete = true;
+            if c == Completion::Error {
+                // #3627: nothing follows a terminal `error` event (`title` only follows `done`).
+                // Stop heartbeats immediately; non-detached streams close at once, while detached
+                // streams keep `inner` draining silently until upstream EOF so `chat_detach::drain`
+                // closes the client body immediately while holding DRAINS + the admission lease
+                // until `drive_prepared` finishes persisting.
+                self.error_queued = true;
+                self.beat = None;
+                self.beat_due = false;
+                if self.close_on_error {
+                    self.end();
+                }
+            }
+        }
+    }
+
     /// One whole line that came in one read; false when it is not a line of this wire. An event goes
     /// out without a copy.
     fn line(&mut self, line: Bytes) -> bool {
@@ -1222,12 +1303,12 @@ impl EventWire {
         match line.first() {
             None => true,
             Some(b'{') => {
-                let Some(completes) = event_line(&[&line], self.held.reservation.none()) else {
+                let Some(completion) = event_line(&[&line], self.held.reservation.none()) else {
                     return false;
                 };
-                self.complete |= completes;
                 let marked = self.markup.check(&line);
                 if !self.checked(marked) {
+                    self.note_completion(completion);
                     return true;
                 }
                 // One reserved copy of the frame; when the budget cannot cover it, the line itself
@@ -1241,21 +1322,23 @@ impl EventWire {
                     buf.extend_from_slice(b"\n\n");
                     if reservation.cover(buf.capacity()) {
                         self.send(reserved(buf, reservation));
+                        self.note_completion(completion);
                         return true;
                     }
                 }
                 self.send(Bytes::from_static(b"data: "));
                 self.send(line);
                 self.send(Bytes::from_static(b"\n\n"));
+                self.note_completion(completion);
                 true
             }
             Some(b'"') => {
                 let reservation = self.held.reservation.none();
                 match relayed_frame(&[&line], line.len(), reservation) {
                     Some(frame) => match frame_completes(&frame, self.held.reservation.none()) {
-                        Some(completes) => {
-                            self.complete |= completes;
+                        Some(completion) => {
                             self.send_relayed(frame);
+                            self.note_completion(completion);
                             true
                         }
                         None => false,
@@ -1301,30 +1384,29 @@ impl EventWire {
                     let Some(frame) = self.held.take() else {
                         return false;
                     };
-                    let Some(completes) = frame
+                    let Some(completion) = frame
                         .get(6..frame.len().saturating_sub(2))
                         .and_then(|l| event_line(&[l], self.held.reservation.none()))
                     else {
                         return false;
                     };
-                    self.complete |= completes;
                     let marked = frame
                         .get(6..frame.len().saturating_sub(2))
                         .map_or(Marked::Same, |l| self.markup.check(l));
                     if self.checked(marked) {
                         self.send(frame);
                     }
+                    self.note_completion(completion);
                     return true;
                 }
                 // The held start and the line's end, checked where they are.
-                let Some(completes) =
+                let Some(completion) =
                     self.held.buf.get(6..).and_then(|start| {
                         event_line(&[start, &part], self.held.reservation.none())
                     })
                 else {
                     return false;
                 };
-                self.complete |= completes;
                 let kind = self.held.buf.get(6..).and_then(event_type);
                 let marked = self.markup.unread(kind);
                 let start = self.held.take();
@@ -1335,6 +1417,7 @@ impl EventWire {
                     self.send(part);
                     self.send(Bytes::from_static(b"\n\n"));
                 }
+                self.note_completion(completion);
                 true
             }
             Some(b'"') => {
@@ -1346,9 +1429,9 @@ impl EventWire {
                 drop((buf, reservation));
                 match decoded {
                     Some(frame) => match frame_completes(&frame, self.held.reservation.none()) {
-                        Some(completes) => {
-                            self.complete |= completes;
+                        Some(completion) => {
                             self.send_relayed(frame);
+                            self.note_completion(completion);
                             true
                         }
                         None => false,
@@ -1362,6 +1445,9 @@ impl EventWire {
 
     /// One read of Core's NDJSON: what of it goes out now, in [`Self::pending`].
     fn take(&mut self, mut data: Bytes) {
+        if self.done || self.error_queued {
+            return;
+        }
         if self.overflow {
             let Some(end) = data.iter().position(|&b| b == b'\n') else {
                 // Checked before it goes out: what is not this event's JSON never does, and the
@@ -1379,7 +1465,7 @@ impl EventWire {
             if head.contains(&b'\r') || !self.json.feed(&head) {
                 return self.fail();
             }
-            let Some(completes) = self.json.finish() else {
+            let Some(completion) = self.json.finish() else {
                 return self.fail();
             };
             if !std::mem::take(&mut self.quiet) {
@@ -1387,7 +1473,10 @@ impl EventWire {
                 self.send(Bytes::from_static(b"\n\n"));
             }
             self.overflow = false;
-            self.complete |= completes;
+            self.note_completion(completion);
+            if self.done || self.error_queued {
+                return;
+            }
             if std::mem::take(&mut self.beat_due) {
                 self.send(Bytes::from_static(KEEP_ALIVE));
             }
@@ -1402,6 +1491,9 @@ impl EventWire {
             };
             if !ok {
                 return self.fail();
+            }
+            if self.done || self.error_queued {
+                return;
             }
         }
         if data.is_empty() {
@@ -1446,7 +1538,7 @@ impl EventWire {
     fn fill(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         loop {
             if !self.pending.is_empty() {
-                if self.beat.is_none() {
+                if self.beat.is_none() && !self.error_queued {
                     // The headers go out with this first frame: chat.cjs's heartbeat starts with them.
                     let mut beat = tokio::time::interval_at(
                         tokio::time::Instant::now() + self.period,
@@ -1510,7 +1602,14 @@ impl HttpBody for EventWire {
         }
         match polled {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(()) => Poll::Ready(self.pending.pop_front().map(|b| Ok(Frame::data(b)))),
+            Poll::Ready(()) => {
+                let next = self.pending.pop_front().map(|b| Ok(Frame::data(b)));
+                if self.error_queued && self.pending.is_empty() {
+                    self.errored
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                Poll::Ready(next)
+            }
         }
     }
 
@@ -2651,7 +2750,7 @@ mod accounting_tests {
         }
         assert_eq!(capacities, [1, 2, 4, 8, 16]);
         assert!(json.feed(&[b']'; 1024 + INLINE_DEPTH - 1]) && json.feed(b"}"));
-        assert_eq!(json.finish(), Some(true));
+        assert_eq!(json.finish(), Some(Some(Completion::Done)));
         drop(json);
         assert_eq!(in_use(&budget, TOTAL), 0, "back when the checker drops");
         // A growth the budget cannot cover (32 bytes doubled, 24 exact, 20 left): refused as over the
@@ -2681,12 +2780,64 @@ mod accounting_tests {
         );
         assert_eq!(
             check_line(&[&deep], reservation(&budget)),
-            Checked::Event(true)
+            Checked::Event(Some(Completion::Done))
         );
         assert_eq!(
             check_line(&[b"{x}"], reservation(&budget)),
             Checked::Malformed
         );
         assert_eq!((in_use(&tight, 20), in_use(&budget, TOTAL)), (0, 0));
+    }
+
+    /// #3627: a terminal `error` event closes the client response as soon as the error frame goes out,
+    /// without waiting for upstream EOF or emitting keep-alive heartbeats, while `done` still forwards
+    /// a trailing `title` event.
+    #[tokio::test]
+    async fn error_event_closes_stream_immediately_while_upstream_stays_open_3627() {
+        let budget = Arc::new(Semaphore::new(HOLDBACK_BUDGET));
+        use http_body_util::BodyExt;
+        let (mut tx, body) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(4);
+        let mut wire = EventWire::with(
+            Body::new(body),
+            Arc::clone(&budget),
+            Duration::from_millis(50),
+        );
+        let completed = wire.completed();
+        tx.send_data(Bytes::from_static(
+            b"{\"type\":\"detach\",\"kept\":true}\n{\"type\":\"error\",\"code\":\"message_too_long\",\"text\":\"too long\"}\n",
+        ))
+        .await
+        .unwrap();
+        // Keep `tx` open to simulate post-turn work holding the upstream channel.
+        let first = tokio::time::timeout(Duration::from_secs(1), wire.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(
+            first,
+            Bytes::from_static(b"data: {\"type\":\"detach\",\"kept\":true}\n\n")
+        );
+        let second = tokio::time::timeout(Duration::from_secs(1), wire.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(
+            second,
+            Bytes::from_static(
+                b"data: {\"type\":\"error\",\"code\":\"message_too_long\",\"text\":\"too long\"}\n\n"
+            )
+        );
+        assert!(completed.load(std::sync::atomic::Ordering::Acquire));
+        let end = tokio::time::timeout(Duration::from_millis(200), wire.frame())
+            .await
+            .unwrap();
+        assert!(end.is_none(), "no keep-alive or trailing frame after error");
+        drop(tx);
     }
 }

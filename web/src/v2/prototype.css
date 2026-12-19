@@ -71,6 +71,10 @@
 .needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .needs-row .m code { color: var(--text-muted) }
 .needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
+.needs-row.needs-row-approval { align-items: flex-start }
+.needs-row.needs-row-approval .m { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word }
+.needs-row.needs-row-approval .acts { align-self: flex-start }
+.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
 .needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
 @media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
@@ -83,6 +87,19 @@
   .needs-row .acts { width: 100%; justify-content: flex-end }
   .chip-l { display: none } .chip-s { display: inline }
   .btn, .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: var(--tap); height: var(--tap) }
+  /* L31 phone buttons: capsules, the iOS shape at 44 px (an 8 px corner on a 44 px button read as an old web form). */
+  .btn { border-radius: var(--radius-full); padding-inline: var(--sp-5) }
+  /* L31 phone composer: the row's controls draw at 36 px on one centre line, each with an invisible 44 px hit area around it (::after), so
+     they sit close like a native toolbar instead of spreading as 44 px boxes. A Send that cannot send yet is a quiet grey disc, not a
+     half-transparent accent (that read as a muddy maroon on black). */
+  .composer .comp-row > div { gap: var(--sp-1) }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { position: relative; height: 36px; min-height: 36px; min-width: 36px; border-radius: var(--radius-full) }
+  .composer .comp-row :is(.icon-btn, .send) { width: 36px }
+  .composer .comp-row .chip-btn { padding: 0 var(--sp-3) }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send)::after { content: ""; position: absolute; inset: -4px }
+  .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
+  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-2) }
+  .composer textarea { padding-inline: var(--sp-2); min-height: 44px }
 }
 
 /* classic chat */
@@ -90,14 +107,25 @@
 .chat-home-body { display: flex; flex-direction: column; min-width: 0 }
 .suggest { display: grid; gap: var(--sp-half); margin-top: var(--sp-6); list-style: none; padding: 0 }
 .suggest button { display: flex; align-items: flex-start; gap: var(--row-gap); width: 100%; padding: var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; line-height: 1.35; text-align: left }
-.suggest .i { color: var(--text-subtle); height: 1.35em }
-@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } }
-.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; gap: var(--sp-6) }
+.suggest .i { color: var(--text-subtle); height: 1.35em; transition: color var(--dur-fast) ease }
+.suggest button { transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.suggest button:active { transform: scale(.985) }
+@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } .suggest button:hover .i { color: var(--accent) } }
+/* A new chat: the mark's inner stone comes on once, like a machine waking. One short play; nothing loops. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-home .greet[data-wake] .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-wake) var(--ease-out) both }
+  @keyframes mark-wake { from { opacity: 0; transform: scale(.4) } 60% { opacity: 1; transform: scale(1.18) } to { opacity: 1; transform: scale(1) } }
+}
+.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
 .msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
-.msg-a { font-size: 15px; line-height: 1.65 }
+.msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
+@media (max-width: 767px) {
+  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
+  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
+  .chat-home:has(textarea:focus) .greet { display: none }
+}
 
 /* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
 .appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
@@ -118,7 +146,9 @@
 
 /* Projects library (prototype .pgrid / .pcard) */
 .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3) }
-.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease }
+.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+/* Pressing the card's menu or Restore is not pressing the card. */
+.pcard:active:not(:has(button:active)) { transform: scale(.99) }
 @media (hover: hover) and (pointer: fine) { .pcard:hover { background: color-mix(in oklab, var(--text) 8%, var(--surface)) } }
 .pcard .t { display: flex; align-items: center; gap: var(--icon-gap); font-weight: 500 }
 .pcard .d { display: block; font-size: var(--fs-row); color: var(--text-muted); margin-top: var(--sp-2) }
@@ -161,31 +191,45 @@
 .h2 { font-size: 15px; font-weight: 600; letter-spacing: -.005em }
 .help { font-size: var(--fs-row); color: var(--text-muted); margin-bottom: var(--sp-3); max-width: 62ch }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) }
-.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease }
+.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.tile:active { transform: scale(.97) }
+/* Press shrink is motion: off for the system setting and for the app's own. */
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) :is(.suggest button, .pcard, .tile):active { transform: none } }
+:root[data-motion="reduce"] :is(.suggest button, .pcard, .tile):active { transform: none }
 .tile.left { justify-items: start; text-align: left; padding: var(--sp-4) }
 .tile[aria-checked="true"], .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--text) }
 
-/* Settings page (prototype .settings / .snav / .sbody) */
-.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--sp-8); max-width: var(--page-max); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--page-bottom) }
-.snav { position: sticky; top: 0; align-self: start; display: grid; gap: var(--sp-half) }
-.snav-group { display: grid; gap: var(--sp-half) }
+/* Settings page (consolidated 6-group redesign with always-visible top search) */
+.settings { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--sp-6) var(--sp-8); max-width: var(--page-max); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--page-bottom) }
+.settings-top { grid-column: 1 / -1 }
+.snav { position: sticky; top: 0; align-self: start; display: grid; gap: var(--sp-1); min-width: 0 }
+.snav-group { display: grid; gap: var(--sp-1); min-width: 0 }
 .snav .grp { font-size: var(--fs-meta); font-weight: 400; color: var(--text-subtle); padding: var(--sp-4) var(--sp-2) var(--sp-1) }
 .snav-group:first-of-type .grp { padding-top: 0 }
-.snav button { position: relative; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); text-align: left; font-size: 14px; color: var(--text-muted); white-space: nowrap }
+.snav button { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); width: 100%; min-width: 0; overflow: hidden; min-height: var(--tap); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-lg); text-align: left; font-size: 14px; color: var(--text-muted); transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
 .snav button[aria-current="page"] { background: var(--selected); color: var(--text) }
 @media (hover: hover) and (pointer: fine) { .snav button:hover { background: var(--hover); color: var(--text) } }
 .sbody { min-width: 0 }
 /* The single child of a phone-layout Settings (the list or the page) takes the whole row, whatever the window width: same condition as useIsMobile in SettingsPage.tsx. */
 .settings > .snav-list, .settings > .sbody-only { grid-column: 1 / -1 }
 .sbody h1 { font-family: var(--display-font); font-weight: 400; font-size: var(--fs-h1m); line-height: 1.2; letter-spacing: -.015em }
+.sbody-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
 .back { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-sm); padding: 0 var(--sp-2) 0 var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row) }
 @media (hover: hover) and (pointer: fine) { .back:hover { background: var(--hover); color: var(--text) } }
 @media (max-width: 767px) {
-  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding-inline: var(--gutter) }
+  /* L31: one phone gutter (16 px) and a short top for Settings, as on every other phone page. */
+  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding: var(--sp-4) var(--sp-4) var(--page-bottom) }
   .snav { position: static }
-  .snav button { min-height: var(--tap) ; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: 0 var(--card-pad) }
-  .snav-group { gap: 0; border-radius: var(--radius-lg); overflow: hidden }
-  .snav-group + .snav-group { margin-top: var(--sp-3) }
+  /* Clean inset grouped list on phone: generous touch targets (>= 48 px), icon + title + subtitle + chevron. */
+  .snav-group { gap: 0 }
+  .snav-group + .snav-group { margin-top: var(--sp-5) }
+  .snav .grp { padding: 0 var(--card-pad) var(--sp-2); font-size: var(--fs-label); font-weight: 500; color: var(--text-subtle) }
+  .snav button { display: flex; align-items: center; gap: var(--sp-3); min-height: 56px; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--card-pad); -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+  .snav button:active { background: var(--selected) }
+  .snav button::after { content: ""; flex: none; margin-left: auto; width: 7px; height: 7px; border: solid var(--text-subtle); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-right: var(--sp-1) }
+  .snav button + button::before { content: ""; position: absolute; top: 0; right: 0; left: var(--card-pad); height: 1px; background: var(--border) }
+  .snav-group > button:first-of-type { border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg) }
+  .snav-group > button:last-child { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg) }
   .back { min-height: var(--tap) }
 }
 

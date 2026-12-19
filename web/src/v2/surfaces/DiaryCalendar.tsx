@@ -117,7 +117,8 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         <button type="button" aria-label={t('diary.cal.prev')} disabled={month === '0001-01'} onClick={() => jump(shiftMonth(stop, -1).slice(0, 7))}><ChevronLeft /></button>
         <Popover open={picker} onOpenChange={value => { setPicker(value); setYear(Number(month.slice(0, 4))); }}>
           <PopoverTrigger className="journal-heading">{title}<ChevronDown /></PopoverTrigger>
-          <PopoverContent className="journal-picker" aria-label={t('diary.month')} collisionPadding={8}>
+          {/* A phone held sideways has no room above or below the heading for four rows of months; beside it there is the whole height. */}
+          <PopoverContent side={typeof matchMedia === 'function' && matchMedia('(max-height: 30rem)').matches ? 'right' : 'bottom'} className="journal-picker" aria-label={t('diary.month')} collisionPadding={8}>
             <div className="journal-toolbar">
               <button type="button" aria-label={String(year - 1)} disabled={year <= 1} onClick={() => setYear(year - 1)}><ChevronLeft /></button>
               <span aria-live="polite">{year}</span>
@@ -139,7 +140,8 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         <button type="button" className="journal-today" onClick={() => select(today)}>{t('diary.cal.today')}</button>
         {summaryReady && (
           <button type="button" className="journal-month-button" aria-haspopup="dialog" aria-expanded={sheet} onClick={() => setSheet(true)}>
-            <CalendarDays aria-hidden />{t('diary.month.title')}
+            {/* A phone has no room for the words beside Today; the calendar icon stands for them and they are still read out. */}
+            <CalendarDays aria-hidden /><span className="journal-month-words">{t('diary.month.title')}</span>
           </button>
         )}
       </div>

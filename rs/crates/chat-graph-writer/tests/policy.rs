@@ -50,8 +50,14 @@ fn the_diary_is_sealed_in_every_spelling() {
     for space in [
         "diary",
         "Diary",
+        "DIARY",
+        "Diary-notes",
         "DIARY-extras",
         "  diary-extras",
+        "  Diary-notes  ",
+        "\tDIARY\n",
+        "\u{FEFF}Diary",
+        "D\u{0130}ARY",
         "diary_journal",
     ] {
         let mut c = Caller::free_chat("c1");

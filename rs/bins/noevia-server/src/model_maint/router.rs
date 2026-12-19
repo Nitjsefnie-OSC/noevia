@@ -37,9 +37,10 @@ pub struct Fault;
 
 #[derive(Clone)]
 pub struct Router {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: String,
     authorization: Option<HeaderValue>,
+    gate_admin: Option<HeaderValue>,
     budget_fence: Option<std::path::PathBuf>,
     budget_preset: Option<std::path::PathBuf>,
     budget_node: Option<super::budget_watch::NodeBridge>,
@@ -57,8 +58,8 @@ impl std::fmt::Debug for Router {
 impl Router {
     /// `base` as the engine adapter holds it (no trailing slash, no `/v1`), the key as configured.
     pub fn new(base: &str, key: Option<&str>) -> Result<Router, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model router client: {e}"))?;
@@ -69,6 +70,7 @@ impl Router {
             client,
             base: base.to_owned(),
             authorization,
+            gate_admin: None,
             budget_fence: None,
             budget_preset: None,
             budget_node: None,
@@ -87,15 +89,41 @@ impl Router {
         self
     }
 
+    /// Attach `X-Noevia-Gate-Admin` for gate-protected download endpoints (`POST /models`,
+    /// `GET /models/sse`, noevia#4178). Blank/unset sends nothing.
+    pub fn with_gate_admin(mut self, token: Option<&str>) -> Self {
+        self.gate_admin = token
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .and_then(|t| {
+                HeaderValue::from_str(t).ok().map(|mut v| {
+                    v.set_sensitive(true);
+                    v
+                })
+            });
+        self
+    }
+
+    /// Extra headers carrying `X-Noevia-Gate-Admin` when configured (empty when unset).
+    pub(crate) fn gate_admin_extra(&self) -> Vec<(HeaderName, HeaderValue)> {
+        match &self.gate_admin {
+            Some(v) => vec![(HeaderName::from_static("x-noevia-gate-admin"), v.clone())],
+            None => Vec::new(),
+        }
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }
 
     /// SSE stream request to `${base}/models/sse` (download tracker, no redirects/proxy).
-    pub(crate) fn sse_request(&self) -> reqwest::RequestBuilder {
+    pub(crate) fn sse_request(&self) -> crate::egress::RequestBuilder {
         let mut request = self.client.get(format!("{}/models/sse", self.base));
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
+        }
+        if let Some(admin) = &self.gate_admin {
+            request = request.header("x-noevia-gate-admin", admin.clone());
         }
         request
     }
@@ -106,7 +134,7 @@ impl Router {
         &self,
         body: &Value,
         lease_headers: &[(String, String)],
-    ) -> reqwest::RequestBuilder {
+    ) -> crate::egress::RequestBuilder {
         let mut request = self
             .client
             .post(format!("{}/v1/chat/completions", self.base))
@@ -377,4 +405,36 @@ async fn read_capped(mut res: reqwest::Response) -> Result<Option<Vec<u8>>, ()> 
 /// The rows of a listing body (`body.data`), when it is an array.
 pub fn rows(body: &Option<Value>) -> Option<&Vec<Value>> {
     body.as_ref()?.get("data")?.as_array()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn gate_admin_attaches_only_when_configured() {
+        let bare = Router::new("http://127.0.0.1:1", None)
+            .unwrap()
+            .with_gate_admin(Some("   "));
+        assert!(bare.gate_admin_extra().is_empty());
+        let bare_req = bare.sse_request().build().unwrap();
+        assert!(bare_req.headers().get("x-noevia-gate-admin").is_none());
+
+        let authed = Router::new("http://127.0.0.1:1", None)
+            .unwrap()
+            .with_gate_admin(Some(" synthetic-admin-tok "));
+        let extra = authed.gate_admin_extra();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].0.as_str(), "x-noevia-gate-admin");
+        assert_eq!(extra[0].1.to_str().unwrap(), "synthetic-admin-tok");
+        let sse_req = authed.sse_request().build().unwrap();
+        assert_eq!(
+            sse_req
+                .headers()
+                .get("x-noevia-gate-admin")
+                .and_then(|v| v.to_str().ok()),
+            Some("synthetic-admin-tok")
+        );
+    }
 }

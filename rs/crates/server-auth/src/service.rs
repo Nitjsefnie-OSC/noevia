@@ -10,6 +10,8 @@
 //! | `agent`      | `POST /api/agents/runs`, `GET /api/inference/queue` (counts only) |
 //! | `brain_read` | `GET /api/brain/pages/<name>`            |
 //! | `inference`  | reserved: nothing generic (see below)    |
+//! | `web_search` | `POST /api/web/search`, `POST /api/web/fetch`; held alone, read-only |
+//! | `workspace:hermes` | `/app/hermes/` (a phone app); held alone, by an administrator |
 //!
 //! `inference` is for the inbound `/v1/*` gateway, which authorises itself with
 //! [`verify_service_bearer`]; no generic route accepts it, so a service token gets 403 on every `/v1/*`
@@ -46,10 +48,18 @@ pub enum Scope {
     /// The gateway's allow-swap grant (default off): a `local:` pin may name a model that is not loaded, which makes
     /// the engine swap (and flush its cache). Held beside `inference` or `inference:local`.
     InferenceSwap,
+    /// Read-only web search and page fetch (`/api/web/search`, `/api/web/fetch`), held alone so an
+    /// isolated assistant (e.g. Hermes) can look up public pages under its account's web policy and
+    /// Noevia's Diary egress gate without reaching chat, brain, diary or admin routes.
+    WebSearch,
+    /// A native app's sign-in to the embedded Hermes workspace (`/app/hermes/`, noevia-server
+    /// `workspace_token.rs`). No generic route or gateway accepts it, it is never held beside another
+    /// scope, and only an active administrator account may exercise it.
+    WorkspaceHermes,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [
+    pub const ALL: [Scope; 9] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
@@ -57,6 +67,8 @@ impl Scope {
         Scope::InferenceLocal,
         Scope::InferenceOwner,
         Scope::InferenceSwap,
+        Scope::WebSearch,
+        Scope::WorkspaceHermes,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -68,6 +80,8 @@ impl Scope {
             Scope::InferenceLocal => "inference:local",
             Scope::InferenceOwner => "inference:owner",
             Scope::InferenceSwap => "inference:swap",
+            Scope::WebSearch => "web_search",
+            Scope::WorkspaceHermes => "workspace:hermes",
         }
     }
 
@@ -113,6 +127,13 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     let mut scopes = scopes;
     scopes.sort_unstable();
     scopes.dedup();
+    // Standalone scopes are a whole token of their own: a name that holds one beside anything else
+    // holds nothing.
+    if (scopes.contains(&Scope::WorkspaceHermes) || scopes.contains(&Scope::WebSearch))
+        && scopes.len() != 1
+    {
+        scopes.clear();
+    }
     Some(ServiceName {
         label: label.to_string(),
         scopes,
@@ -129,6 +150,7 @@ pub fn route_scope(method: &str, pathname: &str) -> Option<Scope> {
         "POST" => match pathname {
             "/api/chat" => Some(Scope::Chat),
             "/api/agents/runs" => Some(Scope::Agent),
+            "/api/web/search" | "/api/web/fetch" => Some(Scope::WebSearch),
             _ => None,
         },
         "GET" => match pathname {
@@ -322,8 +344,11 @@ pub fn verify_service_bearer(
             if !holds {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
-            // Owner-class gateway tokens are valid only while their owning account remains an admin.
-            if parsed.scopes.contains(&Scope::InferenceOwner) && account_role != Role::Admin {
+            // Owner-class gateway and workspace tokens are valid only while their account is an admin.
+            if (parsed.scopes.contains(&Scope::InferenceOwner)
+                || parsed.scopes.contains(&Scope::WorkspaceHermes))
+                && account_role != Role::Admin
+            {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
             let touch = js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64);
@@ -351,6 +376,33 @@ pub fn verify_service_bearer(
         });
     }
     Ok(info)
+}
+
+/// Whether some active administrator holds a live grant of `scope`.
+pub fn any_live_admin_grant(
+    store: &Store,
+    scope: Scope,
+    now_ms: i64,
+) -> Result<bool, server_store::StoreError> {
+    let sql = format!(
+        "SELECT device_grants.client_name, device_grants.expires_at, u.role FROM device_grants JOIN users u ON u.id=device_grants.user_id WHERE u.disabled_at IS NULL AND {REAL_GRANT_SQL}"
+    );
+    store.read(|r| {
+        let rows = r.rows(&sql, [], |row| {
+            Ok((
+                row.get::<_, Value>(0)?,
+                row.get::<_, Value>(1)?,
+                row.get::<_, Value>(2)?,
+            ))
+        })?;
+        Ok(rows.iter().any(|(name, expires, role)| {
+            gt(js::number(expires), now_ms as f64)
+                && Role::parse(role) == Some(Role::Admin)
+                && js::text(name)
+                    .and_then(parse_client_name)
+                    .is_some_and(|n| n.scopes.contains(&scope))
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -491,6 +543,56 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_scope_is_held_alone_by_an_admin_and_opens_no_route() {
+        let f = fixture();
+        grant(
+            &f.node,
+            "g-ws",
+            "u1",
+            "service:phone:workspace:hermes",
+            "nvs_ws",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-mix",
+            "u1",
+            "service:mix:chat+workspace:hermes",
+            "nvs_mix",
+            FAR,
+        );
+        assert!(verify(&f, "nvs_ws", Scope::WorkspaceHermes).is_ok());
+        for bad in ["nvs_mix", "nvs_all", "nvs_inf"] {
+            assert_eq!(
+                verify(&f, bad, Scope::WorkspaceHermes),
+                Err(ServiceTokenDenied::WrongScope),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            verify(&f, "nvs_mix", Scope::Chat),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        assert_eq!(
+            verify(&f, "nvs_ws", Scope::Inference),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        for (m, p) in [("POST", "/api/chat"), ("GET", "/app/hermes/api/status")] {
+            assert!(!allows(&[Scope::WorkspaceHermes], m, p), "{m} {p}");
+        }
+        assert!(any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
+        assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, FAR).unwrap());
+        f.node
+            .execute("UPDATE users SET role='member' WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            verify(&f, "nvs_ws", Scope::WorkspaceHermes),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
+    }
+
+    #[test]
     fn the_queue_read_is_get_only_exact_and_agent_scoped() {
         assert_eq!(
             route_scope("GET", "/api/inference/queue"),
@@ -530,6 +632,31 @@ mod tests {
             assert!(allows(&[Chat, Agent, BrainRead], m, p));
             assert!(!allows(&[], m, p));
         }
+        for p in ["/api/web/search", "/api/web/fetch"] {
+            assert_eq!(route_scope("POST", p), Some(WebSearch), "POST {p}");
+            for held in Scope::ALL {
+                assert_eq!(
+                    allows(&[held], "POST", p),
+                    held == WebSearch,
+                    "POST {p} {held:?}"
+                );
+            }
+            for m in ["GET", "HEAD", "PUT", "DELETE"] {
+                assert_eq!(route_scope(m, p), None, "{m} {p}");
+                assert!(!allows(&[WebSearch], m, p), "{m} {p}");
+            }
+        }
+        // WebSearch is standalone: combined with another scope it yields no scopes.
+        assert_eq!(
+            parse_client_name("service:hermes-web:web_search")
+                .unwrap()
+                .scopes,
+            vec![WebSearch]
+        );
+        assert!(parse_client_name("service:mix:chat+web_search")
+            .unwrap()
+            .scopes
+            .is_empty());
         // Inference alone allows nothing generic.
         for p in ["/v1/chat/completions", "/v1/models", "/v1/embeddings"] {
             for m in ["GET", "POST"] {

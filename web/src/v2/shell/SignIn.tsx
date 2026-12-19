@@ -6,7 +6,7 @@ import { Input } from '../components/ui/input';
 import '../i18n/auth';
 import { useT } from '../i18n';
 import type { SignInProps } from '../data/session';
-import { AcceptInviteForm, Field, GetInCard, PasswordInput, ResetPasswordForm } from './GetIn';
+import { AcceptInviteForm, Field, GetInCard, PasswordField, ResetPasswordForm } from './GetIn';
 import { MfaChallenge } from './MfaChallenge';
 
 /** Sign-in for the v2 page: passkey first when this browser can, password otherwise, plus invitation and reset links.
@@ -45,9 +45,7 @@ export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, o
         <Input autoComplete="username webauthn" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
       </Field>
       {passwordMode && (
-        <Field label={t('auth.password')}>
-          <PasswordInput value={password} onChange={setPassword} autoComplete="current-password" />
-        </Field>
+        <PasswordField label={t('auth.password')} value={password} onChange={setPassword} autoComplete="current-password" />
       )}
       {shown && <p role="alert" className="text-sm text-danger">{shown}</p>}
       {passwordMode ? (

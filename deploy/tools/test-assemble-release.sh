@@ -339,6 +339,35 @@ rm -f "$work/remote/noevia-rs-y/bins/noevia-server/src/"*.rs
 tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
 rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
+# #4174: a web supervisor that passes NOEVIA_PROJECT_STORE_TOKEN_FD needs a front with
+# `store-token-fd` in FEATURES and a core with `takeTokenFromEnv` in project-store-client.cjs.
+printf '%s\n' 'NOEVIA_PROJECT_STORE_TOKEN_FD=7 node server/index.cjs &' > "$repo/build/web-supervisor.sh"
+printf '%s\n' 'pub const FEATURES: &[&str] = &["project-store"];' > "$work/remote/noevia-rs-y/bins/noevia-server/src/lib.rs"
+tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
+rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
+g add -A && g commit -qm rs-store-token-fd-missing-rs; pfd1="$(g rev-parse --short HEAD)"
+PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd1" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "#4174: supervisor passing NOEVIA_PROJECT_STORE_TOKEN_FD refuses rs lacking store-token-fd" \
+  '[ $rc -ne 0 ] && grep -q "lacks store-token-fd in FEATURES" "$work/err" && [ ! -f "$out/noevia-release-$pfd1.tar.gz" ]'
+printf '%s\n' 'pub const FEATURES: &[&str] = &["project-store", "store-token-fd"];' > "$work/remote/noevia-rs-y/bins/noevia-server/src/lib.rs"
+tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
+rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
+g commit -qam rs-store-token-fd-missing-core; pfd2="$(g rev-parse --short HEAD)"
+PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd2" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "#4174: supervisor passing NOEVIA_PROJECT_STORE_TOKEN_FD refuses core lacking NOEVIA_PROJECT_STORE_TOKEN_FD" \
+  '[ $rc -ne 0 ] && grep -q "does not read NOEVIA_PROJECT_STORE_TOKEN_FD" "$work/err" && [ ! -f "$out/noevia-release-$pfd2.tar.gz" ]'
+printf '%s\n' 'function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; } module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
+g add -A && g commit -qm rs-store-token-fd-matched; pfd3="$(g rev-parse --short HEAD)"
+PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd3" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "#4174: matched supervisor + store-token-fd front + takeTokenFromEnv core assembles" \
+  '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$pfd3.tar.gz" ]'
+rm -f "$work/remote/noevia-rs-y/bins/noevia-server/src/"*.rs
+tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
+rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
+g rm -q apps/web/server/project-store-client.cjs
 g rm -q build/web-supervisor.sh && g commit -qam supervisor-plain-again
 # The free-chat slice: a front that also owns GET/POST /api/freechats over a core whose
 # OWNED_ROUTES lacks them (from before noevia-core#76, whose free-list writers would drop the
@@ -1177,7 +1206,8 @@ module.exports = { WEB_ADDRESS_READ_OWNER, OWNED_GET_PATHS, ROUTE_REFUSAL, owned
 JS
 printf '%s\n' "    if (require('./rust-web-address.cjs').refuseOwnedRead(req, res, p, json)) return;" >> "$w/server/index.cjs"
 mkdir -p "$rz/bins/noevia-server/src" "$repo/build"
-printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' 'function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; } module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
 cp "$here/../../build/web-supervisor.sh" "$repo/build/web-supervisor.sh"
 try_routes web-core-only </dev/null
 check "#1071 web-address: core refusal without Rust GETs is refused" 'refused "web-address ownership pairing"'
@@ -1248,15 +1278,15 @@ web_try web-write-core-over-GET-only
 check "#1071 web-address POST: writer core over GET-only routes is refused" 'refused "web-address ownership pairing"'
 web_writer_try web-write-core-only
 check "#1071 web-address POST: writer core without compiled writer feature is refused" 'refused "web-address POST ownership pairing"'
-printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
 web_writer_try web-write-paired
 check "#1071 web-address POST: both writers pair with Node refusal" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
 # The real lib.rs documents routes such as `/v1/chatgpt/*` in its `///` lines: a `/*` there is not a block comment, and
 # must not hide the FEATURES list that follows (the assembler found no capability in the real file since 2026-10-29).
-printf '%s\n' '/// the internal store (`/v1/chatgpt/*`) and the routes the paired core refuses' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' '/// the internal store (`/v1/chatgpt/*`) and the routes the paired core refuses' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
 web_writer_try web-write-slash-star-doc
 check "a '/*' inside a /// doc line does not hide the FEATURES list" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
-printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "rust-web-address-write", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
 cp "$w/server/rust-web-address.cjs" "$work/web-write-core.saved"
 sed -i.bak 's#return refuseOwnedRead(req, res, pathname, json) || refuseOwnedWrite(req, res, pathname, json);#return refuseOwnedRead(req, res, pathname, json);#' "$w/server/rust-web-address.cjs" && rm -f "$w/server/rust-web-address.cjs.bak"
 web_writer_try web-write-unwired
@@ -1264,7 +1294,7 @@ check "#1071 web-address POST: exported marker without invoked POST refusal cann
 cp "$work/web-write-core.saved" "$w/server/rust-web-address.cjs"
 web_writer_skip=remove web_writer_try web-write-missing-remove
 check "#1071 web-address POST: missing removal cannot pair" 'refused "web-address ownership pairing"'
-printf '%s\n' '//! "rust-web-address-write" planned' 'pub const FEATURES: &[&str] = &["rust-web-address-read"];' > "$rz/bins/noevia-server/src/lib.rs"
+printf '%s\n' '//! "rust-web-address-write" planned' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
 web_writer_try web-write-comment-feature
 check "#1071 web-address POST: comment-only feature cannot pair" 'refused "web-address POST ownership pairing"'
 rm -f "$rz/bins/noevia-server/src/lib.rs"
@@ -1450,11 +1480,12 @@ check "#3139: at least one awk was exercised" '[ -n "$rt_awks" ]'
 mkdir -p "$rz/crates/server-projects/src" "$rz/bins/noevia-server/src" "$w/server/routes"
 echo 'pub const MOVE_MARKER: &str = "noevia-chat-move-foundation/1";' > "$rz/crates/server-projects/src/chat_move.rs"
 echo 'pub const CHAT_MOVE_JOURNAL_MARKER: &str = "noevia-chat-move-journal/1";' > "$rz/crates/server-projects/src/journal.rs"
-echo 'pub const FEATURES: &[&str] = &["start-id"];' > "$rz/bins/noevia-server/src/lib.rs"
+echo 'pub const FEATURES: &[&str] = &["start-id", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
 echo 'fn route() { let op = "/v1/changes/read"; }' > "$rz/bins/noevia-server/src/main.rs"
 cat > "$w/server/project-store-client.cjs" <<'JS'
 const CHAT_MOVE_CLIENT_MARKER = 'noevia-chat-move-client/1';
-module.exports = { CHAT_MOVE_CLIENT_MARKER };
+function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; }
+module.exports = { CHAT_MOVE_CLIENT_MARKER, takeTokenFromEnv };
 JS
 cat > "$w/server/chat.cjs" <<'JS'
 const CHAT_MOVE_ENFORCEMENT_MARKER = 'noevia-chat-move-enforcement/1';
@@ -1502,6 +1533,7 @@ cp "$rz/bins/noevia-server/src/lib.rs" "$work/source-move-features.saved"
 cat > "$w/server/project-store-client.cjs" <<'JS'
 const CHAT_MOVE_CLIENT_MARKER = 'noevia-chat-move-client/1';
 const SOURCE_JOBS_CLIENT_MARKER = 'noevia-source-jobs-client/1';
+function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; }
 function sourceJobsFor(user) { return { user }; }
 module.exports = { CHAT_MOVE_CLIENT_MARKER, SOURCE_JOBS_CLIENT_MARKER, sourceJobsFor };
 JS
@@ -2525,6 +2557,15 @@ rr_after="const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || 
 awk -v l="$rr_after" '/^const FRONT_SECRET/ { next } { print } /clientFromEnv/ { print l }' "$work/rr-index.saved" > "$w/server/index.cjs"
 rr_try research-secret-after
 check "a Core that captures the secret after clientFromEnv is refused" 'refused "hand its admission lease and research bridge the front.s secret"'
+# #4174: the secret is taken by fd with takeTokenFromEnv. The awk program is single-quoted in bash, so its string for
+# this form once lost its quotes (a literal single quote inside it ends the bash quoting) and no real Core ever matched.
+rr_fd="const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);"
+awk -v l="$rr_fd" '/^const FRONT_SECRET/ { print l; next } { print }' "$work/rr-index.saved" > "$w/server/index.cjs"
+rr_try research-fd-secret
+check "#4174: a Core that takes the secret by fd (takeTokenFromEnv) before clientFromEnv assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+awk -v l="$rr_fd" '/^const FRONT_SECRET/ { next } { print } /clientFromEnv/ { print l }' "$work/rr-index.saved" > "$w/server/index.cjs"
+rr_try research-fd-secret-after
+check "#4174: a Core that takes the secret by fd only after clientFromEnv is refused" 'refused "hand its admission lease and research bridge the front.s secret"'
 # Captured but only one of the two gets it.
 sed "/createResearchBridge/{n;s/secret: FRONT_SECRET/secret: ''/;}" "$work/rr-index.saved" > "$w/server/index.cjs"
 rr_try research-bridge-no-secret
@@ -6735,6 +6776,17 @@ check "monorepo layout requires rs/" '[ $rc -ne 0 ] && grep -q "rs/ is missing" 
 printf 'NOEVIA_LAYOUT=split\n' > "$mrepo/release/versions.lock"; gm add -A; gm commit -qm bad-layout
 PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "an unknown NOEVIA_LAYOUT is refused" '[ $rc -ne 0 ] && grep -q "NOEVIA_LAYOUT" "$work/err"'
+# #4216: dav-parse.lock may pin a monorepo commit using NOEVIA_RS_SUBTREE=rs, exporting rs/ at rs-pins/<ref>/ root.
+gm reset -q --hard "$mcommit"
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SUBTREE=rs\nDAV_PARSE_WASM_SHA256=%064d\n' "$mcommit" 0 > "$mrepo/core/server/dav-parse.lock"
+gm commit -qam dav-parse-subtree-pin; msub="$(gm rev-parse HEAD)"
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msub" "$mout" >/dev/null 2>"$work/err"; rc=$?
+ms="$work/msub"; mkdir -p "$ms"; tar -xzf "$mout/noevia-release-$msub.tar.gz" -C "$ms" 2>/dev/null
+check "dav-parse pin with NOEVIA_RS_SUBTREE=rs exports rs/ into rs-pins/<ref>/" '[ $rc -eq 0 ] && [ -f "$ms/rs-pins/$mcommit/Cargo.toml" ] && [ "$(cat "$ms/rs-pins/$mcommit/marker")" = old-rs ]'
+printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SUBTREE=other\nDAV_PARSE_WASM_SHA256=%064d\n' "$mcommit" 0 > "$mrepo/core/server/dav-parse.lock"
+gm commit -qam dav-parse-bad-subtree
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "dav-parse pin refuses unsupported NOEVIA_RS_SUBTREE" '[ $rc -ne 0 ] && grep -q "unsupported NOEVIA_RS_SUBTREE" "$work/err"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

@@ -48,8 +48,12 @@ pub struct Round {
     pub tool_calls: Vec<(f64, Slot)>,
     pub saw_anything: bool,
     pub has_content: bool,
+    pub finish_reason_length: bool,
     pub content: String,
     pub reasoning: String,
+    /// #4031: reasoning UTF-16 units counted once per SSE frame (`reasoning_content || reasoning`),
+    /// matching `cap.rs` and `thinking-budget.cjs` so dual-field frames do not double-drain the budget.
+    pub budget_reasoning_chars: u64,
     timings: Option<Vec<(String, JValue)>>,
     pub first_token_ms: Option<f64>,
     pub started_ms: f64,
@@ -348,6 +352,7 @@ impl Exchange {
             _ => &JValue::Undefined,
         };
         if choice.get("finish_reason").as_str() == Some("length") {
+            round.finish_reason_length = true;
             out.push(Effect::Event(js::obj([
                 ("type", js::s("warning")),
                 ("text", js::s(LENGTH_WARNING)),
@@ -401,6 +406,21 @@ impl Exchange {
             let timings = round.timings.clone().map_or(JValue::Undefined, JValue::Obj);
             let usage = evt.get("usage").clone();
             self.report_usage(round, &usage, &timings, out);
+        }
+        let rc_v = delta.get("reasoning_content");
+        let r_v = delta.get("reasoning");
+        let rc_text = rc_v.truthy().then(|| text_of(rc_v));
+        let r_text = r_v.truthy().then(|| text_of(r_v));
+        let budget_delta: u64 = match (rc_text.as_deref(), r_text.as_deref()) {
+            (Some(a), Some(b)) if a == b => js::len(a) as u64,
+            (Some(a), Some(b)) => (js::len(a) as u64).saturating_add(js::len(b) as u64),
+            (Some(a), None) => js::len(a) as u64,
+            (None, Some(b)) => js::len(b) as u64,
+            (None, None) => 0,
+        };
+        if budget_delta > 0 {
+            round.budget_reasoning_chars =
+                round.budget_reasoning_chars.saturating_add(budget_delta);
         }
         for key in ["reasoning_content", "reasoning"] {
             let v = delta.get(key);
@@ -497,7 +517,16 @@ impl Exchange {
             ("type", js::s("tool")),
             ("index", js::n(self.tool_offset + i)),
             ("name", js::s(slot.name.clone())),
-            ("args", js::s(clean_args(&slot.name, &slot.args))),
+            (
+                "args",
+                js::s(
+                    crate::gate::clean_schedule_args(
+                        &slot.name,
+                        &clean_args(&slot.name, &slot.args),
+                    )
+                    .into_owned(),
+                ),
+            ),
         ]);
         match at {
             Some(p) => {
@@ -622,7 +651,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_metrics_tests {
     use super::*;
@@ -632,8 +660,13 @@ mod engine_metrics_tests {
         let mut ex = Exchange::new("local-chat", 0.0, true);
         let mut r = Round::default();
         let mut out = Vec::new();
-        let raw = wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#).ok();
-        let timings = wtf16::parse(r#"{"n_ctx":32768,"predicted_per_second":55.0,"draft_n":20,"draft_n_accepted":15}"#).ok();
+        let raw =
+            wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#)
+                .ok();
+        let timings = wtf16::parse(
+            r#"{"n_ctx":32768,"predicted_per_second":55.0,"draft_n":20,"draft_n_accepted":15}"#,
+        )
+        .ok();
         assert!(raw.is_some() && timings.is_some());
         if let (Some(raw_v), Some(tim_v)) = (raw, timings) {
             ex.report_usage(&r, &raw_v, &tim_v, &mut out);

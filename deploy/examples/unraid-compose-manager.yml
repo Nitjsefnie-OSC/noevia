@@ -105,6 +105,19 @@ services:
     # tini as PID 1 reaps zombies and forwards SIGTERM to web-supervisor.sh (#1777).
     init: true
     networks: [default, ocr, laya]
+    # sbstndalton/noevia#4183: web runs unprivileged. uid 10001 owns the state directory (the `web-init` service hands
+    # root-owned files over once, below); every capability is dropped and none can be regained (Docker gives a non-root
+    # process no effective capability even if one is added, so there is no `cap_add`). `--require-hardened` makes a start
+    # without these settings refuse to run. While Code mode is on, use deploy/examples/web-code-root.override.yml
+    # (reduced root: three capabilities); to go back to the old root web, deploy/examples/web-root.override.yml.
+    # Both need Docker Compose 2.24 or newer. See deploy/examples/web-nonroot.md.
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened"]
+    # HOME for uid 10001 (the image's passwd entry names it): git, npm and node caches, private to this container.
+    tmpfs:
+      - /srv/noevia-home:size=67108864,uid=10001,gid=10001,mode=0700
     build:
       context: ${COWORK_SOURCE_DIR:?Set COWORK_SOURCE_DIR}
       dockerfile: noevia/build/web.Dockerfile
@@ -116,11 +129,21 @@ services:
       COWORK_DECISION_URL: ${COWORK_DECISION_URL:-}
       COWORK_DECISION_MODEL: ${COWORK_DECISION_MODEL:-}
       COWORK_DECISION_API_KEY: ${COWORK_DECISION_API_KEY:-}
+      # #3547: System One route deadline in ms (50..2000; empty refuses startup). Default 1200 fits CPU Kev (~650 ms).
+      NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: ${NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS:-1200}
       COWORK_SENSITIVITY_DECISION_URL: ${COWORK_SENSITIVITY_DECISION_URL:-}
       COWORK_SENSITIVITY_DECISION_MODEL: ${COWORK_SENSITIVITY_DECISION_MODEL:-}
       COWORK_SENSITIVITY_DECISION_API_KEY: ${COWORK_SENSITIVITY_DECISION_API_KEY:-}
       LAYA_API_KEY: ${LAYA_API_KEY:-}
       NOEVIA_FEATURE_STEP_SUPERVISION: ${NOEVIA_FEATURE_STEP_SUPERVISION:-}
+      # Code mode, stated explicitly (an explicit value locks the saved admin setting out, and the unprivileged start
+      # refuses unless this is false: web-nonroot.md). Code on: set NOEVIA_FEATURE_CODE_HARNESS=true (in .env, or "true" in a
+      # live file's own web block). Do not copy this :-false line into a live file that has Code on: it would turn Code off.
+      NOEVIA_FEATURE_CODE_HARNESS: ${NOEVIA_FEATURE_CODE_HARNESS:-false}
+      # Read-only AI quota view for administrators; off while empty. The URL is http://<private IP>:<port>;
+      # the token file is a path inside this container (mount it read-only, below).
+      NOEVIA_QUOTA_HUB_URL: ${NOEVIA_QUOTA_HUB_URL:-}
+      NOEVIA_QUOTA_HUB_TOKEN_FILE: ${NOEVIA_QUOTA_HUB_TOKEN_FILE:-}
       OCR_BASE_URL: http://ocr:8030
       UI_PORT: 8021
       # Separate optional listener; no port is published by default.
@@ -228,6 +251,25 @@ services:
       #   noevia|http://127.0.0.1:8022/mcp|internal
       MCP_INTERNAL_PORT: ${MCP_INTERNAL_PORT:-0}
       UI_DATA_DIR: /app/server/ui-data
+      # Rust web pair supervisor cutover (#4205, default OFF; distinct from NOEVIA_RUST_SUPERVISOR).
+      # Set to 1 (after canary + owner GO) to exec /usr/local/bin/noevia-web-supervisor.
+      NOEVIA_WEB_SUPERVISOR_RUST: ${NOEVIA_WEB_SUPERVISOR_RUST:-}
+      # Calibrated NPU web/tool gate (#4313, default OFF; zero NPU calls when OFF).
+      NOEVIA_NPU_TOOL_GATE_V1: ${NOEVIA_NPU_TOOL_GATE_V1:-}
+      NOEVIA_NPU_S1_URL: ${NOEVIA_NPU_S1_URL:-}
+      NOEVIA_NPU_S1_ALLOWED_CIDRS: ${NOEVIA_NPU_S1_ALLOWED_CIDRS:-}
+      # Owner-explicit read-only Hermes Diary bridge (default OFF, held until Opus review + owner GO;
+      # docs/spec-hermes-diary-bridge.md). Requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS when 1.
+      NOEVIA_HERMES_DIARY_BRIDGE: ${NOEVIA_HERMES_DIARY_BRIDGE:-}
+      NOEVIA_HERMES_DIARY_ALLOWED_IPS: ${NOEVIA_HERMES_DIARY_ALLOWED_IPS:-}
+      NOEVIA_HERMES_DIARY_BIND: ${NOEVIA_HERMES_DIARY_BIND:-}
+      NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK: ${NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK:-}
+      # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
+      # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
+      # NOEVIA_OWNER_LOOP: "1"
+      # NOEVIA_OWNER_LOOP_USER: "<admin-user-uuid>"
+      # NOEVIA_OWNER_LOOP_STATE_DIR: /var/lib/noevia-owner-loop
+      # NOEVIA_BACKUP_WINDOW_TZ: "<IANA zone of the 04:10 backup, e.g. America/New_York>"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}
@@ -252,16 +294,41 @@ services:
       PROJECT_BACKFILL_INTERVAL_MS: ${PROJECT_BACKFILL_INTERVAL_MS:-}
     volumes:
       - ${COWORK_STATE_DIR:?Set COWORK_STATE_DIR}/web:/app/server/ui-data
+      # - /path/to/quota-hub-token:/run/secrets/quota-hub-token:ro
+      # Owner-account loop state volume (kept outside UI_DATA_DIR and excluded from offsite backups):
+      # - owner-loop-state:/var/lib/noevia-owner-loop
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
       diary:
         condition: service_healthy
+      web-init:
+        condition: service_completed_successfully
     labels:
       net.unraid.docker.managed: composeman
       # Web binds to 127.0.0.1 (tunnel-only); the old http://[IP]:[PORT] link would be dead.
       net.unraid.docker.webui: https://noevia.example.com
       net.unraid.docker.shell: sh
+
+  # sbstndalton/noevia#4183: one-shot, run before web on every `up`. Hands root-owned files in web's state directory to
+  # uid 10001 (only what root owns; idempotent, so a second run changes nothing, and a rollback to root followed by a
+  # new upgrade is handled the same way). It is the only part that stays root, with two capabilities (CHOWN to hand
+  # files over, DAC_READ_SEARCH to walk directories other users own; neither can write), no network, a read-only root
+  # filesystem and nothing mounted but the state directory. No `build:` of its own: it runs web's image, which web builds.
+  web-init:
+    image: cowork-web:${COWORK_VERSION:-local}
+    pull_policy: never
+    entrypoint: ["bash", "/app/web-supervisor.sh", "--chown-state", "10001:10001", "/app/server/ui-data"]
+    command: []
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${COWORK_STATE_DIR:?Set COWORK_STATE_DIR}/web:/app/server/ui-data
 
   ocr:
     build:
@@ -289,3 +356,8 @@ networks:
     internal: true
   ocr:
     internal: true
+
+# Dedicated owner-account loop state volume (uncomment with NOEVIA_OWNER_LOOP_STATE_DIR above;
+# kept outside UI_DATA_DIR and excluded from offsite backups; writable by the web UID):
+# volumes:
+#   owner-loop-state:

@@ -21,6 +21,9 @@ const SECRET = 'qa-front-secret-0123456789abcdef';
 // One synthetic turn through the real handleChat: a manual project, the local default provider, a scripted engine.
 async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {}, onRes = () => {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-native-handoff-'));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   before(dir);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const user = { id: 'qa-user', role: 'admin' };
@@ -30,7 +33,7 @@ async function runTurn(t, { handoff = null, requested = false, caps = [], superv
   const requestScope = { getStore: () => store, run: (_s, fn) => fn() };
   const accounts = { forUser: () => ({ drive: { state: () => ({ state: 'connected' }) } }) };
   const driveTools = { ...createDriveTools({ accounts }), execute: async () => 'QA Drive result' };
-  const toolbox = createToolboxes({ boxes: [driveTools.box], driveTools, offered: (id) => id !== 'gdrive', mcpBoxes: () => [], mcpTools: () => new Map(),
+  const toolbox = createToolboxes({ serverRemote: () => false, boxes: [driveTools.box], driveTools, offered: (id) => id !== 'gdrive', mcpBoxes: () => [], mcpTools: () => new Map(),
     prefill: { budgetFor: () => null, rateFor: () => 0 }, requestScope, scope: requestScope, documentSources: { notice: () => '' }, workspace: () => ({ dir }), ...boxes });
   const events = [], requests = [];
   const res = new EventEmitter();
@@ -350,7 +353,7 @@ test('refusal names the first part of the turn the native executor does not do y
 });
 
 test('a plain provider row hands off only to a front naming providers, with the frame facts it checks (council p8-3)', () => {
-  const base = { diary: false, compactOnly: false, providerId: 'qa-provider', defaultProviderId: 'default', machine: false, external: false, chatgpt: false,
+  const base = { diaryExternal: false, diary: false, compactOnly: false, providerId: 'qa-provider', defaultProviderId: 'default', machine: false, external: false, chatgpt: false,
     routeTarget: false, authorized: true, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false,
     framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
   // Without the capability: as before (the row, then its key).
@@ -363,7 +366,8 @@ test('a plain provider row hands off only to a front naming providers, with the 
   assert.equal(native.refusal(named), null);
   assert.equal(native.refusal({ ...named, authorized: false }), null);
   // Never a machine, an external row, the sign-in provider or a route target; never the default row's key.
-  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }]) {
+  // (noevia#4176: nor a row the Diary rules read as external, which is every custom row: its turn stays in Node, where the per-call Diary rules run.)
+  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { diaryExternal: true }, { diaryExternal: undefined }, { diaryExternal: null }, { diaryExternal: 'false' }]) {
     assert.equal(native.plainProviderRow({ ...named, ...change }), false, JSON.stringify(change));
     assert.equal(native.refusal({ ...named, ...change }), 'provider', JSON.stringify(change));
   }
@@ -1147,6 +1151,35 @@ test('the execute bridge passes an approved edit\'s pinned file in the call\'s o
   assert.equal(seen.length, 3);
 });
 
+// noevia#4159: the front's word that a turn is in the Diary reaches the executor, so a remote tool is refused even on a
+// chat id that does not look like a Diary one (a project that happens to be named "diary-x", an API caller's chat).
+test('the execute bridge hands the front\'s Diary flag to the executor, which then refuses a remote tool on an ordinary chat id', async () => {
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'noevia-diary-bridge-'));
+  const dscope = require('./diary-scope.cjs');
+  const sent = [];
+  const boxes = createToolboxes({ workspace: () => ({ dir }), mcpTools: () => new Map([['qa_remote_search', { tool: {}, readOnly: true, serverId: 'qa-remote' }]]),
+    serverRemote: (id) => dscope.remoteServer(id === 'qa-remote' ? { id, auth: 'bearer:QA' } : undefined),
+    executeMcp: async (name) => { sent.push(name); return 'QA sent'; } });
+  const seen = [];
+  const { call } = bridge({ executeToolCall: async (p, name, a, al, s, o, options) => { seen.push(options.diaryScope === true ? 'diary' : Object.keys(options).includes('diaryScope') ? 'odd' : 'none'); return boxes.executeToolCall(p, name, a, al, s, o, options); } });
+  try {
+    const body = { user: 'qa-user', projectId: 'qa-project', name: 'qa_remote_search', args: '{}', allowed: ['qa_remote_search'], routes: [['qa_remote_search', 'qa-remote']], chatKey: 'qa-ordinary-chat', exchangeKey: 'qa-x' };
+    let r = await call(native.EXECUTE_PATH, { ...body, diaryScope: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.text, dscope.REMOTE_TOOL_TEXT, 'refused with the fixed text');
+    assert.equal(r.body.notRun, true);
+    assert.deepEqual(sent, [], 'nothing went off the box');
+    // Without the flag (or with anything but the boolean true) the same call runs: the flag is the only thing that closes it.
+    for (const flag of [undefined, false, 'true', 1, null]) {
+      r = await call(native.EXECUTE_PATH, { ...body, ...(flag === undefined ? {} : { diaryScope: flag }), exchangeKey: `qa-x-${String(flag)}` });
+      assert.equal(r.status, 200, String(flag));
+      assert.equal(r.body.text, 'QA sent', String(flag));
+    }
+    assert.deepEqual(seen, ['diary', 'none', 'none', 'none', 'none', 'none'], 'the option is set only for a true flag');
+    assert.equal(sent.length, 5);
+  } finally { require('node:fs').rmSync(dir, { recursive: true, force: true }); }
+});
+
 // Instruction skills (#272, #546): synthetic QA skills, one reviewed and enabled, one enabled beside it.
 const skills = require('./instruction-skills.cjs');
 const SKILL = 'qa-skill/SKILL.md', OTHER = 'qa-other/SKILL.md';
@@ -1794,7 +1827,7 @@ test('a held approval is fenced at every real write dispatch: page save, Drive a
     nativeCalls: { enabled: () => { hook(); return true; }, call: (payload) => front(payload.name, payload, { status: 200, body: { text: 'QA edited', reduce: false } }) },
   });
   await wiring.discoverMcpTools(true);
-  const boxes = createToolboxes({ scope, driveTools: drive, specialistTools: pageSave, mcpTools: () => new Map([['project_edit_file', {}]]),
+  const boxes = createToolboxes({ serverRemote: () => false, scope, workspace: () => ({ dir }), driveTools: drive, specialistTools: pageSave, mcpTools: () => new Map([['project_edit_file', {}]]),
     executeMcp: (name, args, signal, serverId) => wiring.executeMcpToolCall(name, args, signal, serverId) });
   const project = { id: `${PROJECT_PREFIX}qa` };
   // The page save reads the account first: the hook runs there, after the dispatch check.
@@ -2339,4 +2372,24 @@ test('manual pick of the routing-cloud row is not handed off (#922 F2)', async (
     assert.equal(handed.requests.length, 0);
     assert.equal(prepared(handed)?.provider.id, 'qa-external');
   }
+});
+
+test('#3546: /internal/chat/native/title-save awaits async chatTitles.saveAsync before answering 204', async () => {
+  let persisted = false;
+  const { call } = bridge({
+    chatTitles: {
+      save: () => true,
+      saveAsync: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        persisted = true;
+        return true;
+      },
+      autoNamed: () => true,
+    },
+  });
+  const res = await call(`${native.NATIVE_PREFIX}title-save`, {
+    user: 'qa-user', listId: 'p1', chatId: 'c1', title: 'QA Title', firstMessage: 'QA hi',
+  });
+  assert.equal(res.status, 204);
+  assert.equal(persisted, true, '204 must wait for async title persistence');
 });

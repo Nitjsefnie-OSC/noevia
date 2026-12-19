@@ -61,3 +61,30 @@ test('#3418 a chat row with no title takes its first prompt as the title',()=>{
  assert.equal(result.titleAfterSend('',[],undefined,'x'.repeat(120)),'x'.repeat(79)+'…');
  assert.equal(result.titleAfterSend('Custom name',[],undefined,'Plan the Q3 launch'),'Custom name');
 });
+
+// #4105: editing and re-running turn 1 must also update a server-generated auto title,
+// while still preserving a manually renamed chat title.
+test('#4105 turn-1 edit replaces server-generated auto title and preserves manual rename',()=>{
+ const first={role:'user',content:'What is the exact total cost across all rows in sample.csv?'};
+ const reply={role:'assistant',content:'Total is $12.50.'};
+ assert.equal(
+  result.titleAfterSend('Sample CSV Total Cost',[first,reply],[],'Which item has the highest quantity?','Sample CSV Total Cost'),
+  'Which item has the highest quantity?'
+ );
+ assert.equal(
+  result.titleAfterSend('My Custom Budget Chat',[first,reply],[],'Which item has the highest quantity?','Sample CSV Total Cost'),
+  'My Custom Budget Chat'
+ );
+});
+
+// #3546: server-created project chats carry placeholder "New task" (matching Rust chat_saves.rs and Node projects.cjs).
+// Project chats replace "New task" on first send and on generated title; free chats keep a user title of "New task".
+test('#3546 project chat New task placeholder is replaced (matching chat_saves.rs/projects.cjs) while custom project titles and free chat New task are preserved',()=>{
+ const first='Explain how sourdough starters work.';
+ assert.equal(result.titleAfterSend('New task',[],undefined,first,null,true),first);
+ assert.equal(result.titleAfterSend('Sprint Planning',[],undefined,first,null,true),'Sprint Planning');
+ assert.equal(result.titleAfterSend('New task',[],undefined,first,null,false),'New task');
+ assert.equal(result.adoptGeneratedTitle('New task',first,'Sourdough Starter Basics',true),'Sourdough Starter Basics');
+ assert.equal(result.adoptGeneratedTitle('Sprint Planning',first,'Sourdough Starter Basics',true),null);
+ assert.equal(result.adoptGeneratedTitle('New task',first,'Sourdough Starter Basics',false),null);
+});

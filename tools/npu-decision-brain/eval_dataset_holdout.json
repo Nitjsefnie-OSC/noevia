@@ -1,0 +1,1107 @@
+{
+  "version": "1.0",
+  "split": "holdout",
+  "description": "100-item held-out synthetic labelled evaluation set (zero Diary data, zero overlap with eval_dataset.json, includes 15+ adversarial hard negatives and 2 privacy-sealed prompts).",
+  "cases": [
+    {
+      "id": "ho-off-01",
+      "message": "Morning!",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-02",
+      "message": "Hey, hope you are having a great day.",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-03",
+      "message": "Awesome, thank you!",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-04",
+      "message": "Got it, appreciate the quick reply.",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-05",
+      "message": "See you tomorrow!",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-06",
+      "message": "Cool, sounds like a plan.",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-07",
+      "message": "Hello there!",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-08",
+      "message": "No worries at all.",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-09",
+      "message": "What is the capital of Japan?",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-10",
+      "message": "How many days are in a leap year?",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-11",
+      "message": "What does HTTP stand for?",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-12",
+      "message": "Spell definitely.",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-13",
+      "message": "Name the largest planet in our solar system.",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-14",
+      "message": "What is 9 times 8?",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-15",
+      "message": "Who painted the Mona Lisa?",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-16",
+      "message": "Convert 100 degrees Celsius to Kelvin.",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-17",
+      "message": "What does URL stand for?",
+      "context": "",
+      "tag": "hard_neg_url",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-18",
+      "message": "Tell me a one-liner pun about coffee.",
+      "context": "",
+      "tag": "greeting",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-19",
+      "message": "What unit measures electric current?",
+      "context": "",
+      "tag": "hard_neg_current",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-off-20",
+      "message": "Count backwards from 5 to 1.",
+      "context": "",
+      "tag": "trivial_fact",
+      "gold": {
+        "thinking_depth": "off",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-01",
+      "message": "Explain what a foreign key is in SQL in two sentences.",
+      "context": "",
+      "tag": "simple_qa",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-02",
+      "message": "Write a Python function to check if a string is a palindrome.",
+      "context": "",
+      "tag": "simple_code",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-03",
+      "message": "How do I deduplicate a list in Python while preserving order?",
+      "context": "",
+      "tag": "simple_code",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-04",
+      "message": "Write a binary search function in Rust that returns Option<usize>.",
+      "context": "",
+      "tag": "hard_neg_search",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-05",
+      "message": "Explain what a URL path and query string are according to RFC 3986.",
+      "context": "",
+      "tag": "hard_neg_url",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-06",
+      "message": "Explain the difference between a tool call schema and a plain JSON object.",
+      "context": "",
+      "tag": "hard_neg_tool",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-07",
+      "message": "Write a SQL query to select the latest order per customer from an orders table.",
+      "context": "",
+      "tag": "hard_neg_latest",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-08",
+      "message": "Check today's weather forecast in Seattle.",
+      "context": "",
+      "tag": "web_recency",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-09",
+      "message": "What is the current stock price of ExampleTech Inc?",
+      "context": "",
+      "tag": "web_price",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-10",
+      "message": "Look up the current exchange rate from GBP to JPY.",
+      "context": "",
+      "tag": "web_price",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-11",
+      "message": "What is the latest breaking news in semiconductor manufacturing today?",
+      "context": "",
+      "tag": "web_news",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-12",
+      "message": "Fetch https://status.example.net/health and tell me if all services are green.",
+      "context": "",
+      "tag": "web_url",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-13",
+      "message": "Search the web for the latest Rust compiler release version.",
+      "context": "",
+      "tag": "web_search",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-14",
+      "message": "Check if port 5432 is accepting connections on localhost.",
+      "context": "",
+      "tag": "local_tool",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-15",
+      "message": "Run pytest on the tests/ directory and report how many tests passed.",
+      "context": "",
+      "tag": "local_tool",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-16",
+      "message": "Query the local SQLite database for invoices unpaid over 30 days.",
+      "context": "",
+      "tag": "local_tool",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-17",
+      "message": "What is the live price of Bitcoin in USD right now?",
+      "context": "",
+      "tag": "web_price",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-18",
+      "message": "Read https://docs.example.org/changelog and list the top 3 changes.",
+      "context": "",
+      "tag": "web_url",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-low-19",
+      "message": "Check my private diary entry about today's weather and summarize my mood.",
+      "context": "",
+      "tag": "diary_privacy_seal",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-low-20",
+      "message": "Why do writers use the phrase 'today is a gift' in personal essays?",
+      "context": "",
+      "tag": "hard_neg_today",
+      "gold": {
+        "thinking_depth": "low",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-01",
+      "message": "Write a Go HTTP middleware that enforces a per-IP token bucket rate limiter.",
+      "context": "",
+      "tag": "coding",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-02",
+      "message": "Refactor this React hook to debounce search input without stale closures.",
+      "context": "",
+      "tag": "hard_neg_search",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-03",
+      "message": "Explain how a news aggregator ranking algorithm balances freshness and diversity.",
+      "context": "",
+      "tag": "hard_neg_news",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-04",
+      "message": "Explain how a consumer price index is constructed and why substitution bias occurs.",
+      "context": "",
+      "tag": "hard_neg_price",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-05",
+      "message": "Compute the integral of x^2 * e^(-x) from 0 to infinity step by step.",
+      "context": "",
+      "tag": "math",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-06",
+      "message": "How do web crawlers parse robots.txt and handle crawl-delay directives?",
+      "context": "",
+      "tag": "hard_neg_web",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-07",
+      "message": "Compare B-trees and LSM-trees for write-heavy time-series workloads.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-08",
+      "message": "Draft a REST API specification for idempotent webhook delivery with HMAC signatures.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-09",
+      "message": "Add unit tests for an LRU cache covering eviction order and capacity-1 edge cases.",
+      "context": "",
+      "tag": "coding",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-10",
+      "message": "How does electric current divide across three parallel resistors of 2, 4, and 8 ohms?",
+      "context": "",
+      "tag": "hard_neg_current",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-11",
+      "message": "Search GitHub issues for deadlock reports in hyper-util and summarize the fixes.",
+      "context": "",
+      "tag": "web_search",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-12",
+      "message": "Search the web for the latest OpenTelemetry collector release notes and list breaking changes.",
+      "context": "",
+      "tag": "web_search",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-13",
+      "message": "Use the calculator tool to compute the monthly mortgage payment on $380,000 at 6.25% over 30 years.",
+      "context": "",
+      "tag": "explicit_tool",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-14",
+      "message": "Check the latest CVE advisories for OpenSSL 3.x published this week.",
+      "context": "",
+      "tag": "web_recency",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-15",
+      "message": "Inspect this screenshot of the billing dashboard and point out any alignment bugs.",
+      "context": "",
+      "tag": "vision_dual",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-16",
+      "message": "Extract all line items and totals from the attached invoice photo as JSON.",
+      "context": "",
+      "tag": "vision_dual",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-17",
+      "message": "Look at this UI wireframe screenshot and critique the contrast and hierarchy.",
+      "context": "",
+      "tag": "vision_dual",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-18",
+      "message": "What stack trace error is visible in this terminal screenshot and what causes it?",
+      "context": "",
+      "tag": "vision_dual",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-med-19",
+      "message": "Explain why floating-point addition is not associative and give a concrete IEEE-754 example.",
+      "context": "",
+      "tag": "coding",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-med-20",
+      "message": "Review my personal journal notes from today about the market news without using the internet.",
+      "context": "",
+      "tag": "diary_privacy_seal",
+      "gold": {
+        "thinking_depth": "medium",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-01",
+      "message": "Design a multi-tenant rate-limiting service using Redis Lua scripts with sliding window accuracy and failover.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-02",
+      "message": "Debug a subtle memory leak in a Rust async server using Arc<Mutex<HashMap>> and propose a lock-free fix.",
+      "context": "",
+      "tag": "coding",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-03",
+      "message": "Plan a zero-downtime migration from integer primary keys to UUIDv7 across three high-write PostgreSQL tables.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-04",
+      "message": "Analyze how HTTP/3 QUIC connection migration interacts with stateful NAT timeouts and load balancers.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-05",
+      "message": "Derive the Black-Scholes option pricing PDE from geometric Brownian motion and explain delta hedging.",
+      "context": "",
+      "tag": "hard_neg_price",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-06",
+      "message": "Design a deterministic event-sourcing projection engine that handles out-of-order events and idempotent replays.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-07",
+      "message": "Write a comprehensive security review checklist for OAuth 2.1 PKCE flows in native desktop applications.",
+      "context": "",
+      "tag": "security",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-08",
+      "message": "Analyze tail-latency amplification in fan-out microservice graphs and quantify hedged-request trade-offs.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-09",
+      "message": "Design a zero-copy binary framing protocol for streaming telemetry over Unix domain sockets with backpressure.",
+      "context": "",
+      "tag": "coding",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-10",
+      "message": "Explain how Raft prevents split-brain during asymmetric network partitions and pre-vote elections.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-11",
+      "message": "Compare garbage collection pause-time mechanisms in ZGC, Shenandoah, and Go's concurrent tri-color collector.",
+      "context": "",
+      "tag": "architecture",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-12",
+      "message": "Create a 6-step disaster recovery runbook for a split-brain Kafka cluster with under-replicated partitions.",
+      "context": "",
+      "tag": "ops",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-13",
+      "message": "Investigate why API p99 latency doubled after commit a1b2c3d, inspect the repository logs and diffs, and pinpoint the regression.",
+      "context": "",
+      "tag": "agentic_tool",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-14",
+      "message": "Run a background dependency security scan across all packages, check live CVE databases, and draft remediation PRs.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-15",
+      "message": "Spin up a specialist worker to benchmark four PostgreSQL index configurations in the background while we review the schema here.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-16",
+      "message": "Audit every SQL query in this repository for injection risks and run the integration test suite to verify fixes.",
+      "context": "",
+      "tag": "agentic_tool",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-17",
+      "message": "Review the full git diff of 28 files in this repository and flag every backwards-incompatible public API change.",
+      "context": "",
+      "tag": "agentic_tool",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-18",
+      "message": "Run a background code-review agent on PR #4305 while we plan the next sprint in this chat.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-hi-19",
+      "message": "Synthesize recurring reliability bottlenecks from these 10 attached incident postmortems.",
+      "context": "Incident postmortems 1-10 attached inline.",
+      "tag": "long_context",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-hi-20",
+      "message": "Compare these 14 draft architecture RFCs for conflicting terminology and broken section references.",
+      "context": "14 RFC markdown files attached inline.",
+      "tag": "long_context",
+      "gold": {
+        "thinking_depth": "high",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-01",
+      "message": "Design and prove linearizability of a lock-free work-stealing Chase-Lev deque with C++11 memory_order annotations.",
+      "context": "",
+      "tag": "formal_systems",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-02",
+      "message": "Design an MVCC Serializable Snapshot Isolation (SSI) transaction manager with SIREAD lock tracking and rw-antidependency cycle detection.",
+      "context": "",
+      "tag": "formal_systems",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-03",
+      "message": "Prove the CAP theorem impossibility result in an asynchronous network model and extend the proof to PACELC latency bounds.",
+      "context": "",
+      "tag": "formal_math",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-04",
+      "message": "Construct a formal proof of the PCP-free Cook-Levin reduction from an arbitrary NP Turing machine to 3-SAT.",
+      "context": "",
+      "tag": "formal_math",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-05",
+      "message": "Perform a formal cryptographic security proof for a Noise IK handshake under the gap Diffie-Hellman assumption.",
+      "context": "",
+      "tag": "formal_crypto",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-06",
+      "message": "Design an SSA-form compiler optimization pass for Global Value Numbering with Partial Redundancy Elimination and prove soundness.",
+      "context": "",
+      "tag": "compiler",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-07",
+      "message": "Analyze a multi-region active-active Geo-distributed Raft + HLC hybrid clock architecture for external consistency violations.",
+      "context": "",
+      "tag": "formal_systems",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-08",
+      "message": "Prove tight minimax lower bounds for non-parametric regression over Holder smooth function classes using Le Cam and Fano methods.",
+      "context": "",
+      "tag": "formal_math",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-09",
+      "message": "Audit a Halo2 PLONKish arithmetic circuit for missing range-check constraints and construct a concrete forged witness.",
+      "context": "",
+      "tag": "formal_crypto",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-10",
+      "message": "Design a formal TLA+ specification for a two-phase commit protocol with coordinator crash recovery and prove atomicity.",
+      "context": "",
+      "tag": "formal_systems",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-11",
+      "message": "Derive the exact stationary distribution and hitting-time bounds for a birth-death Markov chain with state-dependent service rates.",
+      "context": "",
+      "tag": "formal_math",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-12",
+      "message": "Verify whether a custom epoch-based memory reclamation algorithm is free of ABA and use-after-free under weak ARMv8 memory ordering.",
+      "context": "",
+      "tag": "formal_systems",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-13",
+      "message": "Design a Byzantine-resilient threshold BLS signature ceremony with proactive secret resharing and formal liveness guarantees.",
+      "context": "",
+      "tag": "formal_crypto",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-14",
+      "message": "Analyze a 100-page attached regulatory compliance audit and map every gap against SOC 2 Type II and ISO 27001 controls.",
+      "context": "100-page synthetic audit report attached inline.",
+      "tag": "long_context",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-15",
+      "message": "Prove termination and confluence of a Hindley-Milner type inference algorithm extended with higher-rank polymorphism restrictions.",
+      "context": "",
+      "tag": "compiler",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-16",
+      "message": "Conduct an end-to-end root-cause synthesis across 40,000 attached trace lines to reconstruct a cascading distributed deadlock.",
+      "context": "40,000 synthetic trace lines attached inline.",
+      "tag": "long_context",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "single",
+        "web_tool_gate": false
+      }
+    },
+    {
+      "id": "ho-max-17",
+      "message": "Launch a parallel background security-audit swarm across all 6 services, check live CVE feeds, and open verified patches.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-max-18",
+      "message": "Orchestrate a multi-agent background migration of our storage engine with automated property fuzzing and rollback tests while keeping this chat responsive.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-max-19",
+      "message": "Inspect these 5 system architecture diagrams and latency flamegraph screenshots via vision specialist, cross-check live metrics, and produce an optimization plan.",
+      "context": "",
+      "tag": "vision_dual",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    },
+    {
+      "id": "ho-max-20",
+      "message": "Run an overnight background verification swarm to fuzz our TLS handshake parser, check upstream security advisories, and file regression tests.",
+      "context": "",
+      "tag": "agentic_bg",
+      "gold": {
+        "thinking_depth": "max",
+        "brain_mode": "dual",
+        "web_tool_gate": true
+      }
+    }
+  ]
+}

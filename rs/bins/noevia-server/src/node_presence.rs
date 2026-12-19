@@ -29,7 +29,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::net::TcpStream;
 use tokio::time::Instant;
 
 /// sbstndalton/noevia#3332 (strict `^1$`, off by default): start the Node-absence sampler eagerly at
@@ -152,9 +151,13 @@ impl Shared {
     async fn look(&self) {
         let process = node_process(&self.procs);
         let seen = match process {
-            Some(false) => {
-                Some(tokio::time::timeout(CONNECT, TcpStream::connect(&self.addr)).await)
-            }
+            Some(false) => Some(
+                tokio::time::timeout(
+                    CONNECT,
+                    crate::egress::tcp_connect_host_port_checked(&self.addr),
+                )
+                .await,
+            ),
             _ => None,
         };
         let Ok(mut clock) = self.clock.lock() else {

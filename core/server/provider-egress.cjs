@@ -96,7 +96,7 @@ function validateToolArguments(toolName, rawArgs) {
 // Every other tool is allowed without asking, so a large argument of an unrelated tool cannot trip the
 // crate's input bound; tests/server/provider-egress-differential.test.cjs pins this scope against the crate.
 const STORAGE_TOOL = /^nc_webdav_/;
-const DIARY_TOOL = /^diary_/;
+const { isDiaryTool } = require('./diary-scope.cjs');
 
 /** The combined tool-call check chat.cjs's `egressToolRefusal` wrapper uses: the stream-guard
  *  schema check first (#516, every provider), then the external-provider-only rules in
@@ -213,11 +213,16 @@ function stripPrivateToolboxes(selected, provider, { wasmLoader = defaultLoader 
 function toolRefusal(args, { wasmLoader = defaultLoader } = {}) {
   const { provider, toolName, rawArgs, storage } = args;
   const name = String(toolName || '');
-  if (!DIARY_TOOL.test(name) && !STORAGE_TOOL.test(name)) return null;
+  const diary = isDiaryTool(name);
+  if (!diary && !STORAGE_TOOL.test(name)) return null;
   const projected = providerProjection(provider);
   // A local provider is never refused here, and its (possibly large) arguments are not sent.
   const kind = ask(wasmLoader, (m) => m.providerEgressExternal(projected));
   if (kind && kind.external === false) return null;
+  if (diary) {
+    const label = projected && projected.label ? projected.label : 'an external provider';
+    return `ERROR: ${name} is not available with ${label}: Diary content is never sent to an external provider.`;
+  }
   const port = ask(wasmLoader, (m) => m.providerEgressToolRefusal(projected, name,
     typeof rawArgs === 'string' ? rawArgs : rawArgs || {}, storageProjection(storage)));
   if (port) return port.refusal;

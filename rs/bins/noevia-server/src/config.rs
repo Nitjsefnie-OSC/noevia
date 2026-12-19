@@ -31,6 +31,19 @@ pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
 pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
+/// Native workflows (see [`Config::native_workflows`]). An operator switch only, default off.
+pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
+/// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
+/// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
+pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
+/// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
+pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
+/// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
+pub const HERMES_DIARY_ALLOWED_IPS: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
+/// Dedicated unpublished internal bind address for Hermes Diary bridge Surface B.
+pub const HERMES_DIARY_BIND: &str = "NOEVIA_HERMES_DIARY_BIND";
+/// Explicit opt-in (`^1$`) to allow loopback/Docker-bridge CIDRs or loopback bind.
+pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).
@@ -43,6 +56,41 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// Agents S1's switch (agents-backend PLAN.md section 5; see `Config::agents_feed`). Held in the
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
+
+/// Wave 4 Mechanic 1 zero-LLM rhythm tick scheduler switch (strict, off by default).
+pub const RHYTHM_TICK_V1: &str = "NOEVIA_RHYTHM_TICK_V1";
+pub const RHYTHM_TICK_WORKSPACE_ROOT: &str = "NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT";
+pub const RHYTHM_TICK_IMAGE: &str = "NOEVIA_RHYTHM_TICK_IMAGE";
+pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
+pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
+pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
+pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
+pub const RHYTHM_TICK_EXECUTOR_SOCKET: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET";
+pub const RHYTHM_TICK_EXECUTOR_TOKEN_FILE: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE";
+/// Wave 4 Mechanic 2 Decide-Then-Speak gate switch (strict, off by default).
+pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
+/// Wave 4 Mechanic 3 Attention Budget & Waiting Room switch (strict, off by default).
+pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
+/// Wave 4 Mechanic 3 optional resident NPU decision brain hook (strict, off by default).
+pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
+/// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
+pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
+/// Local-only resident NPU `s1-router` base URL override (default loopback `http://127.0.0.1:18096`).
+pub const NPU_S1_URL: &str = crate::npu_tool_gate::NPU_S1_URL_ENV;
+/// Explicit private/loopback/CGNAT IP-CIDR allowlist for `NOEVIA_NPU_S1_URL` (default empty = loopback only).
+pub const NPU_S1_ALLOWED_CIDRS: &str = crate::npu_tool_gate::NPU_S1_ALLOWED_CIDRS_ENV;
+/// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
+/// (strict, off by default).
+pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
+
+/// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RhythmTickSettings {
+    pub runner: crate::agents_tick::TickRunnerConfig,
+    pub user: String,
+    pub tz: chrono_tz::Tz,
+    pub interval: std::time::Duration,
+}
 
 /// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
@@ -95,6 +143,9 @@ pub struct Config {
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
     /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
     pub brain_handover_v1: bool,
+    /// Brain memory views (`NOEVIA_BRAIN_VIEWS_V1`, strict, off by default): administrator-only
+    /// `GET /api/brain/views`, the account's own graph as the seven memory kinds with provenance.
+    pub brain_views_v1: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -146,6 +197,17 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
+    /// `NOEVIA_FEATURE_NATIVE_WORKFLOWS`, default off: `/api/flows/*` (flows.rs); off, they are 404.
+    pub native_workflows: bool,
+    /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
+    /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
+    pub cli_turns: bool,
+    /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
+    /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
+    pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
+    /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
+    /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
+    pub default_provider_row: (String, js_json::JValue),
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
@@ -153,14 +215,32 @@ pub struct Config {
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
     /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
     pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
+    /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
+    /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
+    /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
+    /// reaches the browser. Requires `NOEVIA_WORKSPACE_N8N_UPSTREAM`.
+    pub workspace_n8n_login: Option<crate::workspace_proxy::N8nLogin>,
     /// `NOEVIA_WORKSPACE_HERMES_UPSTREAM`, same form: the Hermes web UI behind `/app/hermes/`. Unset,
     /// the subpath is not proxied (404 as before). A bad value refuses startup.
     pub workspace_hermes: Option<crate::workspace_proxy::Target>,
+    /// Optional `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE` (absolute path, 0600 file holding the Hermes dashboard's
+    /// session token): sent server-side as `Authorization: Bearer` to `workspace_hermes` only, never exposed to
+    /// clients. The Hermes dashboard is auth-gated on a non-loopback bind; this is the credential it accepts.
+    pub workspace_hermes_token: Option<zeroize::Zeroizing<String>>,
+    /// `NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS` (default 60000, 10..=3600000): how often an open Hermes websocket
+    /// re-checks that its session is still a valid owner session, and closes if not. Short values are for tests.
+    pub workspace_ws_recheck: std::time::Duration,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
+    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
+    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
+    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
+    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
+    /// nobody.
+    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -191,7 +271,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 25],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -264,6 +344,8 @@ pub struct Config {
     pub task_facts: bool,
     /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
     pub kiwix: crate::kiwix_tools::Settings,
+    /// Self-hosted web search sidecar adapter (local_search.rs, `NOEVIA_FEATURE_LOCAL_SEARCH`, default off).
+    pub local_search: crate::local_search::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
     pub model_writes: crate::model_writes_routes::Settings,
     /// Track R11: `/api/embedding`, every method (`NOEVIA_RUST_EMBEDDING_ADMIN`).
@@ -329,6 +411,34 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// Wave 4 Mechanic 1 (`NOEVIA_RHYTHM_TICK_V1=1`, strict, off by default): admin-only server
+    /// config for the background zero-LLM rhythm tick scheduler. Requires `NOEVIA_BRAIN_HANDOVER_V1=1`,
+    /// `NOEVIA_AGENTS_FEED=1`, valid compiled tick constants, a non-system/non-Diary absolute
+    /// workspace root, a digest-pinned container image, and a configured target user.
+    pub rhythm_tick: Option<RhythmTickSettings>,
+    /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, strict, off by default): gates proactive
+    /// autonomous messages through the Decide -> Execute -> Speak pipeline and anti-repetition ring.
+    pub decide_speak_v1: bool,
+    /// Wave 4 Mechanic 3 (`NOEVIA_ATTENTION_WAITING_ROOM_V1=1`, strict, off by default): enforces
+    /// coupled cognitive attention cap + owner interruption budget and enables the Waiting Room API.
+    pub attention_waiting_room_v1: bool,
+    /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`,
+    /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
+    pub npu_attention_hook_v1: bool,
+    /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
+    /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
+    pub npu_tool_gate_v1: bool,
+    /// Local-only base URL of the permanently resident NPU `s1-router` (`NOEVIA_NPU_S1_URL`).
+    pub npu_s1_url: String,
+    /// Parsed private/loopback/CGNAT CIDR allowlist (`NOEVIA_NPU_S1_ALLOWED_CIDRS`; empty = loopback only).
+    pub npu_s1_allowed_cidrs: Vec<crate::npu_tool_gate::NpuS1Cidr>,
+    /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
+    /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
+    /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
+    pub memory_identity_v1: bool,
+    /// Configured owner local timezone (`NOEVIA_RHYTHM_TICK_TZ`, defaults to UTC) used by quiet
+    /// hours in the rhythm tick runner, `decide_gate_feed_post`, and Attention & Waiting Room.
+    pub owner_tz: chrono_tz::Tz,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -374,6 +484,8 @@ pub struct Config {
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
     pub chat_saves: crate::chat_saves::Switch,
+    /// Owner-account loop Slice 1 (default-off; owner_loop.rs).
+    pub owner_loop: crate::owner_loop::Settings,
     /// Council p21-1: whether the native executor's hand-off names `routed-local`, so core hands off a
     /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
     /// A value it cannot read refuses startup.
@@ -543,7 +655,61 @@ impl Config {
         crate::routes::Switches::default()
     }
 
-    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub fn from_lookup(raw_get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        // sbstndalton/noevia#4174: resolve the per-start store secret once from FD/file/env so an
+        // inherited descriptor is read and closed immediately and every internal subsystem sees the
+        // same secret without ever placing it into the process environment.
+        let resolved_store_token = crate::store_token::resolve_store_token(&raw_get)?;
+        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        Self::from_lookup_with_preloaded_secrets(
+            raw_get,
+            resolved_store_token,
+            resolved_loop_secret,
+        )
+    }
+
+    /// Variant of [`Self::from_lookup`] taking a store token already read and closed at process
+    /// start (`main.rs` before Tokio spawns worker threads, #4174).
+    pub fn from_lookup_with_preloaded(
+        raw_get: impl Fn(&str) -> Option<String>,
+        preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self, String> {
+        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        Self::from_lookup_with_preloaded_secrets(
+            raw_get,
+            preloaded_store_token,
+            resolved_loop_secret,
+        )
+    }
+
+    /// Variant of [`Self::from_lookup`] taking both the store token and the dedicated owner-loop
+    /// secret already read and closed at process start before Tokio spawns worker threads.
+    pub fn from_lookup_with_preloaded_secrets(
+        raw_get: impl Fn(&str) -> Option<String>,
+        preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self, String> {
+        let has_resolved_token = preloaded_store_token.is_some();
+        Self::from_lookup_with_token(
+            |k| {
+                if k == crate::store_token::STORE_TOKEN_ENV {
+                    preloaded_store_token
+                        .as_ref()
+                        .map(|t| t.as_str().to_owned())
+                } else {
+                    raw_get(k)
+                }
+            },
+            has_resolved_token,
+            preloaded_loop_secret,
+        )
+    }
+
+    fn from_lookup_with_token(
+        get: impl Fn(&str) -> Option<String>,
+        has_resolved_token: bool,
+        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self, String> {
         check_strict_switches(&get)?;
         let host = get("UI_HOST")
             .filter(|h| !h.is_empty())
@@ -632,6 +798,7 @@ impl Config {
         } else {
             None
         };
+        let has_store_secret = project_store.is_some() || has_resolved_token;
         let start_id = match get("NOEVIA_START_ID").filter(|v| !v.is_empty()) {
             Some(id) if server_projects::partial::valid_start_id(&id) => Some(id),
             Some(_) => {
@@ -676,7 +843,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 25];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -798,6 +965,10 @@ impl Config {
             crate::brain_harness::SWITCH,
             get(crate::brain_harness::SWITCH).as_deref(),
         )?;
+        let brain_views_v1 = crate::node_presence::parse_strict(
+            crate::brain_routes::VIEWS_SWITCH,
+            get(crate::brain_routes::VIEWS_SWITCH).as_deref(),
+        )?;
         let thinking_off_roles = parse_role_list(
             "NOEVIA_THINKING_OFF_ROLES",
             get("NOEVIA_THINKING_OFF_ROLES").as_deref(),
@@ -812,6 +983,178 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let decide_speak_v1 =
+            crate::node_presence::parse_strict(DECIDE_SPEAK_V1, get(DECIDE_SPEAK_V1).as_deref())?;
+        if decide_speak_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{DECIDE_SPEAK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::decide_speak::verify_compiled_constants().map_err(|_| {
+                format!("{DECIDE_SPEAK_V1}: decide-speak constants mismatch at startup")
+            })?;
+        }
+        let attention_waiting_room_v1 = crate::node_presence::parse_strict(
+            ATTENTION_WAITING_ROOM_V1,
+            get(ATTENTION_WAITING_ROOM_V1).as_deref(),
+        )?;
+        if attention_waiting_room_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{ATTENTION_WAITING_ROOM_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::attention::verify_compiled_constants().map_err(|_| {
+                format!("{ATTENTION_WAITING_ROOM_V1}: attention constants mismatch at startup")
+            })?;
+        }
+        let npu_attention_hook_v1 = crate::node_presence::parse_strict(
+            NPU_ATTENTION_HOOK_V1,
+            get(NPU_ATTENTION_HOOK_V1).as_deref(),
+        )?;
+        if npu_attention_hook_v1 && !attention_waiting_room_v1 {
+            return Err(format!(
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1"
+            ));
+        }
+        let npu_tool_gate_v1 =
+            crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
+        let npu_s1_url = get(NPU_S1_URL)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
+        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 {
+            let cidrs =
+                crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
+            if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
+                return Err(format!(
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {NPU_TOOL_GATE_V1}=1"
+                ));
+            }
+            cidrs
+        } else {
+            Vec::new()
+        };
+        let memory_identity_v1 = crate::node_presence::parse_strict(
+            MEMORY_IDENTITY_V1,
+            get(MEMORY_IDENTITY_V1).as_deref(),
+        )?;
+        if memory_identity_v1 {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{MEMORY_IDENTITY_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::memory_identity::verify_compiled_constants().map_err(|_| {
+                format!("{MEMORY_IDENTITY_V1}: memory-identity constants mismatch at startup")
+            })?;
+        }
+        let rhythm_tick_on =
+            crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
+        let owner_tz: chrono_tz::Tz =
+            if rhythm_tick_on || decide_speak_v1 || attention_waiting_room_v1 || memory_identity_v1
+            {
+                match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
+                    None => chrono_tz::UTC,
+                    Some(raw) => raw
+                        .parse::<chrono_tz::Tz>()
+                        .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
+                }
+            } else {
+                chrono_tz::UTC
+            };
+        let rhythm_tick = if rhythm_tick_on {
+            if !brain_handover_v1 || !agents_feed {
+                return Err(format!(
+                    "{RHYTHM_TICK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
+                    crate::brain_harness::SWITCH
+                ));
+            }
+            autorouter::tick::verify_compiled_constants()
+                .map_err(|_| format!("{RHYTHM_TICK_V1}: tick constants mismatch at startup"))?;
+            let ws_raw = get(RHYTHM_TICK_WORKSPACE_ROOT)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_WORKSPACE_ROOT}")
+                })?;
+            let ws_path = crate::agents_tick::validate_workspace_root_config(&ws_raw)
+                .map_err(|_| format!("{RHYTHM_TICK_WORKSPACE_ROOT}: invalid workspace root"))?;
+            let image = get(RHYTHM_TICK_IMAGE)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_IMAGE}"))?;
+            crate::agents_tick::validate_pinned_container_image(&image)
+                .map_err(|_| format!("{RHYTHM_TICK_IMAGE}: must be a pinned @sha256 image"))?;
+            let user = get(RHYTHM_TICK_USER)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_USER}"))?;
+            if user.len() > 128 || autorouter::tick::contains_control_chars(&user) {
+                return Err(format!("{RHYTHM_TICK_USER}: invalid account identifier"));
+            }
+            let interval_secs = match get(RHYTHM_TICK_INTERVAL_SECS).filter(|s| !s.is_empty()) {
+                None => crate::agents_tick::DEFAULT_RHYTHM_TICK_INTERVAL_SECS,
+                Some(raw) => raw
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&v| {
+                        (crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS
+                            ..=crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS)
+                            .contains(&v)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{RHYTHM_TICK_INTERVAL_SECS}: must be {}..={}",
+                            crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS,
+                            crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS
+                        )
+                    })?,
+            };
+            let tz = owner_tz;
+            let instance_scope = match get(RHYTHM_TICK_INSTANCE).filter(|s| !s.is_empty()) {
+                None => crate::agents_tick::DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
+                Some(raw) => {
+                    crate::agents_tick::validate_instance_scope(&raw)
+                        .map_err(|_| format!("{RHYTHM_TICK_INSTANCE}: invalid instance scope"))?;
+                    raw
+                }
+            };
+            let executor = match get(RHYTHM_TICK_EXECUTOR_SOCKET).filter(|s| !s.is_empty()) {
+                None => None,
+                Some(sock_raw) => {
+                    let sock_path = crate::agents_tick::validate_executor_socket_path(&sock_raw)
+                        .map_err(|_| {
+                            format!("{RHYTHM_TICK_EXECUTOR_SOCKET}: invalid executor socket path")
+                        })?;
+                    let tok_path = get(RHYTHM_TICK_EXECUTOR_TOKEN_FILE)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            format!(
+                                "{RHYTHM_TICK_EXECUTOR_SOCKET} requires {RHYTHM_TICK_EXECUTOR_TOKEN_FILE}"
+                            )
+                        })?;
+                    let token = crate::agents_tick::read_executor_token_file(&tok_path)
+                        .map_err(|code| format!("{RHYTHM_TICK_EXECUTOR_TOKEN_FILE}: {code}"))?;
+                    Some(crate::agents_tick::TickExecutorClientConfig::new(
+                        sock_path, token,
+                    ))
+                }
+            };
+            let mut runner = crate::agents_tick::TickRunnerConfig::new(ws_path, image);
+            runner.instance_scope = instance_scope;
+            runner.decide_speak_v1 = decide_speak_v1;
+            runner.executor = executor;
+            Some(RhythmTickSettings {
+                runner,
+                user,
+                tz,
+                interval: std::time::Duration::from_secs(interval_secs),
+            })
+        } else {
+            None
+        };
         let ui_v2_default =
             crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
@@ -921,6 +1264,15 @@ impl Config {
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
+        let native_workflows = server_features::parse_env(get(NATIVE_WORKFLOWS).as_deref())
+            .map_err(|e| format!("{NATIVE_WORKFLOWS}: {e}"))?
+            .unwrap_or(false);
+        let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
+            .map_err(|e| format!("{CLI_TURNS}: {e}"))?
+            .unwrap_or(false);
+        let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
+        let default_dep = crate::provider_deployment::deployment_from(&get);
+        let default_provider_row = (default_dep.id.clone(), default_dep.row_for_classification());
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
@@ -936,6 +1288,22 @@ impl Config {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .map(zeroize::Zeroizing::new);
+        let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(path) => {
+                if workspace_n8n.is_none() {
+                    return Err(format!(
+                        "{}: needs {} to be set",
+                        crate::workspace_proxy::N8N_LOGIN_FILE_ENV,
+                        crate::workspace_proxy::N8N_ENV
+                    ));
+                }
+                Some(crate::workspace_proxy::read_n8n_login_file(&path)?)
+            }
+        };
         let workspace_hermes = match get(crate::workspace_proxy::HERMES_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -945,6 +1313,37 @@ impl Config {
                 crate::workspace_proxy::HERMES_ENV,
                 &v,
             )?),
+        };
+        let workspace_hermes_token = match get(crate::workspace_proxy::HERMES_TOKEN_FILE_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(path) => {
+                if workspace_hermes.is_none() {
+                    return Err(format!(
+                        "{}: needs {} to be set",
+                        crate::workspace_proxy::HERMES_TOKEN_FILE_ENV,
+                        crate::workspace_proxy::HERMES_ENV
+                    ));
+                }
+                Some(crate::workspace_proxy::read_token_file(&path)?)
+            }
+        };
+        let workspace_ws_recheck = match get(crate::workspace_proxy::WS_RECHECK_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => std::time::Duration::from_secs(60),
+            Some(v) => match v.parse::<u64>() {
+                Ok(ms) if (10..=3_600_000).contains(&ms) => std::time::Duration::from_millis(ms),
+                _ => {
+                    return Err(format!(
+                        "{}: want milliseconds between 10 and 3600000",
+                        crate::workspace_proxy::WS_RECHECK_ENV
+                    ))
+                }
+            },
         };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
@@ -969,7 +1368,22 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
+        let missions = crate::missions_routes::Keeper::from_env(
+            get(crate::missions_routes::URL_ENV),
+            get(crate::missions_routes::TOKEN_FILE_ENV),
+        );
+        let missions_owner = get(crate::missions_routes::OWNER_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        if missions.is_some() && missions_owner.is_none() {
+            eprintln!(
+                "missions: {} is not set, so no account can use it",
+                crate::missions_routes::OWNER_ENV
+            );
+        }
         Ok(Config {
+            missions,
+            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,
@@ -987,10 +1401,17 @@ impl Config {
             gateway_total_s,
             gateway_idle_s,
             cli_sign_in,
+            native_workflows,
+            cli_turns,
+            hermes_diary_bridge,
+            default_provider_row,
             cli_runner,
             workspace_n8n,
             n8n_api_key,
+            workspace_n8n_login,
             workspace_hermes,
+            workspace_hermes_token,
+            workspace_ws_recheck,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
@@ -1000,6 +1421,7 @@ impl Config {
                 .then(|| std::sync::Arc::new(crate::native_retrieval::Retrieval::forced_on(&get))),
             model_decider,
             chat_saves,
+            owner_loop: crate::owner_loop::Settings::from_lookup(&get, preloaded_loop_secret)?,
             chat_routed_local,
             chat_providers,
             chat_egress,
@@ -1033,6 +1455,7 @@ impl Config {
             memory_v2,
             autorouter_v2_shadow,
             brain_handover_v1,
+            brain_views_v1,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
@@ -1109,13 +1532,45 @@ impl Config {
             rust_export,
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
-            code: crate::code_routes::Settings::from_lookup(&get),
+            code: {
+                let code = crate::code_routes::Settings::from_lookup(&get);
+                // sbstndalton/noevia#4174: refuse Code spawn mode (CODE_HARNESS_COMMAND without
+                // CODE_HARNESS_ENDPOINT) when a store secret exists unless explicitly opted in.
+                let allow_unsafe_spawn = match get("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN").as_deref() {
+                    None | Some("") | Some("0") => false,
+                    Some("1") => true,
+                    Some(_) => {
+                        return Err(
+                            "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be unset, empty, 0 or 1; refusing to start"
+                                .into(),
+                        );
+                    }
+                };
+                let has_spawn_cmd = code
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty());
+                if has_spawn_cmd && !code.sandbox_available() && has_store_secret {
+                    if allow_unsafe_spawn {
+                        eprintln!(
+                            "noevia-server: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) alongside a project store secret; use CODE_HARNESS_ENDPOINT (socket mode) in production"
+                        );
+                    } else {
+                        return Err(
+                            "CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT (spawn mode) is refused when a project store secret is configured; use CODE_HARNESS_ENDPOINT (socket mode) in production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only"
+                                .into(),
+                        );
+                    }
+                }
+                code
+            },
             browser: crate::browser_routes::Settings {
                 refuse: browser_refuse,
                 ..crate::browser_routes::Settings::from_lookup(&get)
             },
             task_facts: get(crate::task_routes::FACTS_SWITCH).as_deref() == Some("1"),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
+            local_search: crate::local_search::Settings::from_lookup(&get)?,
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
@@ -1132,6 +1587,15 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            rhythm_tick,
+            decide_speak_v1,
+            attention_waiting_room_v1,
+            npu_attention_hook_v1,
+            npu_tool_gate_v1,
+            npu_s1_url,
+            npu_s1_allowed_cidrs,
+            memory_identity_v1,
+            owner_tz,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2288,6 +2752,315 @@ mod export_tests {
     }
 
     #[test]
+    fn rhythm_tick_switch_is_strict_off_by_default_and_validates_admin_config() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(lookup(&base).unwrap().rhythm_tick.is_none());
+
+        // Garbage flag value refused without echoing secret.
+        let mut bad = base.to_vec();
+        bad.push((RHYTHM_TICK_V1, "secret-val"));
+        let err = lookup(&bad).unwrap_err();
+        assert!(err.contains(RHYTHM_TICK_V1));
+        assert!(!err.contains("secret-val"));
+
+        // Turning on without prerequisites or with unpinned image / forbidden root fails closed.
+        let mut missing_prereqs = base.to_vec();
+        missing_prereqs.push((RHYTHM_TICK_V1, "1"));
+        assert!(lookup(&missing_prereqs).is_err());
+
+        let valid_img =
+            "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732";
+        let mut bad_img = base.to_vec();
+        bad_img.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, "python:3-alpine"),
+            (RHYTHM_TICK_USER, "qa-admin"),
+        ]);
+        assert!(lookup(&bad_img).is_err());
+
+        // R6-4: forbidden system roots (including dot/double-slash variants) and canonical Diary
+        // obfuscations are rejected at startup.
+        for bad_ws in [
+            "/var/lib/noevia-diary",
+            "/./etc/pam.d",
+            "//etc//shadow",
+            "/srv/%2564iary/workspace",
+            "/srv/noevia/../../etc",
+        ] {
+            let mut bad_root = base.to_vec();
+            bad_root.extend([
+                (crate::brain_harness::SWITCH, "1"),
+                (AGENTS_FEED, "1"),
+                (RHYTHM_TICK_V1, "1"),
+                (RHYTHM_TICK_WORKSPACE_ROOT, bad_ws),
+                (RHYTHM_TICK_IMAGE, valid_img),
+                (RHYTHM_TICK_USER, "qa-admin"),
+            ]);
+            assert!(
+                lookup(&bad_root).is_err(),
+                "startup config must reject workspace root {bad_ws:?}"
+            );
+        }
+
+        // R6-4: interval below 5 minutes (300s) is rejected.
+        let mut short_interval = base.to_vec();
+        short_interval.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INTERVAL_SECS, "299"),
+        ]);
+        assert!(lookup(&short_interval).is_err());
+
+        // R6-4: invalid IANA timezone and invalid instance scope fail startup.
+        let mut bad_tz = base.to_vec();
+        bad_tz.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_TZ, "Mars/Olympus_Mons"),
+        ]);
+        assert!(lookup(&bad_tz).is_err());
+
+        let mut bad_scope = base.to_vec();
+        bad_scope.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INSTANCE, "bad scope/.."),
+        ]);
+        assert!(lookup(&bad_scope).is_err());
+
+        let mut valid_all = base.to_vec();
+        valid_all.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (RHYTHM_TICK_V1, "1"),
+            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/./noevia-workspace//"),
+            (RHYTHM_TICK_IMAGE, valid_img),
+            (RHYTHM_TICK_USER, "qa-admin"),
+            (RHYTHM_TICK_INTERVAL_SECS, "900"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+            (RHYTHM_TICK_INSTANCE, "prod-a"),
+        ]);
+        let parsed = lookup(&valid_all).unwrap().rhythm_tick.unwrap();
+        assert_eq!(
+            parsed.runner.workspace_root,
+            PathBuf::from("/srv/noevia-workspace")
+        );
+        assert_eq!(parsed.runner.container_image, valid_img);
+        assert_eq!(parsed.runner.instance_scope, "prod-a");
+        assert_eq!(parsed.user, "qa-admin");
+        assert!(
+            parsed.runner.executor.is_none(),
+            "unset executor socket keeps legacy local docker path"
+        );
+
+        // Sealed tick executor socket requires a valid token file and non-Diary socket path.
+        let mut sock_no_tok = valid_all.clone();
+        sock_no_tok.push((RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"));
+        assert!(lookup(&sock_no_tok).is_err());
+
+        let td = tempfile::tempdir().unwrap();
+        let weak_tok = td.path().join("weak.tok");
+        std::fs::write(&weak_tok, "too-short").unwrap();
+        let mut sock_weak_tok = sock_no_tok.clone();
+        sock_weak_tok.push((RHYTHM_TICK_EXECUTOR_TOKEN_FILE, weak_tok.to_str().unwrap()));
+        assert!(lookup(&sock_weak_tok).is_err());
+
+        let good_tok = td.path().join("good.tok");
+        let secret = "s".repeat(48);
+        std::fs::write(&good_tok, format!("{secret}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&good_tok, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let mut bad_diary_sock = valid_all.clone();
+        bad_diary_sock.extend([
+            (RHYTHM_TICK_EXECUTOR_SOCKET, "/var/lib/noevia-diary/t.sock"),
+            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
+        ]);
+        assert!(lookup(&bad_diary_sock).is_err());
+
+        let mut valid_exec = valid_all.clone();
+        valid_exec.extend([
+            (RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"),
+            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
+        ]);
+        let parsed_exec = lookup(&valid_exec).unwrap().rhythm_tick.unwrap();
+        let exec = parsed_exec.runner.executor.unwrap();
+        assert_eq!(
+            exec.socket_path,
+            PathBuf::from("/run/tick-executor/tick.sock")
+        );
+        assert!(!format!("{exec:?}").contains(&secret));
+        assert_eq!(parsed.tz, chrono_tz::America::New_York);
+        assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
+        assert!(!parsed.runner.decide_speak_v1);
+
+        // Wave 4 Mechanic 2: NOEVIA_DECIDE_SPEAK_V1 is strict, off by default, requires prereqs.
+        assert!(!lookup(&base).unwrap().decide_speak_v1);
+        let mut bad_ds = base.to_vec();
+        bad_ds.push((DECIDE_SPEAK_V1, "secret-ds-val"));
+        let ds_err = lookup(&bad_ds).unwrap_err();
+        assert!(ds_err.contains(DECIDE_SPEAK_V1));
+        assert!(!ds_err.contains("secret-ds-val"));
+
+        let mut ds_no_prereqs = base.to_vec();
+        ds_no_prereqs.push((DECIDE_SPEAK_V1, "1"));
+        assert!(lookup(&ds_no_prereqs).is_err());
+
+        valid_all.push((DECIDE_SPEAK_V1, "1"));
+        let parsed_ds = lookup(&valid_all).unwrap();
+        assert!(parsed_ds.decide_speak_v1);
+        assert_eq!(parsed_ds.owner_tz, chrono_tz::America::New_York);
+        assert!(parsed_ds.rhythm_tick.unwrap().runner.decide_speak_v1);
+
+        // r3-LOW-2: owner_tz is wired from NOEVIA_RHYTHM_TICK_TZ even when DECIDE_SPEAK_V1=1 without RHYTHM_TICK_V1.
+        let mut ds_only_tz = base.to_vec();
+        ds_only_tz.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (DECIDE_SPEAK_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_tz = lookup(&ds_only_tz).unwrap();
+        assert_eq!(parsed_tz.owner_tz, chrono_tz::America::New_York);
+        assert_eq!(lookup(&base).unwrap().owner_tz, chrono_tz::UTC);
+
+        // Wave 4 Mechanic 3: NOEVIA_ATTENTION_WAITING_ROOM_V1 & NOEVIA_NPU_ATTENTION_HOOK_V1
+        // are strict, default OFF, validate prereqs, and never echo invalid values.
+        let base_cfg = lookup(&base).unwrap();
+        assert!(!base_cfg.attention_waiting_room_v1);
+        assert!(!base_cfg.npu_attention_hook_v1);
+
+        let mut bad_attn = base.to_vec();
+        bad_attn.push((ATTENTION_WAITING_ROOM_V1, "secret-attn-val"));
+        let err_attn = lookup(&bad_attn).unwrap_err();
+        assert!(err_attn.contains(ATTENTION_WAITING_ROOM_V1));
+        assert!(!err_attn.contains("secret-attn-val"));
+
+        let mut attn_no_prereq = base.to_vec();
+        attn_no_prereq.push((ATTENTION_WAITING_ROOM_V1, "1"));
+        assert!(lookup(&attn_no_prereq).is_err());
+
+        let mut npu_no_attn = base.to_vec();
+        npu_no_attn.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (NPU_ATTENTION_HOOK_V1, "1"),
+        ]);
+        assert!(lookup(&npu_no_attn).is_err());
+
+        let mut attn_ok = base.to_vec();
+        attn_ok.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (ATTENTION_WAITING_ROOM_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_attn = lookup(&attn_ok).unwrap();
+        assert!(parsed_attn.attention_waiting_room_v1);
+        assert!(!parsed_attn.npu_attention_hook_v1);
+        assert_eq!(parsed_attn.owner_tz, chrono_tz::America::New_York);
+
+        attn_ok.push((NPU_ATTENTION_HOOK_V1, "1"));
+        let parsed_npu = lookup(&attn_ok).unwrap();
+        assert!(parsed_npu.attention_waiting_room_v1);
+        assert!(parsed_npu.npu_attention_hook_v1);
+        // Calibrated NPU web/tool gate (#4308): strict default-OFF flag ("", "0", "1", non-echoing Err)
+        assert!(!base_cfg.npu_tool_gate_v1);
+        let mut tg_empty = base.to_vec();
+        tg_empty.push((NPU_TOOL_GATE_V1, ""));
+        assert!(!lookup(&tg_empty).unwrap().npu_tool_gate_v1);
+        let mut tg_zero = base.to_vec();
+        tg_zero.push((NPU_TOOL_GATE_V1, "0"));
+        assert!(!lookup(&tg_zero).unwrap().npu_tool_gate_v1);
+        let mut tg_on = base.to_vec();
+        tg_on.push((NPU_TOOL_GATE_V1, "1"));
+        assert!(lookup(&tg_on).unwrap().npu_tool_gate_v1);
+        let mut tg_bad = base.to_vec();
+        tg_bad.push((NPU_TOOL_GATE_V1, "secret-tool-gate-val"));
+        let err_tg = lookup(&tg_bad).unwrap_err();
+        assert!(err_tg.contains(NPU_TOOL_GATE_V1));
+        assert!(!err_tg.contains("secret-tool-gate-val"));
+        let mut tg_ext = base.to_vec();
+        tg_ext.push((NPU_TOOL_GATE_V1, "1"));
+        tg_ext.push((NPU_S1_URL, "https://public.example.com"));
+        let err_ext = lookup(&tg_ext).unwrap_err();
+        assert!(err_ext.contains(NPU_S1_URL));
+        assert!(err_ext.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_ext.contains("public.example.com"));
+
+        // Hostname URLs (including *.local) are refused; strict IP-literal only.
+        let mut tg_host = base.to_vec();
+        tg_host.push((NPU_TOOL_GATE_V1, "1"));
+        tg_host.push((NPU_S1_URL, "http://s1-router.local:18096")); // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+        assert!(lookup(&tg_host).is_err());
+
+        // CGNAT /32 rejected when allowlist empty, accepted when explicitly allowlisted.
+        let mut tg_cgnat_denied = base.to_vec();
+        tg_cgnat_denied.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_denied.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist refusal test
+        assert!(lookup(&tg_cgnat_denied).is_err());
+
+        let mut tg_cgnat_ok = base.to_vec();
+        tg_cgnat_ok.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_ok.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist accept test
+        tg_cgnat_ok.push((NPU_S1_ALLOWED_CIDRS, "100.64.1.2/32")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR test
+        let ok_cfg = lookup(&tg_cgnat_ok).unwrap();
+        assert_eq!(ok_cfg.npu_s1_allowed_cidrs.len(), 1);
+
+        // Invalid CIDR refuses startup without echoing raw value.
+        let mut tg_bad_cidr = base.to_vec();
+        tg_bad_cidr.push((NPU_TOOL_GATE_V1, "1"));
+        tg_bad_cidr.push((NPU_S1_ALLOWED_CIDRS, "secret-bad-cidr-val"));
+        let err_cidr = lookup(&tg_bad_cidr).unwrap_err();
+        assert!(err_cidr.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_cidr.contains("secret-bad-cidr-val"));
+
+        // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
+        // and never echoes invalid values in startup errors.
+        assert!(!base_cfg.memory_identity_v1);
+        let mut bad_mem = base.to_vec();
+        bad_mem.push((MEMORY_IDENTITY_V1, "secret-mem-val"));
+        let err_mem = lookup(&bad_mem).unwrap_err();
+        assert!(err_mem.contains(MEMORY_IDENTITY_V1));
+        assert!(!err_mem.contains("secret-mem-val"));
+
+        let mut mem_no_prereq = base.to_vec();
+        mem_no_prereq.push((MEMORY_IDENTITY_V1, "1"));
+        assert!(lookup(&mem_no_prereq).is_err());
+
+        let mut mem_ok = base.to_vec();
+        mem_ok.extend([
+            (crate::brain_harness::SWITCH, "1"),
+            (AGENTS_FEED, "1"),
+            (MEMORY_IDENTITY_V1, "1"),
+            (RHYTHM_TICK_TZ, "America/New_York"),
+        ]);
+        let parsed_mem = lookup(&mem_ok).unwrap();
+        assert!(parsed_mem.memory_identity_v1);
+        assert_eq!(parsed_mem.owner_tz, chrono_tz::America::New_York);
+    }
+
+    #[test]
     fn agents_feed_switch_is_strict_and_off_by_default() {
         let base = [
             ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
@@ -2407,6 +3180,27 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().memory_v2);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn brain_views_v1_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().brain_views_v1);
+        let key = crate::brain_routes::VIEWS_SWITCH;
+        let mut off = base.to_vec();
+        off.push((key, "0"));
+        assert!(!lookup(&off).unwrap().brain_views_v1);
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().brain_views_v1);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
@@ -2562,5 +3356,71 @@ mod export_tests {
                 "error must not echo switch value: {err}"
             );
         }
+    }
+
+    #[test]
+    fn project_store_accepts_token_from_file_and_guards_code_spawn_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("store.token");
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::write(&token_file, token).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let token_path = token_file.to_str().unwrap();
+
+        let ok = lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+        ])
+        .unwrap();
+        assert_eq!(ok.project_store.as_ref().unwrap().token, token);
+        assert_eq!(ok.turn_fence_node.1.as_deref(), Some(token));
+
+        // Spawn mode without socket is refused whenever a store secret exists.
+        let err = lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("CODE_HARNESS_ENDPOINT"), "{err}");
+        assert!(err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1"), "{err}");
+
+        // Socket mode wins and starts cleanly even with CODE_HARNESS_COMMAND also present.
+        assert!(lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030"),
+        ])
+        .is_ok());
+
+        // Explicit local-dev opt-in allows spawn mode.
+        assert!(lookup(&[
+            UP,
+            DATA,
+            STORE_PORT,
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", token_path),
+            START,
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "1"),
+        ])
+        .is_ok());
+
+        // Invalid opt-in value is refused.
+        let bad = lookup(&[UP, DATA, ("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "true")]).unwrap_err();
+        assert!(
+            bad.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
+            "{bad}"
+        );
     }
 }

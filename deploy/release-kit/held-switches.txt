@@ -23,7 +23,12 @@ NOEVIA_RUST_SUPERVISOR_NODE
 # Agents S1 (NOEVIA_AGENTS_FEED): released for the owner-only run (owner order 2026-12-10): #3424 items 2-6 closed by #3711; the account list
 # (PUT /api/admin/agents allowedUsers=[owner]) is the second gate, and the item-1 live proof follows the cutover. Row deleted here.
 # Sign-in and browser (Assistant, 2026-12-11): held until their reviewers clear them; the Overseer lifts each hold by deleting its row.
-#   NOEVIA_FEATURE_CLI_SIGN_IN: subscription sign-in, until L8 clears the SEC-1 items (backup/key placement, cutover patch, live agy login check, egress allowlist + pins, durable wipe).
+#   NOEVIA_FEATURE_CLI_SIGN_IN: RELEASED (row deleted here) at the Overseer's GO, once the SEC-1 items were closed in code: agy sign-in
+#     terminal code-only + peer check fail-closed (#3941), durable wipe lock (#3942), per-CLI egress allowlist (#3944), key off the flash
+#     and backup-check before start (#3946), official pins + agy address space (#3947), cutover no-checker refusal (patch v3); the one-time
+#     host prep (backup exclusion, key, profile start) and the live owner sign-in per CLI are the release gate's rows. Owner-started use only.
 #   NOEVIA_RUST_BROWSER: until the exfiltration test passes.
-NOEVIA_FEATURE_CLI_SIGN_IN
 NOEVIA_RUST_BROWSER
+# #4205: opt-in cutover from build/web-supervisor.sh to /usr/local/bin/noevia-web-supervisor; held until Opus-medium security review, live canary, and owner GO.
+NOEVIA_WEB_SUPERVISOR_RUST
+# docs/spec-hermes-diary-bridge.md (PR #4296): NOEVIA_HERMES_DIARY_BRIDGE RELEASED (row deleted here) at owner direct GO (2026-12-19, after Opus security review); requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS and owner-only verification.

@@ -166,10 +166,10 @@ fn random_id() -> String {
     rand_core::OsRng.fill_bytes(&mut b);
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn client() -> Result<reqwest::Client, registry::Refusal> {
-    reqwest::Client::builder()
+fn client() -> Result<crate::egress::Client, registry::Refusal> {
+    crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {
             link_local: false,
         }))
@@ -178,7 +178,7 @@ fn client() -> Result<reqwest::Client, registry::Refusal> {
         .map_err(|_| unavailable())
 }
 async fn fetch(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: Option<Value>,
     cap: usize,
@@ -325,12 +325,11 @@ async fn validate_address(address: &str) -> Result<bool, registry::Refusal> {
     };
     let lookup = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::net::lookup_host((name.as_str(), 0)),
+        crate::egress::lookup_host(name.as_str(), 0),
     )
     .await;
     match lookup {
         Ok(Ok(addresses)) => {
-            let addresses: Vec<_> = addresses.collect();
             if addresses.is_empty() {
                 return Ok(true);
             }
@@ -627,19 +626,10 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
                 registry::assignment(&s, &registry::text(&body["service"]))
             }
         }
-        "urlFor" => {
-            if registry::chat(&registry::text(&body["service"])) || body["service"] == "embedding" {
-                return Ok(Value::Null);
-            }
-            let a = registry::assignment(&s, &registry::text(&body["service"]));
-            registry::machine(&s, &registry::text(&a["machine"]))
-                .map(|m| Value::from(format!("{}:{}", registry::text(&m["address"]), a["port"])))
-                .unwrap_or(Value::Null)
-        }
-        "rerankTarget" => {
-            let a = registry::assignment(&s, "reranker");
-            registry::machine(&s,&registry::text(&a["machine"])).map(|m|json!({"url":format!("{}:{}",registry::text(&m["address"]),a["port"]),"protocol":a["protocol"]})).unwrap_or(Value::Null)
-        }
+        // A machine an administrator has switched off is not an address Node may use for OCR, documents,
+        // decision, sensitivity or reranking either (the same rule as a chat role).
+        "urlFor" => registry::url_for(&s, &registry::text(&body["service"])),
+        "rerankTarget" => registry::rerank_target(&s),
         "rerankProtocol" => s["assignments"]["reranker"]["protocol"].clone(),
         _ => {
             return Err(registry::fail(
@@ -836,6 +826,16 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         ));
     }
     let s = read(app).await?;
+    let assigned = registry::assignment(&s, &service);
+    if registry::machine(&s, &registry::text(&assigned["machine"]))
+        .is_some_and(|m| !registry::enabled(m))
+    {
+        return Err(registry::fail(
+            409,
+            "machineDisabled",
+            "That machine is turned off. Turn it on to measure it.",
+        ));
+    }
     let target = registry::target(&s, role);
     if target.is_null() {
         return Err(registry::fail(
@@ -923,7 +923,7 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         json!({"machine":target["machine"]["id"],"model":target["model"]}),
     )
     .await;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _guard = guard;
         execute(app, id, target, receiver).await;
     });
@@ -964,7 +964,7 @@ async fn script(app: &Arc<App>, id: &str, target: &Value) -> Result<Value, regis
     let props = fetch(
         &client,
         &format!(
-            "{base}/props?model={}",
+            "{base}/props?model={}&autoload=false",
             url::form_urlencoded::byte_serialize(registry::text(&model).as_bytes())
                 .collect::<String>()
         ),
@@ -1190,6 +1190,14 @@ fn validate_derived(
             }
         }
     }
+    if action == "enable" && body["enabled"] == false && e["machine"] == registry::text(&body["id"])
+    {
+        return Err(registry::fail(
+            409,
+            "embeddingOnMachine",
+            "Embeddings run on this machine. Move them to another machine first, then turn it off.",
+        ));
+    }
     if action == "remove" {
         let target_id = registry::text(&body["id"]);
         let merged_engine = registry::is_merged_engine_machine(s, &target_id, &|k| {
@@ -1401,6 +1409,12 @@ fn audit_detail(
                 value["needsConfirm"] = json!(recheck)
             }
             value
+        }
+        Some("enable") => {
+            let m = registry::machine(after, &registry::text(&body["id"]))
+                .cloned()
+                .unwrap_or(Value::Null);
+            json!({"id":m["id"],"name":m["name"],"enabled":body["enabled"]})
         }
         Some("remove") => {
             let old = registry::machine(before, &registry::text(&body["id"]))
@@ -1977,5 +1991,70 @@ mod read_bound_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(read(&app).await.is_ok(), "reads recover once lock clears");
+    }
+
+    #[tokio::test]
+    async fn script_requests_props_with_autoload_false() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (_dir, app) = test_app();
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        {
+            let mut r = app.machines.inner.lock().unwrap();
+            r.active = Some("run-props".into());
+            r.run = Some(Run {
+                status: json!({"id": "run-props", "state": "running"}),
+                cancel,
+            });
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_owned();
+                seen_srv.lock().unwrap().push(target.clone());
+                let (status, body) = if target.starts_with("/props") {
+                    (
+                        "200 OK",
+                        r#"{"default_generation_settings":{"n_ctx":4096}}"#,
+                    )
+                } else {
+                    ("500 Internal Server Error", r#"{"error":"stop"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let target = json!({
+            "baseUrl": format!("http://{addr}"),
+            "model": "qa-m",
+        });
+        let _ = script(&app, "run-props", &target).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+        let targets = seen.lock().unwrap().clone();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t == "/props?model=qa-m&autoload=false"),
+            "expected /props?model=qa-m&autoload=false, saw {targets:?}"
+        );
     }
 }

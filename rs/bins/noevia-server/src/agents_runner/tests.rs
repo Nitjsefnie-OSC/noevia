@@ -21,19 +21,34 @@ fn run_requests_carry_the_three_times() {
     .unwrap();
     for mut body in [
         request_body("m", &brief::Facts::default()),
-        task_request_body("m", &spec, &[]),
+        task_request_body("m", &spec, &[], &[]),
     ] {
         let system = body["messages"][0].clone();
         let plain = body["messages"][1]["content"].as_str().unwrap().to_owned();
-        stamp_run_body(&mut body, Some(T - 60_000), T, T + 2_000, "America/New_York");
+        stamp_run_body(
+            &mut body,
+            Some(T - 60_000),
+            T,
+            T + 2_000,
+            "America/New_York",
+        );
         assert_eq!(body["messages"][0], system);
         let first = body["messages"][1]["content"].as_str().unwrap().to_owned();
         assert!(first.starts_with("Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:20:03 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00."), "{first}");
         assert!(first.ends_with(&plain));
         let mut again = body.clone();
         again["messages"][1]["content"] = json!(plain);
-        stamp_run_body(&mut again, Some(T - 60_000), T, T + 62_000, "America/New_York");
-        assert!(again["messages"][1]["content"].as_str().unwrap().contains("processing started 2026-12-14 04:22:05 -05:00"));
+        stamp_run_body(
+            &mut again,
+            Some(T - 60_000),
+            T,
+            T + 62_000,
+            "America/New_York",
+        );
+        assert!(again["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("processing started 2026-12-14 04:22:05 -05:00"));
     }
 }
 
@@ -50,7 +65,11 @@ struct Mock {
     complete_at: Mutex<Vec<i64>>,
     dropped: Arc<AtomicUsize>,
     preferred: Option<String>,
+    /// Runs at each model listing, with the number of the listing (1 is the first).
+    on_models: Mutex<Option<OnModels>>,
 }
+
+type OnModels = Box<dyn FnMut(usize) + Send>;
 
 struct DropFlag(Arc<AtomicUsize>, bool);
 impl Drop for DropFlag {
@@ -73,13 +92,17 @@ impl Mock {
             complete_at: Mutex::new(Vec::new()),
             dropped: Arc::new(AtomicUsize::new(0)),
             preferred: None,
+            on_models: Mutex::new(None),
         })
     }
 }
 
 impl Engine for Mock {
     fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
-        self.model_calls.fetch_add(1, Ordering::SeqCst);
+        let call = self.model_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(f) = self.on_models.lock().unwrap().as_mut() {
+            f(call);
+        }
         let rows = self.rows.lock().unwrap().clone();
         Box::pin(async move { Some(rows) })
     }
@@ -135,6 +158,14 @@ fn timing() -> Timing {
 }
 
 fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc<Service>) {
+    service_timed(engine, held, timing())
+}
+
+fn service_timed(
+    engine: Arc<Mock>,
+    held: Arc<AtomicUsize>,
+    timing: Timing,
+) -> (tempfile::TempDir, Arc<Service>) {
     let d = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(d.path()).unwrap());
     allow(&store);
@@ -142,7 +173,7 @@ fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc
     let svc = Service::new(
         store,
         Some(engine as Arc<dyn Engine>),
-        timing(),
+        timing,
         Arc::new(move || h.load(Ordering::SeqCst)),
         Some(d.path().join(LOCK_FILE)),
     );
@@ -779,6 +810,28 @@ async fn a_front_that_holds_no_run_recovers_the_runs_a_dead_front_left() {
     let d = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(d.path()).unwrap());
     allow(&store);
+    let now = crate::identity::now_ms();
+    // One run was working when the process died; one was waiting for a model and never started.
+    let working = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "t", now)
+        .unwrap()
+        .unwrap();
+    assert!(store.set_state(A, &working, "running", None, now).unwrap());
+    let svc = Service::new(
+        Arc::clone(&store),
+        None,
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(state(&svc, &working), "interrupted");
+}
+
+#[tokio::test]
+async fn a_task_that_was_waiting_for_a_model_runs_again_after_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
     let id = store
         .create_run(
             A,
@@ -790,14 +843,25 @@ async fn a_front_that_holds_no_run_recovers_the_runs_a_dead_front_left() {
         )
         .unwrap()
         .unwrap();
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::ZERO,
+    );
     let svc = Service::new(
         Arc::clone(&store),
-        None,
+        Some(mock as Arc<dyn Engine>),
         timing(),
         Arc::new(|| 0),
         Some(d.path().join(LOCK_FILE)),
     );
-    assert_eq!(state(&svc, &id), "interrupted");
+    assert_eq!(
+        state(&svc, &id),
+        "queued",
+        "a run that never started is not lost by the restart"
+    );
+    svc.resume_waiting();
+    until("the resumed run finishes", || state(&svc, &id) == "done").await;
 }
 
 #[test]
@@ -931,6 +995,665 @@ fn a_run_without_a_client_time_says_so_and_states_the_requesters_zone() {
     // A client time more than five minutes off is not used either.
     let mut body = request_body("m", &brief::Facts::default());
     stamp_run_body(&mut body, Some(T - 3_600_000), T, T, "UTC");
-    assert!(body["messages"][1]["content"].as_str().unwrap().contains("differs from the server's by more than 5 minutes"));
+    assert!(body["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("differs from the server's by more than 5 minutes"));
 }
 
+/// A task a schedule starts is recorded with the trigger `schedule`; one a person starts stays `manual`.
+#[tokio::test]
+async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer("{}", "qa-chat-model", 1, 1),
+        Duration::from_millis(5),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let spec = || -> TaskSpec {
+        serde_json::from_value(json!({"prompt": "water the plants", "harness": "auto", "effort": "low", "approval": "ask"})).unwrap()
+    };
+    // Through the scheduler's own start path, as the ticker does it.
+    let due = crate::agent_schedules::Due {
+        user: A.to_owned(),
+        id: "s1".to_owned(),
+        kind: "task".to_owned(),
+        title: "Scheduled".to_owned(),
+        prompt: "water the plants".to_owned(),
+        timezone: "America/New_York".to_owned(),
+        channel: None,
+        channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
+    };
+    let svc2 = Arc::clone(&svc);
+    let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due))
+        .await
+        .unwrap();
+    assert_eq!(result, "started");
+    let runs = svc.store.runs(A, None, None, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger, "schedule");
+    let id = runs[0].id.clone();
+    until("finished", || {
+        state(&svc, &id) != "queued" && state(&svc, &id) != "running"
+    })
+    .await;
+    let by_hand = svc.create_task(A, "By hand", spec()).unwrap().unwrap();
+    assert_eq!(
+        svc.store.run(A, &by_hand).unwrap().unwrap().trigger,
+        "manual"
+    );
+}
+
+/// The ticker's step: a store that cannot be read moves nothing (the mark stays, nothing is saved, nothing fires), and
+/// the failure is logged once per streak.
+#[test]
+fn a_failed_store_read_keeps_the_ticker_mark_and_is_logged_once_per_streak() {
+    use crate::agents_routes::SchedulerState;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("agents-schedules.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    let mut state = SchedulerState {
+        fired: Default::default(),
+        last_tick_ms: Some(1_000),
+        pending: Vec::new(),
+    };
+    let mut failing = false;
+    assert!(schedule_tick(d.path(), &mut state, 5_000_000, &mut failing, |_| false).is_none());
+    assert_eq!(state.last_tick_ms, Some(1_000), "the mark did not move");
+    assert!(failing);
+    assert!(
+        crate::agents_routes::load_scheduler_state(d.path())
+            .last_tick_ms
+            .is_none(),
+        "nothing saved"
+    );
+    assert!(schedule_tick(d.path(), &mut state, 5_030_000, &mut failing, |_| false).is_none());
+    assert_eq!(state.last_tick_ms, Some(1_000));
+    // The store is back: the mark moves and is saved.
+    std::fs::remove_file(&file).unwrap();
+    let due = schedule_tick(d.path(), &mut state, 5_060_000, &mut failing, |_| false).unwrap();
+    assert!(due.is_empty());
+    assert_eq!(state.last_tick_ms, Some(5_060_000));
+    assert!(!failing);
+    assert_eq!(
+        crate::agents_routes::load_scheduler_state(d.path()).last_tick_ms,
+        Some(5_060_000)
+    );
+}
+
+#[test]
+fn the_store_failure_log_speaks_once_when_it_starts_and_once_when_it_ends() {
+    let mut failing = false;
+    assert!(
+        streak_log(&mut failing, true).is_none(),
+        "working and still working: silent"
+    );
+    assert!(
+        streak_log(&mut failing, false).is_some(),
+        "first failure: logged"
+    );
+    for _ in 0..5 {
+        assert!(
+            streak_log(&mut failing, false).is_none(),
+            "the same streak: silent"
+        );
+    }
+    assert!(
+        streak_log(&mut failing, true).is_some(),
+        "recovered: logged once"
+    );
+    assert!(streak_log(&mut failing, true).is_none());
+    assert!(
+        streak_log(&mut failing, false).is_some(),
+        "a new streak is logged again"
+    );
+}
+
+// ---- noevia#4085: a run a person started warms a model up ----
+
+/// Answers each load from a script (then `Loaded`); a load that succeeds marks the mock's row loaded.
+struct StubLoader {
+    mock: Arc<Mock>,
+    defaults: Mutex<Vec<String>>,
+    /// A chat model that turns up `loading` when a load is refused.
+    chat_after_refusal: std::sync::atomic::AtomicBool,
+    /// Run once, while the runner asks whether the account may load.
+    on_may_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    script: Mutex<std::collections::VecDeque<LoadResult>>,
+    calls: Mutex<Vec<String>>,
+    /// Loads never answer.
+    hang: bool,
+    /// The account may press Load.
+    admin: std::sync::atomic::AtomicBool,
+}
+
+impl StubLoader {
+    fn new(mock: &Arc<Mock>, script: &[LoadResult], hang: bool) -> Arc<StubLoader> {
+        Arc::new(StubLoader {
+            mock: Arc::clone(mock),
+            defaults: Mutex::new(vec!["qa-b".to_owned()]),
+            chat_after_refusal: std::sync::atomic::AtomicBool::new(false),
+            on_may_load: Mutex::new(None),
+            script: Mutex::new(script.iter().copied().collect()),
+            calls: Mutex::new(Vec::new()),
+            hang,
+            admin: std::sync::atomic::AtomicBool::new(true),
+        })
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Loader for StubLoader {
+    fn defaults(&self, _user: &str) -> Vec<String> {
+        self.defaults.lock().unwrap().clone()
+    }
+    fn may_load<'a>(&'a self, _user: &'a str) -> BoxFut<'a, bool> {
+        if let Some(f) = self.on_may_load.lock().unwrap().take() {
+            f();
+        }
+        let admin = self.admin.load(Ordering::SeqCst);
+        Box::pin(async move { admin })
+    }
+    fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult> {
+        self.calls.lock().unwrap().push(model.to_owned());
+        Box::pin(async move {
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            let result = self
+                .script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(LoadResult::Loaded);
+            if result == LoadResult::Refused && self.chat_after_refusal.load(Ordering::SeqCst) {
+                self.mock
+                    .rows
+                    .lock()
+                    .unwrap()
+                    .push(json!({"id": "qa-chat", "status": {"value": "loading"}}));
+            }
+            if result == LoadResult::Loaded {
+                for row in self.mock.rows.lock().unwrap().iter_mut() {
+                    if row["id"] == model {
+                        row["status"]["value"] = json!("loaded");
+                    }
+                }
+            }
+            result
+        })
+    }
+}
+
+fn cold_rows() -> Vec<Value> {
+    vec![
+        json!({"id": "qa-a", "status": {"value": "unloaded"}}),
+        json!({"id": "qa-b", "status": {"value": "unloaded"}}),
+    ]
+}
+
+fn cold_service(
+    script: &[LoadResult],
+    hang: bool,
+) -> (tempfile::TempDir, Arc<Service>, Arc<Mock>, Arc<StubLoader>) {
+    cold_service_timed(script, hang, timing())
+}
+
+fn cold_service_timed(
+    script: &[LoadResult],
+    hang: bool,
+    timing: Timing,
+) -> (tempfile::TempDir, Arc<Service>, Arc<Mock>, Arc<StubLoader>) {
+    let mock = Mock::new(
+        cold_rows(),
+        answer("QA task done.", "qa-b", 1, 1),
+        Duration::from_millis(1),
+    );
+    let (d, svc) = service_timed(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)), timing);
+    let loader = StubLoader::new(&mock, script, hang);
+    svc.set_loader(Arc::clone(&loader) as Arc<dyn Loader>);
+    (d, svc, mock, loader)
+}
+
+fn warm_task(svc: &Arc<Service>, trigger: &str) -> String {
+    let spec: TaskSpec = serde_json::from_value(json!({
+        "prompt": "one plus one", "harness": "auto", "effort": "low", "approval": "ask"
+    }))
+    .unwrap();
+    svc.create_task_triggered(A, "QA sum", spec, trigger)
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_task_started_with_no_model_loaded_warms_one_up() {
+    let (_d, svc, mock, loader) = cold_service(&[], false);
+    let id = warm_task(&svc, "manual");
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b"], "the account's default model");
+    assert_eq!(mock.bodies.lock().unwrap()[0]["model"], "qa-b");
+}
+
+#[tokio::test]
+async fn a_scheduled_task_never_loads_a_model() {
+    let (_d, svc, mock, loader) = cold_service(&[], false);
+    let id = warm_task(&svc, "schedule");
+    until("waiting", || {
+        svc.store.run(A, &id).unwrap().unwrap().reason.as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(state(&svc, &id), "queued");
+    assert!(loader.calls().is_empty());
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_task_whose_models_cannot_be_loaded_fails_and_says_why() {
+    let (_d, svc, mock, loader) = cold_service(&[LoadResult::Refused], false);
+    let id = warm_task(&svc, "manual");
+    until("failed", || state(&svc, &id) == "failed").await;
+    let run = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!(run.error_code.as_deref(), Some("load-failed"));
+    assert_eq!(loader.calls(), ["qa-b"]);
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
+    until("feed", || {
+        svc.store
+            .feed(A, None, None, 10)
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item.body
+                    .to_string()
+                    .contains("a chat model could not be loaded")
+            })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_busy_engine_is_asked_to_load_again() {
+    let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Busy], false);
+    let id = warm_task(&svc, "manual");
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b", "qa-b"]);
+}
+
+#[tokio::test]
+async fn cancelling_a_run_while_its_model_loads_frees_the_run_slot() {
+    let (_d, svc, _mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    assert_eq!(svc.cancel(A, &id, "user").as_deref(), Some("cancelled"));
+    let next = std::cell::RefCell::new(None);
+    until("slot", || {
+        let spec: TaskSpec = serde_json::from_value(json!({
+            "prompt": "again", "harness": "auto", "effort": "low", "approval": "ask"
+        }))
+        .unwrap();
+        match svc.create_task(A, "QA again", spec).unwrap() {
+            Ok(id) => {
+                *next.borrow_mut() = Some(id);
+                true
+            }
+            Err(_) => false,
+        }
+    })
+    .await;
+    svc.cancel(A, next.borrow().as_deref().unwrap(), "user");
+}
+
+fn reason(svc: &Service, id: &str) -> Option<String> {
+    svc.store.run(A, id).unwrap().unwrap().reason
+}
+
+#[tokio::test]
+async fn a_scheduled_brief_never_loads_a_model() {
+    let (_d, svc, mock, loader) = cold_service(&[], false);
+    let due = crate::agent_schedules::Due {
+        user: A.into(),
+        id: "brief".into(),
+        kind: "brief".into(),
+        title: "Daily brief".into(),
+        prompt: String::new(),
+        timezone: "UTC".into(),
+        channel: None,
+        channel_id: None,
+        due_at_ms: 0,
+        slot: String::new(),
+    };
+    assert_eq!(start_scheduled(&svc, &due), "started");
+    let run = svc.store.runs(A, None, None, 10).unwrap().remove(0);
+    assert_eq!(run.trigger, "schedule");
+    until("waiting", || {
+        reason(&svc, &run.id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(state(&svc, &run.id), "queued");
+    assert!(loader.calls().is_empty());
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
+    svc.cancel(A, &run.id, "user");
+}
+
+#[tokio::test]
+async fn a_run_a_service_token_asked_for_never_loads_a_model() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    let id = svc
+        .create_triggered(A, "Daily brief", "service")
+        .unwrap()
+        .unwrap();
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn an_account_that_may_not_press_load_only_waits() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    loader.admin.store(false, Ordering::SeqCst);
+    let id = warm_task(&svc, "manual");
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_run_loading_its_model_is_not_replaced_by_a_newer_one() {
+    let (_d, svc, _mock, _loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || {
+        reason(&svc, &id).as_deref() == Some("loading")
+    })
+    .await;
+    assert_eq!(
+        svc.create(A, "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Busy)
+    );
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_run_refused_a_load_for_now_can_be_replaced_again() {
+    let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Busy; 500], false);
+    let id = warm_task(&svc, "manual");
+    // The second refusal is the one that matters: the runner already held `no-model` while the row read `loading`.
+    until("asked twice", || loader.calls().len() >= 2).await;
+    let mut next = None;
+    until("replaced", || match svc.create(A, "Daily brief").unwrap() {
+        Ok(new) => {
+            next = Some(new);
+            true
+        }
+        Err(_) => false,
+    })
+    .await;
+    assert_eq!(state(&svc, &id), "cancelled");
+    svc.cancel(A, &next.unwrap(), "user");
+}
+
+#[tokio::test]
+async fn a_chat_arriving_while_the_load_hangs_leaves_nothing_more_to_load() {
+    let (_d, svc, mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let guard = svc.interactive_guard();
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        loader.calls(),
+        ["qa-b"],
+        "no load is asked for while the chat runs"
+    );
+    // The chat's turn loaded its own model: the task uses that one and loads nothing.
+    mock.rows.lock().unwrap()[0]["status"]["value"] = json!("loaded");
+    *mock.answer.lock().unwrap() = answer("QA task done.", "qa-a", 1, 1);
+    drop(guard);
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b"], "no load after the chat either");
+    assert_eq!(mock.bodies.lock().unwrap()[0]["model"], "qa-a");
+}
+
+#[tokio::test]
+async fn a_chat_that_gets_there_during_the_last_listing_stops_the_load() {
+    // The engine's lease count rises without telling anyone, inside the listing the warm-up makes
+    // just before it loads: only the look right before the load can see it.
+    let mock = Mock::new(
+        cold_rows(),
+        answer("QA task done.", "qa-b", 1, 1),
+        Duration::from_millis(1),
+    );
+    let held = Arc::new(AtomicUsize::new(0));
+    let (_d, svc) = service_timed(Arc::clone(&mock), Arc::clone(&held), timing());
+    let loader = StubLoader::new(&mock, &[], false);
+    svc.set_loader(Arc::clone(&loader) as Arc<dyn Loader>);
+    let lease = Arc::clone(&held);
+    *mock.on_models.lock().unwrap() = Some(Box::new(move |call| {
+        if call == 2 {
+            lease.store(1, Ordering::SeqCst);
+        }
+    }));
+    let id = warm_task(&svc, "manual");
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    assert!(loader.calls().is_empty());
+    held.store(0, Ordering::SeqCst);
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+}
+
+#[test]
+fn a_live_warm_up_is_never_old_enough_to_be_replaced() {
+    let bound = i64::try_from(Timing::default().no_model_max.as_millis()).unwrap();
+    assert!(bound < server_agents::STALE_LOADING_MS);
+}
+
+#[tokio::test]
+async fn a_warm_up_is_dated_in_the_audit() {
+    let (_d, svc, _mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let dated = svc.store.audit_entries(A, None, 20).unwrap();
+    assert!(dated.iter().any(|e| {
+        e.action == server_agents::WARM_UP_ACTION && e.run_id.as_deref() == Some(id.as_str())
+    }));
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_chat_turn_stops_a_warm_up() {
+    let (_d, svc, _mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let guard = svc.interactive_guard();
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+    svc.cancel(A, &id, "user");
+    drop(guard);
+}
+
+#[tokio::test]
+async fn a_chat_model_that_shows_up_is_never_loaded_over() {
+    let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Refused], false);
+    *loader.defaults.lock().unwrap() = vec!["qa-b".to_owned(), "qa-a".to_owned()];
+    loader.chat_after_refusal.store(true, Ordering::SeqCst);
+    let id = warm_task(&svc, "manual");
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+/// Ended through the store alone, as another front does: no cancel signal reaches the worker.
+#[tokio::test]
+async fn a_run_ended_before_its_load_starts_none() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    let store = Arc::clone(&svc.store);
+    *loader.on_may_load.lock().unwrap() = Some(Box::new(move || {
+        let run = store.runs(A, None, None, 10).unwrap().remove(0);
+        assert!(store
+            .finish(A, &run.id, "cancelled", None, crate::identity::now_ms())
+            .unwrap());
+    }));
+    let id = warm_task(&svc, "manual");
+    until("cancelled", || state(&svc, &id) == "cancelled").await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn one_bound_covers_the_whole_warm_up() {
+    let (_d, svc, _mock, loader) = cold_service_timed(
+        &[],
+        true,
+        Timing {
+            no_model_max: Duration::from_millis(250),
+            ..timing()
+        },
+    );
+    let id = warm_task(&svc, "manual");
+    until("failed", || state(&svc, &id) == "failed").await;
+    let run = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!(run.error_code.as_deref(), Some("no-model"));
+    assert_eq!(loader.calls(), ["qa-b"]);
+}
+
+/// Deleting the channel tells the worker: its load is dropped and the run slot comes free. The row is
+/// looked at only every 30 s here, so only the signal can end the load in time.
+#[tokio::test]
+async fn deleting_a_channel_signals_the_worker_of_its_run() {
+    let (_d, svc, _mock, loader) = cold_service_timed(
+        &[],
+        true,
+        Timing {
+            poll: Duration::from_secs(30),
+            poll_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let channel = svc
+        .store
+        .create_channel_with(A, "ops", "Ops", crate::identity::now_ms())
+        .unwrap();
+    let spec: TaskSpec = serde_json::from_value(json!({
+        "prompt": "check", "harness": "auto", "effort": "low", "approval": "ask", "channel": "ops"
+    }))
+    .unwrap();
+    let id = svc.create_task(A, "QA ops", spec).unwrap().unwrap();
+    until("loading", || !loader.calls().is_empty()).await;
+    let _ =
+        crate::agents_routes::channels_delete(None, Arc::clone(&svc), A.into(), channel.id).await;
+    assert_eq!(state(&svc, &id), "cancelled");
+    until("slot", || {
+        let again: TaskSpec = serde_json::from_value(json!({
+            "prompt": "again", "harness": "auto", "effort": "low", "approval": "ask"
+        }))
+        .unwrap();
+        svc.create_task(A, "QA again", again).unwrap().is_ok()
+    })
+    .await;
+}
+
+#[test]
+fn warm_candidates_prefer_what_is_cheapest_and_wait_for_a_loading_model() {
+    let row = |id: &str, status: &str| json!({"id": id, "status": {"value": status}});
+    let defaults = vec!["qa-b".to_owned(), "qa-missing".to_owned()];
+    let cold = vec![
+        row("qa-a", "unloaded"),
+        row("qa-b", "unloaded"),
+        row("qa-c", "sleeping"),
+    ];
+    assert_eq!(
+        warm_candidates(&cold, Some("qa-a"), &defaults),
+        ["qa-c", "qa-a", "qa-b"]
+    );
+    for busy in ["loaded", "loading"] {
+        let rows = vec![row("qa-a", busy), row("qa-b", "unloaded")];
+        assert!(warm_candidates(&rows, None, &defaults).is_empty(), "{busy}");
+    }
+    let embedder = json!({"id": "qa-e", "status": {"value": "loaded", "args": ["--embedding"]}});
+    assert_eq!(
+        warm_candidates(&[embedder.clone(), row("qa-a", "unloaded")], None, &[]),
+        ["qa-a"],
+        "the only chat model"
+    );
+    assert!(
+        warm_candidates(
+            &[row("qa-a", "unloaded"), row("qa-d", "unloaded")],
+            None,
+            &[]
+        )
+        .is_empty(),
+        "no clear choice"
+    );
+}
+
+#[test]
+fn the_load_routes_answer_is_read_as_loaded_busy_or_refused() {
+    assert_eq!(load_result(200, r#"{"ok":true}"#), LoadResult::Loaded);
+    // The router did not answer, or answered 500: nothing is known about the model.
+    assert_eq!(
+        load_result(500, r#"{"error":"Internal error"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 500"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 502"}"#),
+        LoadResult::Refused
+    );
+    assert_eq!(
+        load_result(409, r#"{"error":"model limit reached","retryable":true}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(503, r#"{"error":"Internal error"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 504"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 503"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 409"}"#),
+        LoadResult::Refused
+    );
+    assert_eq!(
+        load_result(409, r#"{"error":"x","retryable":false}"#),
+        LoadResult::Refused
+    );
+}

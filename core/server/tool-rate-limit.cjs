@@ -40,14 +40,36 @@ function createToolRateLimit({ now = () => Date.now(), baseMs = BASE_MS, maxMs =
     /** A 429 for this key; returns the wait in ms. */
     hit(key, retryAfterMs = null) {
       remaining(key);
+      const at = now();
       const prev = state.get(key);
       const strikes = (prev ? prev.strikes : 0) + 1;
       const backoff = Math.min(maxMs, baseMs * 2 ** (strikes - 1));
       const wait = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? Math.min(maxMs, Math.max(retryAfterMs, 1000)) : backoff;
-      state.set(key, { until: now() + wait, strikes });
+      state.set(key, { until: at + wait, strikes, lastHitAt: at });
       return wait;
     },
+    /** Coalesce concurrent 429s from the same burst into one strike per active cooldown window. */
+    hitForCall(key, retryAfterMs = null, startedAt = null) {
+      remaining(key);
+      const at = now();
+      const prev = state.get(key);
+      if (prev && Number.isFinite(startedAt) && prev.until > at && prev.lastHitAt >= startedAt) {
+        if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+          const capWait = Math.min(maxMs, Math.max(retryAfterMs, 1000));
+          if (at + capWait > prev.until) prev.until = at + capWait;
+        }
+        return Math.max(0, prev.until - at);
+      }
+      return this.hit(key, retryAfterMs);
+    },
     clear(key) { state.delete(key); },
+    /** Only clear cooldown when the succeeding call started strictly after the last 429 strike. */
+    clearIfStartedAfter(key, startedAt) {
+      const prev = state.get(key);
+      if (prev && Number.isFinite(startedAt) && startedAt > prev.lastHitAt) state.delete(key);
+    },
+    /** Current clock reading (ms). */
+    now() { return now(); },
     /** Entries held (tests). */
     size() { return state.size; },
   };

@@ -370,6 +370,8 @@ impl Engine {
                         task_id: claims.task.clone(),
                         domains: claims.hosts.clone(),
                         idle_ttl_ms: claims.idle,
+                        public_any: false,
+                        no_expire: false,
                     },
                     now,
                 );
