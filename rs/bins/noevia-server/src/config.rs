@@ -71,6 +71,8 @@ pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
 pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
 /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (strict, off by default).
 pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
+/// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
+pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
 /// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
 /// (strict, off by default).
 pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
@@ -417,6 +419,8 @@ pub struct Config {
     /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`,
     /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
     pub npu_attention_hook_v1: bool,
+    /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
+    pub npu_tool_gate_v1: bool,
     /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
     /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
     /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
@@ -1005,6 +1009,8 @@ impl Config {
                 "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1"
             ));
         }
+        let npu_tool_gate_v1 =
+            crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
         let memory_identity_v1 = crate::node_presence::parse_strict(
             MEMORY_IDENTITY_V1,
             get(MEMORY_IDENTITY_V1).as_deref(),
@@ -1536,6 +1542,7 @@ impl Config {
             decide_speak_v1,
             attention_waiting_room_v1,
             npu_attention_hook_v1,
+            npu_tool_gate_v1,
             memory_identity_v1,
             owner_tz,
             ui_v2_default,
@@ -2882,6 +2889,14 @@ mod export_tests {
         let parsed_npu = lookup(&attn_ok).unwrap();
         assert!(parsed_npu.attention_waiting_room_v1);
         assert!(parsed_npu.npu_attention_hook_v1);
+        // Calibrated NPU web/tool gate (#4308): strict default-OFF flag
+        assert!(!base_cfg.npu_tool_gate_v1);
+        let mut tg_on = base.to_vec();
+        tg_on.push((NPU_TOOL_GATE_V1, "1"));
+        assert!(lookup(&tg_on).unwrap().npu_tool_gate_v1);
+        let mut tg_bad = base.to_vec();
+        tg_bad.push((NPU_TOOL_GATE_V1, "yes"));
+        assert!(lookup(&tg_bad).is_err());
 
         // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
         // and never echoes invalid values in startup errors.

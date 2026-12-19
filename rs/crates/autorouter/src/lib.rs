@@ -23,6 +23,7 @@ pub mod handover;
 pub mod memory_identity;
 pub mod mind;
 pub mod mode_switch;
+pub mod npu_tool_gate;
 pub mod route_table;
 pub mod shadow;
 pub mod telemetry;
@@ -51,6 +52,9 @@ pub struct AutorouterConfig {
     pub enabled: bool,
     /// Minimum System 1 classifier confidence required to accept Rung 1 (default: `0.60`).
     pub s1_min_confidence: f32,
+    /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1`, default: `false`).
+    #[serde(default)]
+    pub npu_tool_gate_v1: bool,
 }
 
 impl Default for AutorouterConfig {
@@ -58,6 +62,7 @@ impl Default for AutorouterConfig {
         Self {
             enabled: false,
             s1_min_confidence: 0.60,
+            npu_tool_gate_v1: false,
         }
     }
 }
@@ -365,6 +370,46 @@ impl Autorouter {
                 privacy_locked_local: privacy_locked,
             },
         }
+    }
+    /// Route a single turn and, when `self.config.npu_tool_gate_v1` is `true`, apply the
+    /// `#4308` calibrated NPU web/tool gating policy to `TurnPlan::tools`.
+    ///
+    /// When `self.config.npu_tool_gate_v1` is `false` (default OFF), returns the exact
+    /// byte-identical `TurnPlan` from [`Self::route`] and `None` without consulting `npu_signals`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_with_npu_tool_gate<S1, Q, TP, T>(
+        &self,
+        req: &RouteRequest,
+        s1: &S1,
+        queue_provider: &Q,
+        thinking_policy: &TP,
+        telemetry: &mut T,
+        npu_signals: Option<&crate::npu_tool_gate::NpuToolGateSignals>,
+        message: &str,
+    ) -> (TurnPlan, Option<crate::npu_tool_gate::NpuToolGateDecision>)
+    where
+        S1: SystemOneClassifier,
+        Q: QueueDepthProvider,
+        TP: ThinkingPolicyProvider,
+        T: TelemetrySink,
+    {
+        let mut plan = self.route(req, s1, queue_provider, thinking_policy, telemetry);
+        if !self.config.npu_tool_gate_v1 {
+            return (plan, None);
+        }
+        let is_diary_or_local_only = req.project.is_diary
+            || req.project.is_diary_tainted
+            || req.features.has_diary_mention
+            || req.project.local_only_policy
+            || plan.category == Category::DiaryPrivate;
+        let decision = crate::npu_tool_gate::apply_npu_tool_gate_to_plan(
+            &mut plan,
+            true,
+            npu_signals,
+            message,
+            is_diary_or_local_only,
+        );
+        (plan, decision)
     }
 }
 
