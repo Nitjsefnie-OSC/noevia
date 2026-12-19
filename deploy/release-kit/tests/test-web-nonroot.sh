@@ -130,11 +130,18 @@ run_chk "reduced-root: fails if extra cap SETUID present" 1 env STUB_CTR_USER=0:
 run_chk "reduced-root: fails if CapDrop lacks ALL" 1 env STUB_CTR_USER=0:0 STUB_CAP_DROP="" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: fails if SecurityOpt lacks no-new-privileges" 1 env STUB_CTR_USER=0:0 STUB_SEC_OPT="" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: fails if Cmd lacks --require-hardened --root b" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
-run_chk "reduced-root: fails if /proc/1/status CapEff != 000000000000000b" 1 env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if /proc/1/status CapEff != 000000000000000b" 1 env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: never a silent fallback in default unprivileged mode" 1 env STUB_CTR_USER=0:0 bash "$CHK" cowork-web:test cowork-web-1
 
 # L1 hardening tests: CapAmb, anchored ALL, no-new-privileges=true, anchored --require-hardened
-run_chk "reduced-root: fails if CapAmb != 0000000000000000" 1 env STUB_CTR_USER=0:0 STUB_PROC1=CapPrm:t000000000000000bnCapEff:t000000000000000bnCapBnd:t000000000000000bnCapAmb:t0000000000000001nNoNewPrivs:t1n bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+cap_amb_out="$(PATH="$T/bin:$PATH" env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000001\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1 2>&1)" && cap_amb_rc=0 || cap_amb_rc=$?
+if [ "$cap_amb_rc" -eq 1 ] && grep -q "eff=000000000000000b:prm=000000000000000b:bnd=000000000000000b:amb=0000000000000001:nnp=1" <<<"$cap_amb_out"; then
+  echo "ok - reduced-root: fails specifically on CapAmb != 0000000000000000"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - reduced-root: fails specifically on CapAmb != 0000000000000000 (rc=$cap_amb_rc): $cap_amb_out" >&2
+  FAIL=$((FAIL + 1))
+fi
 run_chk "reduced-root: fails if CapDrop is NOT-ALL" 1 env STUB_CTR_USER=0:0 STUB_CAP_DROP="NOT-ALL " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: accepts no-new-privileges=true" 0 env STUB_CTR_USER=0:0 STUB_SEC_OPT="no-new-privileges=true " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: rejects unanchored --require-hardened-extra" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh --require-hardened-extra --root b " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
