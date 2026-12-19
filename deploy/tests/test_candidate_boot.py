@@ -8,14 +8,18 @@ and that the throwaway tokens are never printed. No real docker, image or networ
 import os
 import pathlib
 import shlex
+import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'deploy/tools/candidate-boot.sh'
 SHA = 'abcdef123456'
+REAL_RM = shutil.which('rm') or '/bin/rm'
 
 STUB = r'''#!/usr/bin/env bash
 # Records every docker call; answers from files in $STUB_DIR.
@@ -25,7 +29,57 @@ case "$1" in
     if [[ "$*" == *" -i "* ]]; then
       cat > "$STUB_DIR/stdin"
     fi
-    echo "stubcontainer"
+    if [[ "$*" == *"--entrypoint rm"* ]]; then
+      if [ "${STUB_DOCKER_RM_FAIL:-0}" = "1" ]; then
+        exit 1
+      fi
+      if [ "${STUB_DOCKER_RM_ACTUALLY_DELETE:-0}" = "1" ]; then
+        src=""
+        target=""
+        prev=""
+        for arg in "$@"; do
+          if [ "$prev" = "--mount" ]; then
+            IFS=, read -ra kvs <<<"$arg"
+            for kv in "${kvs[@]}"; do
+              case "$kv" in source=*) src="${kv#source=}" ;; esac
+            done
+          fi
+          case "$arg" in
+            /d/*) target="${arg#/d/}" ;;
+          esac
+          prev="$arg"
+        done
+        if [ -n "$src" ] && [ -n "$target" ]; then
+          "${STUB_REAL_RM:-/bin/rm}" -rf -- "$src/$target"
+        fi
+      fi
+      echo "stubrm"
+      exit 0
+    fi
+    cname=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--name" ]; then
+        cname="$arg"
+        break
+      fi
+      prev="$arg"
+    done
+    if [ "${STUB_FAIL_WEB_RUN:-0}" = "1" ] && [ -n "$cname" ] \
+      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]]; then
+      echo "simulated web run failure" >&2
+      exit 1
+    fi
+    if [ -n "$cname" ]; then
+      cid="cid-${cname}"
+      if [ -n "${STUB_STATE_DIR:-}" ]; then
+        mkdir -p "$STUB_STATE_DIR/ctr"
+        : > "$STUB_STATE_DIR/ctr/$cid"
+      fi
+      echo "$cid"
+    else
+      echo "stubcontainer"
+    fi
     exit 0
     ;;
   image)
@@ -35,7 +89,53 @@ case "$1" in
     fi
     exit 1
     ;;
-  volume) exit 0 ;;
+  volume)
+    case "${2:-}" in
+      create)
+        vname="${3:-}"
+        if [ -n "${STUB_STATE_DIR:-}" ] && [ -n "$vname" ]; then
+          mkdir -p "$STUB_STATE_DIR/vol"
+          : > "$STUB_STATE_DIR/vol/$vname"
+        fi
+        printf '%s\n' "$vname"
+        exit 0
+        ;;
+      rm)
+        shift 2
+        if [ -n "${STUB_STATE_DIR:-}" ]; then
+          for v in "$@"; do
+            "${STUB_REAL_RM:-/bin/rm}" -f -- "$STUB_STATE_DIR/vol/$v"
+          done
+        fi
+        exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  network)
+    case "${2:-}" in
+      create)
+        for last; do :; done
+        nid="net-${last}"
+        if [ -n "${STUB_STATE_DIR:-}" ]; then
+          mkdir -p "$STUB_STATE_DIR/net"
+          : > "$STUB_STATE_DIR/net/$nid"
+        fi
+        printf '%s\n' "$nid"
+        exit 0
+        ;;
+      rm)
+        shift 2
+        if [ -n "${STUB_STATE_DIR:-}" ]; then
+          for n in "$@"; do
+            "${STUB_REAL_RM:-/bin/rm}" -f -- "$STUB_STATE_DIR/net/$n"
+          done
+        fi
+        exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+    ;;
   inspect)
     if [[ "$*" == *"-worktree-helper"* ]]; then
       case "$*" in
@@ -78,10 +178,36 @@ case "$1" in
     exit "${STUB_EXEC_RC:-0}"
     ;;
   logs) cat "$STUB_DIR/logs" 2>/dev/null; exit 0 ;;
-  rm|network) exit 0 ;;
+  rm)
+    shift
+    if [ -n "${STUB_STATE_DIR:-}" ]; then
+      for arg in "$@"; do
+        case "$arg" in
+          -*) ;;
+          *) "${STUB_REAL_RM:-/bin/rm}" -f -- "$STUB_STATE_DIR/ctr/$arg" ;;
+        esac
+      done
+    fi
+    exit 0
+    ;;
   *) exit 1 ;;
 esac
 '''
+
+
+def mount_specs(argv):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == '--mount' and i + 1 < len(argv)]
+
+
+def parse_mount_spec(spec):
+    out = {}
+    for part in spec.split(','):
+        if '=' in part:
+            k, v = part.split('=', 1)
+            out[k] = v
+        else:
+            out[part] = True
+    return out
 
 
 class CandidateBootTests(unittest.TestCase):
@@ -104,20 +230,29 @@ class CandidateBootTests(unittest.TestCase):
     def answer(self, body):
         (self.dir / 'ready').write_text(body)
 
-    def run_script(self, *args, **env):
+    def make_env(self, stub_dir=None, bin_dir=None, **env):
+        sdir = pathlib.Path(stub_dir) if stub_dir else self.dir
+        bdir = pathlib.Path(bin_dir) if bin_dir else (self.dir / 'bin')
         full_env = dict(os.environ)
-        full_env['PATH'] = f"{self.dir / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
-        full_env['STUB_DIR'] = str(self.dir)
+        full_env['PATH'] = f"{bdir}{os.pathsep}{os.environ.get('PATH', '')}"
+        full_env['STUB_DIR'] = str(sdir)
+        full_env['STUB_REAL_RM'] = REAL_RM
         full_env.pop('CANDIDATE_FRONT', None)
         full_env.pop('CANDIDATE_WAIT_SECONDS', None)
         full_env.pop('CANDIDATE_EGRESS_IMAGE', None)
         full_env.pop('CANDIDATE_WORKTREE_HELPER_IMAGE', None)
+        full_env.pop('CANDIDATE_HARDENING_MODE', None)
         full_env['CANDIDATE_EGRESS'] = 'off'
         full_env.update(env)
+        return full_env
+
+    def run_script(self, *args, **env):
+        full_env = self.make_env(**env)
         return subprocess.run(['bash', str(SCRIPT), *args], capture_output=True, text=True, env=full_env, timeout=60)
 
-    def calls(self):
-        return (self.dir / 'calls').read_text().splitlines()
+    def calls(self, stub_dir=None):
+        sdir = pathlib.Path(stub_dir) if stub_dir else self.dir
+        return (sdir / 'calls').read_text().splitlines()
 
     def run_argv(self):
         runs = [c for c in self.calls() if c.startswith('run -d ')]
@@ -129,6 +264,30 @@ class CandidateBootTests(unittest.TestCase):
         found = [p.split('=', 1)[1] for p in pairs if p.startswith(key + '=')]
         self.assertEqual(len(found), 1, f'{key} passed {len(found)} times')
         return found[0]
+
+    def assert_throwaway_hardened(self, argv):
+        self.assertIn('--rm', argv)
+        self.assertIn('--pull=never', argv)
+        self.assertIn('--read-only', argv)
+        self.assertEqual(argv[argv.index('--network') + 1], 'none')
+        self.assertEqual(argv[argv.index('--user') + 1], '0:0')
+        self.assertEqual(argv[argv.index('--cap-drop') + 1], 'ALL')
+        cap_adds = {argv[i + 1] for i, a in enumerate(argv) if a == '--cap-add' and i + 1 < len(argv)}
+        self.assertEqual(cap_adds, {'CHOWN', 'FOWNER', 'DAC_OVERRIDE'})
+        self.assertIn('--security-opt', argv)
+        self.assertIn('no-new-privileges:true', argv)
+        self.assertEqual(argv[argv.index('--pids-limit') + 1], '64')
+        self.assertEqual(argv[argv.index('--memory') + 1], '64m')
+
+    def install_fake_id(self):
+        fake_id = self.dir / 'bin' / 'id'
+        fake_id.write_text('#!/usr/bin/env bash\necho "${STUB_ID_UID:-1000}"\n')
+        fake_id.chmod(0o755)
+
+    def install_fake_chown(self):
+        fake_chown = self.dir / 'bin' / 'chown'
+        fake_chown.write_text('#!/usr/bin/env bash\necho "$*" >> "$STUB_DIR/chown"\n')
+        fake_chown.chmod(0o755)
 
     def test_refuses_without_an_explicit_egress_choice(self):
         result = self.run_script(SHA, CANDIDATE_EGRESS='')
@@ -169,13 +328,15 @@ class CandidateBootTests(unittest.TestCase):
             self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
         else:
             self.assertEqual(len(setup_runs), 1, f'expected one throwaway install container, got {setup_runs}')
+            self.assert_throwaway_hardened(setup_runs[0])
             inst_cmd = ' '.join(setup_runs[0])
-            self.assertIn('--user 0:0', inst_cmd)
             self.assertIn('--entrypoint install', inst_cmd)
             self.assertIn('-d -m 0750 -o 10001 -g 1006 /d/key', inst_cmd)
             self.assertFalse((self.dir / 'install').exists(), 'non-root must not call host install')
         mount = next(a for a in native if a.endswith(':ro'))
-        self.assertFalse(pathlib.Path(mount.split(':')[0]).parent.exists(), 'the key directory is removed afterwards')
+        key_dir = pathlib.Path(mount.split(':')[0]).parent
+        self.assertFalse(key_dir.exists(), 'the key directory is removed afterwards')
+        self.assertFalse(key_dir.parent.exists(), 'the candidate temp dir is removed afterwards')
         self.assertTrue(any(c.startswith('network rm ') for c in calls))
         self.assertEqual(len([c for c in calls if c.startswith('rm -f')]), 2)
 
@@ -279,7 +440,6 @@ class CandidateBootTests(unittest.TestCase):
             self.assertGreaterEqual(len(value), 32)
             self.assertNotIn(value, result.stdout + result.stderr)
 
-
     def test_refuses_empty_or_root_config_user(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
         for bad_user in ('', '0', '0:0', 'root', 'Root', '+0', ':10001', '10001:0', '10001:root', '100 01:10001', '10001:10001:extra'):
@@ -355,9 +515,7 @@ class CandidateBootTests(unittest.TestCase):
     def test_egress_image_root_uses_host_install_and_nonroot_uses_container(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
         (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
-        fake_id = self.dir / 'bin' / 'id'
-        fake_id.write_text('#!/usr/bin/env bash\necho "${STUB_ID_UID:-0}"\n')
-        fake_id.chmod(0o755)
+        self.install_fake_id()
         res_root = self.run_script(SHA, CANDIDATE_EGRESS='', CANDIDATE_EGRESS_IMAGE='egress:test', STUB_ID_UID='0')
         self.assertEqual(res_root.returncode, 0, res_root.stderr)
         self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
@@ -367,19 +525,37 @@ class CandidateBootTests(unittest.TestCase):
         res_nonroot = self.run_script(SHA, CANDIDATE_EGRESS='', CANDIDATE_EGRESS_IMAGE='egress:test', STUB_ID_UID='1000')
         self.assertEqual(res_nonroot.returncode, 0, res_nonroot.stderr)
         self.assertFalse((self.dir / 'install').exists())
-        self.assertTrue(any('--entrypoint install' in c and '-d -m 0750 -o 10001 -g 1006 /d/key' in c for c in self.calls()))
+        inst_runs = [shlex.split(c) for c in self.calls() if '--entrypoint install' in c]
+        self.assertEqual(len(inst_runs), 1)
+        self.assert_throwaway_hardened(inst_runs[0])
+        self.assertIn('-d -m 0750 -o 10001 -g 1006 /d/key', ' '.join(inst_runs[0]))
 
-    def test_worktree_helper_image_boots_sealed_sidecar_and_cleans_up(self):
+    def test_worktree_helper_image_boots_sealed_sidecar_and_cleans_up_root_and_nonroot(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
-        res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test')
+        self.install_fake_id()
+        self.install_fake_chown()
+
+        # Non-root path: throwaway hardened container receives token over stdin, never leaks.
+        res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', STUB_ID_UID='1000')
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('helper qualified beside helper:test', res.stdout)
         calls = self.calls()
-        self.assertEqual(len([c for c in calls if c.startswith('volume create ')]), 2)
-        self.assertTrue(any(c.startswith('volume rm ') for c in calls))
+        self.assertFalse((self.dir / 'chown').exists(), 'non-root must not call host chown')
+
+        created_vols = [c.split()[2] for c in calls if c.startswith('volume create ')]
+        self.assertEqual(len(created_vols), 2)
+        for vol in created_vols:
+            self.assertRegex(vol, rf'^cowork-candidate-{SHA}-\d+-[0-9a-f]{{12}}-helper-(ws|sock)$')
+        vol_rm_calls = [shlex.split(c)[2:] for c in calls if c.startswith('volume rm ')]
+        removed_vols = [v for batch in vol_rm_calls for v in batch]
+        self.assertEqual(set(removed_vols), set(created_vols))
+        self.assertEqual(len(removed_vols), 2)
+
         detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
         self.assertEqual(len(detached), 2)
         helper, web = detached
+        self.assertIn('--pull=never', helper)
+        self.assertIn('--pull=never', web)
         self.assertIn('helper:test', helper)
         self.assertEqual(helper[helper.index('--user') + 1], '0:10001')
         self.assertEqual(helper[helper.index('--network') + 1], 'none')
@@ -391,15 +567,53 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(self.env_value(web, 'NOEVIA_CODE_WORKTREE_HELPER_SOCKET'), '/run/code-worktree-helper/helper.sock')
         self.assertEqual(self.env_value(web, 'NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE'), '/run/code-worktree-helper-secrets/token')
         self.assertTrue(any(a.endswith(':/run/code-worktree-helper:ro') for a in web))
-        self.assertTrue(any(a.endswith(':/run/code-worktree-helper-secrets/token:ro') for a in web))
-        if (self.dir / 'stdin').exists():
-            tok = (self.dir / 'stdin').read_text().strip()
-            self.assertGreaterEqual(len(tok), 32)
-            self.assertNotIn(tok, res.stdout + res.stderr)
-            self.assertNotIn(tok, '\n'.join(calls))
-        tok_mount = next(a for a in helper if a.endswith(':/run/code-worktree-helper-secrets/token:ro'))
-        self.assertFalse(pathlib.Path(tok_mount.split(':')[0]).parent.exists(), 'helper temp dir removed afterwards')
-        self.assertEqual(len([c for c in calls if c.startswith('rm -f ')]), 2)
+
+        helper_tok_mounts = [
+            parse_mount_spec(m) for m in mount_specs(helper)
+            if parse_mount_spec(m).get('target') == '/run/code-worktree-helper-secrets/token'
+        ]
+        web_tok_mounts = [
+            parse_mount_spec(m) for m in mount_specs(web)
+            if parse_mount_spec(m).get('target') == '/run/code-worktree-helper-secrets/token'
+        ]
+        self.assertEqual(len(helper_tok_mounts), 1)
+        self.assertEqual(len(web_tok_mounts), 1)
+        for m in (helper_tok_mounts[0], web_tok_mounts[0]):
+            self.assertEqual(m.get('type'), 'bind')
+            self.assertTrue(m.get('readonly'))
+            self.assertTrue(m['source'].endswith('/helper/token'))
+        helper_dir = pathlib.Path(helper_tok_mounts[0]['source']).parent
+        self.assertFalse(helper_dir.exists(), 'helper temp dir removed afterwards')
+        self.assertFalse(helper_dir.parent.exists(), 'candidate temp dir removed afterwards')
+
+        # Unconditional check that token went over stdin to hardened sh container and never leaked.
+        self.assertTrue((self.dir / 'stdin').exists(), 'non-root helper token must be passed over stdin')
+        tok = (self.dir / 'stdin').read_text().strip()
+        self.assertGreaterEqual(len(tok), 32)
+        self.assertRegex(tok, r'^[0-9a-f]{48}$')
+        self.assertNotIn(tok, res.stdout + res.stderr)
+        self.assertNotIn(tok, '\n'.join(calls))
+        sh_runs = [shlex.split(c) for c in calls if '--entrypoint sh' in c]
+        self.assertEqual(len(sh_runs), 1)
+        self.assert_throwaway_hardened(sh_runs[0])
+        self.assertIn('-i', sh_runs[0])
+        self.assertIn('-c set -C && umask 0337 && cat > /d/token && chown 0:10001 /d/token && chmod 0440 /d/token', ' '.join(sh_runs[0]))
+
+        rm_calls = [c.split()[2] for c in calls if c.startswith('rm -f ')]
+        expected_cids = {f"cid-{argv[argv.index('--name') + 1]}" for argv in detached}
+        self.assertEqual(set(rm_calls), expected_cids)
+
+        # Root path: host writes token directly without throwaway sh container and chowns 0:10001.
+        (self.dir / 'calls').write_text('')
+        (self.dir / 'stdin').unlink()
+        res_root = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', STUB_ID_UID='0')
+        self.assertEqual(res_root.returncode, 0, res_root.stderr)
+        root_calls = self.calls()
+        self.assertFalse((self.dir / 'stdin').exists(), 'root path must not use throwaway stdin container')
+        self.assertFalse(any('--entrypoint sh' in c for c in root_calls))
+        chown_log = (self.dir / 'chown').read_text()
+        self.assertIn('0:10001 ', chown_log)
+        self.assertIn('/helper/token', chown_log)
 
     def test_worktree_helper_image_rejects_reduced_root_before_docker(self):
         res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', CANDIDATE_HARDENING_MODE='reduced-root')
@@ -412,8 +626,378 @@ class CandidateBootTests(unittest.TestCase):
         res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', STUB_HELPER_RUNNING='false')
         self.assertEqual(res.returncode, 1)
         self.assertIn('not running', res.stderr)
-        self.assertTrue(any(c.startswith('volume rm ') for c in self.calls()))
-        self.assertEqual(len([c for c in self.calls() if c.startswith('rm -f ')]), 2)
+        calls = self.calls()
+        created_vols = [c.split()[2] for c in calls if c.startswith('volume create ')]
+        removed_vols = [v for c in calls if c.startswith('volume rm ') for v in shlex.split(c)[2:]]
+        self.assertEqual(len(created_vols), 2)
+        self.assertEqual(set(removed_vols), set(created_vols))
+        self.assertEqual(len([c for c in calls if c.startswith('rm -f ')]), 2)
+
+    def test_worktree_helper_fails_when_helper_checker_fails_and_cleans_up_exact_resources(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(
+            SHA,
+            CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+            STUB_HELPER_RUNNING='true',
+            STUB_HELPER_USER='0:0',
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('helper_check_fail=user_mismatch', res.stderr)
+        calls = self.calls()
+        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        self.assertEqual(len(detached), 2)
+        helper_mounts = [
+            parse_mount_spec(m) for m in mount_specs(detached[0])
+            if parse_mount_spec(m).get('target') == '/run/code-worktree-helper-secrets/token'
+        ]
+        helper_dir = pathlib.Path(helper_mounts[0]['source']).parent
+        self.assertFalse(helper_dir.exists(), 'helper dir cleaned up on checker failure')
+        self.assertFalse(helper_dir.parent.exists(), 'candidate temp dir cleaned up on checker failure')
+        created_vols = [c.split()[2] for c in calls if c.startswith('volume create ')]
+        removed_vols = [v for c in calls if c.startswith('volume rm ') for v in shlex.split(c)[2:]]
+        self.assertEqual(len(created_vols), 2)
+        self.assertEqual(set(removed_vols), set(created_vols))
+        rm_cids = [c.split()[2] for c in calls if c.startswith('rm -f ')]
+        expected_cids = {f"cid-{argv[argv.index('--name') + 1]}" for argv in detached}
+        self.assertEqual(set(rm_cids), expected_cids)
+
+    def test_rm_host_dir_fallback_executes_hardened_container_and_cleans_up(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+        fake_rm = self.dir / 'bin' / 'rm'
+        fake_rm.write_text(
+            '#!/usr/bin/env bash\n'
+            'for arg in "$@"; do\n'
+            '  case "$arg" in\n'
+            '    */cowork-candidate-*/egress)\n'
+            '      if [ ! -f "$STUB_DIR/rm_egress_failed" ]; then\n'
+            '        : > "$STUB_DIR/rm_egress_failed"\n'
+            '        exit 1\n'
+            '      fi ;;\n'
+            '    */cowork-candidate-*/helper)\n'
+            '      if [ ! -f "$STUB_DIR/rm_helper_failed" ]; then\n'
+            '        : > "$STUB_DIR/rm_helper_failed"\n'
+            '        exit 1\n'
+            '      fi ;;\n'
+            '  esac\n'
+            'done\n'
+            f'exec {shlex.quote(REAL_RM)} "$@"\n'
+        )
+        fake_rm.chmod(0o755)
+
+        res = self.run_script(
+            SHA,
+            CANDIDATE_EGRESS='',
+            CANDIDATE_EGRESS_IMAGE='egress:test',
+            CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+            STUB_DOCKER_RM_ACTUALLY_DELETE='1',
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.calls()
+        rm_runs = [shlex.split(c) for c in calls if '--entrypoint rm' in c]
+        self.assertEqual(len(rm_runs), 2, f'expected two rm_host_dir fallback runs, got {rm_runs}')
+        for run in rm_runs:
+            self.assert_throwaway_hardened(run)
+            self.assertIn('--', run)
+            mounts = [parse_mount_spec(m) for m in mount_specs(run)]
+            self.assertEqual(len(mounts), 1)
+            self.assertEqual(mounts[0]['type'], 'bind')
+            self.assertEqual(mounts[0]['target'], '/d')
+            src = pathlib.Path(mounts[0]['source'])
+            self.assertFalse(src.exists(), f'{src} must be removed after fallback')
+            self.assertFalse(src.parent.exists(), f'{src.parent} must be removed after fallback')
+        joined = [' '.join(r) for r in rm_runs]
+        self.assertTrue(any('-rf -- /d/key' in j for j in joined))
+        self.assertTrue(any('-rf -- /d/token' in j for j in joined))
+
+    def test_rm_host_dir_failure_warns_loudly_and_exits_nonzero_when_token_may_remain(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        fake_rm = self.dir / 'bin' / 'rm'
+        fake_rm.write_text(
+            '#!/usr/bin/env bash\n'
+            'for arg in "$@"; do\n'
+            '  case "$arg" in\n'
+            '    */cowork-candidate-*/helper)\n'
+            '      echo "$arg" > "$STUB_DIR/leftover_helper_dir"\n'
+            '      exit 1 ;;\n'
+            '  esac\n'
+            'done\n'
+            f'exec {shlex.quote(REAL_RM)} "$@"\n'
+        )
+        fake_rm.chmod(0o755)
+        try:
+            res = self.run_script(
+                SHA,
+                CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                STUB_DOCKER_RM_FAIL='1',
+            )
+            self.assertEqual(res.returncode, 1, f'expected non-zero exit when token dir remains; stdout={res.stdout!r} stderr={res.stderr!r}')
+            self.assertIn('WARNING: failed to remove temp dir', res.stderr)
+            self.assertIn('helper token file may remain', res.stderr)
+        finally:
+            if (self.dir / 'leftover_helper_dir').exists():
+                leftover = pathlib.Path((self.dir / 'leftover_helper_dir').read_text().strip())
+                if leftover.parent.exists() and leftover.parent.name.startswith('cowork-candidate-'):
+                    shutil.rmtree(leftover.parent, ignore_errors=True)
+
+    def test_ignores_hostile_tmpdir_bad_symlink_and_prod_paths(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+        real_target = self.dir / 'sym_target'
+        real_target.mkdir()
+        sym_tmpdir = self.dir / 'sym_tmpdir'
+        sym_tmpdir.symlink_to(real_target)
+        canonical_tmp = str(pathlib.Path('/tmp').resolve())
+
+        for hostile in ('relative:bad/path', str(sym_tmpdir), '/mnt/docker/appdata/cowork', '/var/lib/noevia-diary'):
+            (self.dir / 'calls').write_text('')
+            res = self.run_script(
+                SHA,
+                CANDIDATE_EGRESS='',
+                CANDIDATE_EGRESS_IMAGE='egress:test',
+                CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                TMPDIR=hostile,
+            )
+            self.assertEqual(res.returncode, 0, f'hostile TMPDIR={hostile!r}: {res.stderr}')
+            calls = self.calls()
+            for c in calls:
+                self.assertNotIn(hostile, c, f'hostile TMPDIR {hostile!r} leaked into docker call: {c}')
+                self.assertNotIn(str(real_target), c)
+            setup_runs = [shlex.split(c) for c in calls if '--rm' in shlex.split(c)]
+            for run in setup_runs:
+                for spec in mount_specs(run):
+                    src = parse_mount_spec(spec)['source']
+                    self.assertTrue(src.startswith(f'{canonical_tmp}/cowork-candidate-'), f'unexpected bind source: {src}')
+                    self.assertNotIn(':', src)
+        self.assertEqual(list(real_target.iterdir()), [], 'symlinked TMPDIR target must remain untouched')
+
+    def test_refuses_bad_symlink_prod_and_wrong_mode_candidate_temp_dir(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        real_target = self.dir / 'real_dir'
+        real_target.mkdir(mode=0o700)
+        sym_dir = self.dir / 'cowork-candidate-sym'
+        sym_dir.symlink_to(real_target)
+        bad_mode_dir = pathlib.Path(tempfile.mkdtemp(prefix='cowork-candidate-badmode-', dir='/tmp'))
+        bad_mode_dir.chmod(0o755)
+        fake_mktemp = self.dir / 'bin' / 'mktemp'
+        fake_mktemp.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$STUB_MKTEMP_OUT"\n')
+        fake_mktemp.chmod(0o755)
+
+        bad_cases = [
+            'relative/cowork-candidate-1234',
+            '/tmp/cowork-candidate-bad:colon',
+            str(sym_dir),
+            '/mnt/docker/cowork-candidate-1234',
+            '/mnt/user/cowork-candidate-1234',
+            '/mnt/disk1/cowork-candidate-1234',
+            '/var/lib/noevia-diary/cowork-candidate-1234',
+            str(bad_mode_dir),
+        ]
+        try:
+            for bad_dir in bad_cases:
+                (self.dir / 'calls').write_text('')
+                res = self.run_script(
+                    SHA,
+                    CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                    STUB_MKTEMP_OUT=bad_dir,
+                )
+                self.assertEqual(res.returncode, 2, f'expected exit 2 for mktemp={bad_dir!r}, got {res.returncode}: {res.stderr}')
+                self.assertFalse(any(c.startswith('run ') for c in self.calls()), f'docker run called for bad dir {bad_dir!r}: {self.calls()}')
+            self.assertTrue(real_target.exists(), 'symlink target must not be deleted')
+            self.assertTrue(bad_mode_dir.exists(), 'rejected dir must not be deleted')
+        finally:
+            shutil.rmtree(bad_mode_dir, ignore_errors=True)
+
+    def test_refuses_bad_image_refs_and_missing_local_image(self):
+        bad_refs = [
+            '--privileged',
+            '-v=/:/d',
+            'bad image:latest',
+            'img;rm',
+            '../evil:1',
+            ':notag',
+            'repo//double:1',
+        ]
+        for ref in bad_refs:
+            (self.dir / 'calls').write_text('')
+            r1 = self.run_script(SHA, ref)
+            self.assertEqual(r1.returncode, 2, f'candidate ref {ref!r}: {r1.stderr}')
+            self.assertEqual(self.calls(), [])
+            r2 = self.run_script(SHA, CANDIDATE_EGRESS='', CANDIDATE_EGRESS_IMAGE=ref)
+            self.assertEqual(r2.returncode, 2, f'egress ref {ref!r}: {r2.stderr}')
+            self.assertEqual(self.calls(), [])
+            r3 = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE=ref)
+            self.assertEqual(r3.returncode, 2, f'helper ref {ref!r}: {r3.stderr}')
+            self.assertEqual(self.calls(), [])
+
+        # Missing local image fails before creating containers, volumes, networks, or temp dirs.
+        (self.dir / 'calls').write_text('')
+        r_missing = self.run_script(
+            SHA,
+            CANDIDATE_EGRESS='',
+            CANDIDATE_EGRESS_IMAGE='egress:missing',
+            CANDIDATE_WORKTREE_HELPER_IMAGE='helper:missing',
+            STUB_IMAGE_INSPECT_RC='1',
+        )
+        self.assertEqual(r_missing.returncode, 1)
+        self.assertIn('not present locally', r_missing.stderr)
+        self.assertFalse(any(c.startswith(('run ', 'volume ', 'network ')) for c in self.calls()))
+
+    def test_concurrent_runs_do_not_delete_each_others_resources(self):
+        state_dir = self.dir / 'shared_state'
+        state_dir.mkdir()
+        dir1 = self.dir / 'run1'
+        dir2 = self.dir / 'run2'
+        dir3 = self.dir / 'run3'
+        for d in (dir1, dir2, dir3):
+            d.mkdir()
+            (d / 'calls').write_text('')
+            (d / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+
+        # Run 1 starts and waits for readiness while Run 2 (succeeds) and Run 3 (fails mid-start) run concurrently.
+        (dir1 / 'ready').write_text('')
+        p1 = subprocess.Popen(
+            ['bash', str(SCRIPT), SHA],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=self.make_env(
+                stub_dir=dir1,
+                CANDIDATE_EGRESS='',
+                CANDIDATE_EGRESS_IMAGE='egress:test',
+                CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                CANDIDATE_WAIT_SECONDS='30',
+                STUB_STATE_DIR=str(state_dir),
+            ),
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if any(c.startswith('exec ') for c in self.calls(dir1)):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(any(c.startswith('exec ') for c in self.calls(dir1)), 'run1 never reached readiness loop')
+
+            r1_ctrs = {p.name for p in (state_dir / 'ctr').iterdir()}
+            r1_nets = {p.name for p in (state_dir / 'net').iterdir()}
+            r1_vols = {p.name for p in (state_dir / 'vol').iterdir()}
+            self.assertEqual(len(r1_ctrs), 3)
+            self.assertEqual(len(r1_nets), 1)
+            self.assertEqual(len(r1_vols), 2)
+
+            # Run 2 runs to completion while Run 1 is live.
+            (dir2 / 'ready').write_text('{"ready":true,"version":"%s"}' % SHA)
+            r2 = subprocess.run(
+                ['bash', str(SCRIPT), SHA],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=self.make_env(
+                    stub_dir=dir2,
+                    CANDIDATE_EGRESS='',
+                    CANDIDATE_EGRESS_IMAGE='egress:test',
+                    CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                    STUB_STATE_DIR=str(state_dir),
+                ),
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            # Run 1's resources must still be intact.
+            self.assertEqual({p.name for p in (state_dir / 'ctr').iterdir()}, r1_ctrs)
+            self.assertEqual({p.name for p in (state_dir / 'net').iterdir()}, r1_nets)
+            self.assertEqual({p.name for p in (state_dir / 'vol').iterdir()}, r1_vols)
+
+            # Run 3 fails when starting web container; must clean up only its own created egress/helper/net/vols.
+            r3 = subprocess.run(
+                ['bash', str(SCRIPT), SHA],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=self.make_env(
+                    stub_dir=dir3,
+                    CANDIDATE_EGRESS='',
+                    CANDIDATE_EGRESS_IMAGE='egress:test',
+                    CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                    STUB_FAIL_WEB_RUN='1',
+                    STUB_STATE_DIR=str(state_dir),
+                ),
+            )
+            self.assertNotEqual(r3.returncode, 0)
+            r3_rm_cids = [c.split()[2] for c in self.calls(dir3) if c.startswith('rm -f ')]
+            self.assertEqual(len(r3_rm_cids), 2, f'run3 should only remove its 2 created containers, got {r3_rm_cids}')
+            self.assertTrue(set(r3_rm_cids).isdisjoint(r1_ctrs))
+            # Run 1's resources must STILL be intact.
+            self.assertEqual({p.name for p in (state_dir / 'ctr').iterdir()}, r1_ctrs)
+            self.assertEqual({p.name for p in (state_dir / 'net').iterdir()}, r1_nets)
+            self.assertEqual({p.name for p in (state_dir / 'vol').iterdir()}, r1_vols)
+
+            # Now let Run 1 finish and verify full cleanup.
+            (dir1 / 'ready').write_text('{"ready":true,"version":"%s"}' % SHA)
+            out1, err1 = p1.communicate(timeout=15)
+            self.assertEqual(p1.returncode, 0, err1)
+            self.assertEqual(list((state_dir / 'ctr').iterdir()), [])
+            self.assertEqual(list((state_dir / 'net').iterdir()), [])
+            self.assertEqual(list((state_dir / 'vol').iterdir()), [])
+        finally:
+            if p1.poll() is None:
+                p1.kill()
+                p1.wait()
+
+    def test_sigint_and_sigterm_trigger_cleanup_during_sleep(self):
+        for sig, expected_rc in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            sdir = self.dir / f'sig_{sig.name}'
+            sdir.mkdir()
+            (sdir / 'calls').write_text('')
+            (sdir / 'logs').write_text('')
+            (sdir / 'ready').write_text('')
+            p = subprocess.Popen(
+                ['bash', str(SCRIPT), SHA],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=self.make_env(
+                    stub_dir=sdir,
+                    CANDIDATE_EGRESS='',
+                    CANDIDATE_EGRESS_IMAGE='egress:test',
+                    CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                    CANDIDATE_WAIT_SECONDS='30',
+                ),
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if any(c.startswith('exec ') for c in self.calls(sdir)):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(any(c.startswith('exec ') for c in self.calls(sdir)), f'{sig.name}: never entered wait loop')
+                time.sleep(0.1)
+                t0 = time.monotonic()
+                p.send_signal(sig)
+                out, err = p.communicate(timeout=10)
+                dt = time.monotonic() - t0
+                self.assertEqual(p.returncode, expected_rc, f'{sig.name}: rc={p.returncode} err={err!r}')
+                self.assertLess(dt, 5.0, f'{sig.name} took too long ({dt:.2f}s)')
+                calls = self.calls(sdir)
+                detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+                self.assertEqual(len(detached), 3)
+                rm_cids = [c.split()[2] for c in calls if c.startswith('rm -f ')]
+                expected_cids = {f"cid-{argv[argv.index('--name') + 1]}" for argv in detached}
+                self.assertEqual(set(rm_cids), expected_cids)
+                self.assertTrue(any(c.startswith('network rm ') for c in calls))
+                created_vols = [c.split()[2] for c in calls if c.startswith('volume create ')]
+                removed_vols = [v for c in calls if c.startswith('volume rm ') for v in shlex.split(c)[2:]]
+                self.assertEqual(set(removed_vols), set(created_vols))
+                helper_mounts = [
+                    parse_mount_spec(m) for m in mount_specs(detached[1])
+                    if parse_mount_spec(m).get('target') == '/run/code-worktree-helper-secrets/token'
+                ]
+                helper_dir = pathlib.Path(helper_mounts[0]['source']).parent
+                self.assertFalse(helper_dir.exists(), f'{sig.name}: helper dir not cleaned up')
+                self.assertFalse(helper_dir.parent.exists(), f'{sig.name}: cand temp dir not cleaned up')
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+
 
 if __name__ == '__main__':
     unittest.main()
