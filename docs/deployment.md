@@ -312,6 +312,45 @@ model-manager restart never touches it. Its contract is in the pinned Rust
 - Every `GATE_*` limit is optional (`.env.example` lists them with their defaults). An invalid
   value stops the gate before it listens, and the error names the variable, never its value.
 
+**Client auth headers.**
+
+Interactive clients talking directly to the inference gate must identify their lane using the
+gate's class headers (source: `rs/bins/noevia-inference-gate/src/queue.rs`):
+
+- `X-Noevia-Class: user`
+- `X-Noevia-Class-Token: <token>`
+
+Sending `Authorization: Bearer <token>` alone does **not** select a gate lane. Without a valid
+`X-Noevia-Class-Token`, the gate treats the caller as unproven and classes it as `background`,
+which returns `409 automated_load_denied` when `INFERENCE_GATE_AUTOMATED_NO_LOAD` blocks automated
+loads (for example, when interactive load is present or a requested model is unloaded/sleeping).
+
+Configured lane tokens and ceilings:
+
+- `INFERENCE_GATE_USER_TOKEN` — allows up to `user` (interactive).
+- `INFERENCE_GATE_HERMES_AGENT_TOKEN` — allows up to `agent` (treated as interactive unless the
+  caller explicitly sends `X-Noevia-Class: background`).
+- `INFERENCE_GATE_AGENT_TOKEN` — allows up to `agent` (restricted as automated by
+  `INFERENCE_GATE_AUTOMATED_NO_LOAD`).
+- Missing, invalid, or duplicate `X-Noevia-Class` / `X-Noevia-Class-Token` headers fall back to
+  `background`.
+
+Generic client configuration example (placeholders only):
+
+```json
+{
+  "base_url": "http://<gate-address>:<gate-port>/v1",
+  "headers": {
+    "Authorization": "Bearer <api-key-placeholder>",
+    "X-Noevia-Class": "user",
+    "X-Noevia-Class-Token": "<inference-gate-user-token-placeholder>"
+  }
+}
+```
+
+Use an equivalent HTTP header block for CLI or ACP clients that configure an OpenAI-compatible
+provider directly against the gate.
+
 **Release.**
 
 - Release the core gate client (noevia-core), the model manager image that ships the gate
