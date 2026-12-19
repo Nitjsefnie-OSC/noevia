@@ -102,6 +102,8 @@ echo "\$*" >> "$ssh_log"
 # Drain stdin (tar stream or remote build script) and emit version.json on the build step.
 cat >/dev/null
 case "\$*" in
+  *"df -Pk"*)
+    df -Pk -- "/" | awk 'NR==2 {print \$4}' ;;
   *"bash -s --"*)
     # Re-parse the remote command the way the remote login shell would, and record its argv.
     remote_cmd="\${@: -1}"
@@ -111,6 +113,17 @@ case "\$*" in
 esac
 SHIM
 chmod +x "$work/bin/ssh"
+cat > "$work/bin/df" <<'DFSHIM'
+#!/usr/bin/env bash
+avail="${FAKE_DF_AVAIL_KIB:-1048576}"
+if [ "${FAKE_DF_FAIL:-0}" = "1" ]; then
+  echo "df: simulated failure" >&2
+  exit 1
+fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/fake 2097152 1048576 %s 50%% /\n' "$avail"
+DFSHIM
+chmod +x "$work/bin/df"
 
 : > "$log"; : > "$ssh_log"
 NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --ssh-opt -p --ssh-opt 2222 --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
@@ -185,6 +198,24 @@ printf '2\n' > "$work/supcheck.rc"
 NOEVIA_READ_TOKEN= bash "$script" "$sha" "$work/sup" >/dev/null 2>&1; rc=$?
 check "#4205: non-zero exit under WEB_SUPERVISOR_TEST_FAIL_HARDENING=1 (test hook compiled in) fails the image build" '[ $rc -ne 0 ]'
 printf '0\n' > "$work/supcheck.rc"
+
+# Disk-space precheck before copying the release tree to --build-host.
+tree_kib="$(du -sk "$work/mono" | awk '{print $1}')"
+need_kib=$(( tree_kib * 3 ))
+: > "$log"; : > "$ssh_log"
+FAKE_DF_AVAIL_KIB=$(( need_kib - 1 )) NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck refuses copy when free space is below 3x tree size" \
+  '[ $rc -eq 2 ] && grep -q "insufficient disk space" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+FAKE_DF_AVAIL_KIB="$need_kib" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck allows copy when free space equals 3x tree size" \
+  '[ $rc -eq 0 ] && grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+FAKE_DF_AVAIL_KIB="not-a-number" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck fails closed on unreadable df output" \
+  '[ $rc -eq 2 ] && grep -q "could not determine free disk space" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
 
 echo "passed=$passes failed=$fails"
 [ "$fails" -eq 0 ]
