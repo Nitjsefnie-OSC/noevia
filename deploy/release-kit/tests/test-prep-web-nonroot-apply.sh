@@ -484,7 +484,7 @@ printf 'TOP_SECRET_R2M2
 ' > "$T/root/dir/secret_tgt.txt"
 chmod 0600 "$T/root/dir/secret_tgt.txt"
 P_R2M2="$T/p_r2m2.tsv"; R_R2M2="$T/r_r2m2.tsv"
-P_R2M2_SHA="$(make_pair "$P_R2M2" "$R_R2M2"   "$(printf 'CHOWN_CHMOD	offsite_backup_key	%s:%s	0600	%s:%s	0440	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/secret_tgt.txt")")"
+P_R2M2_SHA="$(make_pair "$P_R2M2" "$R_R2M2"   "$(printf 'CHOWN_CHMOD	offsite_backup_key	%s:%s	0600	%s:%s	0400	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/secret_tgt.txt")")"
 run_t_match "R2-M2: apply refuses --journal equal to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/root/dir/secret_tgt.txt"
 ln "$T/root/dir/secret_tgt.txt" "$T/j_tgt_hl"
 run_t_match "R2-M2: apply refuses --journal hardlinked to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/j_tgt_hl"
@@ -618,6 +618,27 @@ for bad_wt_m in 0640 0400 0660 0444; do
     "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t%s:%s\t%s\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$bad_wt_m" "$WT_TOK")")"
   run_t_match "Stage-3 WAL: apply rejects non-0440 target mode ${bad_wt_m} on code_worktree_helper_token" 1 "code_worktree_helper_token_mode_must_be_0440" \
     env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WTB" --plan-sha256 "$P_WTB_SHA" --restore "$R_WTB" --allow-root "$T/root"
+done
+
+# 21. Stage-3 reader-derived policy: apply.py enforces owner-only 0400 on web-only secrets (rejects 0440/0640)
+WO_DIR="$T/root/config"
+mkdir -p "$WO_DIR"
+for wo_cat in offsite_backup_key hermes_dashboard_token n8n_owner_login project_store_token; do
+  WO_F="$WO_DIR/${wo_cat}.sec"
+  printf 'synthetic-web-only-secret\n' > "$WO_F"
+  chmod 0600 "$WO_F"
+  for bad_wo_m in 0440 0640; do
+    P_WOB="$T/p_wob_${wo_cat}_${bad_wo_m}.tsv"; R_WOB="$T/r_wob_${wo_cat}_${bad_wo_m}.tsv"
+    P_WOB_SHA="$(make_pair "$P_WOB" "$R_WOB" \
+      "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0600\t%s:%s\t%s\t%s' "$wo_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$bad_wo_m" "$WO_F")")"
+    run_t_match "Stage-3 policy: apply rejects ${bad_wo_m} on web-only ${wo_cat}" 1 "${wo_cat}_mode_must_be_owner_only_0400" \
+      env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WOB" --plan-sha256 "$P_WOB_SHA" --restore "$R_WOB" --allow-root "$T/root"
+  done
+  P_WOK="$T/p_wok_${wo_cat}.tsv"; R_WOK="$T/r_wok_${wo_cat}.tsv"
+  P_WOK_SHA="$(make_pair "$P_WOK" "$R_WOK" \
+    "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0600\t%s:%s\t0400\t%s' "$wo_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WO_F")")"
+  run_t_match "Stage-3 policy: apply accepts 0400 on web-only ${wo_cat}" 0 "web_nonroot_prep=ok mode=apply applied=1" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WOK" --plan-sha256 "$P_WOK_SHA" --restore "$R_WOK" --allow-root "$T/root"
 done
 
 echo "test-prep-web-nonroot-apply: $PASS passed, $FAIL failed"

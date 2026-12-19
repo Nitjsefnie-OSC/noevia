@@ -21,7 +21,7 @@ fi
 subcmd="${1:-}"
 case "$subcmd" in
   check|plan) shift ;;
-  apply|restore)
+  apply|restore|policy)
     shift
     exec python3 "$HERE/prep-web-nonroot-apply.py" "$subcmd" "$@"
     ;;
@@ -374,14 +374,20 @@ backup_key_src=""
 diary_src=""
 hermes_tok_src=""
 n8n_login_src=""
+project_store_tok_src=""
 tick_tok_src=""
 worktree_helper_tok_src=""
 egress_ctrl_src=""
 egress_ctrl_mounted=0
 
+project_store_tok_target="$(trim_ws "$(service_env_val "web" "NOEVIA_PROJECT_STORE_TOKEN_FILE")")"
+
 while IFS=$'\t' read -r hsrc raw_tgt; do
   [ -n "${hsrc:-}" ] && [ -n "${raw_tgt:-}" ] || continue
   hsrc="$(anchor_relative_to_compose "$hsrc")"
+  if [ -n "$project_store_tok_target" ] && [ "$raw_tgt" = "$project_store_tok_target" ]; then
+    project_store_tok_src="$hsrc"
+  fi
   case "$raw_tgt" in
     /app/server/ui-data) state_web_src="$hsrc" ;;
     /offsite) offsite_src="$hsrc" ;;
@@ -427,6 +433,34 @@ else
     egress_gid="1006"
   fi
 fi
+
+# Load derived secret-file ownership & mode policy from the single table in prep-web-nonroot-apply.py.
+declare -A SEC_POLICY_KIND=()
+declare -A SEC_OWNER_UID=()
+declare -A SEC_OWNER_GID=()
+declare -A SEC_PLAN_MODE=()
+declare -A SEC_CHECK_MODES=()
+declare -A SEC_MIN_SIZE=()
+declare -A SEC_MAX_SIZE=()
+
+policy_egress_gid="$egress_gid"
+if [[ ! "$policy_egress_gid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$policy_egress_gid" -gt 4294967294 ]; then
+  policy_egress_gid="1006"
+fi
+if ! policy_tsv="$(python3 "$HERE/prep-web-nonroot-apply.py" policy --uid "$want_uid" --gid "$want_gid" --egress-gid "$policy_egress_gid" --format tsv)"; then
+  echo "web_nonroot_prep_fail=secret_policy_load_failed" >&2
+  exit 1
+fi
+while IFS=$'\t' read -r p_cat p_kind _p_readers _p_writer p_uid p_gid p_plan_m p_check_ms p_min_sz p_max_sz; do
+  [ -n "${p_cat:-}" ] || continue
+  SEC_POLICY_KIND["$p_cat"]="$p_kind"
+  SEC_OWNER_UID["$p_cat"]="$p_uid"
+  SEC_OWNER_GID["$p_cat"]="$p_gid"
+  SEC_PLAN_MODE["$p_cat"]="$p_plan_m"
+  SEC_CHECK_MODES["$p_cat"]="$p_check_ms"
+  SEC_MIN_SIZE["$p_cat"]="$p_min_sz"
+  SEC_MAX_SIZE["$p_cat"]="$p_max_sz"
+done <<<"$policy_tsv"
 
 # Canonicalized Diary exclusion guard: refuses raw or symlink-resolved paths into any Diary mount/root
 is_diary_canon_path() {
@@ -837,8 +871,13 @@ if [ "$subcmd" = plan ]; then
   }
 
   plan_secret_file() {
-    local cat="$1" p="$2" want_m="$3"
+    local cat="$1" p="$2"
     [ -n "$p" ] || return 0
+    local want_u="${SEC_OWNER_UID[$cat]:-}" want_g="${SEC_OWNER_GID[$cat]:-}" want_m="${SEC_PLAN_MODE[$cat]:-}"
+    if [ -z "$want_u" ] || [ -z "$want_g" ] || [ -z "$want_m" ]; then
+      echo "web_nonroot_prep_fail=${cat}:missing_secret_policy" >&2
+      exit 1
+    fi
     p="$(anchor_relative_to_compose "$p")"
     if is_diary_canon_path "$p"; then
       echo "web_nonroot_prep_fail=diary_path_forbidden_in_plan:${cat}" >&2
@@ -869,8 +908,8 @@ if [ "$subcmd" = plan ]; then
         exit 1
         ;;
       REG)
-        if [ "${u}:${g}" != "0:${want_gid}" ] || [ "$m" != "$want_m" ]; then
-          emit_change "CHOWN_CHMOD" "$cat" "${u}:${g}" "$m" "0:${want_gid}" "$want_m" "$p"
+        if [ "${u}:${g}" != "${want_u}:${want_g}" ] || [ "$m" != "$want_m" ]; then
+          emit_change "CHOWN_CHMOD" "$cat" "${u}:${g}" "$m" "${want_u}:${want_g}" "$want_m" "$p"
         fi
         ;;
       *)
@@ -895,26 +934,30 @@ if [ "$subcmd" = plan ]; then
 
     plan_recursive_dir "state_web" "$state_web_src" 0
     plan_recursive_dir "offsite" "$offsite_src" 1
-    plan_secret_file "offsite_backup_key" "$backup_key_src" "0440"
-    plan_secret_file "hermes_dashboard_token" "$hermes_tok_src" "0440"
-    plan_secret_file "n8n_owner_login" "$n8n_login_src" "0440"
-    plan_secret_file "tick_executor_token" "$tick_tok_src" "0640"
-    plan_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" "0440"
+    plan_secret_file "offsite_backup_key" "$backup_key_src"
+    plan_secret_file "hermes_dashboard_token" "$hermes_tok_src"
+    plan_secret_file "n8n_owner_login" "$n8n_login_src"
+    plan_secret_file "project_store_token" "$project_store_tok_src"
+    plan_secret_file "tick_executor_token" "$tick_tok_src"
+    plan_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src"
 
     if [ -n "$egress_ctrl_src" ] && { [ -e "$egress_ctrl_src" ] || [ -L "$egress_ctrl_src" ]; }; then
       assert_safe_walk_root "egress_control" "$egress_ctrl_src"
       if [ -d "$egress_ctrl_src" ] && [ ! -L "$egress_ctrl_src" ]; then
+        ec_uid="${SEC_OWNER_UID[egress_control]}"
+        ec_gid="${SEC_OWNER_GID[egress_control]}"
+        ec_key_mode="${SEC_PLAN_MODE[egress_control]}"
         read -r u g m < <(stat_ugm "$egress_ctrl_src") || true
-        if [ -n "${u:-}" ] && { [ "${u}:${g}" != "${want_uid}:${egress_gid}" ] || [ "$m" != "0750" ]; }; then
-          emit_change "CHOWN_CHMOD" "egress_control" "${u}:${g}" "$m" "${want_uid}:${egress_gid}" "0750" "$egress_ctrl_src"
+        if [ -n "${u:-}" ] && { [ "${u}:${g}" != "${ec_uid}:${ec_gid}" ] || [ "$m" != "0750" ]; }; then
+          emit_change "CHOWN_CHMOD" "egress_control" "${u}:${g}" "$m" "${ec_uid}:${ec_gid}" "0750" "$egress_ctrl_src"
         fi
         if [ -L "$egress_ctrl_src/current.key" ]; then
           echo "web_nonroot_prep_fail=egress_control_key:symlink_forbidden" >&2
           exit 1
         elif [ -f "$egress_ctrl_src/current.key" ]; then
           read -r u g m < <(stat_ugm "$egress_ctrl_src/current.key") || true
-          if [ -n "${u:-}" ] && { [ "${u}:${g}" != "${want_uid}:${egress_gid}" ] || [ "$m" != "0440" ]; }; then
-            emit_change "CHOWN_CHMOD" "egress_control" "${u}:${g}" "$m" "${want_uid}:${egress_gid}" "0440" "$egress_ctrl_src/current.key"
+          if [ -n "${u:-}" ] && { [ "${u}:${g}" != "${ec_uid}:${ec_gid}" ] || [ "$m" != "$ec_key_mode" ]; }; then
+            emit_change "CHOWN_CHMOD" "egress_control" "${u}:${g}" "$m" "${ec_uid}:${ec_gid}" "$ec_key_mode" "$egress_ctrl_src/current.key"
           fi
         fi
         if [ -d "$egress_ctrl_src/issuer" ] && [ ! -L "$egress_ctrl_src/issuer" ]; then
@@ -948,7 +991,7 @@ if [ "$subcmd" = plan ]; then
   header="# prep-web-nonroot plan hardening_mode=${hardening_mode} target=${want_uid}:${want_gid} code_mode=${code_mode} total_changes=${total_changes}
 # DIARY_STAT_ONLY ${diary_note}
 ${env_line}
-# COUNTS state_web=${cat_counts[state_web]:-0} offsite=${cat_counts[offsite]:-0} offsite_backup_key=${cat_counts[offsite_backup_key]:-0} hermes_dashboard_token=${cat_counts[hermes_dashboard_token]:-0} n8n_owner_login=${cat_counts[n8n_owner_login]:-0} tick_executor_token=${cat_counts[tick_executor_token]:-0} code_worktree_helper_token=${cat_counts[code_worktree_helper_token]:-0} egress_control=${cat_counts[egress_control]:-0} egress_issuer=${cat_counts[egress_issuer]:-0}
+# COUNTS state_web=${cat_counts[state_web]:-0} offsite=${cat_counts[offsite]:-0} offsite_backup_key=${cat_counts[offsite_backup_key]:-0} hermes_dashboard_token=${cat_counts[hermes_dashboard_token]:-0} n8n_owner_login=${cat_counts[n8n_owner_login]:-0} project_store_token=${cat_counts[project_store_token]:-0} tick_executor_token=${cat_counts[tick_executor_token]:-0} code_worktree_helper_token=${cat_counts[code_worktree_helper_token]:-0} egress_control=${cat_counts[egress_control]:-0} egress_issuer=${cat_counts[egress_issuer]:-0}
 # ACTION	CATEGORY	OLD_UID:OLD_GID	OLD_MODE	NEW_UID:NEW_GID	NEW_MODE	PATH"
 
   if [ -n "$plan_out" ]; then
@@ -1139,14 +1182,26 @@ check_peer_uid "web" "CODE_EGRESS_KEY_UID" "$cur_egress_uid"
 check_peer_uid "code-worktree-helper" "WORKTREE_HELPER_PEER_UID" "$cur_wt_peer_uid"
 check_peer_uid "code-verify" "VERIFY_PEER_UID" "$cur_verify_uid"
 
-# mode_kind:
-#   0 = standard secret (non-world, no special bits, readable by want_uid or want_gid)
-#   1 = tick_executor_token (owner 0:want_gid, exact mode 0640 or 0440)
-#   2 = code_worktree_helper_token (owner 0:want_gid, exact mode 0440, size 32..4096 bytes via metadata only)
+mode_in_csv() {
+  local want="$1" csv="$2" item
+  local IFS=,
+  for item in $csv; do
+    [ "$item" = "$want" ] && return 0
+  done
+  return 1
+}
+
+# Validates a secret file strictly against the derived single-table policy in prep-web-nonroot-apply.py.
 check_secret_file() {
-  local label="$1" path="$2" mode_kind="${3:-0}" required="${4:-0}"
+  local label="$1" path="$2" required="${3:-0}"
   if [ -z "$path" ]; then
     [ "$required" = 1 ] && fail_item "${label}:missing_or_unmounted"
+    return 0
+  fi
+  local pkind="${SEC_POLICY_KIND[$label]:-}" want_u="${SEC_OWNER_UID[$label]:-}" want_g="${SEC_OWNER_GID[$label]:-}"
+  local allowed_ms="${SEC_CHECK_MODES[$label]:-}" min_sz="${SEC_MIN_SIZE[$label]:--}" max_sz="${SEC_MAX_SIZE[$label]:--}"
+  if [ -z "$pkind" ] || [ -z "$want_u" ] || [ -z "$want_g" ] || [ -z "$allowed_ms" ]; then
+    fail_item "${label}:missing_secret_policy"
     return 0
   fi
   path="$(anchor_relative_to_compose "$path")"
@@ -1155,7 +1210,7 @@ check_secret_file() {
     return 0
   fi
   assert_safe_walk_root "$label" "$(dirname -- "$path")" 1
-  local kind u g m sz perm special world grp usr
+  local kind u g m sz perm special world
   read -r kind u g m sz < <(stat_secret_nofollow "$path") || { fail_item "${label}:stat_failed"; return 0; }
   case "$kind" in
     MISSING)
@@ -1185,37 +1240,40 @@ check_secret_file() {
       ;;
   esac
 
-  perm=$((8#$m)); special=$((perm & 07000)); world=$((perm & 0007)); grp=$(((perm >> 3) & 0007)); usr=$(((perm >> 6) & 0007))
+  perm=$((8#$m)); special=$((perm & 07000)); world=$((perm & 0007))
 
-  if [ "$mode_kind" = 2 ]; then
-    if [ "$m" != "0440" ]; then
-      fail_item "${label}:insecure_mode_${m}_expected_0440"
+  if [ "$pkind" = "shared_root_web_gid" ]; then
+    if ! mode_in_csv "$m" "$allowed_ms"; then
+      if [ "$allowed_ms" = "0440" ]; then
+        fail_item "${label}:insecure_mode_${m}_expected_0440"
+      else
+        fail_item "${label}:insecure_mode_${m}_expected_0640_or_0440"
+      fi
     fi
-    if [[ ! "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -lt 32 ] || [ "$sz" -gt 4096 ]; then
-      fail_item "${label}:invalid_size_${sz}_expected_32_to_4096"
+    if [ "$min_sz" != "-" ] && [ "$max_sz" != "-" ]; then
+      if [[ ! "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -lt "$min_sz" ] || [ "$sz" -gt "$max_sz" ]; then
+        fail_item "${label}:invalid_size_${sz}_expected_${min_sz}_to_${max_sz}"
+      fi
     fi
-    if [ "$u" != "0" ] || [ "$g" != "$want_gid" ]; then
-      fail_item "${label}:expected_owner_0_${want_gid}_got_${u}_${g}"
+    if [ "$u" != "$want_u" ] || [ "$g" != "$want_g" ]; then
+      if [ "$label" = "tick_executor_token" ]; then
+        fail_item "${label}:expected_${want_u}_${want_g}_0640_or_0440_got_${u}_${g}_${m}"
+      else
+        fail_item "${label}:expected_owner_${want_u}_${want_g}_got_${u}_${g}"
+      fi
     fi
     return 0
   fi
 
-  if [ "$mode_kind" = 1 ]; then
-    if [ "$m" != "0640" ] && [ "$m" != "0440" ]; then
-      fail_item "${label}:insecure_mode_${m}_expected_0640_or_0440"
-    fi
-    if [ "$u" != "0" ] || [ "$g" != "$want_gid" ]; then
-      fail_item "${label}:expected_0_${want_gid}_0640_or_0440_got_${u}_${g}_${m}"
-    fi
-    return 0
-  fi
-
+  # web_only secrets: must be owner-only ((mode & 0o077) == 0, 0400 or 0600) owned by want_uid:want_gid.
   if [ "$special" -ne 0 ]; then fail_item "${label}:special_mode_bits_forbidden_${m}"; return 0; fi
   if [ "$world" -ne 0 ]; then fail_item "${label}:world_accessible_mode_${m}"; return 0; fi
-  if [ "$u" = "$want_uid" ]; then [ $((usr & 4)) -ne 0 ] && return 0
-  elif [ "$g" = "$want_gid" ]; then [ $((grp & 4)) -ne 0 ] && return 0
+  if ! mode_in_csv "$m" "$allowed_ms"; then
+    fail_item "${label}:insecure_mode_${m}_expected_owner_only_0400_or_0600"
   fi
-  fail_item "${label}:unreadable_by_${want_uid}_${want_gid}_got_${u}_${g}_${m}"
+  if [ "$u" != "$want_u" ] || [ "$g" != "$want_g" ]; then
+    fail_item "${label}:expected_owner_${want_u}_${want_g}_got_${u}_${g}"
+  fi
 }
 
 check_writable_dir() {
@@ -1279,14 +1337,15 @@ if [ -n "$offsite_src" ] && { [ -e "$offsite_src" ] || [ -L "$offsite_src" ]; };
   fi
 fi
 
-check_secret_file "offsite_backup_key" "$backup_key_src" 0 0
-check_secret_file "hermes_dashboard_token" "$hermes_tok_src" 0 0
-check_secret_file "n8n_owner_login" "$n8n_login_src" 0 0
-check_secret_file "tick_executor_token" "$tick_tok_src" 1 0
+check_secret_file "offsite_backup_key" "$backup_key_src" 0
+check_secret_file "hermes_dashboard_token" "$hermes_tok_src" 0
+check_secret_file "n8n_owner_login" "$n8n_login_src" 0
+check_secret_file "project_store_token" "$project_store_tok_src" 0
+check_secret_file "tick_executor_token" "$tick_tok_src" 0
 if [ "$worktree_helper_configured" = 1 ] || has_service "code-worktree-helper"; then
-  check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 2 1
+  check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 1
 elif [ -n "$worktree_helper_tok_src" ]; then
-  check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 2 0
+  check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 0
 fi
 
 if [ "$egress_ctrl_mounted" = 1 ] || has_service "egress-rs" || [ "$egress_gid_explicit" = 1 ] || [ -n "$egress_ctrl_src" ]; then
@@ -1326,9 +1385,9 @@ if [ "$egress_ctrl_mounted" = 1 ] || has_service "egress-rs" || [ "$egress_gid_e
       else
         read -r ku kg km < <(stat_ugm "$egress_ctrl_src/current.key") || { fail_item "egress_control_key:stat_failed"; ku=""; }
         if [ -n "${ku:-}" ] && [ "$egress_gid_valid" = 1 ]; then
-          kworld=$(( (8#$km) & 0007 ))
-          if [ "$kworld" -ne 0 ] || [ "$ku" != "$want_uid" ] || [ "$kg" != "$egress_gid" ]; then
-            fail_item "egress_control_key:expected_${want_uid}_${egress_gid}_nonworld_got_${ku}_${kg}_${km}"
+          ec_key_mode="${SEC_PLAN_MODE[egress_control]}"
+          if [ "$km" != "$ec_key_mode" ] || [ "$ku" != "$want_uid" ] || [ "$kg" != "$egress_gid" ]; then
+            fail_item "egress_control_key:expected_${want_uid}_${egress_gid}_${ec_key_mode}_got_${ku}_${kg}_${km}"
           fi
         fi
       fi
