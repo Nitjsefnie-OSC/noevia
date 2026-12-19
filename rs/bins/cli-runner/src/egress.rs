@@ -19,7 +19,7 @@
 use cli_runner_proto::Cli;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// A grant's idle lifetime: the proxy drops a grant unused for this long, and it reads the file only at start, so a
@@ -123,12 +123,18 @@ pub fn load_or_create(
         .parent()
         .ok_or_else(|| std::io::Error::other("the grants file needs a directory"))?;
     std::fs::create_dir_all(dir)?;
-    crate::set_mode_then_owner_with(
-        0o750,
-        privileged.then_some((Some(0), gid)),
-        |m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)),
-        |u, g| std::os::unix::fs::chown(dir, u, g),
-    )?;
+    let dir_fd = rustix::fs::open(
+        dir,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let dir_file = std::fs::File::from(dir_fd);
+    crate::set_fd_mode_then_fchown(&dir_file, 0o750, privileged.then_some((Some(0), gid)))?;
+    drop(dir_file);
     if let Some(tokens) = std::fs::read_to_string(path).ok().and_then(|t| parse(&t)) {
         return Ok((tokens, Outcome::Reused));
     }
@@ -144,16 +150,21 @@ pub fn load_or_create(
     }
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    {
+    let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&tmp)?;
+        crate::set_fd_mode_then_fchown(&f, 0o640, privileged.then_some((Some(0), gid)))?;
         f.write_all(render(&tokens).as_bytes())?;
-        f.sync_all()?;
+        f.sync_all()
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
     }
-    crate::set_mode_then_lchown(&tmp, 0o640, privileged.then_some((Some(0), gid)))?;
     std::fs::rename(&tmp, path)?;
     Ok((tokens, Outcome::Written))
 }
@@ -168,6 +179,7 @@ pub fn proxy_url(base: &str, token: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn each_cli_has_its_own_hosts_and_freebuff_none() {

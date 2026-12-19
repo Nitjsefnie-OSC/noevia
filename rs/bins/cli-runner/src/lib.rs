@@ -199,17 +199,149 @@ where
     Ok(())
 }
 
-pub(crate) fn set_mode_then_lchown(
-    path: &Path,
+/// Sets `mode` then `owner` on an already-open file or directory descriptor using fd-based
+/// `fchmod`/`fchown` (zero path re-resolution or symlink TOCTOU, and `chmod` strictly precedes
+/// `chown` so `CAP_FOWNER` is never needed).
+pub(crate) fn set_fd_mode_then_fchown(
+    file: &std::fs::File,
     mode: u32,
     owner: Option<(Option<u32>, Option<u32>)>,
 ) -> std::io::Result<()> {
     set_mode_then_owner_with(
         mode,
         owner,
-        |m| std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)),
-        |uid, gid| std::os::unix::fs::lchown(path, uid, gid),
+        |m| file.set_permissions(std::fs::Permissions::from_mode(m)),
+        |uid, gid| std::os::unix::fs::fchown(file, uid, gid),
     )
+}
+
+/// Binds `socket_path` inside a freshly created `0700` private staging directory, applies `0600`
+/// then optional `chown` strictly while verifying the entry is a non-symlink socket, and
+/// atomically renames it into place. Eliminates any permissive window on `socket_path` and avoids
+/// symlink-following path `chmod`.
+fn bind_private_socket(
+    socket_path: &Path,
+    owner: Option<(Option<u32>, Option<u32>)>,
+) -> std::io::Result<UnixListener> {
+    use rustix::fs::{
+        chmodat, chownat, fchmod, fstat, mkdirat, open, openat, renameat, statat, unlinkat,
+        AtFlags, FileType, Gid, Mode, OFlags, Uid,
+    };
+
+    let dir = socket_path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the socket path needs a parent directory",
+        )
+    })?;
+    let sock_name = socket_path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the socket path needs a file name",
+        )
+    })?;
+    std::fs::create_dir_all(dir)?;
+
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let parent_fd = open(dir, dir_flags, Mode::empty()).map_err(std::io::Error::from)?;
+    let parent_st = fstat(&parent_fd).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(parent_st.st_mode) != FileType::Directory {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the socket parent is not a directory",
+        ));
+    }
+
+    let [b0, b1, b2, b3] = random_bytes::<4>()?;
+    let stage_name = format!(".b{b0:02x}{b1:02x}{b2:02x}{b3:02x}");
+    mkdirat(&parent_fd, &stage_name, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
+
+    struct StageGuard<'a> {
+        parent_fd: &'a rustix::fd::OwnedFd,
+        stage_name: String,
+        stage_fd: Option<rustix::fd::OwnedFd>,
+        armed: bool,
+    }
+    impl Drop for StageGuard<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            if let Some(ref sfd) = self.stage_fd {
+                let _ = unlinkat(sfd, "s", AtFlags::empty());
+            }
+            let _ = unlinkat(self.parent_fd, &self.stage_name, AtFlags::REMOVEDIR);
+        }
+    }
+
+    let mut guard = StageGuard {
+        parent_fd: &parent_fd,
+        stage_name: stage_name.clone(),
+        stage_fd: None,
+        armed: true,
+    };
+
+    let stage_fd =
+        openat(&parent_fd, &stage_name, dir_flags, Mode::empty()).map_err(std::io::Error::from)?;
+    // Enforce 0700 explicitly regardless of process umask so only euid can traverse stage_dir.
+    fchmod(&stage_fd, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
+    let stage_st = fstat(&stage_fd).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(stage_st.st_mode) != FileType::Directory
+        || (stage_st.st_mode & 0o7777) != 0o700
+    {
+        return Err(std::io::Error::other(
+            "private socket staging directory is not 0700",
+        ));
+    }
+    guard.stage_fd = Some(stage_fd);
+
+    let staged_path = dir.join(&stage_name).join("s");
+    let listener = UnixListener::bind(&staged_path)?;
+
+    let sfd = guard
+        .stage_fd
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("missing staging directory descriptor"))?;
+    let before = statat(sfd, "s", AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::Socket {
+        return Err(std::io::Error::other(
+            "staged bind target is not a Unix socket",
+        ));
+    }
+    set_mode_then_owner_with(
+        0o600,
+        owner,
+        |m| {
+            chmodat(sfd, "s", Mode::from_raw_mode(m), AtFlags::empty())
+                .map_err(std::io::Error::from)
+        },
+        |uid, gid| {
+            chownat(
+                sfd,
+                "s",
+                uid.map(Uid::from_raw),
+                gid.map(Gid::from_raw),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .map_err(std::io::Error::from)
+        },
+    )?;
+    let after = statat(sfd, "s", AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(after.st_mode) != FileType::Socket
+        || after.st_dev != before.st_dev
+        || after.st_ino != before.st_ino
+        || (after.st_mode & 0o7777) != 0o600
+    {
+        return Err(std::io::Error::other(
+            "staged socket changed or has unexpected mode before publish",
+        ));
+    }
+
+    renameat(sfd, "s", &parent_fd, sock_name).map_err(std::io::Error::from)?;
+    guard.armed = false;
+    drop(guard.stage_fd.take());
+    let _ = unlinkat(&parent_fd, &stage_name, AtFlags::REMOVEDIR);
+    Ok(listener)
 }
 
 fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
@@ -218,21 +350,26 @@ fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
     }
     let tmp = cfg.key_file.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(key)?;
-        f.sync_all()?;
-    }
     let owner = cfg
         .privileged
         .then_some(cfg.peer_uid)
         .flatten()
         .map(|uid| (Some(uid), Some(uid)));
-    set_mode_then_lchown(&tmp, 0o400, owner)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&tmp)?;
+        set_fd_mode_then_fchown(&f, 0o400, owner)?;
+        f.write_all(key)?;
+        f.sync_all()
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     std::fs::rename(&tmp, &cfg.key_file)
 }
 
@@ -270,17 +407,12 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     }
     let key = random_bytes::<KEY_LEN>()?;
     write_key(&cfg, &key)?;
-    if let Some(dir) = cfg.socket.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let _ = std::fs::remove_file(&cfg.socket);
-    let listener = UnixListener::bind(&cfg.socket)?;
     let sock_owner = cfg
         .privileged
         .then_some(cfg.peer_uid)
         .flatten()
         .map(|uid| (Some(uid), Some(uid)));
-    set_mode_then_lchown(&cfg.socket, 0o600, sock_owner)?;
+    let listener = bind_private_socket(&cfg.socket, sock_owner)?;
     let inner = Arc::new(Inner {
         gate: Gate::new(cfg.admission.clone()),
         cfg,
@@ -2307,6 +2439,97 @@ mod tests {
             & 0o7777;
         assert_eq!(key_mode, 0o400, "runner.key must be 0400");
         assert_eq!(sock_mode, 0o600, "runner.sock must be 0600");
+        // Verify no private staging directories leaked next to runner.sock, and the
+        // atomically renamed listener accepts real UnixStream connections.
+        let run_dir = sock_path.parent().unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(run_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".b"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
+        assert!(
+            UnixStream::connect(&sock_path).await.is_ok(),
+            "renamed private socket must accept connections"
+        );
         runner.shutdown();
+    }
+
+    #[test]
+    fn set_mode_then_owner_with_skips_owner_when_set_mode_fails() {
+        use std::cell::Cell;
+        let owner_called = Cell::new(false);
+        let res = set_mode_then_owner_with(
+            0o600,
+            Some((Some(10001), Some(10001))),
+            |_| Err(std::io::Error::from(rustix::io::Errno::PERM)),
+            |_, _| {
+                owner_called.set(true);
+                Ok(())
+            },
+        );
+        assert!(res.is_err(), "set_mode error must propagate");
+        assert_eq!(
+            res.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(
+            !owner_called.get(),
+            "set_owner must never be invoked after set_mode fails"
+        );
+    }
+
+    #[test]
+    fn set_mode_then_owner_with_propagates_owner_error_and_handles_none_owner() {
+        use std::cell::Cell;
+        let mode_called = Cell::new(false);
+        let err_res = set_mode_then_owner_with(
+            0o400,
+            Some((Some(10001), Some(10001))),
+            |_| {
+                mode_called.set(true);
+                Ok(())
+            },
+            |_, _| Err(std::io::Error::from(rustix::io::Errno::PERM)),
+        );
+        assert!(mode_called.get());
+        assert!(err_res.is_err(), "set_owner error must propagate");
+        assert_eq!(
+            err_res.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        let owner_called = Cell::new(false);
+        let none_res = set_mode_then_owner_with(
+            0o400,
+            None,
+            |m| {
+                assert_eq!(m, 0o400);
+                Ok(())
+            },
+            |_, _| {
+                owner_called.set(true);
+                Ok(())
+            },
+        );
+        assert!(none_res.is_ok());
+        assert!(
+            !owner_called.get(),
+            "set_owner must not be called when owner is None"
+        );
+    }
+
+    #[test]
+    fn bind_private_socket_rejects_symlink_parent_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let real_dir = t.path().join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let sym_dir = t.path().join("sym");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        let res = bind_private_socket(&sym_dir.join("runner.sock"), None);
+        assert!(
+            res.is_err(),
+            "bind_private_socket must refuse a symlinked parent directory"
+        );
     }
 }
