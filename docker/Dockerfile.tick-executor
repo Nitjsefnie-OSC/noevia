@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1.7
+# Sealed Tick Executor sidecar for Wave 4 NOEVIA_RHYTHM_TICK_V1.
+# Holds docker-cli ONLY (never in web); executes ONLY the digest-pinned tick image
+# with fixed hardened flags and ZERO container mounts over an authenticated Unix socket.
+
+FROM python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732
+RUN apk add --no-cache docker-cli=29.10.2-r0 \
+    && mkdir -p /opt/tick-executor /run/tick-executor
+COPY --chmod=0444 deploy/tick-executor/tick_executor.py /opt/tick-executor/tick_executor.py
+COPY --chmod=0444 rs/contracts/wave4/rhythm_tick_step.py /opt/tick-executor/rhythm_tick_step.py
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV TICK_EXECUTOR_STEP_PY=/opt/tick-executor/rhythm_tick_step.py
+ENV TICK_EXECUTOR_SOCKET=/run/tick-executor/tick.sock
+ENV TICK_EXECUTOR_SOCKET_MODE=0660
+ENTRYPOINT ["python3", "-I", "/opt/tick-executor/tick_executor.py"]

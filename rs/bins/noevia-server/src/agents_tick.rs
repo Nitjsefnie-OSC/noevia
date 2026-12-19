@@ -107,6 +107,39 @@ pub struct TickRunnerConfig {
     /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, default OFF): run Tier-0 Decide-Then-Speak
     /// anti-repetition gate before staging a `Propose` tick task.
     pub decide_speak_v1: bool,
+    /// Optional authenticated Unix-socket sealed tick executor sidecar/host helper (default `None`
+    /// = direct local `docker run`). When `Some`, `noevia-server` never spawns `docker` and sends
+    /// only the narrow schema (`schema_version`, `op`, `token`, `stdin_json`, `timeout_secs`,
+    /// `max_stdout_bytes`) to the sealed executor.
+    pub executor: Option<TickExecutorClientConfig>,
+}
+
+/// Authenticated client config for the sealed tick executor Unix domain socket.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TickExecutorClientConfig {
+    pub socket_path: PathBuf,
+    token: String,
+}
+
+impl std::fmt::Debug for TickExecutorClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TickExecutorClientConfig")
+            .field("socket_path", &self.socket_path)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl TickExecutorClientConfig {
+    #[must_use]
+    pub fn new(socket_path: PathBuf, token: String) -> Self {
+        Self { socket_path, token }
+    }
+
+    #[must_use]
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
 }
 
 impl TickRunnerConfig {
@@ -119,6 +152,7 @@ impl TickRunnerConfig {
             timeout: Duration::from_secs(DEFAULT_RUNNER_TIMEOUT_SECS),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: false,
+            executor: None,
         }
     }
 }
@@ -360,6 +394,167 @@ pub(crate) fn path_is_forbidden_system_or_diary_root(path_str: &str) -> bool {
 /// cannot sneak past startup validation), rejects `..` and control chars, and runs all 5 canonical
 /// server Diary guards plus `path_is_forbidden_system_or_diary_root` on both raw and normalized
 /// forms.
+/// Maximum Unix socket path length accepted for the sealed tick executor.
+const MAX_EXECUTOR_SOCKET_PATH_BYTES: usize = 256;
+/// Minimum bearer token length for the sealed tick executor.
+pub const MIN_EXECUTOR_TOKEN_BYTES: usize = 32;
+/// Maximum bearer token length for the sealed tick executor.
+pub const MAX_EXECUTOR_TOKEN_BYTES: usize = 256;
+/// Maximum JSON response line accepted from the sealed tick executor (64 KiB).
+const MAX_EXECUTOR_RESPONSE_BYTES: usize = 65_536;
+
+/// Validate the sealed tick executor Unix socket path at startup (absolute, no `..`,
+/// no control chars, no Diary/forbidden system root, <= 256 bytes).
+pub fn validate_executor_socket_path(raw: &str) -> Result<PathBuf, TickDispatchError> {
+    if raw.is_empty()
+        || raw.len() > MAX_EXECUTOR_SOCKET_PATH_BYTES
+        || !raw.starts_with('/')
+        || contains_control_chars(raw)
+        || text_touches_diary_canonical(raw)
+        || path_is_forbidden_system_or_diary_root(raw)
+    {
+        return Err(TickDispatchError::InvalidProposal(
+            "invalid_executor_socket_path",
+        ));
+    }
+    let path = Path::new(raw);
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => normalized.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(TickDispatchError::InvalidProposal(
+                    "invalid_executor_socket_path",
+                ));
+            }
+            Component::Normal(seg) => {
+                let Some(s) = seg.to_str() else {
+                    return Err(TickDispatchError::InvalidProposal(
+                        "invalid_executor_socket_path",
+                    ));
+                };
+                if s.is_empty() || contains_control_chars(s) || text_touches_diary_canonical(s) {
+                    return Err(TickDispatchError::InvalidProposal(
+                        "invalid_executor_socket_path",
+                    ));
+                }
+                normalized.push(s);
+            }
+        }
+    }
+    let norm_str = normalized.to_str().unwrap_or("");
+    if norm_str == "/"
+        || text_touches_diary_canonical(norm_str)
+        || path_is_forbidden_system_or_diary_root(norm_str)
+    {
+        return Err(TickDispatchError::InvalidProposal(
+            "invalid_executor_socket_path",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Maximum file size accepted when reading the sealed tick executor token file (4 KiB).
+const MAX_EXECUTOR_TOKEN_FILE_BYTES: u64 = 4_096;
+
+/// Read and validate the sealed tick executor bearer token from a non-symlink regular file
+/// with no world permissions (`mode & 0o007 == 0`), opened with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`
+/// and bounded to 4 KiB. Enforces printable ASCII (`0x21..=0x7E`).
+pub fn read_executor_token_file(raw_path: &str) -> Result<String, &'static str> {
+    use std::io::Read as _;
+
+    if raw_path.is_empty()
+        || raw_path.len() > MAX_EXECUTOR_SOCKET_PATH_BYTES
+        || !raw_path.starts_with('/')
+        || contains_control_chars(raw_path)
+        || text_touches_diary_canonical(raw_path)
+        || path_is_forbidden_system_or_diary_root(raw_path)
+    {
+        return Err("invalid_executor_token_path");
+    }
+    let mut normalized = PathBuf::new();
+    for comp in Path::new(raw_path).components() {
+        match comp {
+            Component::RootDir => normalized.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err("invalid_executor_token_path");
+            }
+            Component::Normal(seg) => {
+                let Some(s) = seg.to_str() else {
+                    return Err("invalid_executor_token_path");
+                };
+                if s.is_empty() || contains_control_chars(s) || text_touches_diary_canonical(s) {
+                    return Err("invalid_executor_token_path");
+                }
+                normalized.push(s);
+            }
+        }
+    }
+    let norm_str = normalized.to_str().unwrap_or("");
+    if norm_str == "/"
+        || text_touches_diary_canonical(norm_str)
+        || path_is_forbidden_system_or_diary_root(norm_str)
+    {
+        return Err("invalid_executor_token_path");
+    }
+
+    #[cfg(unix)]
+    let file = {
+        use nix::fcntl::{open, OFlag};
+        use nix::sys::stat::{fstat, Mode, SFlag};
+
+        let fd = open(
+            &normalized,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|_| "unreadable_executor_token_file")?;
+        let st = fstat(&fd).map_err(|_| "unreadable_executor_token_file")?;
+        let ftype = SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT;
+        if ftype != SFlag::S_IFREG {
+            return Err("invalid_executor_token_file_type");
+        }
+        if (st.st_mode & 0o007) != 0 {
+            return Err("insecure_executor_token_mode");
+        }
+        if st.st_size < 0 || (st.st_size as u64) > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+            return Err("executor_token_file_too_large");
+        }
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::symlink_metadata(&normalized)
+            .map_err(|_| "unreadable_executor_token_file")?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("invalid_executor_token_file_type");
+        }
+        if meta.len() > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+            return Err("executor_token_file_too_large");
+        }
+        std::fs::File::open(&normalized).map_err(|_| "unreadable_executor_token_file")?
+    };
+
+    let mut buf = Vec::new();
+    file.take(MAX_EXECUTOR_TOKEN_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "unreadable_executor_token_file")?;
+    if (buf.len() as u64) > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+        return Err("executor_token_file_too_large");
+    }
+    let raw = String::from_utf8(buf).map_err(|_| "invalid_executor_token_chars")?;
+    let trimmed = raw.trim();
+    if trimmed.len() < MIN_EXECUTOR_TOKEN_BYTES || trimmed.len() > MAX_EXECUTOR_TOKEN_BYTES {
+        return Err("weak_executor_token");
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid_executor_token_chars");
+    }
+    Ok(trimmed.to_owned())
+}
+
 pub(crate) fn validate_workspace_root_config(ws_raw: &str) -> Result<PathBuf, TickDispatchError> {
     if ws_raw.is_empty() || !ws_raw.starts_with('/') {
         return Err(TickDispatchError::DiaryForbidden);
@@ -799,6 +994,9 @@ pub async fn execute_sealed_tick_container(
     cfg: &TickRunnerConfig,
     stdin_json: &[u8],
 ) -> Result<Vec<u8>, TickDispatchError> {
+    if let Some(ref exec_cfg) = cfg.executor {
+        return execute_via_sealed_executor(exec_cfg, cfg, stdin_json).await;
+    }
     execute_container_with_script(
         cfg,
         TICK_STEP_PY_EMBEDDED,
@@ -807,6 +1005,149 @@ pub async fn execute_sealed_tick_container(
         None,
     )
     .await
+}
+
+#[cfg(unix)]
+async fn round_trip_executor_socket(
+    socket_path: &Path,
+    request_line: &[u8],
+    timeout: Duration,
+) -> Result<serde_json::Value, TickDispatchError> {
+    let io_fut = async {
+        let mut stream = tokio::net::UnixStream::connect(socket_path)
+            .await
+            .map_err(|_| TickDispatchError::InvalidProposal("executor_connect_failed"))?;
+        stream
+            .write_all(request_line)
+            .await
+            .map_err(|_| TickDispatchError::InvalidProposal("executor_write_failed"))?;
+        stream
+            .shutdown()
+            .await
+            .map_err(|_| TickDispatchError::InvalidProposal("executor_shutdown_failed"))?;
+        let mut out = Vec::with_capacity(4096);
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .await
+                .map_err(|_| TickDispatchError::InvalidProposal("executor_read_failed"))?;
+            if n == 0 {
+                break;
+            }
+            if out.len().saturating_add(n) > MAX_EXECUTOR_RESPONSE_BYTES {
+                return Err(TickDispatchError::InvalidProposal("stdout_overflow"));
+            }
+            if let Some(slice) = chunk.get(..n) {
+                out.extend_from_slice(slice);
+            }
+            if out.contains(&b'\n') {
+                break;
+            }
+        }
+        serde_json::from_slice::<serde_json::Value>(&out)
+            .map_err(|_| TickDispatchError::InvalidProposal("executor_bad_json"))
+    };
+    tokio::time::timeout(timeout, io_fut)
+        .await
+        .map_err(|_| TickDispatchError::InvalidProposal("runner_timeout"))?
+}
+
+#[cfg(unix)]
+pub(crate) async fn execute_via_sealed_executor(
+    exec_cfg: &TickExecutorClientConfig,
+    cfg: &TickRunnerConfig,
+    stdin_json: &[u8],
+) -> Result<Vec<u8>, TickDispatchError> {
+    use base64::Engine as _;
+    if stdin_json.len() > MAX_RUNNER_STDIN_BYTES {
+        return Err(TickDispatchError::InvalidProposal("stdin_too_large"));
+    }
+    let stdin_str = std::str::from_utf8(stdin_json)
+        .map_err(|_| TickDispatchError::InvalidProposal("stdin_not_utf8"))?;
+    let cap = cfg.max_stdout_bytes.clamp(1, MAX_TICK_STATE_BYTES);
+    let timeout_secs = cfg.timeout.as_secs().clamp(1, MAX_RUNNER_TIMEOUT_SECS);
+    // Strict narrow request schema: caller NEVER sends image, mounts, env, user, or python code.
+    let req = serde_json::json!({
+        "schema_version": 1_u8,
+        "op": "run_tick",
+        "token": exec_cfg.token(),
+        "stdin_json": stdin_str,
+        "timeout_secs": timeout_secs,
+        "max_stdout_bytes": cap,
+    });
+    let mut line = serde_json::to_vec(&req)
+        .map_err(|_| TickDispatchError::InvalidProposal("executor_encode_failed"))?;
+    line.push(b'\n');
+    let wall = Duration::from_secs(timeout_secs.saturating_add(5));
+    let resp = round_trip_executor_socket(&exec_cfg.socket_path, &line, wall).await?;
+    if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return match resp.get("error").and_then(serde_json::Value::as_str) {
+            Some("runner_timeout") => Err(TickDispatchError::InvalidProposal("runner_timeout")),
+            Some("stdout_overflow") => Err(TickDispatchError::InvalidProposal("stdout_overflow")),
+            Some("unauthorized") => {
+                Err(TickDispatchError::InvalidProposal("executor_unauthorized"))
+            }
+            Some("busy") => Err(TickDispatchError::InvalidProposal("executor_busy")),
+            _ => Err(TickDispatchError::InvalidProposal("executor_rejected")),
+        };
+    }
+    let b64 = resp
+        .get("stdout_b64")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(TickDispatchError::InvalidProposal(
+            "executor_missing_stdout",
+        ))?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| TickDispatchError::InvalidProposal("executor_bad_b64"))?;
+    if decoded.len() > cap {
+        return Err(TickDispatchError::InvalidProposal("stdout_overflow"));
+    }
+    Ok(decoded)
+}
+
+#[cfg(not(unix))]
+pub(crate) async fn execute_via_sealed_executor(
+    _exec_cfg: &TickExecutorClientConfig,
+    _cfg: &TickRunnerConfig,
+    _stdin_json: &[u8],
+) -> Result<Vec<u8>, TickDispatchError> {
+    Err(TickDispatchError::InvalidProposal(
+        "executor_unsupported_os",
+    ))
+}
+
+#[cfg(unix)]
+pub(crate) async fn sweep_via_sealed_executor(exec_cfg: &TickExecutorClientConfig) -> usize {
+    let req = serde_json::json!({
+        "schema_version": 1_u8,
+        "op": "sweep",
+        "token": exec_cfg.token(),
+    });
+    let Ok(mut line) = serde_json::to_vec(&req) else {
+        return 0;
+    };
+    line.push(b'\n');
+    let Ok(resp) =
+        round_trip_executor_socket(&exec_cfg.socket_path, &line, Duration::from_secs(15)).await
+    else {
+        return 0;
+    };
+    if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return 0;
+    }
+    usize::try_from(
+        resp.get("removed")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+    )
+    .unwrap_or(0)
+}
+
+#[cfg(not(unix))]
+pub(crate) async fn sweep_via_sealed_executor(_exec_cfg: &TickExecutorClientConfig) -> usize {
+    0
 }
 
 async fn execute_container_with_script(
@@ -1763,7 +2104,11 @@ pub fn start_rhythm_tick_scheduler(
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| TickDispatchError::StoreError("tokio_runtime_unavailable".to_owned()))?;
     let jh = handle.spawn(async move {
-        let _ = sweep_orphaned_tick_containers(&cfg.instance_scope).await;
+        if let Some(ref exec_cfg) = cfg.executor {
+            let _ = sweep_via_sealed_executor(exec_cfg).await;
+        } else {
+            let _ = sweep_orphaned_tick_containers(&cfg.instance_scope).await;
+        }
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Consume immediate first tick so startup does not fire before server is ready.
@@ -2197,6 +2542,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: false,
+            executor: None,
         };
         let big_stdin = vec![b'x'; 96 * 1024];
         let res_overflow = execute_container_with_script(
@@ -2232,6 +2578,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(2),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: false,
+            executor: None,
         };
         let res_timeout = execute_container_with_script(
             &cfg_timeout,
@@ -2267,6 +2614,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(90),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: false,
+            executor: None,
         };
         let cancel_name_bg = cancel_name.clone();
         let handle = tokio::spawn(async move {
@@ -2408,6 +2756,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(30),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: true,
+            executor: None,
         };
         let t0: i64 = 1_766_500_000_000;
         let mut signals1 = TickContainerSignals::for_workspace_sensing(
@@ -2628,6 +2977,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(30),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: true,
+            executor: None,
         };
         let t0: i64 = 1_766_600_000_000;
 
@@ -2814,6 +3164,7 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(30),
             max_stdout_bytes: MAX_TICK_STATE_BYTES,
             decide_speak_v1: true,
+            executor: None,
         };
 
         // Daytime 11:00 EST with daily cap ALREADY FULL (3/3):
@@ -2868,5 +3219,176 @@ pub(crate) mod tests {
             waiting[0].deferred_reason.as_deref(),
             Some("interruption_budget")
         );
+    }
+
+    #[test]
+    fn executor_socket_and_token_validators_fail_closed() {
+        for bad in [
+            "",
+            "relative/tick.sock",
+            "/tmp/../etc/tick.sock",
+            "/var/lib/noevia-diary/tick.sock",
+            "/etc/tick.sock",
+            "/tmp/bad\x00.sock",
+        ] {
+            assert!(validate_executor_socket_path(bad).is_err(), "bad={bad:?}");
+        }
+        assert_eq!(
+            validate_executor_socket_path("/run/./tick-executor//tick.sock").unwrap(),
+            PathBuf::from("/run/tick-executor/tick.sock")
+        );
+
+        let td = tempfile::tempdir().unwrap();
+        let short = td.path().join("short.tok");
+        std::fs::write(&short, "short").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(read_executor_token_file(short.to_str().unwrap()).is_err());
+
+        let good = td.path().join("good.tok");
+        let secret = "k".repeat(48);
+        std::fs::write(&good, format!("{secret}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // World-readable (0644) token file must be rejected.
+            std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                read_executor_token_file(good.to_str().unwrap()).unwrap_err(),
+                "insecure_executor_token_mode"
+            );
+            // Group-readable (0640) and owner-only (0600) are accepted.
+            std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        assert_eq!(
+            read_executor_token_file(good.to_str().unwrap()).unwrap(),
+            secret
+        );
+
+        // Forbidden system roots and non-ASCII tokens must be rejected.
+        assert_eq!(
+            read_executor_token_file("/etc/passwd").unwrap_err(),
+            "invalid_executor_token_path"
+        );
+        let non_ascii = td.path().join("nonascii.tok");
+        std::fs::write(&non_ascii, format!("{}é", "a".repeat(40))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&non_ascii, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            read_executor_token_file(non_ascii.to_str().unwrap()).unwrap_err(),
+            "invalid_executor_token_chars"
+        );
+
+        #[cfg(unix)]
+        {
+            let sym = td.path().join("sym.tok");
+            std::os::unix::fs::symlink(&good, &sym).unwrap();
+            assert!(read_executor_token_file(sym.to_str().unwrap()).is_err());
+        }
+
+        let cfg = TickExecutorClientConfig::new(PathBuf::from("/run/tick.sock"), secret.clone());
+        assert!(!format!("{cfg:?}").contains(&secret));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sealed_executor_unix_socket_round_trip_schema_and_guards() {
+        use base64::Engine as _;
+        let td = tempfile::tempdir().unwrap();
+        let sock_path = td.path().join("tick.sock");
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+        let secret = "t".repeat(48);
+        let expected_secret = secret.clone();
+
+        let srv = tokio::spawn(async move {
+            let mut handled = 0usize;
+            while handled < 4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                handled += 1;
+                let mut buf = Vec::new();
+                let _ = stream.read_to_end(&mut buf).await;
+                let req: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+                let obj = req.as_object().unwrap();
+                // Verify Rust client sends ONLY strict allowlisted keys (zero image/mount/code).
+                assert_eq!(req["schema_version"], 1);
+                for forbidden in [
+                    "image", "mounts", "volumes", "args", "code", "script", "env",
+                ] {
+                    assert!(!obj.contains_key(forbidden), "forbidden key {forbidden}");
+                }
+                let op = req["op"].as_str().unwrap();
+                let tok = req["token"].as_str().unwrap();
+                let reply = if tok != expected_secret {
+                    serde_json::json!({"ok": false, "error": "unauthorized"})
+                } else if op == "sweep" {
+                    assert_eq!(obj.len(), 3);
+                    serde_json::json!({"ok": true, "removed": 2})
+                } else {
+                    assert_eq!(obj.len(), 6);
+                    let stdin_s = req["stdin_json"].as_str().unwrap();
+                    if stdin_s.contains("overflow") {
+                        let big = base64::engine::general_purpose::STANDARD.encode(vec![b'x'; 512]);
+                        serde_json::json!({"ok": true, "stdout_b64": big})
+                    } else {
+                        let ok =
+                            base64::engine::general_purpose::STANDARD.encode(br#"{"status":"ok"}"#);
+                        serde_json::json!({"ok": true, "stdout_b64": ok})
+                    }
+                };
+                let mut out = serde_json::to_vec(&reply).unwrap();
+                out.push(b'\n');
+                let _ = stream.write_all(&out).await;
+            }
+        });
+
+        let valid_img =
+            "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732"
+                .to_owned();
+        let mut cfg = TickRunnerConfig::new(td.path().to_path_buf(), valid_img);
+        cfg.max_stdout_bytes = 256;
+        cfg.timeout = Duration::from_secs(2);
+        cfg.executor = Some(TickExecutorClientConfig::new(
+            sock_path.clone(),
+            secret.clone(),
+        ));
+
+        // 1. run_tick happy path
+        let out = execute_sealed_tick_container(&cfg, br#"{"hello":"world"}"#)
+            .await
+            .unwrap();
+        assert_eq!(out, br#"{"status":"ok"}"#);
+
+        // 2. sweep happy path
+        let removed = sweep_via_sealed_executor(cfg.executor.as_ref().unwrap()).await;
+        assert_eq!(removed, 2);
+
+        // 3. stdout overflow rejected client-side even if server sent > max_stdout_bytes
+        let err = execute_sealed_tick_container(&cfg, br#"{"overflow":true}"#)
+            .await
+            .unwrap_err();
+        assert_eq!(err, TickDispatchError::InvalidProposal("stdout_overflow"));
+
+        // 4. unauthorized token rejected fail-closed
+        cfg.executor = Some(TickExecutorClientConfig::new(
+            sock_path.clone(),
+            "w".repeat(48),
+        ));
+        let err = execute_sealed_tick_container(&cfg, br#"{"a":1}"#)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            TickDispatchError::InvalidProposal("executor_unauthorized")
+        );
+
+        let _ = srv.await;
     }
 }
