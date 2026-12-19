@@ -455,32 +455,101 @@ pub fn validate_executor_socket_path(raw: &str) -> Result<PathBuf, TickDispatchE
     Ok(normalized)
 }
 
-/// Read and validate the sealed tick executor bearer token from a non-symlink file.
+/// Maximum file size accepted when reading the sealed tick executor token file (4 KiB).
+const MAX_EXECUTOR_TOKEN_FILE_BYTES: u64 = 4_096;
+
+/// Read and validate the sealed tick executor bearer token from a non-symlink regular file
+/// with no world permissions (`mode & 0o007 == 0`), opened with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`
+/// and bounded to 4 KiB. Enforces printable ASCII (`0x21..=0x7E`).
 pub fn read_executor_token_file(raw_path: &str) -> Result<String, &'static str> {
+    use std::io::Read as _;
+
     if raw_path.is_empty()
         || raw_path.len() > MAX_EXECUTOR_SOCKET_PATH_BYTES
         || !raw_path.starts_with('/')
         || contains_control_chars(raw_path)
         || text_touches_diary_canonical(raw_path)
+        || path_is_forbidden_system_or_diary_root(raw_path)
     {
         return Err("invalid_executor_token_path");
     }
-    let p = Path::new(raw_path);
-    if p.components()
-        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    let mut normalized = PathBuf::new();
+    for comp in Path::new(raw_path).components() {
+        match comp {
+            Component::RootDir => normalized.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err("invalid_executor_token_path");
+            }
+            Component::Normal(seg) => {
+                let Some(s) = seg.to_str() else {
+                    return Err("invalid_executor_token_path");
+                };
+                if s.is_empty() || contains_control_chars(s) || text_touches_diary_canonical(s) {
+                    return Err("invalid_executor_token_path");
+                }
+                normalized.push(s);
+            }
+        }
+    }
+    let norm_str = normalized.to_str().unwrap_or("");
+    if norm_str == "/"
+        || text_touches_diary_canonical(norm_str)
+        || path_is_forbidden_system_or_diary_root(norm_str)
     {
         return Err("invalid_executor_token_path");
     }
-    let meta = std::fs::symlink_metadata(p).map_err(|_| "unreadable_executor_token_file")?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err("invalid_executor_token_file_type");
+
+    #[cfg(unix)]
+    let file = {
+        use nix::fcntl::{open, OFlag};
+        use nix::sys::stat::{fstat, Mode, SFlag};
+
+        let fd = open(
+            &normalized,
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|_| "unreadable_executor_token_file")?;
+        let st = fstat(&fd).map_err(|_| "unreadable_executor_token_file")?;
+        let ftype = SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT;
+        if ftype != SFlag::S_IFREG {
+            return Err("invalid_executor_token_file_type");
+        }
+        if (st.st_mode & 0o007) != 0 {
+            return Err("insecure_executor_token_mode");
+        }
+        if st.st_size < 0 || (st.st_size as u64) > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+            return Err("executor_token_file_too_large");
+        }
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::symlink_metadata(&normalized)
+            .map_err(|_| "unreadable_executor_token_file")?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("invalid_executor_token_file_type");
+        }
+        if meta.len() > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+            return Err("executor_token_file_too_large");
+        }
+        std::fs::File::open(&normalized).map_err(|_| "unreadable_executor_token_file")?
+    };
+
+    let mut buf = Vec::new();
+    file.take(MAX_EXECUTOR_TOKEN_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "unreadable_executor_token_file")?;
+    if (buf.len() as u64) > MAX_EXECUTOR_TOKEN_FILE_BYTES {
+        return Err("executor_token_file_too_large");
     }
-    let raw = std::fs::read_to_string(p).map_err(|_| "unreadable_executor_token_file")?;
+    let raw = String::from_utf8(buf).map_err(|_| "invalid_executor_token_chars")?;
     let trimmed = raw.trim();
     if trimmed.len() < MIN_EXECUTOR_TOKEN_BYTES || trimmed.len() > MAX_EXECUTOR_TOKEN_BYTES {
         return Err("weak_executor_token");
     }
-    if contains_control_chars(trimmed) || trimmed.chars().any(char::is_whitespace) {
+    if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("invalid_executor_token_chars");
     }
     Ok(trimmed.to_owned())
@@ -3172,14 +3241,48 @@ pub(crate) mod tests {
         let td = tempfile::tempdir().unwrap();
         let short = td.path().join("short.tok");
         std::fs::write(&short, "short").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert!(read_executor_token_file(short.to_str().unwrap()).is_err());
 
         let good = td.path().join("good.tok");
         let secret = "k".repeat(48);
         std::fs::write(&good, format!("{secret}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // World-readable (0644) token file must be rejected.
+            std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                read_executor_token_file(good.to_str().unwrap()).unwrap_err(),
+                "insecure_executor_token_mode"
+            );
+            // Group-readable (0640) and owner-only (0600) are accepted.
+            std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
         assert_eq!(
             read_executor_token_file(good.to_str().unwrap()).unwrap(),
             secret
+        );
+
+        // Forbidden system roots and non-ASCII tokens must be rejected.
+        assert_eq!(
+            read_executor_token_file("/etc/passwd").unwrap_err(),
+            "invalid_executor_token_path"
+        );
+        let non_ascii = td.path().join("nonascii.tok");
+        std::fs::write(&non_ascii, format!("{}é", "a".repeat(40))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&non_ascii, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            read_executor_token_file(non_ascii.to_str().unwrap()).unwrap_err(),
+            "invalid_executor_token_chars"
         );
 
         #[cfg(unix)]

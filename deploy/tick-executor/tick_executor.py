@@ -5,8 +5,10 @@ Runs as a dedicated sidecar or host helper holding container-execution access so
 public `web` container NEVER receives a `docker` binary or `/var/run/docker.sock`.
 
 Security boundary:
-- Listens ONLY on a configured Unix domain socket (never TCP/public interfaces).
-- Requires a shared bearer token (>= 32 bytes, constant-time `hmac.compare_digest`).
+- Listens ONLY on a configured Unix domain socket (never TCP/public interfaces),
+  created under a restrictive umask and optionally enforcing Linux SO_PEERCRED UID.
+- Requires a shared printable-ASCII bearer token (>= 32 bytes, constant-time UTF-8
+  bytes `hmac.compare_digest`).
 - Narrow request schema (`schema_version == 1`, `op in {"run_tick", "sweep"}`, strict key
   allowlist): caller CANNOT supply container image, mounts, volumes, env vars, user,
   network mode, docker flags, instance scope, or arbitrary Python code.
@@ -14,20 +16,24 @@ Security boundary:
   `rhythm_tick_step.py` with fixed hardened args (`--rm --pull=never --network none
   --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000
   --pids-limit 64 --memory 128m`) and ZERO container mounts.
-- Single-flight lock (max 1 concurrent tick run), hard wall-clock timeout, bounded
-  STDOUT (<= 32 KiB), and guaranteed `docker rm -f <name>` cleanup on every error/timeout.
+- Bounded concurrent connections, total socket read deadline, single-flight lock shared
+  between `run_tick` and `sweep`, hard wall-clock timeout, bounded STDOUT (<= 32 KiB),
+  and guaranteed `docker rm -f <name>` cleanup on every error/timeout/SIGTERM.
 """
 from __future__ import annotations
 
 import base64
 import dataclasses
 import hmac
+import inspect
 import json
 import os
 import re
 import secrets
 import signal
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -36,8 +42,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 SCHEMA_VERSION = 1
-MAX_REQUEST_BYTES = 131_072
-MAX_STDIN_JSON_BYTES = 65_536
+MAX_REQUEST_BYTES = 1_048_576
+MAX_STDIN_JSON_BYTES = 262_144
 MIN_TIMEOUT_SECS = 1
 DEFAULT_TIMEOUT_SECS = 30
 MAX_TIMEOUT_SECS = 180
@@ -45,8 +51,10 @@ MIN_STDOUT_BYTES = 1
 MAX_STDOUT_BYTES = 32_768
 MIN_TOKEN_BYTES = 32
 MAX_TOKEN_BYTES = 256
+MAX_TOKEN_FILE_BYTES = 4_096
 MAX_STEP_PY_BYTES = 131_072
 SOCKET_IO_TIMEOUT_SECS = 5.0
+MAX_CONCURRENT_CONNS = 8
 
 TICK_CONTAINER_LABEL = "noevia.tick=1"
 TICK_INSTANCE_LABEL_KEY = "noevia.tick.instance"
@@ -55,11 +63,24 @@ FIXED_PIDS_LIMIT = "64"
 FIXED_MEMORY_LIMIT = "128m"
 
 PINNED_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,200}@sha256:[0-9a-f]{64}$")
-INSTANCE_SCOPE_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+INSTANCE_SCOPE_RE = re.compile(r"^[a-z0-9._-]{1,64}$")
 CONTAINER_ID_RE = re.compile(r"^[A-Za-z0-9]{1,64}$")
 DIARY_MARKER_RE = re.compile(
     r"(/var/lib/noevia-diary|noevia-diary|noevia_diary|diary-reader|diary\.db|/api/diary)",
     re.IGNORECASE,
+)
+FORBIDDEN_SYSTEM_ROOTS = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
 )
 
 ALLOWED_SWEEP_KEYS = frozenset({"schema_version", "op", "token"})
@@ -89,12 +110,13 @@ class ExecutorError(Exception):
 @dataclasses.dataclass(frozen=True)
 class ExecutorConfig:
     socket_path: str
-    token: str
-    image: str
-    instance_scope: str
-    step_py: str
+    token: str = dataclasses.field(repr=False)
+    image: str = ""
+    instance_scope: str = "default"
+    step_py: str = ""
     socket_mode: int = 0o660
     docker_bin: str = "docker"
+    peer_uid: int | None = None
 
 
 def has_control_chars(text: str, allow_ws: bool = False) -> bool:
@@ -104,6 +126,43 @@ def has_control_chars(text: str, allow_ws: bool = False) -> bool:
             continue
         if code < 0x20 or code == 0x7F:
             return True
+    return False
+
+
+def is_printable_ascii_token(token: str) -> bool:
+    return bool(token) and all(0x21 <= ord(ch) <= 0x7E for ch in token)
+
+
+def is_forbidden_system_or_diary_root(path: str) -> bool:
+    if DIARY_MARKER_RE.search(path):
+        return True
+    norm = os.path.normpath(path)
+    if norm == "/" or DIARY_MARKER_RE.search(norm):
+        return True
+    for root in FORBIDDEN_SYSTEM_ROOTS:
+        if norm == root or norm.startswith(root + "/"):
+            return True
+    return False
+
+
+def _reject_json_constant(val: str) -> Any:
+    raise ValueError(f"invalid_json_constant:{val}")
+
+
+def contains_diary_in_parsed(value: Any) -> bool:
+    stack: list[Any] = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if DIARY_MARKER_RE.search(cur):
+                return True
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and DIARY_MARKER_RE.search(k):
+                    return True
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
     return False
 
 
@@ -128,31 +187,101 @@ def validate_instance_scope(scope: str) -> str:
 def validate_socket_path(path: str) -> str:
     if not isinstance(path, str) or not path.startswith("/") or len(path) > 256:
         raise ExecutorError("invalid_socket_path")
-    if has_control_chars(path) or ".." in Path(path).parts or DIARY_MARKER_RE.search(path):
+    if has_control_chars(path) or ".." in Path(path).parts or is_forbidden_system_or_diary_root(path):
         raise ExecutorError("invalid_socket_path")
     return path
 
 
+def _read_regular_file_bounded(
+    path: str,
+    *,
+    max_bytes: int,
+    reject_world_accessible: bool,
+    err_prefix: str,
+) -> bytes:
+    if not isinstance(path, str) or not path or not path.startswith("/") or len(path) > 256:
+        raise ExecutorError(f"invalid_{err_prefix}")
+    if has_control_chars(path) or ".." in Path(path).parts or is_forbidden_system_or_diary_root(path):
+        raise ExecutorError(f"invalid_{err_prefix}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ExecutorError(f"invalid_{err_prefix}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ExecutorError(f"invalid_{err_prefix}_type")
+        if reject_world_accessible and (st.st_mode & 0o007) != 0:
+            raise ExecutorError(f"insecure_{err_prefix}_mode")
+        if st.st_size > max_bytes:
+            raise ExecutorError(f"invalid_{err_prefix}_size")
+        buf = bytearray()
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > max_bytes:
+                raise ExecutorError(f"invalid_{err_prefix}_size")
+            buf.extend(chunk)
+        return bytes(buf)
+    except OSError as exc:
+        raise ExecutorError(f"invalid_{err_prefix}") from exc
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def load_token_file(path: str) -> str:
-    if not path or not path.startswith("/") or ".." in Path(path).parts:
-        raise ExecutorError("invalid_token_file")
-    if os.path.islink(path):
-        raise ExecutorError("token_file_symlink")
-    raw = Path(path).read_text(encoding="utf-8").strip()
+    data = _read_regular_file_bounded(
+        path,
+        max_bytes=MAX_TOKEN_FILE_BYTES,
+        reject_world_accessible=True,
+        err_prefix="token_file",
+    )
+    try:
+        raw = data.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise ExecutorError("invalid_token") from exc
     if not (MIN_TOKEN_BYTES <= len(raw) <= MAX_TOKEN_BYTES):
         raise ExecutorError("weak_token")
-    if has_control_chars(raw) or any(ch.isspace() for ch in raw):
+    if not is_printable_ascii_token(raw):
         raise ExecutorError("invalid_token")
     return raw
 
 
 def load_step_py(path: str) -> str:
-    if not path or not path.startswith("/") or os.path.islink(path):
-        raise ExecutorError("invalid_step_py")
-    data = Path(path).read_bytes()
-    if not data or len(data) > MAX_STEP_PY_BYTES:
+    data = _read_regular_file_bounded(
+        path,
+        max_bytes=MAX_STEP_PY_BYTES,
+        reject_world_accessible=False,
+        err_prefix="step_py",
+    )
+    if not data:
         raise ExecutorError("invalid_step_py_size")
-    return data.decode("utf-8")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ExecutorError("invalid_step_py") from exc
+
+
+def get_peer_uid(conn: socket.socket) -> int:
+    so_peercred = getattr(socket, "SO_PEERCRED", None)
+    if so_peercred is None:
+        raise ExecutorError("peer_cred_unavailable")
+    try:
+        raw = conn.getsockopt(socket.SOL_SOCKET, so_peercred, 12)
+        _pid, uid, _gid = struct.unpack("3i", raw)
+        return int(uid)
+    except OSError as exc:
+        raise ExecutorError("peer_cred_unavailable") from exc
 
 
 def random_container_name() -> str:
@@ -229,14 +358,16 @@ def validate_request(raw_bytes: bytes, expected_token: str) -> dict[str, Any]:
     if "\n" in text.rstrip("\r\n"):
         raise ExecutorError("multiline_request")
     try:
-        obj = json.loads(text)
-    except json.JSONDecodeError as exc:
+        obj = json.loads(text, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ExecutorError("invalid_json") from exc
     if not isinstance(obj, dict):
         raise ExecutorError("request_not_object")
 
     token = obj.get("token")
-    if not isinstance(token, str) or not hmac.compare_digest(token, expected_token):
+    if not isinstance(token, str) or not hmac.compare_digest(
+        token.encode("utf-8"), expected_token.encode("utf-8")
+    ):
         raise ExecutorError("unauthorized")
 
     ver = obj.get("schema_version")
@@ -262,11 +393,13 @@ def validate_request(raw_bytes: bytes, expected_token: str) -> dict[str, Any]:
         if has_control_chars(stdin_json, allow_ws=True) or DIARY_MARKER_RE.search(stdin_json):
             raise ExecutorError("stdin_policy_rejected")
         try:
-            parsed_stdin = json.loads(stdin_json)
-        except json.JSONDecodeError as exc:
+            parsed_stdin = json.loads(stdin_json, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
             raise ExecutorError("stdin_not_json") from exc
         if not isinstance(parsed_stdin, dict):
             raise ExecutorError("stdin_not_object")
+        if contains_diary_in_parsed(parsed_stdin):
+            raise ExecutorError("stdin_policy_rejected")
 
         timeout_secs = obj.get("timeout_secs", DEFAULT_TIMEOUT_SECS)
         if type(timeout_secs) is not int or not (MIN_TIMEOUT_SECS <= timeout_secs <= MAX_TIMEOUT_SECS):
@@ -306,6 +439,7 @@ def execute_docker_run(
     timeout_secs: int,
     max_stdout_bytes: int,
     cleanup_fn: Callable[[str, str], None] = force_remove_container,
+    stop_event: threading.Event | None = None,
 ) -> bytes:
     container_name = random_container_name()
     args = build_docker_run_args(cfg, container_name)
@@ -317,20 +451,35 @@ def execute_docker_run(
         start_new_session=True,
     )
 
+    kill_lock = threading.Lock()
+    proc_reaped = False
+
     def kill_group() -> None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        with kill_lock:
+            if proc_reaped:
+                return
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def reap_proc(wait_timeout: float) -> int:
+        nonlocal proc_reaped
+        rc_val = proc.wait(timeout=wait_timeout)
+        with kill_lock:
+            proc_reaped = True
+        return rc_val
+
     assert proc.stdin is not None and proc.stdout is not None
-    need_cleanup = True
     out = bytearray()
     overflow = False
     timed_out = False
+    cancelled = False
+    done_event = threading.Event()
 
     def feed_stdin() -> None:
         try:
@@ -349,13 +498,28 @@ def execute_docker_run(
         timed_out = True
         kill_group()
 
+    def watch_stop() -> None:
+        nonlocal cancelled
+        assert stop_event is not None
+        while not done_event.is_set():
+            if stop_event.wait(timeout=0.05):
+                if not done_event.is_set():
+                    cancelled = True
+                    kill_group()
+                return
+
     writer = threading.Thread(target=feed_stdin, daemon=True)
     timer = threading.Timer(float(timeout_secs), kill_on_timeout)
+    watcher: threading.Thread | None = None
+    if stop_event is not None:
+        watcher = threading.Thread(target=watch_stop, daemon=True)
+        watcher.start()
     writer.start()
     timer.start()
+    stdout_fd = proc.stdout.fileno()
     try:
         while True:
-            chunk = proc.stdout.read(4096)
+            chunk = os.read(stdout_fd, 4096)
             if not chunk:
                 break
             if len(out) + len(chunk) > max_stdout_bytes:
@@ -363,32 +527,42 @@ def execute_docker_run(
                 kill_group()
                 break
             out.extend(chunk)
-        rc = proc.wait(timeout=5)
+        rc = reap_proc(5.0)
     except subprocess.TimeoutExpired:
         timed_out = True
         kill_group()
         try:
-            proc.wait(timeout=2)
+            reap_proc(2.0)
         except subprocess.TimeoutExpired:
             pass
         raise ExecutorError("runner_timeout") from None
     finally:
+        done_event.set()
         timer.cancel()
+        if watcher is not None:
+            watcher.join(timeout=1.0)
         writer.join(timeout=2.0)
+        if proc.poll() is None:
+            kill_group()
+            try:
+                reap_proc(2.0)
+            except subprocess.TimeoutExpired:
+                pass
         try:
             proc.stdout.close()
         except OSError:
             pass
-        if need_cleanup and (timed_out or overflow or proc.returncode != 0):
+        if timed_out or overflow or cancelled or proc.returncode != 0:
             cleanup_fn(cfg.docker_bin, container_name)
 
+    if cancelled:
+        raise ExecutorError("executor_shutting_down")
     if overflow:
         raise ExecutorError("stdout_overflow")
     if timed_out:
         raise ExecutorError("runner_timeout")
     if rc != 0:
         raise ExecutorError("runner_nonzero_exit")
-    need_cleanup = False
     return bytes(out)
 
 
@@ -432,56 +606,106 @@ class SealedTickExecutor:
     def __init__(
         self,
         cfg: ExecutorConfig,
-        run_fn: Callable[[ExecutorConfig, bytes, int, int], bytes] = execute_docker_run,
+        run_fn: Callable[..., bytes] = execute_docker_run,
         sweep_fn: Callable[[ExecutorConfig], int] = execute_docker_sweep,
+        peer_uid_fn: Callable[[socket.socket], int] = get_peer_uid,
     ) -> None:
         validate_socket_path(cfg.socket_path)
         validate_pinned_image(cfg.image)
         validate_instance_scope(cfg.instance_scope)
         if not (MIN_TOKEN_BYTES <= len(cfg.token) <= MAX_TOKEN_BYTES):
             raise ExecutorError("weak_token")
+        if not is_printable_ascii_token(cfg.token):
+            raise ExecutorError("invalid_token")
+        if cfg.peer_uid is not None and (
+            type(cfg.peer_uid) is not int or not (0 <= cfg.peer_uid <= 0xFFFFFFFF)
+        ):
+            raise ExecutorError("invalid_peer_uid")
         self.cfg = cfg
         self._run_fn = run_fn
+        self._run_fn_accepts_stop = (
+            "stop_event" in inspect.signature(run_fn).parameters
+        )
         self._sweep_fn = sweep_fn
+        self._peer_uid_fn = peer_uid_fn
         self._flight_lock = threading.Lock()
+        self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
+        self._threads_lock = threading.Lock()
+        self._active_threads: set[threading.Thread] = set()
 
-    def handle_raw_request(self, raw_bytes: bytes) -> bytes:
+    def handle_raw_request(
+        self,
+        raw_bytes: bytes,
+        stop_event: threading.Event | None = None,
+    ) -> bytes:
         try:
             req = validate_request(raw_bytes, self.cfg.token)
-            if req["op"] == "sweep":
-                removed = self._sweep_fn(self.cfg)
-                resp: dict[str, Any] = {"ok": True, "removed": int(removed)}
-            else:
-                if not self._flight_lock.acquire(blocking=False):
-                    raise ExecutorError("busy")
-                try:
-                    out = self._run_fn(
-                        self.cfg,
-                        req["stdin_bytes"],
-                        req["timeout_secs"],
-                        req["max_stdout_bytes"],
-                    )
-                finally:
-                    self._flight_lock.release()
-                if len(out) > req["max_stdout_bytes"]:
-                    raise ExecutorError("stdout_overflow")
-                resp = {
-                    "ok": True,
-                    "stdout_b64": base64.b64encode(out).decode("ascii"),
-                }
+            if not self._flight_lock.acquire(blocking=False):
+                raise ExecutorError("busy")
+            try:
+                if req["op"] == "sweep":
+                    removed = self._sweep_fn(self.cfg)
+                    resp: dict[str, Any] = {"ok": True, "removed": int(removed)}
+                else:
+                    if self._run_fn_accepts_stop:
+                        out = self._run_fn(
+                            self.cfg,
+                            req["stdin_bytes"],
+                            req["timeout_secs"],
+                            req["max_stdout_bytes"],
+                            stop_event=stop_event,
+                        )
+                    else:
+                        out = self._run_fn(
+                            self.cfg,
+                            req["stdin_bytes"],
+                            req["timeout_secs"],
+                            req["max_stdout_bytes"],
+                        )
+                    if len(out) > req["max_stdout_bytes"]:
+                        raise ExecutorError("stdout_overflow")
+                    resp = {
+                        "ok": True,
+                        "stdout_b64": base64.b64encode(out).decode("ascii"),
+                    }
+            finally:
+                self._flight_lock.release()
         except ExecutorError as err:
             resp = {"ok": False, "error": err.code}
         except Exception:
             resp = {"ok": False, "error": "internal_error"}
         return (json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8")
 
-    def _handle_conn(self, conn: socket.socket) -> None:
+    def _handle_conn(
+        self,
+        conn: socket.socket,
+        stop_event: threading.Event | None = None,
+    ) -> None:
         with conn:
-            conn.settimeout(SOCKET_IO_TIMEOUT_SECS)
+            if self.cfg.peer_uid is not None:
+                try:
+                    peer_uid = self._peer_uid_fn(conn)
+                except ExecutorError:
+                    peer_uid = -1
+                if peer_uid != self.cfg.peer_uid:
+                    try:
+                        conn.settimeout(SOCKET_IO_TIMEOUT_SECS)
+                        conn.sendall(b'{"ok":false,"error":"unauthorized"}\n')
+                    except OSError:
+                        pass
+                    return
+
+            deadline = time.monotonic() + SOCKET_IO_TIMEOUT_SECS
             buf = bytearray()
             too_large = False
+            timed_out = False
             try:
                 while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    conn.settimeout(remaining)
                     chunk = conn.recv(4096)
                     if not chunk:
                         break
@@ -491,17 +715,34 @@ class SealedTickExecutor:
                     buf.extend(chunk)
                     if b"\n" in chunk:
                         break
+            except socket.timeout:
+                timed_out = True
             except OSError:
                 return
-            if too_large:
+            if timed_out:
+                reply = b'{"ok":false,"error":"read_timeout"}\n'
+            elif too_large:
                 reply = b'{"ok":false,"error":"request_too_large"}\n'
             else:
-                reply = self.handle_raw_request(bytes(buf))
+                reply = self.handle_raw_request(bytes(buf), stop_event=stop_event)
             try:
                 conn.settimeout(SOCKET_IO_TIMEOUT_SECS)
                 conn.sendall(reply)
             except OSError:
                 pass
+
+    def _conn_worker(
+        self,
+        conn: socket.socket,
+        stop_event: threading.Event | None,
+    ) -> None:
+        try:
+            self._handle_conn(conn, stop_event=stop_event)
+        finally:
+            self._conn_sem.release()
+            cur = threading.current_thread()
+            with self._threads_lock:
+                self._active_threads.discard(cur)
 
     def serve_forever(self, stop_event: threading.Event | None = None) -> None:
         sock_path = self.cfg.socket_path
@@ -513,9 +754,13 @@ class SealedTickExecutor:
             os.unlink(sock_path)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            srv.bind(sock_path)
+            old_umask = os.umask((~self.cfg.socket_mode) & 0o777)
+            try:
+                srv.bind(sock_path)
+            finally:
+                os.umask(old_umask)
             os.chmod(sock_path, self.cfg.socket_mode)
-            srv.listen(8)
+            srv.listen(MAX_CONCURRENT_CONNS)
             srv.settimeout(0.5)
             while not (stop_event and stop_event.is_set()):
                 try:
@@ -524,8 +769,35 @@ class SealedTickExecutor:
                     continue
                 except OSError:
                     break
-                t = threading.Thread(target=self._handle_conn, args=(conn,), daemon=True)
-                t.start()
+                if not self._conn_sem.acquire(blocking=False):
+                    try:
+                        conn.settimeout(0.5)
+                        conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                    except OSError:
+                        pass
+                    finally:
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                    continue
+                t = threading.Thread(
+                    target=self._conn_worker,
+                    args=(conn, stop_event),
+                    daemon=False,
+                )
+                with self._threads_lock:
+                    self._active_threads.add(t)
+                try:
+                    t.start()
+                except RuntimeError:
+                    with self._threads_lock:
+                        self._active_threads.discard(t)
+                    self._conn_sem.release()
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
         finally:
             srv.close()
             try:
@@ -533,6 +805,10 @@ class SealedTickExecutor:
                     os.unlink(sock_path)
             except OSError:
                 pass
+            with self._threads_lock:
+                workers = list(self._active_threads)
+            for w in workers:
+                w.join(timeout=10.0)
 
 
 def config_from_env() -> ExecutorConfig:
@@ -550,6 +826,15 @@ def config_from_env() -> ExecutorConfig:
         raise ExecutorError("invalid_socket_mode") from exc
     if mode not in (0o600, 0o660):
         raise ExecutorError("invalid_socket_mode")
+    peer_uid_raw = os.environ.get("TICK_EXECUTOR_PEER_UID", "").strip()
+    peer_uid: int | None = None
+    if peer_uid_raw:
+        try:
+            peer_uid = int(peer_uid_raw, 10)
+        except ValueError as exc:
+            raise ExecutorError("invalid_peer_uid") from exc
+        if not (0 <= peer_uid <= 0xFFFFFFFF):
+            raise ExecutorError("invalid_peer_uid")
     return ExecutorConfig(
         socket_path=sock,
         token=token,
@@ -557,6 +842,7 @@ def config_from_env() -> ExecutorConfig:
         instance_scope=scope,
         step_py=step_py,
         socket_mode=mode,
+        peer_uid=peer_uid,
     )
 
 

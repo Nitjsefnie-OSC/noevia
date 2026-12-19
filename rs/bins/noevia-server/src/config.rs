@@ -2852,6 +2852,11 @@ mod export_tests {
         let good_tok = td.path().join("good.tok");
         let secret = "s".repeat(48);
         std::fs::write(&good_tok, format!("{secret}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&good_tok, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
         let mut bad_diary_sock = valid_all.clone();
         bad_diary_sock.extend([
             (RHYTHM_TICK_EXECUTOR_SOCKET, "/var/lib/noevia-diary/t.sock"),

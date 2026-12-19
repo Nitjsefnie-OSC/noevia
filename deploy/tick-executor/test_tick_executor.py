@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import os
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -62,16 +64,44 @@ class TestSealedTickExecutor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             short_tok = Path(td) / "short.tok"
             short_tok.write_text("too-short", encoding="utf-8")
+            os.chmod(short_tok, 0o600)
             with self.assertRaises(te.ExecutorError):
                 te.load_token_file(str(short_tok))
 
             real_tok = Path(td) / "real.tok"
             real_tok.write_text(VALID_TOKEN + "\n", encoding="utf-8")
+            # World-readable (0644) token file must be rejected (M1)
+            os.chmod(real_tok, 0o644)
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.load_token_file(str(real_tok))
+            self.assertEqual(ctx.exception.code, "insecure_token_file_mode")
+            # Group-readable (0640) is accepted
+            os.chmod(real_tok, 0o640)
             sym_tok = Path(td) / "sym.tok"
             sym_tok.symlink_to(real_tok)
             with self.assertRaises(te.ExecutorError):
                 te.load_token_file(str(sym_tok))
             self.assertEqual(te.load_token_file(str(real_tok)), VALID_TOKEN)
+
+            # Forbidden system root rejected (M1)
+            with self.assertRaises(te.ExecutorError):
+                te.load_token_file("/etc/passwd")
+
+            # Non-ASCII token rejected (M3)
+            non_ascii_tok = Path(td) / "nonascii.tok"
+            non_ascii_tok.write_text("a" * 40 + "é\n", encoding="utf-8")
+            os.chmod(non_ascii_tok, 0o600)
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.load_token_file(str(non_ascii_tok))
+            self.assertEqual(ctx.exception.code, "invalid_token")
+
+        # L1: ExecutorConfig repr must not leak token
+        self.assertNotIn(VALID_TOKEN, repr(make_cfg("/tmp/noevia-repr-test.sock")))
+
+        # L3: instance_scope matches Rust ^[a-z0-9._-]{1,64}$
+        self.assertEqual(te.validate_instance_scope("a" * 64), "a" * 64)
+        with self.assertRaises(te.ExecutorError):
+            te.validate_instance_scope("UPPERCASE")
 
     def test_schema_rejects_anything_outside_fixed_run(self) -> None:
         base = {
@@ -87,7 +117,7 @@ class TestSealedTickExecutor(unittest.TestCase):
         self.assertEqual(parsed["op"], "run_tick")
 
         # Auth failures
-        for bad_tok in [None, "", "wrong" * 10, VALID_TOKEN[:-1] + "b"]:
+        for bad_tok in [None, "", "wrong" * 10, VALID_TOKEN[:-1] + "b", VALID_TOKEN[:-1] + "é"]:
             req = dict(base, token=bad_tok)
             with self.assertRaises(te.ExecutorError) as ctx:
                 te.validate_request(json.dumps(req).encode(), VALID_TOKEN)
@@ -270,6 +300,9 @@ class TestSealedTickExecutor(unittest.TestCase):
                 self.assertTrue(started.wait(timeout=3.0))
                 r_busy = send({"schema_version": 1, "op": "run_tick", "token": VALID_TOKEN, "stdin_json": '{"a":1}'})
                 self.assertEqual(r_busy, {"ok": False, "error": "busy"})
+                # H2: sweep MUST also return busy while a tick is in flight
+                r_sweep_busy = send({"schema_version": 1, "op": "sweep", "token": VALID_TOKEN})
+                self.assertEqual(r_sweep_busy, {"ok": False, "error": "busy"})
                 release.set()
                 t_slow.join(timeout=3.0)
                 self.assertTrue(slow_out and slow_out[0]["ok"])
@@ -290,7 +323,187 @@ class TestSealedTickExecutor(unittest.TestCase):
         web_section = compose_text.split("\n  web:\n", 1)[1]
         self.assertNotIn("docker.sock", web_section, "web MUST NEVER receive docker.sock")
         self.assertNotIn("noevia-diary", compose_text)
+        # H1 / M2 / L3 hardening assertions
+        self.assertIn("docker-cli=29.10.2-r0", dockerfile_text)
+        self.assertIn('user: "0:${NOEVIA_WEB_GID:-10001}"', compose_text)
+        self.assertIn("TICK_EXECUTOR_PEER_UID:", compose_text)
+        self.assertIn("tick-executor-socket:/run/tick-executor:ro", web_section)
+        self.assertGreaterEqual(compose_text.count("create_host_path: false"), 3)
 
+
+    def test_sweep_ps_args_and_id_sanitization(self) -> None:
+        # Kills M1_sweep_drop_filters: verifies all 3 docker ps filters and strict ID sanitization.
+        cfg = make_cfg("/tmp/unused-sweep.sock")
+        ps_args = te.build_sweep_ps_args(cfg)
+        self.assertEqual(ps_args[:3], ["docker", "ps", "-aq"])
+        self.assertIn("label=noevia.tick=1", ps_args)
+        self.assertIn("label=noevia.tick.instance=prod-a", ps_args)
+        self.assertIn("name=^noevia-tick-", ps_args)
+
+        with tempfile.TemporaryDirectory() as td:
+            log_file = Path(td) / "rm.log"
+            fake_docker = Path(td) / "fake-docker"
+            fake_docker.write_text(
+                f'''#!/bin/sh
+if [ "$1" = "ps" ]; then
+    printf "deadbeef1234\n--all\n-f\nbad id\nabcd5678\n"
+    exit 0
+fi
+if [ "$1" = "rm" ]; then
+    printf "%s\n" "$@" > "{log_file}"
+    exit 0
+fi
+exit 1
+''',
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            removed = te.execute_docker_sweep(make_cfg("/tmp/unused-sweep.sock", docker_bin=str(fake_docker)))
+            self.assertEqual(removed, 2)
+            rm_args = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(rm_args, ["rm", "-f", "deadbeef1234", "abcd5678"])
+
+    def test_oversize_request_rejected_in_validator_and_socket(self) -> None:
+        # Kills M2_oversize_request_uncapped: both validate_request and live socket enforce MAX_REQUEST_BYTES.
+        oversized = b"x" * (te.MAX_REQUEST_BYTES + 10)
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.validate_request(oversized, VALID_TOKEN)
+        self.assertEqual(ctx.exception.code, "request_too_large")
+
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "tick.sock")
+            executor = te.SealedTickExecutor(make_cfg(sock_path), run_fn=lambda *_: b"{}", sweep_fn=lambda *_: 0)
+            stop = threading.Event()
+            srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
+            srv_thread.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not os.path.exists(sock_path) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(5.0)
+                    c.connect(sock_path)
+                    try:
+                        c.sendall(oversized + b"\n")
+                    except OSError:
+                        pass
+                    c.shutdown(socket.SHUT_WR)
+                    resp = json.loads(c.recv(4096).decode())
+                self.assertEqual(resp, {"ok": False, "error": "request_too_large"})
+            finally:
+                stop.set()
+                srv_thread.join(timeout=3.0)
+
+    def test_socket_mode_enforced_under_permissive_umask(self) -> None:
+        # Kills M3_socket_chmod_dropped: socket mode must be 0600 even under umask 0000.
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "tick.sock")
+            executor = te.SealedTickExecutor(make_cfg(sock_path), run_fn=lambda *_: b"{}", sweep_fn=lambda *_: 0)
+            stop = threading.Event()
+            old_umask = os.umask(0o000)
+            srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
+            srv_thread.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not os.path.exists(sock_path) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                mode = stat.S_IMODE(os.stat(sock_path).st_mode)
+                self.assertEqual(mode, 0o600)
+            finally:
+                stop.set()
+                srv_thread.join(timeout=3.0)
+                os.umask(old_umask)
+
+    def test_peer_uid_enforcement_and_json_hardening(self) -> None:
+        # L3: NaN/Infinity rejected, JSON-escaped Diary rejected, 70 KiB stdin accepted (M4).
+        nan_outer = ('{"schema_version":1,"op":"sweep","token":"' + VALID_TOKEN + '","x":NaN}').encode()
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.validate_request(nan_outer, VALID_TOKEN)
+        self.assertEqual(ctx.exception.code, "invalid_json")
+
+        nan_inner = json.dumps({
+            "schema_version": 1, "op": "run_tick", "token": VALID_TOKEN,
+            "stdin_json": '{"v":NaN}',
+        }).encode()
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.validate_request(nan_inner, VALID_TOKEN)
+        self.assertEqual(ctx.exception.code, "stdin_not_json")
+
+        escaped_diary = json.dumps({
+            "schema_version": 1, "op": "run_tick", "token": VALID_TOKEN,
+            "stdin_json": '{"k":"noevia\\u002ddiary"}',
+        }).encode()
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.validate_request(escaped_diary, VALID_TOKEN)
+        self.assertEqual(ctx.exception.code, "stdin_policy_rejected")
+
+        # M4: 70 KiB stdin_json is now accepted (256 KiB cap), > 256 KiB rejected
+        big_ok = json.dumps({
+            "schema_version": 1, "op": "run_tick", "token": VALID_TOKEN,
+            "stdin_json": json.dumps({"pad": "x" * 70_000}),
+        }).encode()
+        parsed_big = te.validate_request(big_ok, VALID_TOKEN)
+        self.assertEqual(parsed_big["op"], "run_tick")
+
+        too_big_stdin = json.dumps({
+            "schema_version": 1, "op": "run_tick", "token": VALID_TOKEN,
+            "stdin_json": json.dumps({"pad": "x" * 270_000}),
+        }).encode()
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.validate_request(too_big_stdin, VALID_TOKEN)
+        self.assertEqual(ctx.exception.code, "stdin_size_out_of_range")
+
+        # H1: SO_PEERCRED UID mismatch rejected over socket
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "tick.sock")
+            cfg = dataclasses.replace(make_cfg(sock_path), peer_uid=10001)
+            executor = te.SealedTickExecutor(
+                cfg,
+                run_fn=lambda *_: b"{}",
+                sweep_fn=lambda *_: 0,
+                peer_uid_fn=lambda _c: 10002,
+            )
+            stop = threading.Event()
+            srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
+            srv_thread.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not os.path.exists(sock_path) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(5.0)
+                    c.connect(sock_path)
+                    c.sendall((json.dumps({"schema_version": 1, "op": "sweep", "token": VALID_TOKEN}) + "\n").encode())
+                    c.shutdown(socket.SHUT_WR)
+                    resp = json.loads(c.recv(4096).decode())
+                self.assertEqual(resp, {"ok": False, "error": "unauthorized"})
+            finally:
+                stop.set()
+                srv_thread.join(timeout=3.0)
+
+    def test_small_stdout_overflow_kills_immediately(self) -> None:
+        # L2: os.read() detects small overflow (< 4096 bytes) immediately without blocking on child sleep.
+        with tempfile.TemporaryDirectory() as td:
+            fake_docker = Path(td) / "fake-docker"
+            fake_docker.write_text(
+                "#!/bin/sh\npython3 -c 'import sys, time; sys.stdout.write(chr(120)*300); sys.stdout.flush(); time.sleep(15)'\n",
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            cleaned: list[str] = []
+            t0 = time.monotonic()
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.execute_docker_run(
+                    make_cfg("/tmp/unused.sock", docker_bin=str(fake_docker)),
+                    b"{}",
+                    timeout_secs=10,
+                    max_stdout_bytes=64,
+                    cleanup_fn=lambda _b, name: cleaned.append(name),
+                )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(ctx.exception.code, "stdout_overflow")
+            self.assertLess(elapsed, 2.5, f"small overflow took too long: {elapsed:.2f}s")
+            self.assertEqual(len(cleaned), 1)
 
 if __name__ == "__main__":
     unittest.main()
