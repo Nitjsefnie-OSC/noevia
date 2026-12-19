@@ -515,5 +515,117 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+
+# ==============================================================================
+# PART 4: Stage-3 code-worktree-helper parity + peer-UID / egress group_add checks
+# ==============================================================================
+F_S3="$T/f_stage3_helper"; make_fixture "$F_S3"
+sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3/appdata/config/.env"
+mkdir -p "$F_S3/appdata/secrets"
+printf 'helper-tok-data\n' > "$F_S3/appdata/secrets/code-worktree-helper.token"
+chmod 0440 "$F_S3/appdata/secrets/code-worktree-helper.token"
+cat > "$F_S3/compose/docker-compose.override.yml" <<YAML
+services:
+  code-worktree-helper:
+    image: noevia-code-worktree-helper:test
+    user: "0:${MY_GID}"
+  cli-runner:
+    image: cowork-cli-runner:test
+    environment:
+      CLI_RUNNER_PEER_UID: "0"
+  tick-executor:
+    image: noevia-tick-executor:test
+    environment:
+      TICK_EXECUTOR_PEER_UID: "0"
+  egress-rs:
+    image: cowork-egress-rs:test
+    environment:
+      CODE_EGRESS_CONTROL_KEY_UID: "0"
+  web:
+    environment:
+      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+    volumes:
+      - ${F_S3}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+YAML
+
+# Plan reads CLI_RUNNER_PEER_UID from cli-runner, TICK_EXECUTOR_PEER_UID from tick-executor, CODE_EGRESS_CONTROL_KEY_UID from egress-rs, and plans helper token
+s3_plan="$(bash "$PREP" plan --mode unprivileged --appdata "$F_S3/appdata" --compose-dir "$F_S3/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1)"
+if grep -q "CLI_RUNNER_PEER_UID=0->${MY_UID}" <<<"$s3_plan" \
+  && grep -q "TICK_EXECUTOR_PEER_UID=0->${MY_UID}" <<<"$s3_plan" \
+  && grep -q "CODE_EGRESS_CONTROL_KEY_UID=0->${MY_UID}" <<<"$s3_plan" \
+  && grep -q "code_worktree_helper_token=" <<<"$s3_plan"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 plan peer-UID / helper token headers missing: $s3_plan" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# Unprivileged + code_mode=on with helper configured passes code_mode gate (token check expects uid 0 owner, so check error is NOT code_mode)
+s3_chk_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3/appdata" --compose-dir "$F_S3/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
+if ! grep -q "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root" <<<"$s3_chk_out"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 check still rejected code_mode=on when worktree helper configured: $s3_chk_out" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# Missing code-worktree-helper service still fails closed on code_mode=on
+F_S3_NOSVC="$T/f_stage3_nosvc"; make_fixture "$F_S3_NOSVC"
+sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3_NOSVC/appdata/config/.env"
+cat > "$F_S3_NOSVC/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+YAML
+run_t "Stage-3: env vars without code-worktree-helper service still fail closed" 1 \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOSVC/appdata" --compose-dir "$F_S3_NOSVC/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Missing helper token mount when helper is configured fails closed
+F_S3_NOTOK="$T/f_stage3_notok"; make_fixture "$F_S3_NOTOK"
+sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3_NOTOK/appdata/config/.env"
+cat > "$F_S3_NOTOK/compose/docker-compose.override.yml" <<YAML
+services:
+  code-worktree-helper:
+    image: noevia-code-worktree-helper:test
+  web:
+    environment:
+      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+YAML
+s3_notok_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOTOK/appdata" --compose-dir "$F_S3_NOTOK/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
+if grep -q "code_worktree_helper_token:missing_or_unmounted" <<<"$s3_notok_out"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 missing helper token mount did not fail with expected token error: $s3_notok_out" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# Egress group_add check when CODE_EGRESS_KEY_GID != want_gid
+F_S3_EG="$T/f_stage3_eg"; make_fixture "$F_S3_EG"
+diff_gid=$((MY_GID + 1))
+sed -i "s/CODE_EGRESS_KEY_GID=${MY_GID}/CODE_EGRESS_KEY_GID=${diff_gid}/" "$F_S3_EG/appdata/config/.env"
+s3_eg_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
+if grep -q "egress_control:web_missing_group_add_${diff_gid}" <<<"$s3_eg_out"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 egress missing group_add did not fail: $s3_eg_out" >&2
+  FAIL=$((FAIL + 1))
+fi
+cat > "$F_S3_EG/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    group_add: ["${diff_gid}"]
+YAML
+s3_eg_ok="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
+if ! grep -q "egress_control:web_missing_group_add_${diff_gid}" <<<"$s3_eg_ok"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 egress with group_add still reported missing group_add: $s3_eg_ok" >&2
+  FAIL=$((FAIL + 1))
+fi
+
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

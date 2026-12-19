@@ -54,6 +54,7 @@ SECRET_EGRESS_CATS = frozenset(
         "hermes_dashboard_token",
         "n8n_owner_login",
         "tick_executor_token",
+        "code_worktree_helper_token",
         "egress_control",
         "egress_issuer",
     }

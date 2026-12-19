@@ -180,6 +180,7 @@ diary_src=""
 hermes_tok_src=""
 n8n_login_src=""
 tick_tok_src=""
+worktree_helper_tok_src=""
 egress_ctrl_src=""
 
 while IFS=$'\t' read -r hsrc raw_tgt; do
@@ -193,6 +194,7 @@ while IFS=$'\t' read -r hsrc raw_tgt; do
     /run/hermes/dashboard.token|*hermes*token*) hermes_tok_src="$hsrc" ;;
     /run/n8n/owner-login.json|*n8n*owner-login*) n8n_login_src="$hsrc" ;;
     /run/tick-executor-secrets/token) tick_tok_src="$hsrc" ;;
+    /run/code-worktree-helper-secrets/token) worktree_helper_tok_src="$hsrc" ;;
     /run/noevia-egress-control) egress_ctrl_src="$hsrc" ;;
   esac
 done < <(jq -r '(.services.web.volumes // [])[] | select(.type == "bind" and .source != null and .target != null) | [.source, .target] | @tsv' <<<"$cfg_json")
@@ -286,6 +288,19 @@ case "$flag_lc" in
     ;;
 esac
 
+# Worktree helper detection matching build/web-supervisor.sh worktree_helper_configured (#4325)
+wt_sock_val="$(jq -r '.services.web.environment.NOEVIA_CODE_WORKTREE_HELPER_SOCKET // empty' <<<"$cfg_json")"
+if [ -z "$wt_sock_val" ]; then wt_sock_val="$(read_env_key "$env_file" NOEVIA_CODE_WORKTREE_HELPER_SOCKET)"; fi
+wt_tok_val="$(jq -r '.services.web.environment.NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE // empty' <<<"$cfg_json")"
+if [ -z "$wt_tok_val" ]; then wt_tok_val="$(read_env_key "$env_file" NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE)"; fi
+worktree_helper_configured=0
+if [ -n "$wt_sock_val" ] && [ -n "$wt_tok_val" ] \
+  && [[ "$wt_sock_val" == /* ]] && [[ "$wt_sock_val" != *..* ]] && ! is_diary_path "$wt_sock_val" \
+  && [[ "$wt_tok_val" == /* ]] && [[ "$wt_tok_val" != *..* ]] && ! is_diary_path "$wt_tok_val" \
+  && jq -e '.services["code-worktree-helper"] | type == "object"' <<<"$cfg_json" >/dev/null 2>&1; then
+  worktree_helper_configured=1
+fi
+
 # ---- plan subcommand (read-only recursive ownership plan + restore manifest) ----
 if [ "$subcmd" = plan ]; then
   if [ -n "$plan_out" ] && [ -L "$plan_out" ]; then
@@ -368,6 +383,7 @@ if [ "$subcmd" = plan ]; then
     plan_secret_file "hermes_dashboard_token" "$hermes_tok_src" "0440"
     plan_secret_file "n8n_owner_login" "$n8n_login_src" "0440"
     plan_secret_file "tick_executor_token" "$tick_tok_src" "0640"
+    plan_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" "0440"
 
     if [ -n "$egress_ctrl_src" ] && [ -d "$egress_ctrl_src" ] && [ ! -L "$egress_ctrl_src" ]; then
       assert_safe_walk_root "egress_control" "$egress_ctrl_src"
@@ -403,20 +419,25 @@ if [ "$subcmd" = plan ]; then
   fi
 
   cur_egress_uid="$(read_env_key "$env_file" CODE_EGRESS_KEY_UID)"
+  [ -n "$cur_egress_uid" ] || cur_egress_uid="$(jq -r '.services.web.environment.CODE_EGRESS_KEY_UID // empty' <<<"$cfg_json")"
+  cur_egress_ctrl_uid="$(read_env_key "$env_file" CODE_EGRESS_CONTROL_KEY_UID)"
+  [ -n "$cur_egress_ctrl_uid" ] || cur_egress_ctrl_uid="$(jq -r '.services["egress-rs"].environment.CODE_EGRESS_CONTROL_KEY_UID // empty' <<<"$cfg_json")"
   cur_cli_uid="$(read_env_key "$env_file" CLI_RUNNER_PEER_UID)"
-  [ -n "$cur_cli_uid" ] || cur_cli_uid="$(jq -r '.services.web.environment.CLI_RUNNER_PEER_UID // empty' <<<"$cfg_json")"
+  [ -n "$cur_cli_uid" ] || cur_cli_uid="$(jq -r '.services["cli-runner"].environment.CLI_RUNNER_PEER_UID // .services.web.environment.CLI_RUNNER_PEER_UID // empty' <<<"$cfg_json")"
+  cur_tick_uid="$(read_env_key "$env_file" TICK_EXECUTOR_PEER_UID)"
+  [ -n "$cur_tick_uid" ] || cur_tick_uid="$(jq -r '.services["tick-executor"].environment.TICK_EXECUTOR_PEER_UID // empty' <<<"$cfg_json")"
   cur_web_uid="$(read_env_key "$env_file" NOEVIA_WEB_UID)"
 
   if [ "$hardening_mode" = "reduced-root" ]; then
     env_line="# ENV_UID_CHANGES none (reduced-root mode: web runs 0:0 with CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER; zero host ownership changes required)"
   else
-    env_line="# ENV_UID_CHANGES CODE_EGRESS_KEY_UID=${cur_egress_uid:-unset}->${want_uid} CLI_RUNNER_PEER_UID=${cur_cli_uid:-unset}->${want_uid} NOEVIA_WEB_UID=${cur_web_uid:-unset}->${want_uid}"
+    env_line="# ENV_UID_CHANGES CODE_EGRESS_KEY_UID=${cur_egress_uid:-unset}->${want_uid} CODE_EGRESS_CONTROL_KEY_UID=${cur_egress_ctrl_uid:-unset}->${want_uid} CLI_RUNNER_PEER_UID=${cur_cli_uid:-unset}->${want_uid} TICK_EXECUTOR_PEER_UID=${cur_tick_uid:-unset}->${want_uid} NOEVIA_WEB_UID=${cur_web_uid:-unset}->${want_uid}"
   fi
 
   header="# prep-web-nonroot plan hardening_mode=${hardening_mode} target=${want_uid}:${want_gid} code_mode=${code_mode} total_changes=${total_changes}
 # DIARY_STAT_ONLY ${diary_note}
 ${env_line}
-# COUNTS state_web=${cat_counts[state_web]:-0} offsite=${cat_counts[offsite]:-0} offsite_backup_key=${cat_counts[offsite_backup_key]:-0} hermes_dashboard_token=${cat_counts[hermes_dashboard_token]:-0} n8n_owner_login=${cat_counts[n8n_owner_login]:-0} tick_executor_token=${cat_counts[tick_executor_token]:-0} egress_control=${cat_counts[egress_control]:-0} egress_issuer=${cat_counts[egress_issuer]:-0}
+# COUNTS state_web=${cat_counts[state_web]:-0} offsite=${cat_counts[offsite]:-0} offsite_backup_key=${cat_counts[offsite_backup_key]:-0} hermes_dashboard_token=${cat_counts[hermes_dashboard_token]:-0} n8n_owner_login=${cat_counts[n8n_owner_login]:-0} tick_executor_token=${cat_counts[tick_executor_token]:-0} code_worktree_helper_token=${cat_counts[code_worktree_helper_token]:-0} egress_control=${cat_counts[egress_control]:-0} egress_issuer=${cat_counts[egress_issuer]:-0}
 # ACTION	CATEGORY	OLD_UID:OLD_GID	OLD_MODE	NEW_UID:NEW_GID	NEW_MODE	PATH"
 
   if [ -n "$plan_out" ]; then
@@ -496,7 +517,7 @@ if [ "$hardening_mode" = "reduced-root" ]; then
 fi
 
 # Unprivileged mode checks
-if [ "$code_mode" = "on" ]; then
+if [ "$code_mode" = "on" ] && [ "$worktree_helper_configured" != 1 ]; then
   fail_item "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root"
 elif [ "$code_mode" = "unknown" ]; then
   fail_item "code_mode:unset_or_unknown_requires_explicit_false_or_reduced_root"
@@ -588,6 +609,15 @@ check_secret_file "offsite_backup_key" "$backup_key_src" 0
 check_secret_file "hermes_dashboard_token" "$hermes_tok_src" 0
 check_secret_file "n8n_owner_login" "$n8n_login_src" 0
 check_secret_file "tick_executor_token" "$tick_tok_src" 1
+if [ "$worktree_helper_configured" = 1 ]; then
+  if [ -z "$worktree_helper_tok_src" ] || [ ! -e "$worktree_helper_tok_src" ]; then
+    fail_item "code_worktree_helper_token:missing_or_unmounted"
+  else
+    check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 1
+  fi
+elif [ -n "$worktree_helper_tok_src" ]; then
+  check_secret_file "code_worktree_helper_token" "$worktree_helper_tok_src" 1
+fi
 
 if [ -n "$egress_ctrl_src" ] && { [ -e "$egress_ctrl_src" ] || [ -L "$egress_ctrl_src" ]; }; then
   if [ -L "$egress_ctrl_src" ] || [ ! -d "$egress_ctrl_src" ]; then
@@ -616,6 +646,11 @@ if [ -n "$egress_ctrl_src" ] && { [ -e "$egress_ctrl_src" ] || [ -L "$egress_ctr
         fail_item "egress_issuer:not_directory"
       else
         check_recursive_ownership "egress_issuer" "$egress_ctrl_src/issuer" 0
+      fi
+    fi
+    if [ "$egress_gid" != "$want_gid" ]; then
+      if ! jq -e --arg g "$egress_gid" '(.services.web.group_add // []) | map(tostring) | index($g) != null' <<<"$cfg_json" >/dev/null 2>&1; then
+        fail_item "egress_control:web_missing_group_add_${egress_gid}"
       fi
     fi
   fi
