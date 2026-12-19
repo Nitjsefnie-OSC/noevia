@@ -1059,6 +1059,12 @@ fn respond_with(
         }
         guard
     });
+    if up_parts.status == StatusCode::SWITCHING_PROTOCOLS {
+        if let Some(mut guard) = guard {
+            guard.mark_upstream_ended();
+        }
+        return respond::empty(StatusCode::BAD_GATEWAY);
+    }
     let body = match guard {
         Some(guard) => Body::new(GuardedBody {
             inner: up_body,
@@ -1074,9 +1080,6 @@ fn respond_with(
         if forwardable(name, &listed) {
             response.headers_mut().append(name.clone(), value.clone());
         }
-    }
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return respond::empty(StatusCode::BAD_GATEWAY);
     }
     response
 }
@@ -1113,6 +1116,11 @@ impl HttpBody for GuardedBody {
                     guard.complete();
                 }
             }
+            Poll::Ready(Some(Ok(_))) if self.inner.is_end_stream() => {
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.complete();
+                }
+            }
             Poll::Ready(Some(Err(_))) => {
                 if let Some(mut guard) = self.guard.take() {
                     guard.mark_upstream_ended();
@@ -1129,6 +1137,16 @@ impl HttpBody for GuardedBody {
 
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
+    }
+}
+
+impl Drop for GuardedBody {
+    fn drop(&mut self) {
+        if let Some(mut guard) = self.guard.take() {
+            if self.inner.is_end_stream() {
+                guard.complete();
+            }
+        }
     }
 }
 

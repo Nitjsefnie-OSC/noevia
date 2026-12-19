@@ -271,7 +271,6 @@ enum Outcome {
 pub(crate) struct WaiterLog {
     pub(crate) class: Priority,
     pub(crate) client: String,
-    pub(crate) ticket: Option<String>,
     pub(crate) by_hold: bool,
     pub(crate) owner_hold: bool,
 }
@@ -494,9 +493,13 @@ impl Gate {
                             .or_else(|| wlog.as_ref().map(|w| w.class))
                             .unwrap_or_default(),
                     };
-                    let (client, ticket, owner_hold) = match &wlog {
-                        Some(w) => (w.client.as_str(), w.ticket.as_deref(), w.owner_hold),
-                        None => ("relay", None, false),
+                    let (client, owner_hold) = match &wlog {
+                        Some(w) => (w.client.as_str(), w.owner_hold),
+                        None => ("relay", false),
+                    };
+                    let ticket = match &grant {
+                        Grant::Request(t) => t.claimed.as_deref(),
+                        Grant::Lease(k) => inner.sched.lease_ticket(*k),
                     };
                     let mut fields: Vec<(&str, serde_json::Value)> = vec![
                         ("model", model.unwrap_or_default().into()),
@@ -1498,11 +1501,16 @@ pub(crate) async fn admit_request(
     let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
-    let (arrival, rx, queued_bytes) = loop {
+    let (arrival, rx, queued_bytes, claimed_ticket) = loop {
         // Time spent waiting out a maintenance hold counts against the request's wait limit.
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left = max_wait_ms.saturating_sub(waited).max(1);
         let attempt = gate.with(|inner, now| {
+            let claimed_ticket = meta
+                .ticket
+                .as_deref()
+                .filter(|t| lease.is_none() && !inner.sched.ticket_in_use(t))
+                .map(str::to_owned);
             let mut arrival = if autoload {
                 inner.sched.arrive_meta(
                     now,
@@ -1537,7 +1545,6 @@ pub(crate) async fn admit_request(
                         WaiterLog {
                             class: meta.class,
                             client: client.to_owned(),
-                            ticket: meta.ticket.clone(),
                             by_hold: by_hold.is_some(),
                             owner_hold: by_hold.is_none()
                                 && meta.class != Priority::User
@@ -1554,7 +1561,7 @@ pub(crate) async fn admit_request(
                 }
                 _ => None,
             };
-            (arrival, rx, queued_bytes)
+            (arrival, rx, queued_bytes, claimed_ticket)
         });
         if !matches!(attempt.0, Arrival::Refused(Refusal::MaintenanceHeld)) {
             break attempt;
@@ -1591,7 +1598,7 @@ pub(crate) async fn admit_request(
                 ("class", meta.class.as_str().into()),
                 ("client", client.into()),
             ];
-            if let Some(id) = meta.ticket.as_deref() {
+            if let Some(id) = claimed_ticket.as_deref() {
                 fields.push(("ticket", id.into()));
             }
             gate.emit_log("gate.queue", &fields);
@@ -1776,10 +1783,9 @@ pub(crate) fn max_wait_from_headers(gate: &Gate, headers: &HeaderMap) -> Result<
 }
 
 /// A short client label for logs (`[a-z0-9-]`, at most 24 characters), or `relay`.
+/// Repeated headers are ambiguous and fall back to `relay`.
 pub(crate) fn client_label(headers: &HeaderMap) -> String {
-    headers
-        .get("x-noevia-client")
-        .and_then(|v| v.to_str().ok())
+    crate::queue::single(headers, "x-noevia-client")
         .filter(|v| {
             !v.is_empty()
                 && v.len() <= 24
@@ -1965,6 +1971,19 @@ mod tests {
         h.insert("x-noevia-client", "".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
         h.insert("x-noevia-client", "web_ui".parse().unwrap());
+        assert_eq!(client_label(&h), "relay");
+        h.insert(
+            "x-noevia-client",
+            axum::http::HeaderValue::from_bytes(b"web\xc3\xa9").unwrap(),
+        );
+        assert_eq!(client_label(&h), "relay");
+        h.insert(
+            "x-noevia-client",
+            axum::http::HeaderValue::from_bytes(b"web\t1").unwrap(),
+        );
+        assert_eq!(client_label(&h), "relay");
+        h.insert("x-noevia-client", "web".parse().unwrap());
+        h.append("x-noevia-client", "other".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
     }
 }

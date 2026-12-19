@@ -209,18 +209,11 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             return respond::refusal(refusal);
         }
         return answer_lease(
-            gate,
-            arrival,
-            None,
-            model,
-            holder,
-            meta.class,
-            &client,
-            meta.ticket.as_deref(),
-            max_wait,
+            gate, arrival, None, model, holder, meta.class, &client, None, max_wait,
         );
     }
-    let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone(), &client);
+    let (arrival, rx, claimed_ticket) =
+        arrive_lease(&gate, &model, max_wait, by_hold, meta.clone(), &client);
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a
         // queue position of 1) until the hold ends, then asks again.
@@ -229,7 +222,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                 gate.count_refusal(Refusal::GateBusy);
                 return respond::refusal(Refusal::GateBusy);
             };
-            let mut fields: Vec<(&str, serde_json::Value)> = vec![
+            let fields: [(&str, serde_json::Value); 8] = [
                 ("model", model.as_str().into()),
                 ("holder", holder.as_str().into()),
                 ("class", meta.class.as_str().into()),
@@ -239,9 +232,6 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                 ("lease", true.into()),
                 ("maintenance", true.into()),
             ];
-            if let Some(id) = meta.ticket.as_deref() {
-                fields.push(("ticket", id.into()));
-            }
             gate.emit_log("gate.queue", &fields);
             let (tx, events) = events_channel();
             tokio::spawn(lease_after_hold(
@@ -257,7 +247,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             holder,
             meta.class,
             &client,
-            meta.ticket.as_deref(),
+            claimed_ticket.as_deref(),
             max_wait,
         ),
     }
@@ -271,9 +261,14 @@ fn arrive_lease(
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
     client: &str,
-) -> (Arrival, Option<oneshot::Receiver<Outcome>>) {
+) -> (Arrival, Option<oneshot::Receiver<Outcome>>, Option<String>) {
     gate.with(|inner, now| {
-        let wlog_meta = meta.clone();
+        let claimed_ticket = meta
+            .ticket
+            .as_deref()
+            .filter(|t| !inner.sched.ticket_in_use(t))
+            .map(str::to_owned);
+        let wlog_class = meta.class;
         let arrival =
             inner
                 .sched
@@ -285,12 +280,11 @@ fn arrive_lease(
                 inner.waiter_log.insert(
                     *waiter,
                     crate::WaiterLog {
-                        class: wlog_meta.class,
+                        class: wlog_class,
                         client: client.to_owned(),
-                        ticket: wlog_meta.ticket,
                         by_hold: by_hold.is_some(),
                         owner_hold: by_hold.is_none()
-                            && wlog_meta.class != Priority::User
+                            && wlog_class != Priority::User
                             && inner.sched.owner_hold_active(now),
                     },
                 );
@@ -298,7 +292,7 @@ fn arrive_lease(
             }
             _ => None,
         };
-        (arrival, rx)
+        (arrival, rx, claimed_ticket)
     })
 }
 
@@ -484,7 +478,8 @@ async fn lease_after_hold(
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left_ms = max_wait.saturating_sub(waited).max(1);
         drop(waiting.take());
-        let (arrival, rx) = arrive_lease(&gate, &model, left_ms, by_hold, meta.clone(), &client);
+        let (arrival, rx, _claimed_ticket) =
+            arrive_lease(&gate, &model, left_ms, by_hold, meta.clone(), &client);
         match arrival {
             // Taken again at once by another holder: keep waiting, counted again.
             Arrival::Refused(Refusal::MaintenanceHeld) => {
@@ -985,7 +980,7 @@ mod handoff_tests {
     }
 
     fn a_lease(gate: &Arc<Gate>) -> LeaseKey {
-        let (arrival, _) = arrive_lease(
+        let (arrival, _, _) = arrive_lease(
             gate,
             "model-a",
             1_000,
