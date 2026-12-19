@@ -28,7 +28,9 @@ Security invariants:
 from __future__ import annotations
 
 import argparse
+from typing import NamedTuple
 import hashlib
+import json
 import os
 import re
 import stat
@@ -48,17 +50,90 @@ JOURNAL_HDR_RE = re.compile(
 SYSTEM_ROOTS = frozenset(
     {"/", "/var", "/var/lib", "/etc", "/mnt", "/srv", "/usr", "/root", "/home", "/boot", "/proc", "/sys", "/dev"}
 )
-SECRET_EGRESS_CATS = frozenset(
-    {
-        "offsite_backup_key",
-        "hermes_dashboard_token",
-        "n8n_owner_login",
+class SecretFileRule(NamedTuple):
+    category: str
+    readers: tuple[str, ...]
+    writer: str  # "host" or "web"
+    legacy_check_modes: tuple[int, ...] = ()
+    min_size: int | None = None
+    max_size: int | None = None
+
+
+# Single source of truth for secret-file ownership and mode policy.
+# Policy is derived strictly from who reads and writes each file:
+#   - web-only (`readers == ("web",)`): owner-only `<want_uid>:<want_gid> 0400`
+#     (check accepts `0400`/`0600`, enforcing `(mode & 0o077) == 0` required by
+#     noevia-server workspace_proxy.rs and store_token.rs).
+#   - host-provisioned shared with a root-UID sidecar (`readers == ("web", "<sidecar>")`,
+#     `writer == "host"`): `0:<want_gid> 0440` so the sidecar (`0:<want_gid>`, no FOWNER/DAC_OVERRIDE)
+#     reads as owner and web (`<want_uid>:<want_gid>`) reads via group.
+#   - web-published and group-read by egress-rs (`readers == ("web", "egress-rs")`,
+#     `writer == "web"`): `<want_uid>:<egress_gid> 0440` matching egress-issuer and egress-proxy.
+SECRET_FILE_TABLE: tuple[SecretFileRule, ...] = (
+    SecretFileRule("offsite_backup_key", readers=("web",), writer="host"),
+    SecretFileRule("hermes_dashboard_token", readers=("web",), writer="host"),
+    SecretFileRule("n8n_owner_login", readers=("web",), writer="host"),
+    SecretFileRule("project_store_token", readers=("web",), writer="host"),
+    SecretFileRule(
         "tick_executor_token",
+        readers=("web", "tick-executor"),
+        writer="host",
+        legacy_check_modes=(0o0640,),
+    ),
+    SecretFileRule(
         "code_worktree_helper_token",
-        "egress_control",
-        "egress_issuer",
-    }
+        readers=("web", "code-worktree-helper"),
+        writer="host",
+        min_size=32,
+        max_size=4096,
+    ),
+    SecretFileRule("egress_control", readers=("web", "egress-rs"), writer="web"),
 )
+SECRET_FILE_BY_CAT: dict[str, SecretFileRule] = {r.category: r for r in SECRET_FILE_TABLE}
+
+
+def derive_secret_policy(
+    rule: SecretFileRule, want_uid: int, want_gid: int, egress_gid: int
+) -> dict:
+    if rule.readers == ("web",) and rule.writer == "host":
+        policy_kind = "web_only"
+        owner_uid, owner_gid = want_uid, want_gid
+        plan_mode = 0o0400
+        check_modes = (0o0400, 0o0600)
+        apply_modes = (0o0400,)
+    elif "web" in rule.readers and "egress-rs" in rule.readers and rule.writer == "web":
+        policy_kind = "shared_web_egress_gid"
+        owner_uid, owner_gid = want_uid, egress_gid
+        plan_mode = 0o0440
+        check_modes = (0o0440,)
+        apply_modes = (0o0440,)
+    elif "web" in rule.readers and len(rule.readers) > 1 and rule.writer == "host":
+        policy_kind = "shared_root_web_gid"
+        owner_uid, owner_gid = 0, want_gid
+        plan_mode = 0o0440
+        check_modes = tuple(sorted({0o0440, *rule.legacy_check_modes}))
+        apply_modes = (0o0440,)
+    else:
+        raise ValueError(f"unsupported secret policy rule: {rule}")
+    return {
+        "category": rule.category,
+        "policy_kind": policy_kind,
+        "readers": list(rule.readers),
+        "writer": rule.writer,
+        "owner_uid": owner_uid,
+        "owner_gid": owner_gid,
+        "plan_mode": f"{plan_mode:04o}",
+        "plan_mode_int": plan_mode,
+        "check_modes": [f"{m:04o}" for m in check_modes],
+        "check_modes_int": check_modes,
+        "apply_modes": [f"{m:04o}" for m in apply_modes],
+        "apply_modes_int": apply_modes,
+        "min_size": rule.min_size,
+        "max_size": rule.max_size,
+    }
+
+
+SECRET_EGRESS_CATS = frozenset(SECRET_FILE_BY_CAT) | {"egress_issuer"}
 GROUP_WRITABLE_ALLOWLIST_CATS = frozenset({"state_web", "offsite"})
 GROUP_WRITABLE_FILE_MODES = frozenset({0o0660, 0o0664})
 GROUP_WRITABLE_DIR_MODES = frozenset({0o0770, 0o0775})
@@ -258,15 +333,11 @@ def validate_apply_modes(
     new_m: str,
     is_dir: bool,
     target_path: str,
+    new_uid: int,
+    new_gid: int,
 ) -> tuple[int, int]:
     old_int = validate_mode_safe(old_m, is_dir, target_path)
     new_int = validate_mode_safe(new_m, is_dir, target_path)
-
-    if cat_name == "code_worktree_helper_token":
-        if is_dir:
-            fail(f"code_worktree_helper_token_must_be_file:{target_path}")
-        if new_int != 0o0440:
-            fail(f"code_worktree_helper_token_mode_must_be_0440:{new_m}:{target_path}")
 
     if action == "CHOWN":
         if new_int != old_int:
@@ -282,6 +353,35 @@ def validate_apply_modes(
             fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
         if cat_name in SECRET_EGRESS_CATS and (new_int & 0o0007):
             fail(f"world_access_secret_mode_forbidden:{new_m}:{target_path}")
+
+    rule = SECRET_FILE_BY_CAT.get(cat_name)
+    if rule is not None:
+        if cat_name == "egress_control" and is_dir:
+            if new_uid == 0 or new_gid == 0:
+                fail(f"egress_control_dir_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
+            if new_int != 0o0750:
+                fail(f"egress_control_dir_mode_must_be_0750:{new_m}:{target_path}")
+        else:
+            if is_dir:
+                fail(f"{cat_name}_must_be_file:{target_path}")
+            derived = derive_secret_policy(rule, 10001, 10001, 1006)
+            if derived["policy_kind"] == "web_only":
+                if new_uid == 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
+                if (new_int & 0o0077) != 0 or new_int not in derived["apply_modes_int"]:
+                    fail(f"{cat_name}_mode_must_be_owner_only_0400:{new_m}:{target_path}")
+            elif derived["policy_kind"] == "shared_root_web_gid":
+                if new_uid != 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_root_and_nonroot_gid:{new_uid}:{new_gid}:{target_path}")
+                if new_int not in derived["apply_modes_int"]:
+                    fail(f"{cat_name}_mode_must_be_0440:{new_m}:{target_path}")
+            elif derived["policy_kind"] == "shared_web_egress_gid":
+                if new_uid == 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
+                if new_int not in derived["apply_modes_int"]:
+                    fail(f"{cat_name}_mode_must_be_0440:{new_m}:{target_path}")
+            elif new_int not in derived["apply_modes_int"]:
+                fail(f"{cat_name}_mode_policy_violation:{new_m}:{target_path}")
 
     return old_int, new_int
 
@@ -447,7 +547,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
         fd, st = open_nofollow_path(target_path, "apply")
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
-        old_mode_int, new_mode_int = validate_apply_modes(action, cat_name, old_m, new_m, is_dir, target_path)
+        old_mode_int, new_mode_int = validate_apply_modes(action, cat_name, old_m, new_m, is_dir, target_path, new_uid, new_gid)
 
         live_mode = st.st_mode & 0o7777
         if st.st_uid != old_uid or st.st_gid != old_gid or live_mode != old_mode_int:
@@ -658,7 +758,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
         if plan_row is not None:
-            validate_apply_modes(plan_row[0], plan_row[1], old_m, new_m, is_dir, target_path)
+            validate_apply_modes(plan_row[0], plan_row[1], old_m, new_m, is_dir, target_path, new_uid, new_gid)
         old_mode_int, new_mode_int = validate_restore_modes(
             old_m,
             new_m,
@@ -667,8 +767,11 @@ def cmd_restore(args: argparse.Namespace) -> None:
             plan_verified=(plan_row is not None),
         )
 
+        skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
+        exp_new_uid = old_uid if skip_chown else new_uid
+        exp_new_gid = old_gid if skip_chown else new_gid
         live_mode = st.st_mode & 0o7777
-        at_new = st.st_uid == new_uid and st.st_gid == new_gid and live_mode == new_mode_int
+        at_new = st.st_uid == exp_new_uid and st.st_gid == exp_new_gid and live_mode == new_mode_int
         at_old = st.st_uid == old_uid and st.st_gid == old_gid and live_mode == old_mode_int
 
         row_obj = {
@@ -753,12 +856,15 @@ def cmd_restore(args: argparse.Namespace) -> None:
         fd = None
         try:
             fd, st = open_nofollow_path(row["path"], "restore_exec", raise_err=True)
+            skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
+            exp_new_uid = row["old_uid"] if skip_chown else row["new_uid"]
+            exp_new_gid = row["old_gid"] if skip_chown else row["new_gid"]
             live_mode = st.st_mode & 0o7777
             if (
                 st.st_dev != row["dev"]
                 or st.st_ino != row["ino"]
-                or st.st_uid != row["new_uid"]
-                or st.st_gid != row["new_gid"]
+                or st.st_uid != exp_new_uid
+                or st.st_gid != exp_new_gid
                 or live_mode != row["new_mode"]
             ):
                 raise ApplyFail(f"phase2_restore_drift:{row['path']}")
@@ -789,6 +895,63 @@ def cmd_restore(args: argparse.Namespace) -> None:
     )
 
 
+def _parse_nonzero_id(raw: str, label: str) -> int:
+    if not re.match(r"^[1-9][0-9]{0,9}$", raw or ""):
+        usage_err(f"invalid_{label}:{raw}")
+    val = int(raw)
+    if val > MAX_UG_ID:
+        usage_err(f"invalid_{label}:{raw}")
+    return val
+
+
+def cmd_policy(args: argparse.Namespace) -> None:
+    want_uid = _parse_nonzero_id(args.uid, "uid")
+    want_gid = _parse_nonzero_id(args.gid, "gid")
+    egress_gid = _parse_nonzero_id(args.egress_gid, "egress_gid")
+    rows = [derive_secret_policy(r, want_uid, want_gid, egress_gid) for r in SECRET_FILE_TABLE]
+    if args.format == "json":
+        out = [
+            {
+                "category": r["category"],
+                "policy_kind": r["policy_kind"],
+                "readers": r["readers"],
+                "writer": r["writer"],
+                "owner_uid": r["owner_uid"],
+                "owner_gid": r["owner_gid"],
+                "plan_mode": r["plan_mode"],
+                "check_modes": r["check_modes"],
+                "apply_modes": r["apply_modes"],
+                "min_size": r["min_size"],
+                "max_size": r["max_size"],
+            }
+            for r in rows
+        ]
+        sys.stdout.write(json.dumps(out, indent=2) + "\n")
+    elif args.format == "tsv":
+        for r in rows:
+            min_s = "-" if r["min_size"] is None else str(r["min_size"])
+            max_s = "-" if r["max_size"] is None else str(r["max_size"])
+            sys.stdout.write(
+                "\t".join(
+                    [
+                        r["category"],
+                        r["policy_kind"],
+                        ",".join(r["readers"]),
+                        r["writer"],
+                        str(r["owner_uid"]),
+                        str(r["owner_gid"]),
+                        r["plan_mode"],
+                        ",".join(r["check_modes"]),
+                        min_s,
+                        max_s,
+                    ]
+                )
+                + "\n"
+            )
+    else:
+        usage_err(f"invalid_policy_format:{args.format}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
     sub = parser.add_subparsers(dest="cmd")
@@ -808,17 +971,25 @@ def main() -> None:
     p_res.add_argument("--journal", default="")
     p_res.add_argument("--allow-partial", action="store_true", default=False)
 
+    p_pol = sub.add_parser("policy", add_help=False)
+    p_pol.add_argument("--uid", default="10001")
+    p_pol.add_argument("--gid", default="10001")
+    p_pol.add_argument("--egress-gid", default="1006")
+    p_pol.add_argument("--format", default="tsv")
+
     try:
         args, unknown = parser.parse_known_args()
     except SystemExit:
         usage_err("usage")
-    if unknown or args.cmd not in ("apply", "restore"):
+    if unknown or args.cmd not in ("apply", "restore", "policy"):
         usage_err("usage")
 
     if args.cmd == "apply":
         cmd_apply(args)
-    else:
+    elif args.cmd == "restore":
         cmd_restore(args)
+    else:
+        cmd_policy(args)
 
 
 if __name__ == "__main__":

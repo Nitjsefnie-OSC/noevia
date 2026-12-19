@@ -484,7 +484,7 @@ printf 'TOP_SECRET_R2M2
 ' > "$T/root/dir/secret_tgt.txt"
 chmod 0600 "$T/root/dir/secret_tgt.txt"
 P_R2M2="$T/p_r2m2.tsv"; R_R2M2="$T/r_r2m2.tsv"
-P_R2M2_SHA="$(make_pair "$P_R2M2" "$R_R2M2"   "$(printf 'CHOWN_CHMOD	offsite_backup_key	%s:%s	0600	%s:%s	0440	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/secret_tgt.txt")")"
+P_R2M2_SHA="$(make_pair "$P_R2M2" "$R_R2M2"   "$(printf 'CHOWN_CHMOD	offsite_backup_key	%s:%s	0600	%s:%s	0400	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/secret_tgt.txt")")"
 run_t_match "R2-M2: apply refuses --journal equal to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/root/dir/secret_tgt.txt"
 ln "$T/root/dir/secret_tgt.txt" "$T/j_tgt_hl"
 run_t_match "R2-M2: apply refuses --journal hardlinked to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/j_tgt_hl"
@@ -584,7 +584,7 @@ chmod 0640 "$WT_TOK"
 
 P_WT="$T/p_wt.tsv"; R_WT="$T/r_wt.tsv"; J_WT="$T/j_wt.tsv"
 P_WT_SHA="$(make_pair "$P_WT" "$R_WT" \
-  "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")")"
+  "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$WT_TOK")")"
 R_WT_SHA="$(sha256sum "$R_WT" | cut -d' ' -f1)"
 
 run_t_match "Stage-3 WAL: apply transitions code_worktree_helper_token 0640 -> 0440" 0 "web_nonroot_prep=ok mode=apply applied=1" \
@@ -592,8 +592,8 @@ run_t_match "Stage-3 WAL: apply transitions code_worktree_helper_token 0640 -> 0
 
 wt_mode_after="$(stat -c '%04a' "$WT_TOK")"
 if [ "$wt_mode_after" = "0440" ] \
-  && grep -qF "$(printf 'INTENT\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")" "$J_WT" \
-  && grep -qF "$(printf 'APPLIED\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")" "$J_WT"; then
+  && grep -qF "$(printf 'INTENT\t%s:%s\t0640\t0:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$WT_TOK")" "$J_WT" \
+  && grep -qF "$(printf 'APPLIED\t%s:%s\t0640\t0:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$WT_TOK")" "$J_WT"; then
   PASS=$((PASS + 1))
 else
   echo "FAIL - Stage-3 WAL: expected mode 0440 + INTENT/APPLIED in journal (got mode=$wt_mode_after)" >&2
@@ -611,14 +611,88 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# 20. Stage-3: apply.py pins code_worktree_helper_token new mode strictly to 0440 (rejects 0640, 0400, 0660, 0444)
-for bad_wt_m in 0640 0400 0660 0444; do
+# 20. Stage-3: apply.py pins shared_root_web_gid tokens strictly to 0:<gid> 0440 (rejects 0640, 0400, 0660, 0444 and non-root owner)
+for pair in \
+  "0640:code_worktree_helper_token_mode_must_be_0440" \
+  "0400:code_worktree_helper_token_mode_must_be_0440" \
+  "0660:group_writable_mode_forbidden" \
+  "0444:world_access_secret_mode_forbidden"; do
+  bad_wt_m="${pair%%:*}"
+  bad_wt_err="${pair#*:}"
   P_WTB="$T/p_wtb_${bad_wt_m}.tsv"; R_WTB="$T/r_wtb_${bad_wt_m}.tsv"
   P_WTB_SHA="$(make_pair "$P_WTB" "$R_WTB" \
-    "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t%s:%s\t%s\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$bad_wt_m" "$WT_TOK")")"
-  run_t_match "Stage-3 WAL: apply rejects non-0440 target mode ${bad_wt_m} on code_worktree_helper_token" 1 "code_worktree_helper_token_mode_must_be_0440" \
+    "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0:%s\t%s\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$bad_wt_m" "$WT_TOK")")"
+  run_t_match "Stage-3 WAL: apply rejects non-0440 target mode ${bad_wt_m} on code_worktree_helper_token" 1 "$bad_wt_err" \
     env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WTB" --plan-sha256 "$P_WTB_SHA" --restore "$R_WTB" --allow-root "$T/root"
 done
+
+for shared_cat in code_worktree_helper_token tick_executor_token; do
+  P_SBO="$T/p_sbo_${shared_cat}.tsv"; R_SBO="$T/r_sbo_${shared_cat}.tsv"
+  P_SBO_SHA="$(make_pair "$P_SBO" "$R_SBO" \
+    "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0640\t%s:%s\t0440\t%s' "$shared_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")")"
+  run_t_match "Stage-3 policy: apply rejects non-root owner on ${shared_cat}" 1 "${shared_cat}_owner_must_be_root_and_nonroot_gid" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_SBO" --plan-sha256 "$P_SBO_SHA" --restore "$R_SBO" --allow-root "$T/root"
+done
+
+# Legacy 0640 on tick_executor_token is check-only; apply must reject 0640.
+P_TK640="$T/p_tk640.tsv"; R_TK640="$T/r_tk640.tsv"
+P_TK640_SHA="$(make_pair "$P_TK640" "$R_TK640" \
+  "$(printf 'CHOWN_CHMOD\ttick_executor_token\t%s:%s\t0640\t0:%s\t0640\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$WT_TOK")")"
+run_t_match "Stage-3 policy: apply rejects legacy 0640 on tick_executor_token" 1 "tick_executor_token_mode_must_be_0440" \
+  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_TK640" --plan-sha256 "$P_TK640_SHA" --restore "$R_TK640" --allow-root "$T/root"
+
+# 21. Stage-3 reader-derived policy: apply.py enforces non-root owner + 0400 on web-only secrets and round-trips restore --plan --journal
+WO_DIR="$T/root/config"
+mkdir -p "$WO_DIR"
+for wo_cat in offsite_backup_key hermes_dashboard_token n8n_owner_login project_store_token; do
+  WO_F="$WO_DIR/${wo_cat}.sec"
+  printf 'synthetic-web-only-secret\n' > "$WO_F"
+  chmod 0600 "$WO_F"
+  for bad_wo_m in 0440 0640; do
+    P_WOB="$T/p_wob_${wo_cat}_${bad_wo_m}.tsv"; R_WOB="$T/r_wob_${wo_cat}_${bad_wo_m}.tsv"
+    P_WOB_SHA="$(make_pair "$P_WOB" "$R_WOB" \
+      "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0600\t%s:%s\t%s\t%s' "$wo_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$bad_wo_m" "$WO_F")")"
+    run_t_match "Stage-3 policy: apply rejects ${bad_wo_m} on web-only ${wo_cat}" 1 "${wo_cat}_mode_must_be_owner_only_0400" \
+      env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WOB" --plan-sha256 "$P_WOB_SHA" --restore "$R_WOB" --allow-root "$T/root"
+  done
+  P_WOU="$T/p_wou_${wo_cat}.tsv"; R_WOU="$T/r_wou_${wo_cat}.tsv"
+  P_WOU_SHA="$(make_pair "$P_WOU" "$R_WOU" \
+    "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0600\t0:%s\t0400\t%s' "$wo_cat" "$MY_UID" "$MY_GID" "$MY_GID" "$WO_F")")"
+  run_t_match "Stage-3 policy: apply rejects root owner on web-only ${wo_cat}" 1 "${wo_cat}_owner_must_be_nonroot" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WOU" --plan-sha256 "$P_WOU_SHA" --restore "$R_WOU" --allow-root "$T/root"
+  P_WOK="$T/p_wok_${wo_cat}.tsv"; R_WOK="$T/r_wok_${wo_cat}.tsv"; J_WOK="$T/j_wok_${wo_cat}.tsv"
+  P_WOK_SHA="$(make_pair "$P_WOK" "$R_WOK" \
+    "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0600\t%s:%s\t0400\t%s' "$wo_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WO_F")")"
+  R_WOK_SHA="$(sha256sum "$R_WOK" | cut -d' ' -f1)"
+  run_t_match "Stage-3 policy: apply accepts 0400 on web-only ${wo_cat}" 0 "web_nonroot_prep=ok mode=apply applied=1" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WOK" --plan-sha256 "$P_WOK_SHA" --restore "$R_WOK" --allow-root "$T/root" --journal "$J_WOK"
+  run_t_match "Stage-3 policy: restore --plan --journal restores web-only ${wo_cat} 0400 -> 0600" 0 "web_nonroot_prep=ok mode=restore restored=1" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_WOK" --restore-sha256 "$R_WOK_SHA" --plan "$P_WOK" --allow-root "$T/root" --journal "$J_WOK"
+  if [ "$(stat -c '%04a' "$WO_F")" = "0600" ]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - Stage-3 policy: expected restored mode 0600 on ${wo_cat}" >&2
+    FAIL=$((FAIL + 1))
+  fi
+done
+
+# 22. Stage-3 policy: apply.py rejects root owner on egress_control dir and current.key
+EC_DIR="$T/root/egress-policy"
+mkdir -p "$EC_DIR"
+chmod 0750 "$EC_DIR"
+EC_KEY="$EC_DIR/current.key"
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$EC_KEY"
+chmod 0640 "$EC_KEY"
+P_ECD="$T/p_ecd.tsv"; R_ECD="$T/r_ecd.tsv"
+P_ECD_SHA="$(make_pair "$P_ECD" "$R_ECD" \
+  "$(printf 'CHOWN_CHMOD\tegress_control\t%s:%s\t0750\t0:%s\t0750\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$EC_DIR")")"
+run_t_match "Stage-3 policy: apply rejects root owner on egress_control dir" 1 "egress_control_dir_owner_must_be_nonroot" \
+  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_ECD" --plan-sha256 "$P_ECD_SHA" --restore "$R_ECD" --allow-root "$T/root"
+P_ECK="$T/p_eck.tsv"; R_ECK="$T/r_eck.tsv"
+P_ECK_SHA="$(make_pair "$P_ECK" "$R_ECK" \
+  "$(printf 'CHOWN_CHMOD\tegress_control\t%s:%s\t0640\t0:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$EC_KEY")")"
+run_t_match "Stage-3 policy: apply rejects root owner on egress_control key" 1 "egress_control_owner_must_be_nonroot" \
+  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_ECK" --plan-sha256 "$P_ECK_SHA" --restore "$R_ECK" --allow-root "$T/root" 
 
 echo "test-prep-web-nonroot-apply: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

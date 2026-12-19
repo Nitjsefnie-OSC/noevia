@@ -56,7 +56,7 @@ make_fixture() {
   printf 'issuer-data\n' > "$base/egress/issuer/state.json"
   chmod 0700 "$base/appdata/state/web" "$base/appdata/state/web/sub" "$base/offsite" "$base/offsite/snapshots" "$base/egress/issuer"
   chmod 0750 "$base/egress"
-  chmod 0640 "$base/appdata/config/offsite-backup.key" "$base/appdata/config/hermes-dashboard.token" "$base/appdata/config/n8n-owner-login.json"
+  chmod 0400 "$base/appdata/config/offsite-backup.key" "$base/appdata/config/hermes-dashboard.token" "$base/appdata/config/n8n-owner-login.json"
   chmod 0440 "$base/egress/current.key"
   chmod 0755 "$base/appdata/state/diary"
 
@@ -146,14 +146,14 @@ run_t "4318#13: world-readable secret (0644) fails" 1 \
 chmod 0070 "$F_SEC/appdata/config/offsite-backup.key"
 run_t "4318#14: POSIX owner-bit precedence (0070 owned by want_uid) fails" 1 \
   bash "$PREP" check --appdata "$F_SEC/appdata" --compose-dir "$F_SEC/compose" --uid "$MY_UID" --gid "$MY_GID"
-chmod 0640 "$F_SEC/appdata/config/offsite-backup.key"
+chmod 0400 "$F_SEC/appdata/config/offsite-backup.key"
 
 rm -f "$F_SEC/appdata/config/hermes-dashboard.token"
 ln -s "$F_SEC/appdata/config/offsite-backup.key" "$F_SEC/appdata/config/hermes-dashboard.token"
 run_t "4318#15: symlink secret refused" 1 \
   bash "$PREP" check --appdata "$F_SEC/appdata" --compose-dir "$F_SEC/compose" --uid "$MY_UID" --gid "$MY_GID"
 rm -f "$F_SEC/appdata/config/hermes-dashboard.token"
-printf 'tok\n' > "$F_SEC/appdata/config/hermes-dashboard.token"; chmod 0640 "$F_SEC/appdata/config/hermes-dashboard.token"
+printf 'tok\n' > "$F_SEC/appdata/config/hermes-dashboard.token"; chmod 0400 "$F_SEC/appdata/config/hermes-dashboard.token"
 
 printf 'tick-tok\n' > "$F_SEC/appdata/config/tick-executor.token"; chmod 0640 "$F_SEC/appdata/config/tick-executor.token"
 printf '      - %s/appdata/config/tick-executor.token:/run/tick-executor-secrets/token:ro\n' "$F_SEC" >> "$F_SEC/compose/docker-compose.yml"
@@ -902,7 +902,7 @@ run_t_match "Stage-3: egress prefix group_add ${diff_gid}0 rejected" 1 "egress_c
   bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # Expected exact output when group_add IS satisfied (only host dir + key group ownership differ when running non-root)
-eg_expected_nonroot="$(printf 'web_nonroot_prep_fail=egress_control:expected_%s_%s_got_%s_%s_0750\nweb_nonroot_prep_fail=egress_control_key:expected_%s_%s_nonworld_got_%s_%s_0440' \
+eg_expected_nonroot="$(printf 'web_nonroot_prep_fail=egress_control:expected_%s_%s_0750_got_%s_%s_0750\nweb_nonroot_prep_fail=egress_control_key:expected_%s_%s_0440_got_%s_%s_0440' \
   "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID" "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID")"
 
 # Quoted flow list
@@ -1156,6 +1156,101 @@ YAML
 run_t_match "Stage-3: missing depended-on egress-rs service reported by check_peer_uid" 1 \
   "peer_uid:CODE_EGRESS_CONTROL_KEY_UID:missing_service_egress-rs" \
   bash "$PREP" check --mode unprivileged --appdata "$F_MISS_EG/appdata" --compose-dir "$F_MISS_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# ==============================================================================
+# PART 5: Reader-derived secret mode policy (web-only 10001:10001 0400 vs shared 0:<gid> 0440)
+# ==============================================================================
+F_POL="$T/f_policy"; make_fixture "$F_POL"
+mkdir -p "$F_POL/appdata/secrets"
+printf 'tick-secret-token-1234567890abcdef1234567890\n' > "$F_POL/appdata/secrets/tick-executor.token"
+printf 'helper-secret-token-1234567890abcdef12345678\n' > "$F_POL/appdata/secrets/code-worktree-helper.token"
+printf 'store-secret-token-1234567890abcdef123456789\n' > "$F_POL/appdata/config/project-store.token"
+chmod 0600 "$F_POL/appdata/config/offsite-backup.key" \
+           "$F_POL/appdata/config/hermes-dashboard.token" \
+           "$F_POL/appdata/config/n8n-owner-login.json" \
+           "$F_POL/appdata/config/project-store.token"
+chmod 0640 "$F_POL/appdata/secrets/tick-executor.token" "$F_POL/appdata/secrets/code-worktree-helper.token"
+
+cat > "$F_POL/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      NOEVIA_PROJECT_STORE_TOKEN_FILE: /run/project-store/token
+    volumes:
+      - ${F_POL}/appdata/config/project-store.token:/run/project-store/token:ro
+      - ${F_POL}/appdata/secrets/tick-executor.token:/run/tick-executor-secrets/token:ro
+      - ${F_POL}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+YAML
+
+# 5.1 plan derives web-only secrets as want_uid:want_gid 0400 and shared secrets as 0:want_gid 0440
+pol_plan="$T/pol_plan.tsv"; pol_rest="$T/pol_rest.tsv"
+pol_rc=0
+pol_out="$(bash "$PREP" plan --mode unprivileged --appdata "$F_POL/appdata" --compose-dir "$F_POL/compose" --uid "$MY_UID" --gid "$MY_GID" --plan-out "$pol_plan" --restore-out "$pol_rest" 2>&1)" || pol_rc=$?
+if [ "$pol_rc" -eq 0 ] \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\toffsite_backup_key\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/offsite-backup.key' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\thermes_dashboard_token\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/hermes-dashboard.token' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\tn8n_owner_login\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/n8n-owner-login.json' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\tproject_store_token\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/project-store.token' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\ttick_executor_token\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/tick-executor.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_POL")" "$pol_plan" \
+  && grep -qFx "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/code-worktree-helper.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_POL")" "$pol_plan"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - 5.1: reader-derived plan rows mismatch (rc=$pol_rc): $pol_out" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# 5.2 check REJECTS 0440 and 0640 on EVERY web-only secret (matching noevia-server (mode & 0o077)==0)
+F_POL_CHK="$T/f_pol_chk"; make_fixture "$F_POL_CHK"
+printf 'store-secret-token-1234567890abcdef123456789\n' > "$F_POL_CHK/appdata/config/project-store.token"
+chmod 0400 "$F_POL_CHK/appdata/config/project-store.token"
+cat > "$F_POL_CHK/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      NOEVIA_PROJECT_STORE_TOKEN_FILE: /run/project-store/token
+    volumes:
+      - ${F_POL_CHK}/appdata/config/project-store.token:/run/project-store/token:ro
+YAML
+
+run_t "5.2a: web-only secrets at 0400 pass check" 0 \
+  bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+for pair in \
+  "offsite_backup_key:$F_POL_CHK/appdata/config/offsite-backup.key" \
+  "hermes_dashboard_token:$F_POL_CHK/appdata/config/hermes-dashboard.token" \
+  "n8n_owner_login:$F_POL_CHK/appdata/config/n8n-owner-login.json" \
+  "project_store_token:$F_POL_CHK/appdata/config/project-store.token"; do
+  cat_k="${pair%%:*}"
+  f_k="${pair#*:}"
+  for bad_m in 0440 0640; do
+    chmod "$bad_m" "$f_k"
+    run_t_match "5.2b: web-only ${cat_k} mode ${bad_m} refused by check" 1 \
+      "${cat_k}:insecure_mode_${bad_m}_expected_owner_only_0400_or_0600" \
+      bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  done
+  chmod 0600 "$f_k"
+  run_t "5.2c: web-only ${cat_k} mode 0600 accepted by check" 0 \
+    bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  chmod 0400 "$f_k"
+done
+
+# 5.3 egress current.key non-0440 (e.g. 0400 or 0640) refused by check (matching egress-proxy keyfile.rs)
+for bad_eg in 0400 0640; do
+  chmod "$bad_eg" "$F_POL_CHK/egress/current.key"
+  run_t_match "5.3: egress current.key mode ${bad_eg} refused by check" 1 \
+    "egress_control_key:expected_${MY_UID}_${MY_GID}_0440_got_${MY_UID}_${MY_GID}_${bad_eg}" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+chmod 0440 "$F_POL_CHK/egress/current.key"
+
+# 5.4 egress_control directory non-0750 (e.g. 0770 or 0700) refused by check
+for bad_egd in 0770 0700; do
+  chmod "$bad_egd" "$F_POL_CHK/egress"
+  run_t_match "5.4: egress_control dir mode ${bad_egd} refused by check" 1 \
+    "egress_control:expected_${MY_UID}_${MY_GID}_0750_got_${MY_UID}_${MY_GID}_${bad_egd}" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+chmod 0750 "$F_POL_CHK/egress"
 
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
