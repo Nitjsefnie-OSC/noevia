@@ -49,7 +49,14 @@ SYSTEM_ROOTS = frozenset(
     {"/", "/var", "/var/lib", "/etc", "/mnt", "/srv", "/usr", "/root", "/home", "/boot", "/proc", "/sys", "/dev"}
 )
 SECRET_EGRESS_CATS = frozenset(
-    {"offsite_backup_key", "hermes_dashboard_token", "n8n_owner_login", "tick_executor_token", "egress_control"}
+    {
+        "offsite_backup_key",
+        "hermes_dashboard_token",
+        "n8n_owner_login",
+        "tick_executor_token",
+        "egress_control",
+        "egress_issuer",
+    }
 )
 GROUP_WRITABLE_ALLOWLIST_CATS = frozenset({"state_web", "offsite"})
 GROUP_WRITABLE_FILE_MODES = frozenset({0o0660, 0o0664})
@@ -282,8 +289,10 @@ def validate_restore_modes(
 ) -> tuple[int, int]:
     old_int = validate_mode_safe(old_m, is_dir, target_path)
     new_int = validate_mode_safe(new_m, is_dir, target_path)
-    if (old_int & 0o0020) and not plan_verified:
-        if old_int != new_int or not _is_allowlisted_group_writable(old_int, is_dir):
+    if old_int & 0o0020:
+        if not _is_allowlisted_group_writable(old_int, is_dir):
+            fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
+        if not plan_verified and old_int != new_int:
             fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
     if (new_int & 0o0020) and not _is_allowlisted_group_writable(new_int, is_dir):
         fail(f"group_writable_mode_forbidden:{new_m}:{target_path}")
@@ -369,7 +378,7 @@ def rollback_journaled(applied_rows: list[dict], jf) -> tuple[int, list[str]]:
                 except OSError:
                     pass
             rolled += 1
-        except (ApplyFail, SystemExit, OSError):
+        except BaseException:
             failed_paths.append(row["path"])
         finally:
             if fd is not None:
@@ -464,7 +473,10 @@ def cmd_apply(args: argparse.Namespace) -> None:
 
     journal_path = args.journal or f"{os.path.abspath(args.restore)}.journal"
     forbidden_paths = {args.plan, args.restore, os.path.abspath(args.plan), os.path.abspath(args.restore)}
-    jfd = open_journal_write(journal_path, forbidden_paths, {plan_id, restore_id})
+    forbidden_paths.update(r["path"] for r in validated)
+    forbidden_ids = {plan_id, restore_id}
+    forbidden_ids.update((r["dev"], r["ino"]) for r in validated)
+    jfd = open_journal_write(journal_path, forbidden_paths, forbidden_ids)
 
     applied_rows: list[dict] = []
     fail_at = int(os.environ.get("PREP_WEB_NONROOT_TEST_FAIL_AT", "-1")) if os.geteuid() != 0 else -1
@@ -505,7 +517,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
                 )
                 applied_rows.append(row)
                 _write_journal_line(jf, "APPLIED", row)
-            except (Exception, SystemExit) as exc:
+            except BaseException as exc:
                 # If mutate_fd failed after INTENT, mark ROLLED_BACK only if fd still matches old state
                 if intent_written and fd is not None and row not in applied_rows:
                     try:
@@ -536,6 +548,8 @@ def _parse_journal(
     r_plan_sha: str,
 ) -> tuple[dict[str, tuple[str, str, str, str]], dict[str, str]]:
     j_bytes, _, _ = read_regular_file_and_sha256(journal_path, "journal_file", full_walk=True)
+    if j_bytes and not j_bytes.endswith(b"\n"):
+        fail("journal_truncated_no_newline")
     j_first, j_rows = parse_non_comment_bytes(j_bytes, "journal")
     jhm = JOURNAL_HDR_RE.match(j_first)
     if not jhm:
@@ -586,7 +600,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
     if len(r_rows) != r_total:
         fail(f"restore_manifest_count_mismatch:header_{r_total}_actual_{len(r_rows)}")
 
-    plan_rows_by_path: dict[str, tuple[str, str, str, str]] | None = None
+    plan_rows_by_path: dict[str, tuple[str, str, str, str, str, str]] | None = None
     if args.plan:
         plan_bytes, actual_plan_sha, _ = read_regular_file_and_sha256(args.plan, "plan_file")
         if actual_plan_sha != r_plan_sha:
@@ -597,12 +611,12 @@ def cmd_restore(args: argparse.Namespace) -> None:
         plan_rows_by_path = {}
         for pline in p_rows:
             pfields = pline.split("\t")
-            if len(pfields) != 7 or pfields[0] not in ("CHOWN", "CHOWN_CHMOD"):
+            if len(pfields) != 7 or pfields[0] not in ("CHOWN", "CHOWN_CHMOD") or not pfields[1]:
                 fail("malformed_plan_row")
-            _, _, p_old_ug, p_old_m, p_new_ug, p_new_m, p_path = pfields
+            p_action, p_cat, p_old_ug, p_old_m, p_new_ug, p_new_m, p_path = pfields
             if p_path in plan_rows_by_path:
                 fail(f"duplicate_plan_path:{p_path}")
-            plan_rows_by_path[p_path] = (p_old_ug, p_old_m, p_new_ug, p_new_m)
+            plan_rows_by_path[p_path] = (p_action, p_cat, p_old_ug, p_old_m, p_new_ug, p_new_m)
 
     j_tuples: dict[str, tuple[str, str, str, str]] | None = None
     j_state: dict[str, str] | None = None
@@ -624,8 +638,10 @@ def cmd_restore(args: argparse.Namespace) -> None:
             fail(f"duplicate_restore_path:{target_path}")
         seen_paths.add(target_path)
 
+        plan_row = None
         if plan_rows_by_path is not None:
-            if plan_rows_by_path.get(target_path) != (old_ug, old_m, new_ug, new_m):
+            plan_row = plan_rows_by_path.get(target_path)
+            if plan_row is None or plan_row[2:] != (old_ug, old_m, new_ug, new_m):
                 fail(f"restore_plan_row_mismatch:{target_path}")
 
         if not in_allow_roots(target_path, allow_roots):
@@ -634,12 +650,14 @@ def cmd_restore(args: argparse.Namespace) -> None:
         fd, st = open_nofollow_path(target_path, "restore")
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
+        if plan_row is not None:
+            validate_apply_modes(plan_row[0], plan_row[1], old_m, new_m, is_dir, target_path)
         old_mode_int, new_mode_int = validate_restore_modes(
             old_m,
             new_m,
             is_dir,
             target_path,
-            plan_verified=(plan_rows_by_path is not None),
+            plan_verified=(plan_row is not None),
         )
 
         live_mode = st.st_mode & 0o7777
@@ -746,7 +764,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
                 rollback_to=(row["new_uid"], row["new_gid"], row["new_mode"]),
             )
             restored += 1
-        except (ApplyFail, SystemExit, OSError) as exc:
+        except BaseException as exc:
             fail(f"phase2_restore_failed:{row['path']}:{exc}:restored={restored}/{total_to_restore}")
         finally:
             if fd is not None:

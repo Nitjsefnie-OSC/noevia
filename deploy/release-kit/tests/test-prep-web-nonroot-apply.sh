@@ -460,5 +460,120 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+
+# 12. R2-M1: restore --plan MUST still run validate_apply_modes and keep g+w allowlist
+P_R2M1="$T/p_r2m1.tsv"; R_R2M1="$T/r_r2m1.tsv"
+P_R2M1_SHA="$(make_pair "$P_R2M1" "$R_R2M1"   "$(printf 'CHOWN	offsite_backup_key	%s:%s	0775	%s:%s	0644	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/f2.txt")")"
+R_R2M1_SHA="$(sha256sum "$R_R2M1" | awk '{print $1}')"
+chmod 0644 "$T/root/dir/f2.txt"
+run_t_match "R2-M1: restore --plan rejects CHOWN changing mode to 0775" 1 "chown_mode_change_forbidden"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_R2M1" --restore-sha256 "$R_R2M1_SHA" --plan "$P_R2M1" --allow-root "$T/root"
+if [ "$(stat -c '%04a' "$T/root/dir/f2.txt")" = "0644" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - R2-M1: restore --plan modified f2.txt to non-0644!" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+P_R2M1B="$T/p_r2m1b.tsv"; R_R2M1B="$T/r_r2m1b.tsv"
+P_R2M1B_SHA="$(make_pair "$P_R2M1B" "$R_R2M1B"   "$(printf 'CHOWN_CHMOD	state_web	%s:%s	0775	%s:%s	0644	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/f2.txt")")"
+R_R2M1B_SHA="$(sha256sum "$R_R2M1B" | awk '{print $1}')"
+run_t_match "R2-M1: restore --plan rejects CHOWN_CHMOD with non-allowlisted g+w file mode 0775" 1 "group_writable_mode_forbidden"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_R2M1B" --restore-sha256 "$R_R2M1B_SHA" --plan "$P_R2M1B" --allow-root "$T/root"
+
+# 13. R2-M2: --journal colliding with a target path or target hardlink MUST fail without overwriting target
+printf 'TOP_SECRET_R2M2
+' > "$T/root/dir/secret_tgt.txt"
+chmod 0600 "$T/root/dir/secret_tgt.txt"
+P_R2M2="$T/p_r2m2.tsv"; R_R2M2="$T/r_r2m2.tsv"
+P_R2M2_SHA="$(make_pair "$P_R2M2" "$R_R2M2"   "$(printf 'CHOWN_CHMOD	offsite_backup_key	%s:%s	0600	%s:%s	0440	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/secret_tgt.txt")")"
+run_t_match "R2-M2: apply refuses --journal equal to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/root/dir/secret_tgt.txt"
+ln "$T/root/dir/secret_tgt.txt" "$T/j_tgt_hl"
+run_t_match "R2-M2: apply refuses --journal hardlinked to target file" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_R2M2" --plan-sha256 "$P_R2M2_SHA" --restore "$R_R2M2" --allow-root "$T/root" --journal "$T/j_tgt_hl"
+if [ "$(cat "$T/root/dir/secret_tgt.txt")" = "TOP_SECRET_R2M2" ] && [ "$(stat -c '%04a' "$T/root/dir/secret_tgt.txt")" = "0600" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - R2-M2: secret target file was overwritten or chmodded!" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# Kills mutant R2-M2_skip_journal_forbidden_ids: hardlink to --restore passed as --journal
+ln "$R1" "$T/j_restore_hl"
+run_t_match "R2-L3/M2: apply refuses --journal hardlinked to --restore" 1 "journal_collides_with_input"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P1" --plan-sha256 "$P1_SHA" --restore "$R1" --allow-root "$T/root" --journal "$T/j_restore_hl"
+if [ "$(sha256sum "$R1" | awk '{print $1}')" = "$R1_SHA" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - R2-L3/M2: hardlinked --journal truncated --restore!" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# 14. R2-L1: mid-line truncated journal without trailing newline MUST fail loudly (never ok)
+J_NONL="$T/j_nonl.tsv"
+printf '# prep-web-nonroot apply journal plan_sha256=%s
+INTENT	%s:%s	0750	%s:%s	0750	%s/root/dir'   "$P1_SHA" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T" > "$J_NONL"
+run_t_match "R2-L1: restore --journal rejects journal missing trailing newline" 1 "journal_truncated_no_newline"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R1" --restore-sha256 "$R1_SHA" --allow-root "$T/root" --journal "$J_NONL"
+
+# 15. R2-L2: egress_issuer world-readable mode rejected; KeyboardInterrupt in Phase 2 triggers rollback
+P_EISS="$T/p_eiss.tsv"; R_EISS="$T/r_eiss.tsv"
+P_EISS_SHA="$(make_pair "$P_EISS" "$R_EISS"   "$(printf 'CHOWN_CHMOD	egress_issuer	%s:%s	0644	%s:%s	0444	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/f2.txt")")"
+run_t_match "R2-L2: apply rejects world-readable egress_issuer mode 0444" 1 "world_access_secret_mode_forbidden"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_EISS" --plan-sha256 "$P_EISS_SHA" --restore "$R_EISS" --allow-root "$T/root"
+
+# 16. R2-L3/M3 mutant killer: ROLLED_BACK row not at old state MUST fail restore_drift
+chmod 0440 "$T/root/dir/sub/f1.txt"
+chmod 0644 "$T/root/dir/f2.txt"
+J_RBDRIFT="$T/j_rbdrift.tsv"
+printf '# prep-web-nonroot apply journal plan_sha256=%s
+ROLLED_BACK	%s:%s	0644	%s:%s	0440	%s/root/dir/sub/f1.txt
+'   "$P_JOK_SHA" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T" > "$J_RBDRIFT"
+run_t_match "R2-L3/M3: restore --journal fails when ROLLED_BACK row is not at old" 1 "rolled_back_not_at_old"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_JOK" --restore-sha256 "$R_JOK_SHA" --allow-root "$T/root" --journal "$J_RBDRIFT"
+chmod 0644 "$T/root/dir/sub/f1.txt"
+
+# 17. R2-L3/M4 mutant killer: CHOWN preserving g+w 0660 on non-allowlisted category MUST fail
+chmod 0660 "$T/root/dir/f2.txt"
+P_GWCAT="$T/p_gwcat.tsv"; R_GWCAT="$T/r_gwcat.tsv"
+P_GWCAT_SHA="$(make_pair "$P_GWCAT" "$R_GWCAT"   "$(printf 'CHOWN	offsite_backup_key	%s:%s	0660	%s:%s	0660	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/f2.txt")")"
+run_t_match "R2-L3/M4: apply rejects g+w CHOWN on non-allowlisted category offsite_backup_key" 1 "group_writable_mode_forbidden"   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_GWCAT" --plan-sha256 "$P_GWCAT_SHA" --restore "$R_GWCAT" --allow-root "$T/root"
+chmod 0644 "$T/root/dir/f2.txt"
+
+# 18. R2-L2: KeyboardInterrupt in Phase 2 step 1 triggers auto-rollback + ROLLED_BACK
+if python3 - "$PY_APPLY" "$T" "$P_JOK" "$P_JOK_SHA" "$R_JOK" <<'PYKI'
+import argparse, importlib.util, io, os, sys
+from contextlib import redirect_stderr
+py_path, tdir, p_jok, p_sha, r_jok = sys.argv[1:]
+os.environ["PREP_WEB_NONROOT_TEST_SKIP_CHOWN"] = "1"
+spec = importlib.util.spec_from_file_location("prep_apply_ki", py_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+f1 = os.path.join(tdir, "root/dir/sub/f1.txt")
+f2 = os.path.join(tdir, "root/dir/f2.txt")
+os.chmod(f1, 0o644)
+os.chmod(f2, 0o644)
+orig_open = mod.open_nofollow_path
+cnt = {"exec": 0}
+def ki_second(p, ctx, *, raise_err=False):
+    if ctx == "apply_exec":
+        cnt["exec"] += 1
+        if cnt["exec"] == 2:
+            raise KeyboardInterrupt("simulated_sigint")
+    return orig_open(p, ctx, raise_err=raise_err)
+mod.open_nofollow_path = ki_second
+j_ki = os.path.join(tdir, "j_ki.tsv")
+err = io.StringIO()
+try:
+    with redirect_stderr(err):
+        mod.cmd_apply(argparse.Namespace(plan=p_jok, plan_sha256=p_sha, restore=r_jok, allow_root=[os.path.join(tdir, "root")], journal=j_ki))
+    raise AssertionError("expected SystemExit")
+except SystemExit as e:
+    assert e.code == 1
+assert (os.stat(f1).st_mode & 0o7777) == 0o644, "R2-L2: KeyboardInterrupt did not roll back row 0!"
+assert "auto_rolled_back=1/1" in err.getvalue(), f"R2-L2: bad stderr: {err.getvalue()}"
+with open(j_ki, "r", encoding="utf-8") as jf:
+    assert "ROLLED_BACK	" in jf.read(), "R2-L2: missing ROLLED_BACK after KeyboardInterrupt"
+PYKI
+then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - R2-L2: KeyboardInterrupt rollback test failed" >&2
+  FAIL=$((FAIL + 1))
+fi
+
 echo "test-prep-web-nonroot-apply: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
