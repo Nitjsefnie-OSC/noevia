@@ -30,11 +30,12 @@ const GATEWAY_WS_PATH: &str = "/api/ws";
 pub(crate) const TICKET_PATH: &str = "/api/webapp/socket-ticket";
 /// What of Hermes's own status crosses to a signed-in app. `auth_required` is always answered
 /// `false`: that is what keeps the app in token mode.
-const STATUS_KEEP: [&str; 4] = [
+const STATUS_KEEP: [&str; 5] = [
     "version",
     "release_date",
     "gateway_running",
     "gateway_state",
+    "active_agents",
 ];
 const FAILURES_PER_MINUTE: u64 = 10;
 const PROBES_PER_MINUTE: u64 = 60;
@@ -268,15 +269,33 @@ pub(crate) fn signed_out_status() -> serde_json::Value {
     serde_json::json!({"auth_required": false, "auth_providers": [], "auth_flows": []})
 }
 
+fn status_value_ok(key: &str, value: &serde_json::Value) -> bool {
+    match key {
+        "version" | "release_date" => value.is_string(),
+        "gateway_running" => value.is_boolean(),
+        "gateway_state" => value.is_string() || value.is_null(),
+        "active_agents" => value.as_u64().is_some(),
+        _ => false,
+    }
+}
+
 /// Hermes's status as a signed-in app is told it: the sign-in fields say "a token is enough", and
-/// nothing but [`STATUS_KEEP`] comes along. `None` when Hermes did not answer with a JSON object.
+/// nothing but [`STATUS_KEEP`] comes along (each checked by type; malformed values are dropped).
+/// A missing `active_agents` defaults to `0` so older upstream builds match the app's decoder.
+/// `None` when Hermes did not answer with a JSON object.
 pub(crate) fn token_mode_status(body: &[u8]) -> Option<serde_json::Value> {
     let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
     let from = parsed.as_object()?;
     let mut out = signed_out_status();
-    for key in STATUS_KEEP {
-        if let (Some(v), Some(to)) = (from.get(key), out.as_object_mut()) {
-            to.insert(key.to_string(), v.clone());
+    if let Some(to) = out.as_object_mut() {
+        for key in STATUS_KEEP {
+            if let Some(v) = from.get(key) {
+                if status_value_ok(key, v) {
+                    to.insert(key.to_string(), v.clone());
+                }
+            } else if key == "active_agents" {
+                to.insert(key.to_string(), serde_json::json!(0));
+            }
         }
     }
     Some(out)
@@ -698,14 +717,54 @@ mod tests {
     #[test]
     fn the_status_the_app_sees_keeps_no_more_than_it_needs() {
         let out = token_mode_status(
-            br#"{"auth_required":true,"auth_providers":["session-token"],"version":"1.0.4","components":{"a":1},"gateway_state":"running"}"#,
+            br#"{"auth_required":true,"auth_providers":["session-token"],"version":"1.0.4","release_date":"2026-12-01","components":{"a":1},"gateway_running":true,"gateway_state":"running","active_agents":2,"gateway_busy":true,"gateway_drainable":true,"active_sessions":9,"hermes_home":"/secret/path","install_id":"abc","profiles":["default"]}"#,
         )
         .unwrap();
         assert_eq!(
             out,
-            serde_json::json!({"version":"1.0.4","gateway_state":"running","auth_required":false,"auth_providers":[],"auth_flows":[]})
+            serde_json::json!({
+                "version":"1.0.4",
+                "release_date":"2026-12-01",
+                "gateway_running":true,
+                "gateway_state":"running",
+                "active_agents":2,
+                "auth_required":false,
+                "auth_providers":[],
+                "auth_flows":[]
+            })
+        );
+        let missing = token_mode_status(br#"{"version":"1.0.4","gateway_state":null}"#).unwrap();
+        assert_eq!(
+            missing,
+            serde_json::json!({
+                "version":"1.0.4",
+                "gateway_state":null,
+                "active_agents":0,
+                "auth_required":false,
+                "auth_providers":[],
+                "auth_flows":[]
+            })
         );
         assert!(token_mode_status(b"<html>").is_none());
         assert!(token_mode_status(b"[1]").is_none());
+    }
+
+    #[test]
+    fn status_drops_wrong_types_and_extra_fields() {
+        for bad in [r#""2""#, "-1", "1.5", "1.0", "true", "null", "[]", "{}"] {
+            let body = format!(
+                r#"{{"version":123,"release_date":false,"gateway_running":"yes","gateway_state":42,"active_agents":{bad},"active_sessions":3,"gateway_busy":false,"gateway_drainable":true,"hermes_home":"/tmp/x","profiles":["p"]}}"#
+            );
+            let out = token_mode_status(body.as_bytes()).unwrap();
+            assert_eq!(
+                out,
+                serde_json::json!({
+                    "auth_required":false,
+                    "auth_providers":[],
+                    "auth_flows":[]
+                }),
+                "active_agents={bad}"
+            );
+        }
     }
 }

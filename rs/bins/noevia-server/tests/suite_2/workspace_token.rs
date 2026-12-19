@@ -739,9 +739,10 @@ async fn the_apps_first_question_is_answered_only_while_a_token_exists() {
     }
     // Hermes is not asked: a stranger reaches nothing.
     assert!(s.seen.lock().unwrap().is_empty());
-    // Signed in by the token, the app also hears the version; the browser hears Hermes's own.
+    // Signed in by the token, the app also hears the version (and active_agents defaulting to 0
+    // when omitted upstream); the browser hears Hermes's own.
     let full = serde_json::json!({
-        "version": "1.0.4", "auth_required": false, "auth_providers": [], "auth_flows": []
+        "version": "1.0.4", "active_agents": 0, "auth_required": false, "auth_providers": [], "auth_flows": []
     });
     let r = get_with(s.front, STATUS, "x-hermes-session-token", &token).await;
     assert_eq!(r.0, 200);
