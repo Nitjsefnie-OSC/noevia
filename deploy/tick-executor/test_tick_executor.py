@@ -380,14 +380,20 @@ exit 1
                 deadline = time.monotonic() + 3.0
                 while not os.path.exists(sock_path) and time.monotonic() < deadline:
                     time.sleep(0.02)
+                # Kills M2b_socket_oversize_uncapped: send oversized payload WITHOUT trailing
+                # newline and WITHOUT closing write-half; _handle_conn must short-circuit immediately.
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                    c.settimeout(5.0)
-                    c.connect(sock_path)
+                    c.settimeout(2.5)
+                    for _ in range(20):
+                        try:
+                            c.connect(sock_path)
+                            break
+                        except ConnectionRefusedError:
+                            time.sleep(0.02)
                     try:
-                        c.sendall(oversized + b"\n")
+                        c.sendall(oversized)
                     except OSError:
                         pass
-                    c.shutdown(socket.SHUT_WR)
                     resp = json.loads(c.recv(4096).decode())
                 self.assertEqual(resp, {"ok": False, "error": "request_too_large"})
             finally:
@@ -395,23 +401,35 @@ exit 1
                 srv_thread.join(timeout=3.0)
 
     def test_socket_mode_enforced_under_permissive_umask(self) -> None:
-        # Kills M3_socket_chmod_dropped: socket mode must be 0600 even under umask 0000.
+        # Kills M3_socket_chmod_and_umask_dropped AND M9_drop_umask_keep_chmod:
+        # verify the socket already has mode 0600 right after bind(), BEFORE os.chmod runs.
         with tempfile.TemporaryDirectory() as td:
             sock_path = str(Path(td) / "tick.sock")
             executor = te.SealedTickExecutor(make_cfg(sock_path), run_fn=lambda *_: b"{}", sweep_fn=lambda *_: 0)
             stop = threading.Event()
+            pre_chmod_modes: list[int] = []
+            orig_chmod = os.chmod
+
+            def spy_chmod(path: object, mode: int, *args: object, **kwargs: object) -> None:
+                if str(path) == sock_path:
+                    pre_chmod_modes.append(stat.S_IMODE(os.stat(sock_path).st_mode))
+                orig_chmod(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
             old_umask = os.umask(0o000)
+            os.chmod = spy_chmod  # type: ignore[assignment]
             srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
             srv_thread.start()
             try:
                 deadline = time.monotonic() + 3.0
                 while not os.path.exists(sock_path) and time.monotonic() < deadline:
                     time.sleep(0.02)
-                mode = stat.S_IMODE(os.stat(sock_path).st_mode)
-                self.assertEqual(mode, 0o600)
+                time.sleep(0.05)
+                self.assertEqual(pre_chmod_modes, [0o600])
+                self.assertEqual(stat.S_IMODE(os.stat(sock_path).st_mode), 0o600)
             finally:
                 stop.set()
                 srv_thread.join(timeout=3.0)
+                os.chmod = orig_chmod  # type: ignore[assignment]
                 os.umask(old_umask)
 
     def test_peer_uid_enforcement_and_json_hardening(self) -> None:
@@ -504,6 +522,138 @@ exit 1
             self.assertEqual(ctx.exception.code, "stdout_overflow")
             self.assertLess(elapsed, 2.5, f"small overflow took too long: {elapsed:.2f}s")
             self.assertEqual(len(cleaned), 1)
+
+    def test_peer_uid_fail_closed_on_error_and_struct_edge_cases(self) -> None:
+        # Kills M6_peer_uid_fail_open + verifies R2-L1 (struct "iII", struct.error, 0xFFFFFFFF).
+        class FakeTruncatedSock:
+            def getsockopt(self, _lvl: int, _opt: int, _len: int) -> bytes:
+                return b"1234"
+
+        class FakeInvalidUidSock:
+            def getsockopt(self, _lvl: int, _opt: int, _len: int) -> bytes:
+                import struct
+                return struct.pack("iII", 123, 0xFFFFFFFF, 10001)
+
+        if hasattr(socket, "SO_PEERCRED"):
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.get_peer_uid(FakeTruncatedSock())  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.code, "peer_cred_unavailable")
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.get_peer_uid(FakeInvalidUidSock())  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.code, "peer_cred_unavailable")
+
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.SealedTickExecutor(dataclasses.replace(make_cfg("/tmp/u.sock"), peer_uid=0xFFFFFFFF))
+        self.assertEqual(ctx.exception.code, "invalid_peer_uid")
+
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "tick.sock")
+            cfg = dataclasses.replace(make_cfg(sock_path), peer_uid=10001)
+
+            def fail_peer(_c: socket.socket) -> int:
+                raise te.ExecutorError("peer_cred_unavailable")
+
+            executor = te.SealedTickExecutor(
+                cfg,
+                run_fn=lambda *_: b"{}",
+                sweep_fn=lambda *_: 0,
+                peer_uid_fn=fail_peer,
+            )
+            stop = threading.Event()
+            srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
+            srv_thread.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not os.path.exists(sock_path) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(3.0)
+                    c.connect(sock_path)
+                    c.sendall((json.dumps({"schema_version": 1, "op": "sweep", "token": VALID_TOKEN}) + "\n").encode())
+                    c.shutdown(socket.SHUT_WR)
+                    resp = json.loads(c.recv(4096).decode())
+                self.assertEqual(resp, {"ok": False, "error": "unauthorized"})
+            finally:
+                stop.set()
+                srv_thread.join(timeout=3.0)
+
+    def test_connection_semaphore_and_read_timeout(self) -> None:
+        # Kills M8_drop_conn_semaphore: saturate MAX_CONCURRENT_CONNS idle connections; next gets busy.
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "tick.sock")
+            executor = te.SealedTickExecutor(make_cfg(sock_path), run_fn=lambda *_: b"{}", sweep_fn=lambda *_: 0)
+            stop = threading.Event()
+            srv_thread = threading.Thread(target=executor.serve_forever, args=(stop,), daemon=True)
+            srv_thread.start()
+            idle_conns: list[socket.socket] = []
+            try:
+                deadline = time.monotonic() + 3.0
+                while not os.path.exists(sock_path) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                for _ in range(te.MAX_CONCURRENT_CONNS):
+                    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    c.settimeout(3.0)
+                    c.connect(sock_path)
+                    idle_conns.append(c)
+                time.sleep(0.1)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as extra:
+                    extra.settimeout(2.0)
+                    extra.connect(sock_path)
+                    resp = json.loads(extra.recv(4096).decode())
+                self.assertEqual(resp, {"ok": False, "error": "busy"})
+            finally:
+                stop.set()
+                for c in idle_conns:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+                srv_thread.join(timeout=3.0)
+
+    def test_shutdown_rejects_post_sigterm_work_and_cancels_sweep(self) -> None:
+        # Verifies R2-M1: stop_event rejects new requests with executor_shutting_down and cancels sweep.
+        stop = threading.Event()
+        stop.set()
+        sweep_called: list[bool] = []
+        executor = te.SealedTickExecutor(
+            make_cfg("/tmp/unused-stop.sock"),
+            run_fn=lambda *_: b"{}",
+            sweep_fn=lambda _cfg: (sweep_called.append(True) or 1),
+        )
+        raw = json.dumps({"schema_version": 1, "op": "sweep", "token": VALID_TOKEN}).encode()
+        resp = json.loads(executor.handle_raw_request(raw, stop_event=stop).decode())
+        self.assertEqual(resp, {"ok": False, "error": "executor_shutting_down"})
+        self.assertEqual(sweep_called, [])
+
+        # Cancellable execute_docker_sweep exits promptly when stop_event is set mid-ps
+        with tempfile.TemporaryDirectory() as td:
+            fake_docker = Path(td) / "slow-docker"
+            fake_docker.write_text("#!/bin/sh\nsleep 15\n", encoding="utf-8")
+            fake_docker.chmod(0o755)
+            cancel_ev = threading.Event()
+            threading.Timer(0.2, cancel_ev.set).start()
+            t0 = time.monotonic()
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.execute_docker_sweep(
+                    make_cfg("/tmp/unused-sweep2.sock", docker_bin=str(fake_docker)),
+                    stop_event=cancel_ev,
+                )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(ctx.exception.code, "executor_shutting_down")
+            self.assertLess(elapsed, 2.5)
+
+    def test_recursion_error_and_invalid_socket_mode_rejected(self) -> None:
+        # Verifies R2-L2: deeply nested JSON -> invalid_json, invalid socket_mode rejected in __init__.
+        from unittest import mock
+
+        with mock.patch.object(te.json, "loads", side_effect=RecursionError("max depth")):
+            with self.assertRaises(te.ExecutorError) as ctx:
+                te.validate_request(b"{}", VALID_TOKEN)
+            self.assertEqual(ctx.exception.code, "invalid_json")
+
+        with self.assertRaises(te.ExecutorError) as ctx:
+            te.SealedTickExecutor(dataclasses.replace(make_cfg("/tmp/m.sock"), socket_mode=0o777))
+        self.assertEqual(ctx.exception.code, "invalid_socket_mode")
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,9 +16,10 @@ Security boundary:
   `rhythm_tick_step.py` with fixed hardened args (`--rm --pull=never --network none
   --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000
   --pids-limit 64 --memory 128m`) and ZERO container mounts.
-- Bounded concurrent connections, total socket read deadline, single-flight lock shared
-  between `run_tick` and `sweep`, hard wall-clock timeout, bounded STDOUT (<= 32 KiB),
-  and guaranteed `docker rm -f <name>` cleanup on every error/timeout/SIGTERM.
+- Bounded concurrent connections (4), serialized JSON parsing, 576 KiB request cap,
+  total socket read deadline, single-flight lock shared between `run_tick` and `sweep`,
+  hard wall-clock timeout, bounded STDOUT (<= 32 KiB), and bounded SIGTERM drain with
+  guaranteed `docker rm -f <name>` cleanup on every error/timeout/SIGTERM.
 """
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 SCHEMA_VERSION = 1
-MAX_REQUEST_BYTES = 1_048_576
+MAX_REQUEST_BYTES = 589_824  # 576 KiB: accommodates 256 KiB stdin_json with worst-case 2x JSON escaping
 MAX_STDIN_JSON_BYTES = 262_144
 MIN_TIMEOUT_SECS = 1
 DEFAULT_TIMEOUT_SECS = 30
@@ -54,7 +55,9 @@ MAX_TOKEN_BYTES = 256
 MAX_TOKEN_FILE_BYTES = 4_096
 MAX_STEP_PY_BYTES = 131_072
 SOCKET_IO_TIMEOUT_SECS = 5.0
-MAX_CONCURRENT_CONNS = 8
+MAX_CONCURRENT_CONNS = 4
+SHUTDOWN_DRAIN_SECS = 8.0
+MAX_VALID_PEER_UID = 0xFFFFFFFE
 
 TICK_CONTAINER_LABEL = "noevia.tick=1"
 TICK_INSTANCE_LABEL_KEY = "noevia.tick.instance"
@@ -278,10 +281,12 @@ def get_peer_uid(conn: socket.socket) -> int:
         raise ExecutorError("peer_cred_unavailable")
     try:
         raw = conn.getsockopt(socket.SOL_SOCKET, so_peercred, 12)
-        _pid, uid, _gid = struct.unpack("3i", raw)
-        return int(uid)
-    except OSError as exc:
+        _pid, uid, _gid = struct.unpack("iII", raw)
+    except (OSError, struct.error) as exc:
         raise ExecutorError("peer_cred_unavailable") from exc
+    if uid > MAX_VALID_PEER_UID:
+        raise ExecutorError("peer_cred_unavailable")
+    return int(uid)
 
 
 def random_container_name() -> str:
@@ -359,7 +364,7 @@ def validate_request(raw_bytes: bytes, expected_token: str) -> dict[str, Any]:
         raise ExecutorError("multiline_request")
     try:
         obj = json.loads(text, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise ExecutorError("invalid_json") from exc
     if not isinstance(obj, dict):
         raise ExecutorError("request_not_object")
@@ -394,7 +399,7 @@ def validate_request(raw_bytes: bytes, expected_token: str) -> dict[str, Any]:
             raise ExecutorError("stdin_policy_rejected")
         try:
             parsed_stdin = json.loads(stdin_json, parse_constant=_reject_json_constant)
-        except (json.JSONDecodeError, ValueError) as exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             raise ExecutorError("stdin_not_json") from exc
         if not isinstance(parsed_stdin, dict):
             raise ExecutorError("stdin_not_object")
@@ -441,6 +446,8 @@ def execute_docker_run(
     cleanup_fn: Callable[[str, str], None] = force_remove_container,
     stop_event: threading.Event | None = None,
 ) -> bytes:
+    if stop_event is not None and stop_event.is_set():
+        raise ExecutorError("executor_shutting_down")
     container_name = random_container_name()
     args = build_docker_run_args(cfg, container_name)
     proc = subprocess.Popen(
@@ -566,39 +573,140 @@ def execute_docker_run(
     return bytes(out)
 
 
-def execute_docker_sweep(cfg: ExecutorConfig) -> int:
-    ps_args = build_sweep_ps_args(cfg)
+def _run_cancellable_cmd(
+    args: list[str],
+    timeout_secs: float,
+    stop_event: threading.Event | None,
+    *,
+    capture_stdout: bool = False,
+    max_stdout_bytes: int = 65_536,
+) -> tuple[int, bytes, bool]:
+    """Run a short docker helper command with process-group kill on timeout or stop_event."""
+    if stop_event is not None and stop_event.is_set():
+        return (-1, b"", True)
     try:
-        res = subprocess.run(
-            ps_args,
+        proc = subprocess.Popen(
+            args,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=10,
-            check=False,
+            start_new_session=True,
         )
     except Exception:
-        return 0
-    if res.returncode != 0:
+        return (-1, b"", False)
+
+    kill_lock = threading.Lock()
+    reaped = False
+
+    def kill_pg() -> None:
+        with kill_lock:
+            if reaped:
+                return
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    out = bytearray()
+    reader: threading.Thread | None = None
+    if capture_stdout and proc.stdout is not None:
+        stdout_fd = proc.stdout.fileno()
+
+        def read_out() -> None:
+            try:
+                while True:
+                    chunk = os.read(stdout_fd, 4096)
+                    if not chunk:
+                        break
+                    if len(out) < max_stdout_bytes:
+                        out.extend(chunk[: max_stdout_bytes - len(out)])
+            except OSError:
+                pass
+
+        reader = threading.Thread(target=read_out, daemon=True)
+        reader.start()
+
+    deadline = time.monotonic() + timeout_secs
+    cancelled = False
+    try:
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                with kill_lock:
+                    reaped = True
+                break
+            if stop_event is not None and stop_event.is_set():
+                cancelled = True
+                kill_pg()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                with kill_lock:
+                    reaped = True
+                rc = -1
+                break
+            if time.monotonic() >= deadline:
+                kill_pg()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                with kill_lock:
+                    reaped = True
+                rc = -1
+                break
+            time.sleep(0.05)
+    finally:
+        if proc.poll() is None:
+            kill_pg()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        if reader is not None:
+            reader.join(timeout=1.0)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    return (rc, bytes(out), cancelled)
+
+
+def execute_docker_sweep(
+    cfg: ExecutorConfig,
+    stop_event: threading.Event | None = None,
+) -> int:
+    if stop_event is not None and stop_event.is_set():
+        raise ExecutorError("executor_shutting_down")
+    ps_args = build_sweep_ps_args(cfg)
+    rc, stdout_bytes, cancelled = _run_cancellable_cmd(
+        ps_args, timeout_secs=10.0, stop_event=stop_event, capture_stdout=True
+    )
+    if cancelled:
+        raise ExecutorError("executor_shutting_down")
+    if rc != 0:
         return 0
     ids = [
         ln.strip()
-        for ln in res.stdout.decode("utf-8", errors="replace").splitlines()
+        for ln in stdout_bytes.decode("utf-8", errors="replace").splitlines()
         if CONTAINER_ID_RE.match(ln.strip())
     ]
     if not ids:
         return 0
-    try:
-        subprocess.run(
-            [cfg.docker_bin, "rm", "-f", *ids],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=15,
-            check=False,
-        )
-    except Exception:
-        pass
+    _rm_rc, _rm_out, rm_cancelled = _run_cancellable_cmd(
+        [cfg.docker_bin, "rm", "-f", *ids],
+        timeout_secs=15.0,
+        stop_event=stop_event,
+        capture_stdout=False,
+    )
+    if rm_cancelled:
+        raise ExecutorError("executor_shutting_down")
     return len(ids)
 
 
@@ -607,18 +715,20 @@ class SealedTickExecutor:
         self,
         cfg: ExecutorConfig,
         run_fn: Callable[..., bytes] = execute_docker_run,
-        sweep_fn: Callable[[ExecutorConfig], int] = execute_docker_sweep,
+        sweep_fn: Callable[..., int] = execute_docker_sweep,
         peer_uid_fn: Callable[[socket.socket], int] = get_peer_uid,
     ) -> None:
         validate_socket_path(cfg.socket_path)
         validate_pinned_image(cfg.image)
         validate_instance_scope(cfg.instance_scope)
+        if cfg.socket_mode not in (0o600, 0o660):
+            raise ExecutorError("invalid_socket_mode")
         if not (MIN_TOKEN_BYTES <= len(cfg.token) <= MAX_TOKEN_BYTES):
             raise ExecutorError("weak_token")
         if not is_printable_ascii_token(cfg.token):
             raise ExecutorError("invalid_token")
         if cfg.peer_uid is not None and (
-            type(cfg.peer_uid) is not int or not (0 <= cfg.peer_uid <= 0xFFFFFFFF)
+            type(cfg.peer_uid) is not int or not (0 <= cfg.peer_uid <= MAX_VALID_PEER_UID)
         ):
             raise ExecutorError("invalid_peer_uid")
         self.cfg = cfg
@@ -627,7 +737,11 @@ class SealedTickExecutor:
             "stop_event" in inspect.signature(run_fn).parameters
         )
         self._sweep_fn = sweep_fn
+        self._sweep_fn_accepts_stop = (
+            "stop_event" in inspect.signature(sweep_fn).parameters
+        )
         self._peer_uid_fn = peer_uid_fn
+        self._parse_lock = threading.Lock()
         self._flight_lock = threading.Lock()
         self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
         self._threads_lock = threading.Lock()
@@ -639,12 +753,22 @@ class SealedTickExecutor:
         stop_event: threading.Event | None = None,
     ) -> bytes:
         try:
-            req = validate_request(raw_bytes, self.cfg.token)
+            if stop_event is not None and stop_event.is_set():
+                raise ExecutorError("executor_shutting_down")
+            with self._parse_lock:
+                req = validate_request(raw_bytes, self.cfg.token)
+            if stop_event is not None and stop_event.is_set():
+                raise ExecutorError("executor_shutting_down")
             if not self._flight_lock.acquire(blocking=False):
                 raise ExecutorError("busy")
             try:
+                if stop_event is not None and stop_event.is_set():
+                    raise ExecutorError("executor_shutting_down")
                 if req["op"] == "sweep":
-                    removed = self._sweep_fn(self.cfg)
+                    if self._sweep_fn_accepts_stop:
+                        removed = self._sweep_fn(self.cfg, stop_event=stop_event)
+                    else:
+                        removed = self._sweep_fn(self.cfg)
                     resp: dict[str, Any] = {"ok": True, "removed": int(removed)}
                 else:
                     if self._run_fn_accepts_stop:
@@ -682,6 +806,14 @@ class SealedTickExecutor:
         stop_event: threading.Event | None = None,
     ) -> None:
         with conn:
+            if stop_event is not None and stop_event.is_set():
+                try:
+                    conn.settimeout(0.5)
+                    conn.sendall(b'{"ok":false,"error":"executor_shutting_down"}\n')
+                except OSError:
+                    pass
+                return
+
             if self.cfg.peer_uid is not None:
                 try:
                     peer_uid = self._peer_uid_fn(conn)
@@ -699,14 +831,27 @@ class SealedTickExecutor:
             buf = bytearray()
             too_large = False
             timed_out = False
+            shutting_down = False
             try:
                 while True:
+                    if stop_event is not None and stop_event.is_set():
+                        shutting_down = True
+                        break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         timed_out = True
                         break
-                    conn.settimeout(remaining)
-                    chunk = conn.recv(4096)
+                    conn.settimeout(min(remaining, 0.25))
+                    try:
+                        chunk = conn.recv(4096)
+                    except socket.timeout:
+                        if stop_event is not None and stop_event.is_set():
+                            shutting_down = True
+                            break
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        continue
                     if not chunk:
                         break
                     if len(buf) + len(chunk) > MAX_REQUEST_BYTES + 1:
@@ -715,16 +860,18 @@ class SealedTickExecutor:
                     buf.extend(chunk)
                     if b"\n" in chunk:
                         break
-            except socket.timeout:
-                timed_out = True
             except OSError:
                 return
-            if timed_out:
+            if shutting_down:
+                reply = b'{"ok":false,"error":"executor_shutting_down"}\n'
+            elif timed_out:
                 reply = b'{"ok":false,"error":"read_timeout"}\n'
             elif too_large:
                 reply = b'{"ok":false,"error":"request_too_large"}\n'
             else:
-                reply = self.handle_raw_request(bytes(buf), stop_event=stop_event)
+                raw_payload = bytes(buf)
+                buf.clear()
+                reply = self.handle_raw_request(raw_payload, stop_event=stop_event)
             try:
                 conn.settimeout(SOCKET_IO_TIMEOUT_SECS)
                 conn.sendall(reply)
@@ -760,7 +907,7 @@ class SealedTickExecutor:
             finally:
                 os.umask(old_umask)
             os.chmod(sock_path, self.cfg.socket_mode)
-            srv.listen(MAX_CONCURRENT_CONNS)
+            srv.listen(16)
             srv.settimeout(0.5)
             while not (stop_event and stop_event.is_set()):
                 try:
@@ -784,7 +931,7 @@ class SealedTickExecutor:
                 t = threading.Thread(
                     target=self._conn_worker,
                     args=(conn, stop_event),
-                    daemon=False,
+                    daemon=True,
                 )
                 with self._threads_lock:
                     self._active_threads.add(t)
@@ -805,10 +952,14 @@ class SealedTickExecutor:
                     os.unlink(sock_path)
             except OSError:
                 pass
+            drain_deadline = time.monotonic() + SHUTDOWN_DRAIN_SECS
             with self._threads_lock:
                 workers = list(self._active_threads)
             for w in workers:
-                w.join(timeout=10.0)
+                remaining = drain_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                w.join(timeout=remaining)
 
 
 def config_from_env() -> ExecutorConfig:
@@ -833,7 +984,7 @@ def config_from_env() -> ExecutorConfig:
             peer_uid = int(peer_uid_raw, 10)
         except ValueError as exc:
             raise ExecutorError("invalid_peer_uid") from exc
-        if not (0 <= peer_uid <= 0xFFFFFFFF):
+        if not (0 <= peer_uid <= MAX_VALID_PEER_UID):
             raise ExecutorError("invalid_peer_uid")
     return ExecutorConfig(
         socket_path=sock,
