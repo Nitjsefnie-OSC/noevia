@@ -25,6 +25,39 @@ STUB = r'''#!/usr/bin/env bash
 # Records every docker call; answers from files in $STUB_DIR.
 echo "$*" >> "$STUB_DIR/calls"
 case "$1" in
+  create)
+    cname=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--name" ]; then
+        cname="$arg"
+        break
+      fi
+      prev="$arg"
+    done
+    if [ "${STUB_FAIL_WEB_RUN:-0}" = "1" ] && [ -n "$cname" ] \
+      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]] && [[ "$cname" != *-tick-executor ]]; then
+      echo "simulated web run failure" >&2
+      exit 1
+    fi
+    if [ -n "$cname" ]; then
+      cid="cid-${cname}"
+      if [ -n "${STUB_STATE_DIR:-}" ]; then
+        mkdir -p "$STUB_STATE_DIR/ctr"
+        : > "$STUB_STATE_DIR/ctr/$cid"
+      fi
+      echo "$cid"
+    else
+      echo "stubcontainer"
+    fi
+    exit 0 ;;
+  start)
+    if [ "${STUB_FAIL_WEB_START:-0}" = "1" ] && [ -n "${2:-}" ] \
+      && [[ "$2" != *-egress ]] && [[ "$2" != *-worktree-helper ]] && [[ "$2" != *-cli-runner ]] && [[ "$2" != *-tick-executor ]]; then
+      echo "simulated web start failure" >&2
+      exit 1
+    fi
+    exit 0 ;;
   run)
     if [[ "$*" == *" -i "* ]]; then
       cat > "$STUB_DIR/stdin"
@@ -58,7 +91,7 @@ case "$1" in
       echo "stubrm"
       exit 0
     fi
-    if [[ "$*" == *"/run/noevia-cli/runner.sock"* ]] && [[ "$*" == *"--entrypoint python3"* ]]; then
+    if [[ "$*" == *"/run/noevia-cli/runner.sock"* ]] && { [[ "$*" == *"--entrypoint node"* ]] || [[ "$*" == *"--entrypoint python3"* ]]; }; then
       exit "${STUB_CLI_SOCK_PROBE_RC:-0}"
     fi
     if [[ "$*" == *"/run/tick-executor/tick.sock"* ]] && [[ "$*" == *"--entrypoint python3"* ]]; then
@@ -354,7 +387,7 @@ class CandidateBootTests(unittest.TestCase):
         return (sdir / 'calls').read_text().splitlines()
 
     def run_argv(self):
-        runs = [c for c in self.calls() if c.startswith('run -d ')]
+        runs = [c for c in self.calls() if c.startswith('create ')]
         self.assertEqual(len(runs), 1, f'expected one docker run, got {runs}')
         return shlex.split(runs[0])
 
@@ -408,7 +441,7 @@ class CandidateBootTests(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(any(c.startswith('network create --internal ') for c in calls))
         all_runs = [shlex.split(c) for c in calls if c.startswith('run ')]
-        runs = [r for r in all_runs if len(r) > 1 and r[1] == '-d']
+        runs = [shlex.split(c) for c in calls if c.startswith('create ')]
         setup_runs = [r for r in all_runs if '--rm' in r]
         self.assertEqual(len(runs), 2)
         native, web = runs
@@ -582,7 +615,7 @@ class CandidateBootTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('mode=reduced-root', res.stdout)
-        runs = [shlex.split(c) for c in self.calls() if c.startswith('run -d ')]
+        runs = [shlex.split(c) for c in self.calls() if c.startswith('create ')]
         self.assertEqual(len(runs), 2)
         native, web = runs
         self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '0')
@@ -650,7 +683,7 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(set(removed_vols), set(created_vols))
         self.assertEqual(len(removed_vols), 2)
 
-        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        detached = [shlex.split(c) for c in calls if c.startswith('create ')]
         self.assertEqual(len(detached), 2)
         helper, web = detached
         self.assertIn('--pull=never', helper)
@@ -743,7 +776,7 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn('helper_check_fail=user_mismatch', res.stderr)
         calls = self.calls()
-        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        detached = [shlex.split(c) for c in calls if c.startswith('create ')]
         self.assertEqual(len(detached), 2)
         helper_mounts = [
             parse_mount_spec(m) for m in mount_specs(detached[0])
@@ -916,6 +949,10 @@ class CandidateBootTests(unittest.TestCase):
             '../evil:1',
             ':notag',
             'repo//double:1',
+            'repo/',
+            'repo/:tag',
+            'repo.',
+            'repo@sha256:' + 'A' * 64,
         ]
         for ref in bad_refs:
             (self.dir / 'calls').write_text('')
@@ -940,7 +977,28 @@ class CandidateBootTests(unittest.TestCase):
         )
         self.assertEqual(r_missing.returncode, 1)
         self.assertIn('not present locally', r_missing.stderr)
-        self.assertFalse(any(c.startswith(('run ', 'volume ', 'network ')) for c in self.calls()))
+        self.assertFalse(any(c.startswith(('run ', 'create ', 'start ', 'volume ', 'network ')) for c in self.calls()))
+
+        # Valid digest-pinned ref is accepted and passes validate_image_ref.
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'calls').write_text('')
+        valid_digest = 'cowork-web@sha256:' + 'a' * 64
+        r_digest = self.run_script(SHA, valid_digest)
+        self.assertEqual(r_digest.returncode, 0, f'valid digest ref {valid_digest!r}: {r_digest.stderr}')
+
+    def test_start_failure_after_create_still_removes_container(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(SHA, STUB_FAIL_WEB_START='1')
+        self.assertNotEqual(res.returncode, 0)
+        calls = self.calls()
+        created = [shlex.split(c) for c in calls if c.startswith('create ')]
+        self.assertEqual(len(created), 1, f'expected 1 docker create, got {created}')
+        cname = created[0][created[0].index('--name') + 1]
+        expected_cid = f'cid-{cname}'
+        self.assertTrue(
+            any(c == f'rm -f {expected_cid}' for c in calls),
+            f'expected cleanup of {expected_cid} after docker start failure; calls={calls}',
+        )
 
     def test_concurrent_runs_do_not_delete_each_others_resources(self):
         state_dir = self.dir / 'shared_state'
@@ -1076,7 +1134,7 @@ class CandidateBootTests(unittest.TestCase):
                 self.assertEqual(p.returncode, expected_rc, f'{sig.name}: rc={p.returncode} err={err!r}')
                 self.assertLess(dt, 5.0, f'{sig.name} took too long ({dt:.2f}s)')
                 calls = self.calls(sdir)
-                detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+                detached = [shlex.split(c) for c in calls if c.startswith('create ')]
                 self.assertEqual(len(detached), 3)
                 rm_cids = [c.split()[2] for c in calls if c.startswith('rm -f ')]
                 expected_cids = {f"cid-{argv[argv.index('--name') + 1]}" for argv in detached}
@@ -1122,7 +1180,7 @@ class CandidateBootTests(unittest.TestCase):
         self.assertIn('kit-secrets applied', r.stdout)
 
         calls = self.calls()
-        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        detached = [shlex.split(c) for c in calls if c.startswith('create ')]
         by_name = {argv[argv.index('--name') + 1]: argv for argv in detached}
         self.assertEqual(len(by_name), 5, f'expected 5 containers, got {list(by_name)}')
 
@@ -1168,7 +1226,7 @@ class CandidateBootTests(unittest.TestCase):
         # Verify real throwaway UID 10001:10001 socket connect probes ran for both runner.sock and tick.sock
         cli_probes = [
             shlex.split(c) for c in calls
-            if c.startswith('run ') and '--entrypoint python3' in c and '/run/noevia-cli/runner.sock' in c
+            if c.startswith('run ') and '--entrypoint node' in c and '/run/noevia-cli/runner.sock' in c
         ]
         tick_probes = [
             shlex.split(c) for c in calls

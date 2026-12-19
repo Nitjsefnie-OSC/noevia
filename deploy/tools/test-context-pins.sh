@@ -94,4 +94,11 @@ head_save="$head"; head="$feat"
 ! stage v4 && grep -q "not in the history of main" "$work/err-v4" && ok "native verifier subtree pin off main is refused" || bad "native verifier off-main refused" "$(cat "$work/err-v4")"
 head="$head_save"
 
+# 7. extra regression checks: branch ref, traversal subtree, and rs/ tar excludes repo-root files
+! tar -tf "$work/v1/rs-pins/$c2.tar" | grep -q 'other.txt' && ok "native verifier subtree tar excludes repo-root other.txt" || bad "other.txt excluded from subtree tar" "$(tar -tf "$work/v1/rs-pins/$c2.tar")"
+vctx v5 main "$vdigest" "ARG NATIVE_VERIFIER_RS_SUBTREE=rs"
+! stage v5 && grep -q "not a 40-char lowercase sha" "$work/err-v5" && ok "branch ref is refused as native verifier pin" || bad "branch ref refused" "$(cat "$work/err-v5")"
+vctx v6 "$c2" "$vdigest" "ARG NATIVE_VERIFIER_RS_SUBTREE=.."
+! stage v6 && grep -q "only rs is allowed" "$work/err-v6" && grep -q "has subtree" "$work/err-v6" && ok "traversal subtree is refused with generic subtree message" || bad "traversal subtree refused" "$(cat "$work/err-v6")"
+
 echo "$passes passed, $fails failed"; [ "$fails" = 0 ]

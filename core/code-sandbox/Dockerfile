@@ -56,7 +56,10 @@ ARG NATIVE_VERIFIER_RS_REF=a00ea77579f6f88ee231a34d2a234b6d474449b8
 ARG NATIVE_VERIFIER_RS_SUBTREE=rs
 ARG NATIVE_VERIFIER_SOURCE_SHA256=464f019d331391260da3aeed4cefbea32d05c5a7c6fca6d779bdd93f9dfe6655
 COPY verify-native-source.py /verify-native-source.py
-RUN --mount=type=bind,source=rs-pins,target=/pins python3 /verify-native-source.py extract "/pins/$NATIVE_VERIFIER_RS_REF.tar" "noevia-rs-$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
+RUN --mount=type=bind,source=rs-pins,target=/pins set -eu; \
+    printf '%s\n' "$NATIVE_VERIFIER_RS_REF" | grep -Eq '^[0-9a-f]{40}$'; \
+    printf '%s\n' "$NATIVE_VERIFIER_SOURCE_SHA256" | grep -Eq '^[0-9a-f]{64}$'; \
+    python3 /verify-native-source.py extract "/pins/$NATIVE_VERIFIER_RS_REF.tar" "noevia-rs-$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
 
 FROM rust:1.99-slim-bookworm AS native-verifier
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2

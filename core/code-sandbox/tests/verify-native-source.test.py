@@ -181,5 +181,41 @@ class ReviewedSource(unittest.TestCase):
             self.assertFalse((Path(parent) / 'other').exists())
 
 
+    def test_rejects_chained_relative_symlink_escape_and_cycles(self):
+        # Two relative symlinks that individually stay inside root compose to escape it.
+        escape_rows = [
+            ('root', 'directory', None, 0o755),
+            ('root/a', 'directory', None, 0o755),
+            ('root/a/b', 'directory', None, 0o755),
+            ('root/x', 'directory', None, 0o755),
+            ('root/x/y', 'directory', None, 0o755),
+            ('root/a/b/link1', 'symlink', '../..', 0o777),
+            ('root/x/y/link2', 'symlink', '../../a/b/link1/../..', 0o777),
+        ]
+        with self.assertRaisesRegex(ValueError, 'escaping source link'):
+            source.inspect(archive(escape_rows), 'root')
+
+        cycle_rows = [
+            ('root', 'directory', None, 0o755),
+            ('root/l1', 'symlink', 'l2', 0o777),
+            ('root/l2', 'symlink', 'l1', 0o777),
+        ]
+        with self.assertRaisesRegex(ValueError, 'source link loop or depth limit'):
+            source.inspect(archive(cycle_rows), 'root')
+
+        # Valid chained relative symlinks that stay inside root are still accepted.
+        valid_rows = [
+            ('root', 'directory', None, 0o755),
+            ('root/a', 'directory', None, 0o755),
+            ('root/a/b', 'directory', None, 0o755),
+            ('root/c', 'directory', None, 0o755),
+            ('root/c/target', 'file', b'ok', 0o644),
+            ('root/a/b/l1', 'symlink', '../../c', 0o777),
+            ('root/l2', 'symlink', 'a/b/l1/target', 0o777),
+        ]
+        digest, _ = source.inspect(archive(valid_rows), 'root')
+        self.assertEqual(len(digest), 64)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -53,7 +53,7 @@ ctx_pins_uses_rs_pins() {
 # ctx_pins_list <context-dir>: one "<ref> <kind> <want> <repo-name> <declared-by> <subtree>" line per pin (kind: tar|digest;
 # subtree: "-" or "rs").
 ctx_pins_list() {
-  local ctx="$1" df="$1/Dockerfile" var ref want
+  local ctx="$1" df="$1/Dockerfile" var ref want sub
   if [ -f "$df" ]; then
     for var in NOEVIA_RS LEGACY_ORACLE NATIVE_SUPERVISOR_RS; do
       ref="$(sed -n "s/^ARG ${var}_REF=//p" "$df" | head -1)"
@@ -105,7 +105,7 @@ ctx_pins_stage() {
       || { echo "context pins: $ctx $what pins $ref, which is not in the history of $commit" >&2; return 1; }
     case "$sub" in
       -|rs) ;;
-      *) echo "context pins: $ctx $what has NOEVIA_RS_SUBTREE '$sub'; only rs is allowed" >&2; return 1 ;;
+      *) echo "context pins: $ctx $what has subtree '$sub'; only rs is allowed" >&2; return 1 ;;
     esac
     if [ "$sub" != - ] && { [ "$name" != noevia-rs ] || { [ "$kind" != tar ] && [ "$kind" != digest ]; }; }; then
       echo "context pins: $ctx $what: a subtree pin is only for a noevia-rs archive" >&2; return 1
@@ -121,6 +121,7 @@ ctx_pins_stage() {
     # A tree-ish (<ref>:rs) has no commit time, so git stamps the entries with the current time and the tar would differ on
     # every run: a subtree archive is pinned to the commit's own committer time (needs a git whose archive has --mtime).
     tar="$cache/$name-$ref.tar"; treeish="$ref"; mtime=()
+    [ "$sub" = - ] || tar="$cache/$name-$sub-$ref.tar"
     if [ "$sub" != - ]; then
       treeish="$ref:$sub"; mtime=(--mtime="$(git -C "$repo" show -s --format=%cI "$ref")")
       [ -n "${mtime[0]#--mtime=}" ] || { echo "context pins: no commit time for $ref" >&2; return 1; }
