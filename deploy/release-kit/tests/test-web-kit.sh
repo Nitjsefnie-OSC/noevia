@@ -1973,5 +1973,45 @@ tick 61; run env CONFIRM_DRY="$dg" CHECK_WEB_NONROOT=0 bash "$K/switch.sh" NOEVI
 check "#4317 H2: explicit CHECK_WEB_NONROOT=0 opt-out logs loud WARN and exits 3 (verified_with_warnings)" \
   '[ $rc = 3 ] && grep -q "WARN web_nonroot_check_skipped" <<<"$out" && grep -q "^switch=verified_with_warnings " <<<"$out"'
 
+# noevia#4317 Phase 2 (H4): switch.sh WEB_HARDENING_MODE=reduced-root (explicit opt-in, fail-closed, no silent fallback)
+setup nr_rr_pass
+printf 'WEB_HARDENING_MODE=reduced-root\n' >>"$K/kit.conf"
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh passes with explicit WEB_HARDENING_MODE=reduced-root and CapEff=0x0b" \
+  '[ $rc = 0 ] && grep -q "^switch=verified " <<<"$out"'
+
+setup nr_rr_fail_extra_cap
+printf 'WEB_HARDENING_MODE=reduced-root\n' >>"$K/kit.conf"
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER SETUID \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh reduced-root fails closed and restores on extra cap (SETUID)" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+
+setup nr_rr_no_silent_fallback
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh refuses silent fallback to reduced-root without WEB_HARDENING_MODE=reduced-root" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

@@ -115,10 +115,15 @@ if [ "$hardening_mode" = "reduced-root" ]; then
   mode_cmd=(bash /app/web-supervisor.sh --require-hardened --root b)
 fi
 
+home_tmpfs_opts="size=64m,uid=10001,gid=10001,mode=0700"
+if [ "$hardening_mode" = reduced-root ]; then
+  home_tmpfs_opts="size=64m,uid=0,gid=0,mode=0700"
+fi
+
 docker run -d --name "$name" \
   "${web_net[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:size=64m,mode=1777 \
-  --tmpfs /srv/noevia-home:size=64m,uid=10001,gid=10001,mode=0700 \
+  --tmpfs "/srv/noevia-home:${home_tmpfs_opts}" \
   --tmpfs "$data_root:size=256m,mode=0777" \
   -e UI_DATA_DIR="$data_dir" \
   -e UI_PORT=8021 \

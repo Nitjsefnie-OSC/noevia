@@ -155,7 +155,7 @@ if [ "$mode" = "reduced-root" ]; then
     echo "web_nonroot_fail=cap_drop_inspect_failed" >&2
     exit 1
   }
-  if ! grep -qw 'ALL' <<<"$cap_drop"; then
+  if ! grep -qE '(^|[[:space:]])ALL([[:space:]]|$)' <<<"$cap_drop"; then
     echo "web_nonroot_fail=reduced_root_missing_cap_drop_ALL" >&2
     exit 1
   fi
@@ -164,7 +164,7 @@ if [ "$mode" = "reduced-root" ]; then
     echo "web_nonroot_fail=cap_add_inspect_failed" >&2
     exit 1
   }
-  sorted_caps="$(printf '%s\n' $cap_add | sed -e '/^$/d' -e 's/^CAP_//' | sort -u | paste -sd, -)"
+  sorted_caps="$(tr ' \t\r' '\n' <<<"$cap_add" | sed -e '/^$/d' -e 's/^CAP_//' | sort -u | paste -sd, -)"
   if [ "$sorted_caps" != "CHOWN,DAC_OVERRIDE,FOWNER" ]; then
     echo "web_nonroot_fail=reduced_root_cap_add_mismatch:${sorted_caps}" >&2
     exit 1
@@ -174,7 +174,7 @@ if [ "$mode" = "reduced-root" ]; then
     echo "web_nonroot_fail=security_opt_inspect_failed" >&2
     exit 1
   }
-  if ! grep -qE '(^|[[:space:]])no-new-privileges(:true)?([[:space:]]|$)' <<<"$sec_opt"; then
+  if ! grep -qE '(^|[[:space:]])no-new-privileges([:=]true)?([[:space:]]|$)' <<<"$sec_opt"; then
     echo "web_nonroot_fail=reduced_root_missing_no_new_privileges" >&2
     exit 1
   fi
@@ -183,7 +183,7 @@ if [ "$mode" = "reduced-root" ]; then
     echo "web_nonroot_fail=cmd_inspect_failed" >&2
     exit 1
   }
-  if ! grep -q -- '--require-hardened' <<<"$ctr_cmd" || ! grep -qE -- '--root[[:space:]]+b([[:space:]]|$)' <<<"$ctr_cmd"; then
+  if ! grep -qE -- '(^|[[:space:]])--require-hardened([[:space:]]|$)' <<<"$ctr_cmd" || ! grep -qE -- '(^|[[:space:]])--root[[:space:]]+b([[:space:]]|$)' <<<"$ctr_cmd"; then
     echo "web_nonroot_fail=reduced_root_missing_require_hardened_root_b" >&2
     exit 1
   fi
@@ -195,9 +195,10 @@ if [ "$mode" = "reduced-root" ]; then
   cap_eff="$(awk '$1=="CapEff:"{print $2; exit}' <<<"$proc_status")"
   cap_prm="$(awk '$1=="CapPrm:"{print $2; exit}' <<<"$proc_status")"
   cap_bnd="$(awk '$1=="CapBnd:"{print $2; exit}' <<<"$proc_status")"
+  cap_amb="$(awk '$1=="CapAmb:"{print $2; exit}' <<<"$proc_status")"
   nnp="$(awk '$1=="NoNewPrivs:"{print $2; exit}' <<<"$proc_status")"
-  if [ "$cap_eff" != "000000000000000b" ] || [ "$cap_prm" != "000000000000000b" ] || [ "$cap_bnd" != "000000000000000b" ] || [ "$nnp" != "1" ]; then
-    echo "web_nonroot_fail=reduced_root_proc1_status_mismatch:eff=${cap_eff:-}:prm=${cap_prm:-}:bnd=${cap_bnd:-}:nnp=${nnp:-}" >&2
+  if [ "$cap_eff" != "000000000000000b" ] || [ "$cap_prm" != "000000000000000b" ] || [ "$cap_bnd" != "000000000000000b" ] || [ "$cap_amb" != "0000000000000000" ] || [ "$nnp" != "1" ]; then
+    echo "web_nonroot_fail=reduced_root_proc1_status_mismatch:eff=${cap_eff:-}:prm=${cap_prm:-}:bnd=${cap_bnd:-}:amb=${cap_amb:-}:nnp=${nnp:-}" >&2
     exit 1
   fi
 

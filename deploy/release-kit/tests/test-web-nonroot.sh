@@ -39,7 +39,7 @@ case "$1" in
     ;;
   exec)
     if [[ "$*" == *"cat /proc/1/status"* ]]; then
-      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n}"
+      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n}"
       exit "${STUB_PROC1_RC:-0}"
     fi
     printf '%b' "${STUB_PS-1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n}"
@@ -132,6 +132,12 @@ run_chk "reduced-root: fails if SecurityOpt lacks no-new-privileges" 1 env STUB_
 run_chk "reduced-root: fails if Cmd lacks --require-hardened --root b" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: fails if /proc/1/status CapEff != 000000000000000b" 1 env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 run_chk "reduced-root: never a silent fallback in default unprivileged mode" 1 env STUB_CTR_USER=0:0 bash "$CHK" cowork-web:test cowork-web-1
+
+# L1 hardening tests: CapAmb, anchored ALL, no-new-privileges=true, anchored --require-hardened
+run_chk "reduced-root: fails if CapAmb != 0000000000000000" 1 env STUB_CTR_USER=0:0 STUB_PROC1=CapPrm:t000000000000000bnCapEff:t000000000000000bnCapBnd:t000000000000000bnCapAmb:t0000000000000001nNoNewPrivs:t1n bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if CapDrop is NOT-ALL" 1 env STUB_CTR_USER=0:0 STUB_CAP_DROP="NOT-ALL " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: accepts no-new-privileges=true" 0 env STUB_CTR_USER=0:0 STUB_SEC_OPT="no-new-privileges=true " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: rejects unanchored --require-hardened-extra" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh --require-hardened-extra --root b " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 
 echo "test-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

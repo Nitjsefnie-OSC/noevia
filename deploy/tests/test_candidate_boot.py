@@ -41,7 +41,7 @@ case "$1" in
     ;;
   exec)
     if [[ "$*" == *"cat /proc/1/status"* ]]; then
-      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n}"
+      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n}"
       exit 0
     fi
     if [[ "$*" == *" ps "* ]]; then
@@ -301,6 +301,23 @@ class CandidateBootTests(unittest.TestCase):
         self.assertIn('CHOWN', web)
         self.assertIn('DAC_OVERRIDE', web)
         self.assertIn('FOWNER', web)
+        self.assertIn('/srv/noevia-home:size=64m,uid=0,gid=0,mode=0700', web)
+
+    def test_invalid_hardening_mode_fails_closed(self):
+        res = self.run_script(SHA, CANDIDATE_HARDENING_MODE='bogus-mode')
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('CANDIDATE_HARDENING_MODE must be unprivileged or reduced-root', res.stderr)
+
+    def test_reduced_root_fails_when_proc1_caps_exceed_0x0b(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(
+            SHA,
+            CANDIDATE_HARDENING_MODE='reduced-root',
+            STUB_CTR_USER='0:0',
+            STUB_PROC1=r'CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n',
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('reduced_root_proc1_status_mismatch', res.stderr)
 
 if __name__ == '__main__':
     unittest.main()
