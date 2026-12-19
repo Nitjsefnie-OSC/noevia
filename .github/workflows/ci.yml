@@ -264,6 +264,8 @@ jobs:
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-check-service-binaries.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      - run: bash deploy/tools/test-check-cargo-lock.sh
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-context-pins.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #2597: does a release have to rebuild the egress image (its Dockerfile's rs ref moved)? Synthetic git repo.
