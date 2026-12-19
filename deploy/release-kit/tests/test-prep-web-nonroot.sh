@@ -557,6 +557,7 @@ make_valid_helper_fixture() {
   cat > "$base/compose/docker-compose.override.yml" <<YAML
 services:
   code-worktree-helper:
+    profiles: ["code"]
     image: noevia-code-worktree-helper:test
     user: "0:${MY_GID}"
     network_mode: none
@@ -597,6 +598,7 @@ ENVEOF
 cat > "$F_S3_PLAN/compose/docker-compose.override.yml" <<YAML
 services:
   code-worktree-helper:
+    profiles: ["code"]
     image: noevia-code-worktree-helper:test
     user: "0:${MY_GID}"
     network_mode: none
@@ -660,20 +662,32 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# 4.2 Valid helper config with code_mode=on passes all gates (exact output check; no || true crash masking)
+# 4.2 Valid helper config with code_mode=on passes all gates (exact 0440 passes, 0400 refused; no || true crash masking)
 F_S3_OK="$T/f_stage3_ok"; make_valid_helper_fixture "$F_S3_OK"
 if [ "$MY_UID" -ne 0 ]; then
   want_owner_only="web_nonroot_prep_fail=code_worktree_helper_token:expected_owner_0_${MY_GID}_got_${MY_UID}_${MY_GID}"
   run_t_exact "Stage-3: valid helper + 0440 token passes code_mode/helper/mode/size gates (owner-0 only)" 1 "$want_owner_only" \
-    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
-  # 0400 is also accepted as an exact valid token mode
-  chmod 0400 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
-  run_t_exact "Stage-3: valid helper + 0400 token passes mode gate (owner-0 only)" 1 "$want_owner_only" \
-    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
-  chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+    env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  if command -v fakeroot >/dev/null 2>&1; then
+    run_t_exact "Stage-3: owner 0:<gid> mode 0440 token PASSES check --mode unprivileged" 0 \
+      "web_nonroot_prep=ok mode=check hardening_mode=unprivileged uid=${MY_UID} gid=${MY_GID} code_mode=on" \
+      fakeroot -- bash -c 'chown -R "$1:$2" "$3/appdata/state/web" "$3/offsite" "$3/egress" "$3/appdata/config/offsite-backup.key" "$3/appdata/config/hermes-dashboard.token" "$3/appdata/config/n8n-owner-login.json" && chown "0:$2" "$3/appdata/secrets/code-worktree-helper.token" && chmod 0440 "$3/appdata/secrets/code-worktree-helper.token" && env -u COMPOSE_PROFILES bash "$4" check --mode unprivileged --appdata "$3/appdata" --compose-dir "$3/compose" --uid "$1" --gid "$2"' _ "$MY_UID" "$MY_GID" "$F_S3_OK" "$PREP"
+    run_t_exact "Stage-3: owner 0:<gid> mode 0400 token is REFUSED by check --mode unprivileged" 1 \
+      "web_nonroot_prep_fail=code_worktree_helper_token:insecure_mode_0400_expected_0440" \
+      fakeroot -- bash -c 'chown -R "$1:$2" "$3/appdata/state/web" "$3/offsite" "$3/egress" "$3/appdata/config/offsite-backup.key" "$3/appdata/config/hermes-dashboard.token" "$3/appdata/config/n8n-owner-login.json" && chown "0:$2" "$3/appdata/secrets/code-worktree-helper.token" && chmod 0400 "$3/appdata/secrets/code-worktree-helper.token" && env -u COMPOSE_PROFILES bash "$4" check --mode unprivileged --appdata "$3/appdata" --compose-dir "$3/compose" --uid "$1" --gid "$2"' _ "$MY_UID" "$MY_GID" "$F_S3_OK" "$PREP"
+    chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  fi
 else
-  run_t "Stage-3: valid helper + 0440 token passes check as root" 0 \
-    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  chown "0:${MY_GID}" "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  run_t_exact "Stage-3: valid helper + 0440 token passes check as root" 0 \
+    "web_nonroot_prep=ok mode=check hardening_mode=unprivileged uid=${MY_UID} gid=${MY_GID} code_mode=on" \
+    env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  chmod 0400 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  run_t_exact "Stage-3: owner 0:<gid> mode 0400 token refused as root" 1 \
+    "web_nonroot_prep_fail=code_worktree_helper_token:insecure_mode_0400_expected_0440" \
+    env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
 fi
 
 # Secret sentinel must never leak into check stdout/stderr
@@ -686,10 +700,10 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# 4.3 Wrong token modes (0640, 0660, 0770, 0644, 4440, 2440, 1440, 0040) MUST fail with exact insecure_mode
-for bad_mode in 0640 0660 0770 0644 4440 2440 1440 0040; do
+# 4.3 Wrong token modes (0400, 0640, 0660, 0770, 0644, 4440, 2440, 1440, 0040) MUST fail with exact insecure_mode
+for bad_mode in 0400 0640 0660 0770 0644 4440 2440 1440 0040; do
   chmod "$bad_mode" "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
-  run_t_match "Stage-3: token mode ${bad_mode} rejected" 1 "code_worktree_helper_token:insecure_mode_${bad_mode}_expected_0400_or_0440" \
+  run_t_match "Stage-3: token mode ${bad_mode} rejected" 1 "code_worktree_helper_token:insecure_mode_${bad_mode}_expected_0440" \
     bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
 done
 chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
@@ -967,6 +981,139 @@ else
   echo "FAIL - Stage-3 missing egress dir must fail AND still run group_add check (rc=$eg_miss_rc): $eg_miss_out" >&2
   FAIL=$((FAIL + 1))
 fi
+
+# 4.9 Real shipped Stage-3 overlay (compose.yaml + code-sandbox.override.yml + code-worktree-helper.override.yml)
+# with profiles: ["code"] MUST PASS check --mode unprivileged with 0:10001 0440 token and REFUSE 0:10001 0400 token.
+REPO_ROOT="$(cd -- "$HERE/../../.." && pwd)"
+F_SHIP="$T/f_shipped_overlay"
+mkdir -p "$F_SHIP/appdata/config" "$F_SHIP/appdata/state/web/sub" "$F_SHIP/appdata/secrets" "$F_SHIP/compose"
+printf 'ok\n' > "$F_SHIP/appdata/state/web/sub/item.json"
+printf '%s\n' "$HELPER_SECRET_SENTINEL" > "$F_SHIP/appdata/secrets/code-worktree-helper.token"
+chmod 0700 "$F_SHIP/appdata/state/web" "$F_SHIP/appdata/state/web/sub"
+chmod 0440 "$F_SHIP/appdata/secrets/code-worktree-helper.token"
+cat > "$F_SHIP/appdata/config/.env" <<ENVEOF
+DIARY_VERSION=test
+OCR_VERSION=test
+NOEVIA_FEATURE_CODE_HARNESS=true
+NOEVIA_WEB_UID=10001
+NOEVIA_WEB_GID=10001
+COWORK_STATE_DIR=${F_SHIP}/appdata/state
+NOEVIA_CODE_WORKTREE_HELPER_TOKEN_HOST_FILE=${F_SHIP}/appdata/secrets/code-worktree-helper.token
+ENVEOF
+cat > "$F_SHIP/compose/docker-compose.yml" <<YAML
+include:
+  - path:
+      - ${REPO_ROOT}/compose.yaml
+      - ${REPO_ROOT}/deploy/examples/code-sandbox.override.yml
+YAML
+cp "$REPO_ROOT/deploy/examples/code-worktree-helper.override.yml" "$F_SHIP/compose/docker-compose.override.yml"
+
+if [ "$MY_UID" -eq 0 ] || command -v fakeroot >/dev/null 2>&1; then
+  ship_wrap=()
+  [ "$MY_UID" -ne 0 ] && ship_wrap=(fakeroot --)
+  run_t_exact "Stage-3: shipped code-worktree-helper.override.yml PASSES check --mode unprivileged (COMPOSE_PROFILES unset)" 0 \
+    "web_nonroot_prep=ok mode=check hardening_mode=unprivileged uid=10001 gid=10001 code_mode=on" \
+    "${ship_wrap[@]}" bash -c 'chown -R 10001:10001 "$1/appdata/state/web" && chown 0:10001 "$1/appdata/secrets/code-worktree-helper.token" && chmod 0440 "$1/appdata/secrets/code-worktree-helper.token" && env -u COMPOSE_PROFILES bash "$2" check --mode unprivileged --appdata "$1/appdata" --compose-dir "$1/compose" --uid 10001 --gid 10001' _ "$F_SHIP" "$PREP"
+  run_t_exact "Stage-3: shipped code-worktree-helper.override.yml PASSES even when COMPOSE_PROFILES=laya" 0 \
+    "web_nonroot_prep=ok mode=check hardening_mode=unprivileged uid=10001 gid=10001 code_mode=on" \
+    "${ship_wrap[@]}" bash -c 'chown -R 10001:10001 "$1/appdata/state/web" && chown 0:10001 "$1/appdata/secrets/code-worktree-helper.token" && chmod 0440 "$1/appdata/secrets/code-worktree-helper.token" && COMPOSE_PROFILES=laya bash "$2" check --mode unprivileged --appdata "$1/appdata" --compose-dir "$1/compose" --uid 10001 --gid 10001' _ "$F_SHIP" "$PREP"
+  run_t_exact "Stage-3: shipped overlay REFUSES 0:10001 0400 token" 1 \
+    "web_nonroot_prep_fail=code_worktree_helper_token:insecure_mode_0400_expected_0440" \
+    "${ship_wrap[@]}" bash -c 'chown -R 10001:10001 "$1/appdata/state/web" && chown 0:10001 "$1/appdata/secrets/code-worktree-helper.token" && chmod 0400 "$1/appdata/secrets/code-worktree-helper.token" && env -u COMPOSE_PROFILES bash "$2" check --mode unprivileged --appdata "$1/appdata" --compose-dir "$1/compose" --uid 10001 --gid 10001' _ "$F_SHIP" "$PREP"
+  chmod 0440 "$F_SHIP/appdata/secrets/code-worktree-helper.token"
+else
+  # Fallback when neither root nor fakeroot is present: assert no missing_service or helper failure
+  ship_out=""; ship_rc=0
+  ship_out="$(env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_SHIP/appdata" --compose-dir "$F_SHIP/compose" --uid 10001 --gid 10001 2>&1)" || ship_rc=$?
+  if [ "$ship_rc" -eq 1 ] && ! grep -qE "code_worktree_helper:|code_mode:|peer_uid:" <<<"$ship_out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - Stage-3 shipped overlay non-root fallback failed (rc=$ship_rc): $ship_out" >&2
+    FAIL=$((FAIL + 1))
+  fi
+fi
+
+# 4.10 Wrong peer UID on a profiled sidecar (0 or wrong non-zero UID) MUST BLOCK even when COMPOSE_PROFILES is unset or unrelated
+wrong_peer_uid=$((MY_UID + 77))
+for spec in \
+  "cli-runner:cli-runner:CLI_RUNNER_PEER_UID" \
+  "tick-executor:tick-executor:TICK_EXECUTOR_PEER_UID" \
+  "egress-rs:code:CODE_EGRESS_CONTROL_KEY_UID" \
+  "code-worktree-helper:code:WORKTREE_HELPER_PEER_UID" \
+  "code-verify:code:VERIFY_PEER_UID"; do
+  IFS=: read -r p_svc p_prof p_var <<<"$spec"
+  F_PPU="$T/f_prof_pu_${p_svc}"; make_fixture "$F_PPU"
+  printf '%s=%s\n' "$p_var" "$MY_UID" >> "$F_PPU/appdata/config/.env"
+  cat > "$F_PPU/compose/docker-compose.override.yml" <<YAML
+services:
+  ${p_svc}:
+    profiles: ["${p_prof}"]
+    image: test-sidecar:test
+    environment:
+      ${p_var}: "${wrong_peer_uid}"
+YAML
+  run_t_match "Stage-3: wrong peer UID (${wrong_peer_uid}) on profiled ${p_svc} blocks (COMPOSE_PROFILES unset)" 1 \
+    "peer_uid:${p_var}:expected_${MY_UID}_got_${wrong_peer_uid}" \
+    env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_PPU/appdata" --compose-dir "$F_PPU/compose" --uid "$MY_UID" --gid "$MY_GID"
+  cat > "$F_PPU/compose/docker-compose.override.yml" <<YAML
+services:
+  ${p_svc}:
+    profiles: ["${p_prof}"]
+    image: test-sidecar:test
+    environment:
+      ${p_var}: "0"
+YAML
+  run_t_match "Stage-3: peer UID 0 on profiled ${p_svc} blocks (COMPOSE_PROFILES=unrelated)" 1 \
+    "peer_uid:${p_var}:zero_forbidden" \
+    env COMPOSE_PROFILES=unrelated bash "$PREP" check --mode unprivileged --appdata "$F_PPU/appdata" --compose-dir "$F_PPU/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+
+# 4.11 Missing sidecar service that web/plan depends on MUST emit a finding (never silently skipped by check_peer_uid)
+F_MISS_VERIFY="$T/f_miss_verify"; make_fixture "$F_MISS_VERIFY"
+cat > "$F_MISS_VERIFY/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    volumes:
+      - code-verify-socket:/run/noevia-verify:ro
+volumes:
+  code-verify-socket:
+YAML
+run_t_match "Stage-3: missing depended-on code-verify service reported by check_peer_uid" 1 \
+  "peer_uid:VERIFY_PEER_UID:missing_service_code-verify" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_MISS_VERIFY/appdata" --compose-dir "$F_MISS_VERIFY/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+F_MISS_CLI="$T/f_miss_cli"; make_fixture "$F_MISS_CLI"
+cat > "$F_MISS_CLI/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      NOEVIA_CLI_RUNNER_SOCKET: /run/noevia-cli/runner.sock
+YAML
+run_t_match "Stage-3: missing depended-on cli-runner service reported by check_peer_uid" 1 \
+  "peer_uid:CLI_RUNNER_PEER_UID:missing_service_cli-runner" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_MISS_CLI/appdata" --compose-dir "$F_MISS_CLI/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+F_MISS_TICK="$T/f_miss_tick"; make_fixture "$F_MISS_TICK"
+cat > "$F_MISS_TICK/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET: /run/tick-executor/tick.sock
+YAML
+run_t_match "Stage-3: missing depended-on tick-executor service reported by check_peer_uid" 1 \
+  "peer_uid:TICK_EXECUTOR_PEER_UID:missing_service_tick-executor" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_MISS_TICK/appdata" --compose-dir "$F_MISS_TICK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+F_MISS_EG="$T/f_miss_eg"; make_fixture "$F_MISS_EG"
+cat > "$F_MISS_EG/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      CODE_EGRESS_RUST_HOST: egress-rs-code
+YAML
+run_t_match "Stage-3: missing depended-on egress-rs service reported by check_peer_uid" 1 \
+  "peer_uid:CODE_EGRESS_CONTROL_KEY_UID:missing_service_egress-rs" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_MISS_EG/appdata" --compose-dir "$F_MISS_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -277,13 +277,28 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
-compose_args=(compose --project-directory "$compose_dir")
+compose_base_args=(compose --project-directory "$compose_dir")
 if [ -f "$env_file" ]; then
-  compose_args+=(--env-file "$env_file")
+  compose_base_args+=(--env-file "$env_file")
 fi
 for cf in "${compose_files[@]}"; do
-  compose_args+=(-f "$cf")
+  compose_base_args+=(-f "$cf")
 done
+
+# Discover every profile defined across compose files and enable all of them so
+# profiled sidecars (code-worktree-helper, code-verify, egress-rs, cli-runner,
+# tick-executor) are always rendered into cfg_json for validation.
+if ! compose_profiles_raw="$(docker "${compose_base_args[@]}" config --profiles 2>/dev/null)"; then
+  echo "web_nonroot_prep_fail=compose_config_failed" >&2
+  exit 1
+fi
+
+compose_args=("${compose_base_args[@]}")
+while IFS= read -r prof; do
+  prof="$(trim_ws "$prof")"
+  [ -n "$prof" ] || continue
+  compose_args+=("--profile=${prof}")
+done < <(printf "%s\n" "$compose_profiles_raw" | sort -u)
 compose_args+=(config --format json)
 
 if ! cfg_json="$(docker "${compose_args[@]}" 2>/dev/null)"; then
@@ -1023,16 +1038,78 @@ elif [ "$code_mode" = "unknown" ]; then
   fail_item "code_mode:unset_or_unknown_requires_explicit_false_or_reduced_root"
 fi
 
-# Peer / key UID validation: any peer UID of 0, invalid, unset on a configured service, or != want_uid MUST BLOCK
+web_has_volume_target() {
+  jq -e --arg tgt "$1" '(.services.web.volumes // []) | any(.target == $tgt and .source != null and (.source | length > 0))' <<<"$cfg_json" >/dev/null 2>&1
+}
+
+web_nonempty_env() {
+  local v
+  v="$(trim_ws "$(service_env_val "web" "$1")")"
+  [ -n "$v" ]
+}
+
+web_truthy_env() {
+  local v
+  v="$(trim_ws "$(service_env_val "web" "$1")")"
+  case "${v,,}" in
+    1|true|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Returns 0 when web / the compose plan depends on the given sidecar service.
+# Ensures peer-UID checks never silently skip a required sidecar that is absent from cfg_json.
+service_depended_on() {
+  local svc="$1"
+  case "$svc" in
+    cli-runner)
+      web_has_volume_target "/run/noevia-cli" \
+        || web_nonempty_env "NOEVIA_CLI_RUNNER_SOCKET" \
+        || web_truthy_env "NOEVIA_FEATURE_CLI_SIGN_IN" \
+        || service_has_env "web" "CLI_RUNNER_PEER_UID"
+      ;;
+    tick-executor)
+      [ -n "$tick_tok_src" ] \
+        || web_has_volume_target "/run/tick-executor" \
+        || web_nonempty_env "NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET" \
+        || web_nonempty_env "NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE" \
+        || web_truthy_env "NOEVIA_RHYTHM_TICK_V1"
+      ;;
+    egress-rs)
+      web_nonempty_env "CODE_EGRESS_RUST_HOST" \
+        || web_nonempty_env "CODE_EGRESS_CONTROL_KEY_FILE" \
+        || [ "$(trim_ws "$(service_env_val "web" "CODE_EGRESS_IMPL")" | tr '[:upper:]' '[:lower:]')" = "rust" ]
+      ;;
+    code-worktree-helper)
+      [ "$code_mode" = "on" ] \
+        || [ -n "$wt_sock_val" ] \
+        || [ -n "$wt_tok_val" ] \
+        || [ -n "$worktree_helper_tok_src" ] \
+        || web_has_volume_target "/run/code-worktree-helper"
+      ;;
+    code-verify)
+      web_has_volume_target "/run/noevia-verify" \
+        || web_nonempty_env "CODE_VERIFY_ENDPOINT"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Peer / key UID validation: any peer UID of 0, invalid, unset on a configured service, or != want_uid MUST BLOCK.
+# If web / the plan depends on a sidecar service that is absent from cfg_json, report a finding rather than skipping silently.
 check_peer_uid() {
   local svc="$1" var="$2" val="$3"
   local svc_present=0
   if [ "$svc" = "web" ]; then
-    if service_has_env "web" "$var" || has_service "egress-rs"; then
+    if service_has_env "web" "$var" || has_service "egress-rs" || service_depended_on "egress-rs"; then
       svc_present=1
     fi
   elif has_service "$svc"; then
     svc_present=1
+  elif service_depended_on "$svc"; then
+    fail_item "peer_uid:${var}:missing_service_${svc}"
   fi
 
   if [ -z "$val" ]; then
@@ -1045,7 +1122,7 @@ check_peer_uid() {
     fail_item "peer_uid:${var}:zero_forbidden"
     return 0
   fi
-  if [[ ! "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -gt 4294967294 ]; then
+  if [[ ! "$val" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$val" -gt 4294967294 ]; then
     fail_item "peer_uid:${var}:invalid_${val}"
     return 0
   fi
@@ -1064,7 +1141,7 @@ check_peer_uid "code-verify" "VERIFY_PEER_UID" "$cur_verify_uid"
 # mode_kind:
 #   0 = standard secret (non-world, no special bits, readable by want_uid or want_gid)
 #   1 = tick_executor_token (owner 0:want_gid, exact mode 0640 or 0440)
-#   2 = code_worktree_helper_token (owner 0:want_gid, exact mode 0400 or 0440, size 32..4096 bytes via metadata only)
+#   2 = code_worktree_helper_token (owner 0:want_gid, exact mode 0440, size 32..4096 bytes via metadata only)
 check_secret_file() {
   local label="$1" path="$2" mode_kind="${3:-0}" required="${4:-0}"
   if [ -z "$path" ]; then
@@ -1110,8 +1187,8 @@ check_secret_file() {
   perm=$((8#$m)); special=$((perm & 07000)); world=$((perm & 0007)); grp=$(((perm >> 3) & 0007)); usr=$(((perm >> 6) & 0007))
 
   if [ "$mode_kind" = 2 ]; then
-    if [ "$m" != "0400" ] && [ "$m" != "0440" ]; then
-      fail_item "${label}:insecure_mode_${m}_expected_0400_or_0440"
+    if [ "$m" != "0440" ]; then
+      fail_item "${label}:insecure_mode_${m}_expected_0440"
     fi
     if [[ ! "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -lt 32 ] || [ "$sz" -gt 4096 ]; then
       fail_item "${label}:invalid_size_${sz}_expected_32_to_4096"
