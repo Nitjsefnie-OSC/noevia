@@ -30,6 +30,7 @@ test('every method on the exact path is refused, before the body is read; chatgp
 test('index.cjs refuses the route before authentication; the Node list and its cache are gone', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const at = index.indexOf("require('./rust-provider-models.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
-  assert.ok(at > 0 && at < index.indexOf('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = index.indexOf('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(at > 0 && preAuthAt > 0 && at < preAuthAt);
   assert.equal(fs.existsSync(path.join(__dirname, 'routes', 'providers.cjs')), false, 'the fallback mount is retired');
 });

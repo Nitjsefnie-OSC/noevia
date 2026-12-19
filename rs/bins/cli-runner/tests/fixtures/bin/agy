@@ -92,6 +92,17 @@ fi
 while read -r line; do
   case "$line" in
     *'"id":1'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":true}}}}' ;;
-    *'"id":2'*) rm -f "$TOKEN"; echo '{"jsonrpc":"2.0","id":2,"result":{}}'; exit 0 ;;
+    *'"id":2'*)
+      if [ -f "$dir/../hang-logout" ]; then
+        sleep 30
+      fi
+      if [ -f "$dir/../fail-logout" ]; then
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"revoke failed ya29.SECRETTOKEN4110"}}'
+        exit 0
+      fi
+      rm -f "$TOKEN"
+      echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+      exit 0
+      ;;
   esac
 done

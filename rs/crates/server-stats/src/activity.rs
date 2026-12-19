@@ -31,6 +31,8 @@ const REMEMBER: Duration = Duration::from_secs(60);
 pub enum State {
     Idle,
     Busy,
+    /// The engine reports the model is still loading; asked nothing more about it (#3619).
+    Loading,
     /// The read failed or ran out of time. Never reported as idle.
     Unknown,
 }
@@ -40,6 +42,7 @@ impl State {
         match self {
             State::Idle => "idle",
             State::Busy => "busy",
+            State::Loading => "loading",
             State::Unknown => "unknown",
         }
     }
@@ -153,7 +156,15 @@ async fn counters(engine: &Engine, id: &Value, name: &str, meter: &Meter) -> Opt
     })
 }
 
-/// Every loaded or sleeping model's state, within [`TOTAL`]. A model whose read fails stays, as
+#[derive(Clone, Copy)]
+enum Listed {
+    Sleeping,
+    Loading,
+    Loaded,
+}
+
+/// Every loaded, loading, or sleeping model's state, within [`TOTAL`]. A loading or sleeping model
+/// is reported without asking the engine for counters; a loaded model whose read fails stays, as
 /// `unknown`; so do the last listed ones when the router stops listing. Empty for engines other
 /// than the llama.cpp router.
 pub async fn read(engine: &Engine, meter: &Meter) -> Vec<Activity> {
@@ -168,23 +179,26 @@ pub async fn read(engine: &Engine, meter: &Meter) -> Vec<Activity> {
     let Some(Value::Arr(entries)) = listing.as_ref().and_then(|l| field(l, "data")) else {
         return meter.unknown();
     };
-    let models: Vec<(&Value, String, bool)> = entries
+    let models: Vec<(&Value, String, Listed)> = entries
         .iter()
         .filter_map(|entry| {
             let id = field(entry, "id")?;
-            let asleep = match text(field(field(entry, "status")?, "value")?)?.as_str() {
-                "sleeping" => true,
-                "loaded" => false,
+            let listed = match text(field(field(entry, "status")?, "value")?)?.as_str() {
+                "sleeping" => Listed::Sleeping,
+                "loading" => Listed::Loading,
+                "loaded" => Listed::Loaded,
                 _ => return None,
             };
-            Some((id, text(id)?, asleep))
+            Some((id, text(id)?, listed))
         })
         .take(MAX_MODELS)
         .collect();
     meter.remember(models.iter().map(|(_, name, _)| name.clone()).collect());
-    futures_join(models.iter().map(|(id, name, asleep)| async move {
-        if *asleep {
-            return Activity::of(name, State::Idle);
+    futures_join(models.iter().map(|(id, name, listed)| async move {
+        match listed {
+            Listed::Sleeping => return Activity::of(name, State::Idle),
+            Listed::Loading => return Activity::of(name, State::Loading),
+            Listed::Loaded => {}
         }
         tokio::time::timeout_at(deadline, counters(engine, id, name, meter))
             .await

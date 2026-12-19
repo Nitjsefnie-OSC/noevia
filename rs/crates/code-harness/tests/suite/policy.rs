@@ -1069,3 +1069,315 @@ fn a_call_with_no_kind_or_a_kind_nobody_knows_is_told_apart_like_an_unknown_tool
         assert!(s.blocked().is_none(), "{kind:?}");
     }
 }
+
+// ---------------------------------------------------------------- #4220
+
+const ALL_SEVEN: [&str; 7] = [
+    "code:read_workspace",
+    "code:edit_workspace",
+    "code:shell",
+    "code:network",
+    "code:read_outside_workspace",
+    "code:mcp_tools",
+    "code:os_actions",
+];
+
+#[test]
+fn deepseeks_own_file_tools_are_edits() {
+    // dsh announces `write`, `edit` and `str_replace_editor` as kind `other`, titled by the tool
+    // name, with no path the harness described (#4220): Never for editing must still refuse them,
+    // without a card.
+    for title in ["write", "edit", "str_replace_editor"] {
+        let host = PolicyHost::new(&[("code:edit_workspace", "block")], &["approve"]);
+        let s = session_of(&host, "deepseek");
+        let out = ask_tool(
+            &s,
+            "d1",
+            "other",
+            title,
+            r#"{"file_path":"/ws/a.txt","content":"x"}"#,
+        );
+        assert!(
+            out.contains("reject_once") && out.contains("never for editing files"),
+            "{title}: {out}"
+        );
+        assert_eq!(host.cards(), 0, "{title}");
+    }
+    // Ask asks once, for the edit, and Allow lets it through.
+    let host = PolicyHost::new(&[("code:edit_workspace", "ask")], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "d2", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    assert_eq!(host.cards(), 1);
+    // The table is DeepSeek's own: another harness sending the same name as kind `other` is an unknown
+    // tool, which counts as every category, so a Never on anything refuses it.
+    for harness in ["opencode", "claude-code", "qwen-code", "pi"] {
+        for name in ["write", "edit", "str_replace_editor"] {
+            for held in ["code:shell", "code:edit_workspace", "code:network", "code:mcp_tools"] {
+                let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+                let s = session_of(&host, harness);
+                let out = ask_tool(&s, "d4", "other", name, r#"{"file_path":"/ws/a.txt"}"#);
+                assert!(out.contains("reject_once"), "{harness} {name} {held}: {out}");
+                assert_eq!(host.cards(), 0, "{harness} {name} {held}");
+            }
+        }
+    }
+    // A Never on something else does not stop DeepSeek's.
+    let host = PolicyHost::new(&[("code:shell", "block")], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "d3", "other", "write", r#"{"file_path":"/ws/a.txt"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+}
+
+#[test]
+fn patch_tools_are_edits_on_every_harness() {
+    // `apply_patch`, `multiedit` and `patch` change files wherever they exist: as kind `other` they are
+    // `edit_workspace`, so a Never on editing refuses them at the ask and stops them in the backstop,
+    // and a Never on something else leaves them alone.
+    for harness in ["deepseek", "opencode", "claude-code", "qwen-code", "pi"] {
+        for name in ["apply_patch", "multiedit", "patch"] {
+            let host = PolicyHost::new(&[("code:edit_workspace", "block")], &["approve"]);
+            let s = session_of(&host, harness);
+            let out = ask_tool(&s, "e1", "other", name, r#"{"patch":"x"}"#);
+            assert!(
+                out.contains("reject_once") && out.contains("never for editing files"),
+                "{harness} {name}: {out}"
+            );
+            assert_eq!(host.cards(), 0, "{harness} {name}");
+            let host = PolicyHost::new(&[("code:edit_workspace", "block")], &[]);
+            let s = session_of(&host, harness);
+            update(
+                &s,
+                &format!(
+                    r#"{{"sessionUpdate":"tool_call","toolCallId":"e2","kind":"other","title":"{name}","status":"completed","rawInput":{{"patch":"x"}}}}"#
+                ),
+            );
+            assert!(s.blocked().is_some(), "{harness} {name}: the backstop");
+            for held in ["code:shell", "code:network", "code:mcp_tools"] {
+                let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+                let s = session_of(&host, harness);
+                let out = ask_tool(&s, "e3", "other", name, r#"{"patch":"x"}"#);
+                assert!(out.contains("allow_once"), "{harness} {name} {held}: {out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tool_nobody_can_tell_is_stopped_by_a_never_on_any_category() {
+    // Fail closed (#4220): a call of kind `other` with a name no table knows counts as all seven
+    // categories, so a Never on any one of them refuses it without a card.
+    for held in ALL_SEVEN {
+        for harness in ["deepseek", "opencode", "claude-code", "qwen-code", "pi"] {
+            let host = PolicyHost::new(&[(held, "block")], &["approve"]);
+            let s = session_of(&host, harness);
+            let out = ask_tool(&s, "u1", "other", "frobnicate", r#"{"x":"y"}"#);
+            assert!(out.contains("reject_once"), "{harness} {held}: {out}");
+            assert_eq!(host.cards(), 0, "{harness} {held}");
+        }
+    }
+    // Nothing held: it asks, once.
+    let host = PolicyHost::new(&[], &["approve"]);
+    let s = session_of(&host, "deepseek");
+    let out = ask_tool(&s, "u2", "other", "frobnicate", r#"{"x":"y"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    assert_eq!(host.cards(), 1);
+}
+
+#[test]
+fn the_agents_own_bookkeeping_tools_stay_free_of_every_never() {
+    // Fail closed must not stop the tools that touch nothing: a to-do list under Never everywhere.
+    let rows: Vec<(&str, &str)> = ALL_SEVEN.iter().map(|c| (*c, "block")).collect();
+    let host = PolicyHost::new(&rows, &["approve", "approve"]);
+    let s = session_of(&host, "deepseek");
+    for (i, title) in ["todo_write", "get_goal"].iter().enumerate() {
+        let out = ask_tool(&s, &format!("b{i}"), "other", title, "{}");
+        assert!(out.contains("allow_once"), "{title}: {out}");
+    }
+}
+
+// ---------------------------------------------------------------- #4227
+
+#[test]
+fn a_think_call_is_refused_under_never_and_allowed_by_default() {
+    let all_never: Vec<(&str, &str)> = ALL_SEVEN.iter().map(|c| (*c, "block")).collect();
+
+    // Direct request_permission with kind `think` and every category set to Never: refused, 0 cards.
+    let host = PolicyHost::new(&all_never, &["approve"]);
+    let s = session(&host);
+    let out = ask_tool(&s, "th1", "think", "Thinking", "{}");
+    assert!(
+        out.contains("reject_once"),
+        "direct think under all-Never: {out}"
+    );
+    assert_eq!(
+        host.cards(),
+        0,
+        "direct think must not show a card under all-Never"
+    );
+
+    // Announced kind `think` followed by bare request_permission (only toolCallId, which escalates
+    // approval from "never" to "always"): previously showed a card under all-Never; now refused, 0 cards.
+    let host = PolicyHost::new(&all_never, &["approve"]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"th2","kind":"think","title":"Thinking","status":"in_progress","rawInput":{}}"#,
+    );
+    let bare = wtf16::parse(
+        r#"{"toolCall":{"toolCallId":"th2"},
+            "options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow"},
+                       {"optionId":"reject_once","kind":"reject_once","name":"Reject"}]}"#,
+    )
+    .unwrap();
+    let out = wtf16::stringify(&s.request_permission(&bare).unwrap()).unwrap();
+    assert!(
+        out.contains("reject_once"),
+        "announced+bare think under all-Never: {out}"
+    );
+    assert_eq!(
+        host.cards(),
+        0,
+        "announced+bare think must not show a card under all-Never"
+    );
+
+    // Backstop on completed `think` call under all-Never stops the task.
+    let host = PolicyHost::new(&all_never, &[]);
+    let s = session(&host);
+    update(
+        &s,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"th3","kind":"think","title":"Thinking","status":"completed","rawInput":{}}"#,
+    );
+    assert!(
+        s.blocked().is_some(),
+        "backstop must stop completed think under all-Never"
+    );
+
+    // Setting only `read_workspace` to Never refuses `think` without a card.
+    let host = PolicyHost::new(&[("code:read_workspace", "block")], &["approve"]);
+    let s = session(&host);
+    let out = ask_tool(&s, "th4", "think", "Thinking", "{}");
+    assert!(out.contains("reject_once"), "read_workspace Never: {out}");
+    assert_eq!(host.cards(), 0);
+
+    // Default profile (`read_workspace` = Always) allows `think` with no card.
+    let host = PolicyHost::new(&[], &[]);
+    let s = session(&host);
+    let out = ask_tool(&s, "th5", "think", "Thinking", "{}");
+    assert!(
+        out.contains("allow_once"),
+        "default profile allows think: {out}"
+    );
+    assert_eq!(host.cards(), 0);
+
+    // Never on non-read categories leaves `think` allowed under default read_workspace = Always.
+    let non_read_never = [
+        ("code:edit_workspace", "block"),
+        ("code:shell", "block"),
+        ("code:network", "block"),
+        ("code:read_outside_workspace", "block"),
+        ("code:mcp_tools", "block"),
+        ("code:os_actions", "block"),
+    ];
+    let host = PolicyHost::new(&non_read_never, &[]);
+    let s = session(&host);
+    let out = ask_tool(&s, "th6", "think", "Thinking", "{}");
+    assert!(
+        out.contains("allow_once"),
+        "non-read Never allows think: {out}"
+    );
+    assert_eq!(host.cards(), 0);
+
+    // A connected tool announced via `_meta` on kind `think` is still refused by `mcp_tools = Never`.
+    let host = PolicyHost::new(&[("code:mcp_tools", "block")], &["approve"]);
+    let s = session_of(&host, "qwen-code");
+    let mcp_think = wtf16::parse(
+        r#"{"toolCall":{"toolCallId":"th7","kind":"think","title":"Thinking","_meta":{"toolName":"mcp__srv__think"},"rawInput":{}},
+            "options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow"},
+                       {"optionId":"reject_once","kind":"reject_once","name":"Reject"}]}"#,
+    )
+    .unwrap();
+    let out = wtf16::stringify(&s.request_permission(&mcp_think).unwrap()).unwrap();
+    assert!(
+        out.contains("reject_once"),
+        "mcp_tools Never refuses connected think: {out}"
+    );
+    assert_eq!(host.cards(), 0);
+}
+
+#[test]
+fn every_acp_kind_is_categorised_and_refused_when_everything_is_never() {
+    // Table completeness (#4227): every ACP ToolKind in `tool_schemas::ACP_KINDS` (plus missing and
+    // unrecognised kinds) must have at least one policy category, so with every category set to Never
+    // none of them ever slips through or opens an approval card, and the backstop stops them all.
+    let all_never: Vec<(&str, &str)> = ALL_SEVEN.iter().map(|c| (*c, "block")).collect();
+    let kinds: Vec<Option<&str>> = code_harness::tool_schemas::ACP_KINDS
+        .iter()
+        .copied()
+        .map(Some)
+        .chain([None, Some("unrecognised_kind")])
+        .collect();
+
+    for kind in kinds {
+        let kind_field = kind.map_or(String::new(), |k| format!(r#""kind":"{k}","#));
+        // 1. Direct request_permission: refused with 0 cards.
+        let host = PolicyHost::new(&all_never, &["approve"]);
+        let s = session(&host);
+        let params = wtf16::parse(&format!(
+            r#"{{"toolCall":{{"toolCallId":"k1",{kind_field}"title":"frobnicate","rawInput":{{}}}},
+                "options":[{{"optionId":"allow_once","kind":"allow_once","name":"Allow"}},
+                           {{"optionId":"reject_once","kind":"reject_once","name":"Reject"}}]}}"#
+        ))
+        .unwrap();
+        let out = wtf16::stringify(&s.request_permission(&params).unwrap()).unwrap();
+        assert!(
+            out.contains("reject_once"),
+            "kind {kind:?} must be refused under all-Never, got: {out}"
+        );
+        assert_eq!(
+            host.cards(),
+            0,
+            "kind {kind:?} must not open an approval card under all-Never"
+        );
+
+        // 2. Announced + bare request_permission: refused with 0 cards.
+        let host = PolicyHost::new(&all_never, &["approve"]);
+        let s = session(&host);
+        update(
+            &s,
+            &format!(
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"k2",{kind_field}"title":"frobnicate","status":"in_progress","rawInput":{{}}}}"#
+            ),
+        );
+        let bare = wtf16::parse(
+            r#"{"toolCall":{"toolCallId":"k2"},
+                "options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow"},
+                           {"optionId":"reject_once","kind":"reject_once","name":"Reject"}]}"#,
+        )
+        .unwrap();
+        let out = wtf16::stringify(&s.request_permission(&bare).unwrap()).unwrap();
+        assert!(
+            out.contains("reject_once"),
+            "kind {kind:?} (announced+bare) must be refused under all-Never, got: {out}"
+        );
+        assert_eq!(
+            host.cards(),
+            0,
+            "kind {kind:?} (announced+bare) must not open an approval card under all-Never"
+        );
+
+        // 3. Completed tool call update: backstop stops the task.
+        let host = PolicyHost::new(&all_never, &[]);
+        let s = session(&host);
+        update(
+            &s,
+            &format!(
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"k3",{kind_field}"title":"frobnicate","status":"completed","rawInput":{{}}}}"#
+            ),
+        );
+        assert!(
+            s.blocked().is_some(),
+            "kind {kind:?} must trigger the backstop under all-Never"
+        );
+    }
+}

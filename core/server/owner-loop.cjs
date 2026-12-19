@@ -53,6 +53,9 @@ const REASON_CODES = Object.freeze({
   CONFIG: 'config',
   INTERNAL: 'internal',
   NOT_IMPLEMENTED: 'not-implemented',
+  LEDGER: 'ledger',
+  MAX_PER_DAY: 'max-per-day',
+  MIN_SPACING: 'min-spacing',
 });
 
 const REASON_CODE_SET = new Set(Object.values(REASON_CODES));
@@ -65,6 +68,7 @@ const AUTO_OFF_REASONS = new Set([
   REASON_CODES.SECRET,
   REASON_CODES.UNTRUSTED_PROCESS,
   REASON_CODES.NAME_COLLISION,
+  REASON_CODES.LEDGER,
   REASON_CODES.INTERNAL,
 ]);
 
@@ -136,6 +140,9 @@ function takeLoopSecretFromEnv(env = process.env, logLine = (line) => { try { fs
     return Number.isSafeInteger(num) && num >= 3 ? num : null;
   };
   const fd = parseFd(rawFd);
+  // A value is there but is not a usable descriptor number (0-2, not a number, ...): refuse by name,
+  // the same line the front logs for a bad value.
+  const fdUnparsable = fd === null && rawFd !== undefined && rawFd !== '';
 
   if (hasForbiddenEnv) {
     if (fd !== null) {
@@ -144,7 +151,12 @@ function takeLoopSecretFromEnv(env = process.env, logLine = (line) => { try { fs
     try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
     return '';
   }
-  if (fd === null) return '';
+  if (fd === null) {
+    if (fdUnparsable) {
+      try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
+    }
+    return '';
+  }
   try {
     const secret = readFdBounded(fd);
     if (VISIBLE_ASCII_SECRET.test(secret)) return secret;

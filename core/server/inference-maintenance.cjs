@@ -84,7 +84,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   const busy=()=>Object.assign(Error('Inference is busy. Wait for requests to finish before changing native presets.'),{status:409});
   // A refusal of the gate's hold: work is running, or another client holds it. Anything else (the
   // gate not answering, a wrong admin token) is passed on as it is.
-  const remoteBusy=e=>e?.status===409||e?.code==='engine_busy'||e?.code==='maintenance_held';
+  const remoteBusy=e=>(e?.status===409&&e?.code!=='automated_load_denied')||e?.code==='engine_busy'||e?.code==='maintenance_held';
   // Row J review P1: a lease of the Rust front's authority (granted.native) has its own fail-closed
   // lifecycle. It is renewed on the authority's cadence; it is lost when the authority answers that it
   // ended, when no renewal has been confirmed within its TTL (less coverageMarginMs), or at its hard cap

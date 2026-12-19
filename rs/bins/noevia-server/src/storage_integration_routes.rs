@@ -405,10 +405,10 @@ impl Reply {
 
 /// The outbound client: no redirect followed, no environment proxy, the public roots (plus a QA
 /// run's synthetic root).
-fn build_client(qa_root: Option<&[u8]>) -> Option<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
+fn build_client(qa_root: Option<&[u8]>) -> Option<crate::egress::Client> {
+    let mut builder = crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .user_agent(NODE_AGENT);
     if let Some(der) = qa_root {
         builder = builder.add_root_certificate(reqwest::Certificate::from_der(der).ok()?);
@@ -417,7 +417,7 @@ fn build_client(qa_root: Option<&[u8]>) -> Option<reqwest::Client> {
 }
 
 async fn fetch(
-    client: Option<&reqwest::Client>,
+    client: Option<&crate::egress::Client>,
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -486,7 +486,7 @@ enum Check {
 /// core storage-client.cjs `checkLogin`, plus (track S1, sbstndalton/noevia#2751) the space id a
 /// server reports for the address in its allprop reply ([`space_id`]); today's server reports none.
 async fn check_login(
-    client: Option<&reqwest::Client>,
+    client: Option<&crate::egress::Client>,
     base_url: &str,
     username: &str,
     secret: &str,
@@ -870,7 +870,7 @@ fn uuid_v4() -> String {
 pub struct State {
     flows: Mutex<Flows>,
     proofs: Mutex<()>,
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
 }
 
 impl State {
@@ -946,7 +946,7 @@ impl Ctx {
         self.id.user.id.clone()
     }
 
-    fn client(&self) -> Option<&reqwest::Client> {
+    fn client(&self) -> Option<&crate::egress::Client> {
         self.app.storage_integrations.client.as_ref()
     }
 

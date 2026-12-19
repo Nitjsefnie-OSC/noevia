@@ -54,7 +54,7 @@ function Members({ selfId }: { selfId: string }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const busyNow = useRef(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; warning?: boolean; text: string } | null>(null);
   const [role, setRole] = useState<'member' | 'admin'>('member');
   const [link, setLink] = useState<MadeLink | null>(null);
   const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle');
@@ -77,16 +77,21 @@ function Members({ selfId }: { selfId: string }) {
   useEffect(() => { void load(); return () => { asked.current += 1; }; }, [load]);
 
   /** One change at a time; the list is read again afterwards so the screen shows what the server holds. */
-  const run = async (action: () => Promise<unknown>, done: string, failed: string) => {
+  const run = async <T,>(
+    action: () => Promise<T>,
+    done: string | ((result: T) => { text: string; warning?: boolean }),
+    failed: string,
+  ) => {
     if (busyNow.current) return;
     busyNow.current = true;
     setBusy(true);
     setMessage(null);
     try {
-      await action();
-      setMessage({ ok: true, text: done });
+      const result = await action();
+      const settled = typeof done === 'function' ? done(result) : { text: done, warning: false };
+      setMessage({ ok: true, warning: settled.warning, text: settled.text });
       try { const { users } = await fetchUsers(); setPeople(users); setLoadError(''); }
-      catch { setMessage({ ok: true, text: `${done} ${t('account.admin.refreshFailed')}` }); }
+      catch { setMessage({ ok: true, warning: settled.warning, text: `${settled.text} ${t('account.admin.refreshFailed')}` }); }
     } catch (e) {
       setMessage({ ok: false, text: plainError(e, failed) });
     } finally {
@@ -201,7 +206,15 @@ function Members({ selfId }: { selfId: string }) {
         </DialogContent>
       </Dialog>
 
-      {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
+      {message && (
+        <p
+          role={message.ok && !message.warning ? 'status' : 'alert'}
+          data-admin-revoke-warning={message.warning ? '' : undefined}
+          className={!message.ok ? 'text-xs text-danger' : message.warning ? 'text-xs text-warning' : 'text-xs text-fg-muted'}
+        >
+          {message.text}
+        </p>
+      )}
 
       <AlertDialog open={!!confirm} onOpenChange={(o) => { if (!o) closeConfirm(); }}>
         <AlertDialogContent>
@@ -228,7 +241,21 @@ function Members({ selfId }: { selfId: string }) {
                 const c = confirm;
                 if (!c) return;
                 const name = c.person.displayName || c.person.username;
-                if (c.kind === 'remove') void run(() => deleteUser(c.person.id, c.person.username), t('account.admin.removed', { name }), t('account.admin.removeFailed'));
+                if (c.kind === 'remove') {
+                  void run(
+                    () => deleteUser(c.person.id, c.person.username),
+                    (res) => res.revokeConfirmed === false
+                      ? {
+                          warning: true,
+                          text: t('account.admin.removedRevokeUnconfirmed', {
+                            name,
+                            providers: (res.unconfirmedRevokes?.length ? res.unconfirmedRevokes.join(', ') : 'CLI'),
+                          }),
+                        }
+                      : { text: t('account.admin.removed', { name }) },
+                    t('account.admin.removeFailed'),
+                  );
+                }
                 else void run(() => setUserDisabled(c.person.id, true), t('account.admin.isOff', { name }), t('common.didNotSave'));
               }}
             >

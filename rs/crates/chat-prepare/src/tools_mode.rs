@@ -540,7 +540,7 @@ pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
             }
         } else if h.role == "tool" || h.role == "function" {
             let name = h.name.as_deref().unwrap_or_default();
-            if name.starts_with("diary_") {
+            if policy_leaves::diary_scope::is_diary_tool(name) {
                 return true;
             }
             if !is_public_tool_name(h.name.as_deref(), boxes) {

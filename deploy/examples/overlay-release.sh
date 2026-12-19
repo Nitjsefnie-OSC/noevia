@@ -166,6 +166,7 @@ fi
 cp "$base/releases/$NEW/noevia/build/web-supervisor.sh" "$work/web-supervisor.sh"
 cat > "$work/Dockerfile" <<DOCKER
 FROM $web_image
+USER 0:0
 # Replace every application-owned entry, including old nested routes. Dependencies
 # and the runtime data mount point stay in place; this runs only in the image build.
 RUN find /app/server -mindepth 1 -maxdepth 1 ! -name node_modules ! -name ui-data -exec rm -rf {} + && rm -rf /app/dist /app/contracts
@@ -174,6 +175,10 @@ COPY server /app/server
 COPY contracts /app/contracts
 COPY web-supervisor.sh /app/web-supervisor.sh
 RUN getent group 10001 >/dev/null || groupadd --gid 10001 noevia; getent passwd 10001 >/dev/null || useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
+RUN install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop \
+ && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data \
+ && install -d -o 0 -g 10001 -m 0750 /run/tick-executor
+USER 10001:10001
 DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 # #4183: the image that was just built must really carry what the hardened compose depends on: the uid 10001 user and a
@@ -181,7 +186,7 @@ docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 # The supervisor is sourced and asked for its newest functions (the profile gate, the Code-mode reader, the mount check), so a
 # stale web-supervisor.sh in the release tree is caught too and a word in a comment cannot satisfy it; --require-hardened
 # alone is in every version since the first. Sourcing defines functions only (the script returns before it starts anything).
-docker run --rm --network none --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh && bash -c ". /app/web-supervisor.sh; declare -F check_hardened chown_state nested_mounts code_mode_detect profile_gate" >/dev/null' >/dev/null 2>&1 \
+docker run --rm --network none --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u)" = 10001 && test "$(id -g)" = 10001 && test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh && bash -c ". /app/web-supervisor.sh; declare -F check_hardened chown_state nested_mounts code_mode_detect profile_gate" >/dev/null' >/dev/null 2>&1 \
   || { echo "cowork-web:$NEW lacks the uid 10001 user or the current web-supervisor.sh (--require-hardened; check_hardened, chown_state, nested_mounts, code_mode_detect, profile_gate); not deploying" >&2; exit 1; }
 # And it is the release's own script, byte for byte.
 [ "$(docker run --rm --network none --entrypoint sha256sum "cowork-web:$NEW" /app/web-supervisor.sh 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "$base/releases/$NEW/noevia/build/web-supervisor.sh" | cut -d' ' -f1)" ] \

@@ -465,7 +465,12 @@ impl<'a> Modes<'a> {
             && strict_eq(&prop(&self.row, "id")?, &id)
             && cloud_model(&cloud, "smart")?.truthy();
         let space = self.t.space_id.as_str();
-        self.hard_local = space.is_some_and(|s| s.starts_with("diary"))
+        self.hard_local = space.is_some_and(crate::retrieval::is_diary_space)
+            || self
+                .t
+                .chat_id
+                .as_str()
+                .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
             || (self.t.project.truthy()
                 && self.t.project.get("id").as_str() == Some(self.t.diary_project_id))
             || has_diary_content(self.t.history)?;
@@ -677,8 +682,8 @@ pub fn cloud_model(cloud: &JValue, role: &str) -> Result<JValue, Halt> {
     Ok(JValue::from(""))
 }
 
-/// `hasDiaryContent(history)`: a Diary tool's result in the history (`/^diary[_-]/i`, whose
-/// case folding without the `u` flag never maps a non-ASCII letter to an ASCII one). `String()`
+/// `hasDiaryContent(history)`: a Diary tool's result in the history (via the shared
+/// `policy_leaves::diary_scope::is_diary_tool` normaliser, noevia#4249). `String()`
 /// of a name with its own `toString` throws.
 pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
     let JValue::Arr(items) = history else {
@@ -695,9 +700,7 @@ pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
         } else {
             String::new()
         };
-        let b = name.as_bytes();
-        let head = b.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(b"diary"));
-        if head && matches!(b.get(5), Some(b'_' | b'-')) {
+        if policy_leaves::diary_scope::is_diary_tool(&name) {
             return Ok(true);
         }
     }

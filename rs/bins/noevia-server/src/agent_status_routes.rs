@@ -123,7 +123,10 @@ mod tests {
     fn nothing_to_read_and_nothing_usable_answer_differently() {
         assert_eq!(
             answer(&Read::Absent),
-            (StatusCode::OK, json!({ "schemaVersion": 1, "available": false }))
+            (
+                StatusCode::OK,
+                json!({ "schemaVersion": 1, "available": false })
+            )
         );
         assert_eq!(
             answer(&Read::Unavailable).0,

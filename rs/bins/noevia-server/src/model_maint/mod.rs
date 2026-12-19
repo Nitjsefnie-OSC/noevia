@@ -211,7 +211,7 @@ pub struct Maint {
     pub(crate) last_loaded: model_state::LastLoaded,
     /// The model-card source: `https://huggingface.co`, or the QA source.
     pub(crate) card_base: String,
-    pub(crate) source_client: reqwest::Client,
+    pub(crate) source_client: crate::egress::Client,
     /// Node's own maintenance gate: the arbiter when the inference gate gives no hold.
     pub(crate) node: Arc<node_lease::NodeLeases>,
     /// The maintenance lease authority (row J): the one table of who holds the engine.
@@ -384,8 +384,8 @@ impl Maint {
         let card_base = first(get, &["NOEVIA_QA_MODEL_CARD_SOURCE"])
             .map(|u| u.trim_end_matches('/').to_owned())
             .unwrap_or_else(|| "https://huggingface.co".into());
-        let source_client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let source_client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model card client: {e}"))?;

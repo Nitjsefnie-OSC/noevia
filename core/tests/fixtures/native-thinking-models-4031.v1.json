@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "issue": 4031,
+  "description": "Shared Node + Rust model-id table for local nativeThinking (Qwen3..Qwen9 exact parity).",
+  "cases": [
+    { "model": "qwen3-8b", "native": true },
+    { "model": "qwen3.5-9b", "native": true },
+    { "model": "qwen3.5_9b", "native": true },
+    { "model": "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL", "native": true },
+    { "model": "Qwen3.8-Flash-Next-GSQ-RCO", "native": true },
+    { "model": "org/Qwen5-32B", "native": true },
+    { "model": "unsloth/qwen9.2-14b-gguf", "native": true },
+    { "model": "prefix_qwen3-4b", "native": true },
+    { "model": "qwen2.5-7b", "native": false },
+    { "model": "qwen25-7b", "native": false },
+    { "model": "qwen32-72b", "native": false },
+    { "model": "qwen15-4b", "native": false },
+    { "model": "hf/qwen35-9b-q4", "native": false },
+    { "model": "qwen10-72b", "native": false },
+    { "model": "xqwen3-8b", "native": false },
+    { "model": "xqwen4-35b", "native": false },
+    { "model": "llama-3.3-70b", "native": false },
+    { "model": "mistral-7b-instruct", "native": false }
+  ]
+}

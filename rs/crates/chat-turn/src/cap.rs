@@ -145,15 +145,22 @@ impl Cap {
             if delta.get("content").truthy() || tool_calls {
                 self.answered = true;
             }
-            let thought = if delta.get("reasoning_content").truthy() {
-                delta.get("reasoning_content")
-            } else {
-                delta.get("reasoning")
+            let rc = delta
+                .get("reasoning_content")
+                .as_str()
+                .filter(|t| !t.is_empty());
+            let r = delta.get("reasoning").as_str().filter(|t| !t.is_empty());
+            let added: u64 = match (rc, r) {
+                (Some(a), Some(b)) if a == b => u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX),
+                (Some(a), Some(b)) => u64::try_from(wtf16::len(a))
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX)),
+                (Some(a), None) => u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX),
+                (None, Some(b)) => u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX),
+                (None, None) => 0,
             };
-            if let Some(t) = thought.as_str() {
-                self.reasoning_chars = self
-                    .reasoning_chars
-                    .saturating_add(u64::try_from(wtf16::len(t)).unwrap_or(u64::MAX));
+            if added > 0 {
+                self.reasoning_chars = self.reasoning_chars.saturating_add(added);
             }
         }
         self.buffer = rest.to_string();

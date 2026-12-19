@@ -90,6 +90,58 @@ pub struct Provider {
     pub label: Vec<u16>,
 }
 
+/// The host's projection of a provider row for the Diary view (noevia#4176, #4216):
+/// only the built-in local router (`default_provider_id`) and the owner's Inference machines
+/// (`id == "machine:<machine_id>"` with non-empty own string `machine.id`) are local for the Diary;
+/// every other row, whatever its URL or address, is external for the Diary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiaryRow {
+    /// `provider.id` when it is a string.
+    pub id: Option<Vec<u16>>,
+    /// `provider.external === true`.
+    pub external: bool,
+    /// `provider.machine.id` when `provider.machine` is a non-array object with own non-empty string `id`.
+    pub machine_id: Option<Vec<u16>>,
+}
+
+const MACHINE_PREFIX: [u16; 8] = [
+    b'm' as u16,
+    b'a' as u16,
+    b'c' as u16,
+    b'h' as u16,
+    b'i' as u16,
+    b'n' as u16,
+    b'e' as u16,
+    b':' as u16,
+];
+
+/// Whether a provider row is external for a Diary turn (noevia#4176, #4216).
+///
+/// - `None` (no provider row): `false`.
+/// - `row.external == true`: `true`.
+/// - `default_provider_id` non-empty and equal to `row.id`: `false` (built-in router).
+/// - `row.machine_id` non-empty `m` and `row.id == "machine:" + m`: `false` (owner's Inference machine).
+/// - Everything else (custom rows, loopback/LAN addresses, missing/mismatched ids): `true`.
+pub fn diary_external(row: Option<&DiaryRow>, default_provider_id: Option<&[u16]>) -> bool {
+    let Some(r) = row else {
+        return false;
+    };
+    if r.external {
+        return true;
+    }
+    if let (Some(id), Some(def)) = (r.id.as_deref(), default_provider_id) {
+        if !def.is_empty() && id == def {
+            return false;
+        }
+    }
+    if let (Some(id), Some(mid)) = (r.id.as_deref(), r.machine_id.as_deref()) {
+        if !mid.is_empty() && id.strip_prefix(&MACHINE_PREFIX) == Some(mid) {
+            return false;
+        }
+    }
+    true
+}
+
 /// The host's projection of a storage connection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Storage {
@@ -818,6 +870,26 @@ fn provider_of(v: &Value) -> Result<Option<Provider>, Refusal> {
     }))
 }
 
+/// `null` or `{id: string|null, external: boolean, machineId: string|null}`.
+fn diary_row_of(v: &Value) -> Result<Option<DiaryRow>, Refusal> {
+    if *v == Value::Null {
+        return Ok(None);
+    }
+    let Some([id, ext, machine_id]) = exact_keys(v, &["id", "external", "machineId"])
+        .and_then(|f| <[&Value; 3]>::try_from(f).ok())
+    else {
+        return Err(Refusal::Input);
+    };
+    let Value::Bool(external) = ext else {
+        return Err(Refusal::Input);
+    };
+    Ok(Some(DiaryRow {
+        id: opt_str(id)?,
+        external: *external,
+        machine_id: opt_str(machine_id)?,
+    }))
+}
+
 /// `null` or `{kind: string|null, corpusRoot: string, baseUrl: string}`.
 fn storage_of(v: &Value) -> Result<Option<Storage>, Refusal> {
     if *v == Value::Null {
@@ -908,6 +980,16 @@ fn run(op: u8, args: &[Value]) -> Result<Vec<u8>, Refusal> {
                 Folder::Unknown => out.extend_from_slice(b"{\"folder\":null,\"known\":false}"),
             }
         }
+        (7, [row, default_id]) => {
+            let r = diary_row_of(row)?;
+            let def = opt_str(default_id)?;
+            let ext = diary_external(r.as_ref(), def.as_deref());
+            out.extend_from_slice(if ext {
+                b"{\"external\":true}"
+            } else {
+                b"{\"external\":false}"
+            });
+        }
         _ => return Err(Refusal::Input),
     }
     Ok(out)
@@ -920,7 +1002,8 @@ fn run(op: u8, args: &[Value]) -> Result<Vec<u8>, Refusal> {
 /// - op 3 `[provider, selected]`: `{"removed":[i,…]}`;
 /// - op 4 `[provider, toolName, rawArgs, storage]`: `{"refusal":null|"…"}`;
 /// - op 5 `[[path,…]]`: `{"canonical":["…"|null,…]}` (`null`: unknown);
-/// - op 6 `[storage]`: `{"folder":"…"|null,"known":b}`.
+/// - op 6 `[storage]`: `{"folder":"…"|null,"known":b}`;
+/// - op 7 `[diaryRow, defaultProviderId]`: `{"external":true|false}` (Diary view, noevia#4176/#4216).
 ///
 /// `provider` is `null` or `{kind,external,baseUrl,label}`, `storage` `null` or
 /// `{kind,corpusRoot,baseUrl}` (the host's projections). Status 1 with `{"error":"input"|
@@ -1162,8 +1245,56 @@ mod tests {
             (st, out.as_slice()),
             (0, br#"{"removed":[1,3]}"#.as_slice())
         );
+        assert_eq!(call(b"\x08[]").0, 1);
         assert_eq!(call(b"\x07[]").0, 1);
         assert_eq!(call(b"\x01[{}]").0, 1);
         assert_eq!(call(b"").0, 1);
+    }
+
+    #[test]
+    fn diary_view_op7_matches_4176_rules() {
+        let ask = |json: &str| {
+            let mut input = vec![7u8];
+            input.extend_from_slice(json.as_bytes());
+            call(&input)
+        };
+        // Built-in local router is local for Diary.
+        assert_eq!(
+            ask(r#"[{"id":"default","external":false,"machineId":null},"default"]"#),
+            (0, br#"{"external":false}"#.to_vec())
+        );
+        // Owner's Inference machine (id == "machine:<machineId>") is local for Diary.
+        assert_eq!(
+            ask(r#"[{"id":"machine:box","external":false,"machineId":"box"},"default"]"#),
+            (0, br#"{"external":false}"#.to_vec())
+        );
+        // Custom row (even loopback/LAN), flagged external, missing default, mismatched/empty machineId -> external.
+        for case in [
+            r#"[{"id":"custom","external":false,"machineId":null},"default"]"#,
+            r#"[{"id":"default","external":true,"machineId":null},"default"]"#,
+            r#"[{"id":"machine:box","external":true,"machineId":"box"},"default"]"#,
+            r#"[{"id":"default","external":false,"machineId":null},null]"#,
+            r#"[{"id":"default","external":false,"machineId":null},""]"#,
+            r#"[{"id":"machine:","external":false,"machineId":""},"default"]"#,
+            r#"[{"id":"machine:box","external":false,"machineId":"other"},"default"]"#,
+            r#"[{"id":"custom","external":false,"machineId":"box"},"default"]"#,
+            r#"[{"id":null,"external":false,"machineId":null},"default"]"#,
+        ] {
+            assert_eq!(ask(case), (0, br#"{"external":true}"#.to_vec()), "{case}");
+        }
+        // Null provider row stays non-external (matches diaryView(null, "default")?.external === true being false).
+        assert_eq!(
+            ask(r#"[null,"default"]"#),
+            (0, br#"{"external":false}"#.to_vec())
+        );
+        // Malformed wire shapes refuse with status 1.
+        for bad in [
+            r#"[{"id":"default","external":false},"default"]"#,
+            r#"[{"id":"default","external":"yes","machineId":null},"default"]"#,
+            r#"[{"id":7,"external":false,"machineId":null},"default"]"#,
+            r#"[{"id":"default","external":false,"machineId":null},7]"#,
+        ] {
+            assert_eq!(ask(bad).0, 1, "{bad}");
+        }
     }
 }

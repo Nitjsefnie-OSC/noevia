@@ -219,3 +219,60 @@ async fn a_loaded_engine_reports_its_generation_rate() {
         r#"{"up":true,"telemetryScope":"loaded model processes; counters reset on unload","mtp":[],"tokensPerSecond":49.81,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":56000,"outputTokensTotal":26000,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#
     );
 }
+
+/// sbstndalton/noevia#3619: a model the router reports as `loading` stays in `activity[]` with
+/// state `loading`, and nothing else is asked of the engine for it (nor for `sleeping`).
+#[tokio::test]
+async fn a_loading_model_is_reported_as_loading_without_querying_metrics() {
+    use server_stats::activity::{self, Meter, State};
+    use std::sync::{Arc, Mutex};
+    const LISTING: &str = r#"{"data":[{"id":"syn-loaded","status":{"value":"loaded"}},{"id":"syn-loading","status":{"value":"loading"}},{"id":"syn-sleeping","status":{"value":"sleeping"}},{"id":"syn-unloaded","status":{"value":"unloaded"}}]}"#;
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rec = Arc::clone(&recorded);
+    let (port, count) = serve(
+        move |target| {
+            rec.lock().unwrap().push(target.to_owned());
+            match target {
+                "/models" => ok(LISTING),
+                "/metrics?model=syn-loaded&autoload=false" => {
+                    ok("llamacpp:requests_processing 1\n")
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .into(),
+            }
+        },
+        |_| Duration::ZERO,
+    )
+    .await;
+    let e = Engine::new(
+        Kind::LlamaCpp,
+        &format!("http://127.0.0.1:{port}/v1"),
+        None,
+        Timeouts::default(),
+    )
+    .unwrap();
+    let meter = Meter::default();
+    let got = activity::read(&e, &meter).await;
+    let summary: Vec<(&str, State, Option<f64>)> = got
+        .iter()
+        .map(|a| (a.model.as_str(), a.state, a.tokens_per_second))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("syn-loaded", State::Busy, None),
+            ("syn-loading", State::Loading, None),
+            ("syn-sleeping", State::Idle, None),
+        ]
+    );
+    assert_eq!(State::Loading.as_str(), "loading");
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests,
+        vec![
+            "/models".to_string(),
+            "/metrics?model=syn-loaded&autoload=false".to_string()
+        ]
+    );
+}

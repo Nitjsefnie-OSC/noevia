@@ -318,11 +318,19 @@ async fn every_recorded_core_answer_is_the_fronts_byte_for_byte() {
             call(f.addr, "PUT", PATH, Some(who(case)), &request_body(case)).await;
         let _ = f.stop.send(());
         let expect = &case["expect"];
+        // Pre-80a2991f2 Core recording predates the 5 placement levers added to
+        // llamacpp_presets::FIELDS and core/server/llamacpp-presets.cjs (#4297).
+        const OLD_FIELDS_TAIL: &str = r#","min-p","repeat-penalty"],"applied":true"#;
+        const NEW_FIELDS_TAIL: &str = r#","min-p","repeat-penalty","n-cpu-moe","tensor-split","main-gpu","split-mode","threads"],"applied":true"#;
+        let want_body = expect["body"]
+            .as_str()
+            .unwrap()
+            .replace(OLD_FIELDS_TAIL, NEW_FIELDS_TAIL);
         assert_eq!(
             (status, body.as_str()),
             (
                 expect["status"].as_u64().unwrap() as u16,
-                expect["body"].as_str().unwrap()
+                want_body.as_str()
             ),
             "{name}"
         );

@@ -136,7 +136,7 @@ function createProjectStore({
   // the change is applied to the live view of the account (`current()`: a view dropped after a
   // failed save is replaced by one read from disk) and, if its save fails, applied once more to
   // the view read again after that failure. `change(meta)` returns whether it changed the meta.
-  function applyChatMeta(projectId, chatId, change, retried = false) {
+  function applyChatMetaWithSave(projectId, chatId, change, retried = false) {
     const held = currentWorkspace();
     const workspace = typeof held.current === 'function' ? held.current() : held;
     const projectsChanged = workspace.projectsFile ? workspace.projectsFile.refresh(workspace.projects) : false;
@@ -146,19 +146,26 @@ function createProjectStore({
     if (project && workspace === held) getProject(projectId); // its self-heal, as before
     const list = projectId ? project?.chats : workspace.freeChats;
     const meta = Array.isArray(list) ? list.find((c) => c && c.id === chatId) : null;
-    if (!meta || !change(meta)) return false;
+    if (!meta || !change(meta)) return { applied: false, pending: null };
     let saved;
     if (projectId) { for (const p of workspace.projects) require('./instruction-skills.cjs').reconcile(p); saved = workspace.saveProjects(); }
     else saved = workspace.saveFreeChats();
-    if (saved && typeof saved.then === 'function' && !retried) {
-      saved.catch(() => {
-        let fresh;
-        try { fresh = typeof workspace.current === 'function' ? workspace.current() : workspace; } catch { return; } // #1919: account gone
-        // The held view's current() is now the one read again: the retry applies there.
-        if (fresh !== workspace) applyChatMeta(projectId, chatId, change, true);
-      });
+    let pending = null;
+    if (saved && typeof saved.then === 'function') {
+      pending = retried
+        ? saved.catch(() => undefined)
+        : saved.catch(() => {
+            let fresh;
+            try { fresh = typeof workspace.current === 'function' ? workspace.current() : workspace; } catch { return; } // #1919: account gone
+            // The held view's current() is now the one read again: the retry applies there.
+            if (fresh !== workspace) return applyChatMetaWithSave(projectId, chatId, change, true).pending;
+          });
     }
-    return true;
+    return { applied: true, pending };
+  }
+
+  function applyChatMeta(projectId, chatId, change, retried = false) {
+    return applyChatMetaWithSave(projectId, chatId, change, retried).applied;
   }
 
   // #3418/#3836: a server-created project chat starts with placeholder 'New task'; treat it as replaceable
@@ -179,6 +186,21 @@ function createProjectStore({
       meta.title = title.trim().slice(0, chatTitle.TITLE_MAX);
       return true;
     });
+  }
+
+  // #3546: async variant that waits for saveProjects()/saveFreeChats() persistence (and retry)
+  // before resolving, so /internal/chat/native/title-save and chat.cjs do not close the response
+  // before the generated title is on disk.
+  async function setChatTitleAsync(projectId, chatId, title, firstMessage) {
+    if (typeof title !== 'string' || !title.trim()) return false;
+    const chatTitle = require('./chat-title.cjs');
+    const { applied, pending } = applyChatMetaWithSave(projectId, chatId, (meta) => {
+      if (!isReplaceableTitle(chatTitle, meta.title, firstMessage, projectId)) return false;
+      meta.title = title.trim().slice(0, chatTitle.TITLE_MAX);
+      return true;
+    });
+    if (pending) await pending;
+    return applied;
   }
 
   // #1785: whether a chat still carries the title derived from its first message (or has no saved meta yet), so a
@@ -572,7 +594,7 @@ function createProjectStore({
   }
 
   return {
-    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, saveFreeChats, setChatFlags, setChatTitle, chatAutoNamed,
+    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, saveFreeChats, setChatFlags, setChatTitle, setChatTitleAsync, chatAutoNamed,
     historyPath, readHistory,
     ensureProjectFolder, ensureProjectFolderDetailed, withSourceLock, pruneDocuments, writeProjectTextFile, indexSource,
   };

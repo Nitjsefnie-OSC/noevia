@@ -303,16 +303,12 @@ pub fn pre_rule(text: &str, health: bool) -> Option<&'static str> {
     None
 }
 
-/// chat.cjs `holdForCloud`'s verdict on one tool result (#779 F2): `diary` for a Diary tool
-/// (`/^diary[_-]/i` on its name), else [`pre_rule`] of the result, the health rule only when the
-/// tool is not positively public (`isPublicTool(name)`, chat-prepare's `tools_mode::is_public_tool_name`).
+/// chat.cjs `holdForCloud`'s verdict on one tool result (#779 F2, #4249): `diary` for any Diary tool
+/// (`policy_leaves::diary_scope::is_diary_tool`), else [`pre_rule`] of the result, the health rule only
+/// when the tool is not positively public (`isPublicTool(name)`, chat-prepare's `tools_mode::is_public_tool_name`).
 /// [`CloudHold`] asks it once per result of a cloud route until one is held.
 pub fn tool_result_flag(name: &str, text: &str, public: bool) -> Option<&'static str> {
-    let n = name.as_bytes();
-    let diary = n.len() >= 6
-        && n.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"diary"))
-        && matches!(n.get(5), Some(b'_' | b'-'));
-    if diary {
+    if policy_leaves::diary_scope::is_diary_tool(name) {
         return Some("diary");
     }
     pre_rule(text, !public)

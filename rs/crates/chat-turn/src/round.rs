@@ -51,6 +51,9 @@ pub struct Round {
     pub finish_reason_length: bool,
     pub content: String,
     pub reasoning: String,
+    /// #4031: reasoning UTF-16 units counted once per SSE frame (`reasoning_content || reasoning`),
+    /// matching `cap.rs` and `thinking-budget.cjs` so dual-field frames do not double-drain the budget.
+    pub budget_reasoning_chars: u64,
     timings: Option<Vec<(String, JValue)>>,
     pub first_token_ms: Option<f64>,
     pub started_ms: f64,
@@ -403,6 +406,21 @@ impl Exchange {
             let timings = round.timings.clone().map_or(JValue::Undefined, JValue::Obj);
             let usage = evt.get("usage").clone();
             self.report_usage(round, &usage, &timings, out);
+        }
+        let rc_v = delta.get("reasoning_content");
+        let r_v = delta.get("reasoning");
+        let rc_text = rc_v.truthy().then(|| text_of(rc_v));
+        let r_text = r_v.truthy().then(|| text_of(r_v));
+        let budget_delta: u64 = match (rc_text.as_deref(), r_text.as_deref()) {
+            (Some(a), Some(b)) if a == b => js::len(a) as u64,
+            (Some(a), Some(b)) => (js::len(a) as u64).saturating_add(js::len(b) as u64),
+            (Some(a), None) => js::len(a) as u64,
+            (None, Some(b)) => js::len(b) as u64,
+            (None, None) => 0,
+        };
+        if budget_delta > 0 {
+            round.budget_reasoning_chars =
+                round.budget_reasoning_chars.saturating_add(budget_delta);
         }
         for key in ["reasoning_content", "reasoning"] {
             let v = delta.get(key);

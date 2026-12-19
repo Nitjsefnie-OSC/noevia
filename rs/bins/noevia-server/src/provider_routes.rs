@@ -988,7 +988,7 @@ pub mod hooks {
 async fn spawned<T: Send + 'static>(
     work: impl std::future::Future<Output = T> + Send + 'static,
 ) -> Option<T> {
-    tokio::spawn(work).await.ok()
+    crate::egress::spawn_in_context(work).await.ok()
 }
 
 fn failed() -> Response<Body> {
@@ -1123,10 +1123,13 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
                 rows.push(subscription(CLAUDE_CLI, "Claude (your subscription)"));
             }
             if codex_cli {
-                rows.push(subscription(CODEX_CLI, "ChatGPT via Codex (your subscription)"));
+                rows.push(subscription(
+                    CODEX_CLI,
+                    "ChatGPT via Codex (your subscription)",
+                ));
             }
             if gemini_cli {
-                rows.push(cli_row(GEMINI_CLI, "Gemini (your subscription)"));
+                rows.push(subscription(GEMINI_CLI, "Gemini (your subscription)"));
             }
             answer(200, &JValue::obj([("providers", JValue::Arr(rows))]))
         }

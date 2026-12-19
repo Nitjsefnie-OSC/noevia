@@ -34,6 +34,7 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_FRONT_WRITE_FENCE",
     "NOEVIA_LEGACY_CLAIM_BIN",
     "NOEVIA_START_ID",
+    "NOEVIA_FRONT_ONLY",
 ];
 
 /// Retired deployment switches (sbstndalton/noevia#1071): a leftover only warns and reaches no process.
@@ -150,6 +151,7 @@ mod tests {
             ("NOEVIA_OWNER_LOOP_SECRET", "spoof-loop"),
             ("NOEVIA_OWNER_LOOP_SECRET_FD", "6"),
             ("NOEVIA_OWNER_LOOP_SECRET_FILE", "/tmp/spoof-loop"),
+            ("NOEVIA_FRONT_ONLY", "1"),
             ("NOEVIA_RUST_AUTH", ""),
             ("NOEVIA_RUST_PROJECTS", "1"),
             ("KEEP", "1"),
@@ -166,6 +168,7 @@ mod tests {
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET"));
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FD"));
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FILE"));
+        assert!(!env.is_set("NOEVIA_FRONT_ONLY"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH"));
         assert!(env.is_set("KEEP"));
     }

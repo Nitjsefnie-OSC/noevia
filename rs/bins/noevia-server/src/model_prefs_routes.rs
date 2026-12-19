@@ -333,7 +333,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
     });
     // Awaited as a spawned task: a client that leaves mid-request cannot strand the write.
-    match tokio::spawn(work).await {
+    match crate::egress::spawn_in_context(work).await {
         Ok(Ok(Ok(Outcome::Done { hidden, favourite }))) => answer(
             200,
             &JValue::obj([

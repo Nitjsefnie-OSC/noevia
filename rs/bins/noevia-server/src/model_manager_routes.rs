@@ -209,6 +209,10 @@ pub async fn serve(
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // R8-1: Defense-in-depth Diary taint gate (in addition to top-level lib.rs::handle_request).
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &id.user.id).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let role = if id.user.role == server_auth::Role::Admin {
         "admin"
     } else {
@@ -414,8 +418,8 @@ pub(crate) async fn fetch_reply(request: &Fetch) -> Option<Reply> {
         return None;
     }
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).ok()?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = crate::egress::Client::builder()
+        .no_redirects()
         .no_proxy()
         .timeout(Duration::from_millis(request.timeout_ms))
         .build()
@@ -748,6 +752,7 @@ impl Host for FrontHost {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -849,6 +854,7 @@ mod tests {
         let app = crate::App::new(config);
         let caps = EffortCaps {
             supports_reasoning_effort: true,
+            supports_enable_thinking: false,
             levels: vec!["low".into(), "high".into()],
             rejected: vec!["medium".into()],
             partial: false,

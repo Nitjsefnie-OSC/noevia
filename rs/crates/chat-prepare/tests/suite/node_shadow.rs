@@ -1027,3 +1027,70 @@ fn compare_with_lifts_extended_shadow_skips() {
     );
     assert_ne!(fl_v, Verdict::Skip("files"));
 }
+
+#[test]
+fn shadow_skips_every_diary_space_variant_case_insensitively_and_trimmed() {
+    let f = fixture();
+    let sample = items(&f, "turns")
+        .iter()
+        .find(|t| t.get("prepared").get("v").as_num().is_some())
+        .expect("a prepared turn in fixture");
+    let frame = sample.get("prepared");
+    let empty = JValue::Arr(Vec::new());
+    for space in [
+        "diary",
+        "Diary",
+        "DIARY",
+        "Diary-notes",
+        "  diary  ",
+        "  Diary-notes  ",
+        "\tDIARY\n",
+        "\u{FEFF}Diary",
+        "D\u{0130}ARY",
+    ] {
+        let body = JValue::obj([
+            ("spaceId", JValue::from(space)),
+            ("message", JValue::from("QA synthetic")),
+        ]);
+        let st = ShadowTurn {
+            body: &body,
+            frame,
+            instructions: None,
+            memory: None,
+            free_chats: Some(&empty),
+            project: None,
+            roles: None,
+            last_loaded: None,
+            time_zone: "UTC",
+            chat_framing: Some(false),
+            history_cap: 100,
+            titles: true,
+            workspace: true,
+            settings: None,
+            catalogue: None,
+        };
+        assert_eq!(compare(&st), Verdict::Skip("diary"), "{space:?}");
+    }
+    let ordinary = JValue::obj([
+        ("spaceId", JValue::from("work-notes")),
+        ("message", JValue::from("QA synthetic")),
+    ]);
+    let st = ShadowTurn {
+        body: &ordinary,
+        frame,
+        instructions: None,
+        memory: None,
+        free_chats: Some(&empty),
+        project: None,
+        roles: None,
+        last_loaded: None,
+        time_zone: "UTC",
+        chat_framing: Some(false),
+        history_cap: 100,
+        titles: true,
+        workspace: true,
+        settings: None,
+        catalogue: None,
+    };
+    assert_ne!(compare(&st), Verdict::Skip("diary"));
+}

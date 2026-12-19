@@ -1005,7 +1005,7 @@ async fn installed_list_with(
         .collect();
     for arch in to_look_into {
         let verdicts = Arc::clone(&verdicts);
-        tokio::spawn(async move { verdicts.observe_failure(&arch).await });
+        crate::egress::spawn_in_context(async move { verdicts.observe_failure(&arch).await });
     }
     Ok(list)
 }

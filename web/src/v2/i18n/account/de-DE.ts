@@ -288,6 +288,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) wird abgemeldet und kann sich erst wieder anmelden, wenn du das Konto wieder einschaltest. Nichts davon wird gelöscht.",
   "account.admin.typeToConfirm": "Zur Bestätigung {username} eingeben",
   "account.admin.removed": "{name} wurde entfernt.",
+  "account.admin.removedRevokeUnconfirmed": "{name} auf diesem Gerät entfernt; der Anbieter hat den Widerruf nicht bestätigt ({providers}). Widerrufe den Zugriff in den jeweiligen Anbieter-Kontoeinstellungen.",
   "account.admin.removeFailed": "Diese Person konnte nicht entfernt werden. Versuche es noch einmal.",
   "account.admin.isOff": "{name} ist ausgeschaltet.",
   "account.admin.removeForGood": "Endgültig entfernen",

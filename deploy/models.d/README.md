@@ -24,7 +24,6 @@ setting that reaches production is a reviewed commit on the default branch.
 - `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini`: active abliterated Flash-Next section, ctx 262144, `f16` KV, `moe-cache-mib = 11000` (`7800,3200`), MTP draft (`spec-draft-n-max = 3`, `spec-draft-sampling = probabilistic`, `spec-draft-p-min = 0`), `cache-ram = 12288`, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
 - `gemma-4-26B-A4B-it-abliterated-Q4_K.16k.ini`: ctx 16384, dual-GPU layer split (`50,50`), vision `mmproj`, `q8_0` KV, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
 - `gemma-4-E4B-it-abliterated-Q4_K.48k.ini`: ctx 49152, single-GPU (`SYCL0`, `ONEAPI_DEVICE_SELECTOR = level_zero:0`), vision `mmproj`, `q8_0` KV, and `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`.
-- `Qwen3.5-4B-UD-Q8_K_XL.32k.ini`: ctx 32768, single-GPU (`SYCL0`, `ONEAPI_DEVICE_SELECTOR = level_zero:0`), vision `mmproj`, `bf16` KV, MTP draft (`spec-draft-sampling = probabilistic`), `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`, and `env.GGML_SYCL_OP_DISABLE = q8_0_wide_ncols,sycl_graph`.
 - `Inkling-2-Mini-abliterated-IQ4_NL.64k.ini`: ctx 65536, dual-GPU layer split (`13,87`), vision `mmproj`, `f16` KV, `kv-unified = true`, `env.GGML_SYCL_FASTPATH_AUTO = 1` / `REPORT = 1`, and `env.GGML_SYCL_FASTPATH_ARCH = inkling2`.
 
 ```
@@ -86,13 +85,13 @@ Measured across the 8-task local-builder trial suite (555 gateway calls):
 - Active presets `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini` (`ctx-size = 262144`) and `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini` (`ctx-size = 131072`) already exceed the `>= 65536` minimum required by `tools/local-builder`.
 - **Proposed `models.ini` rule (not applied live here):** any model section routed to a builder role (`smart` / `code`) must set `ctx-size >= 65536` (never `16384` or `8192`). Any live `models.ini` edit requires a separate Overseer GO and an idle GPU-slot window.
 
-## SYCL fastpath AUTO=1 rollout (all 6 live sections synced)
+## SYCL fastpath AUTO=1 rollout (all 5 live sections synced)
 
-All six active dual-card / single-card SYCL chat and vision sections (`Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS`,
-`Qwen4-35B-A3B-abliterated-UD-Q4_K_XL`, `gemma-4-26B-A4B-it-abliterated-Q4_K`, `gemma-4-E4B-it-abliterated-Q4_K`,
-`Qwen3.5-4B-UD-Q8_K_XL`, and `Inkling-2-Mini-abliterated-IQ4_NL`) run with `env.GGML_SYCL_FASTPATH_AUTO = 1` and
+All five active dual-card / single-card SYCL chat and vision sections (`Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS`,
+`Qwen4-35B-A3B-abliterated-UD-Q4_K_XL`, `gemma-4-26B-A4B-it-abliterated-Q4_K`, `gemma-4-E4B-it-abliterated-Q4_K`, and
+`Inkling-2-Mini-abliterated-IQ4_NL`) run with `env.GGML_SYCL_FASTPATH_AUTO = 1` and
 `env.GGML_SYCL_FASTPATH_REPORT = 1`. Manual env flags now owned by the fastpath registry (`GGML_SYCL_SPARSE_FA`,
 `GGML_SYCL_INDEXER_DPAS`, `GGML_SYCL_ASYNC_H2D`, `GGML_SYCL_ASYNC_EVENT_WAIT`, `GGML_SYCL_MMID_GLU_FUSED`,
 `GGML_SYCL_F32_MMV_FAST`, `GGML_SYCL_Q8_1_CACHE`, `GGML_SYCL_MMID_GROUPED`, `GGML_SYCL_HC_FUSED`) are omitted from
-those sections so runtime capability selection stays in one place; per-model guardrails (`OP_DISABLE` on `Qwen3.5-4B`,
-`FASTPATH_ARCH = inkling2` on `Inkling-2-Mini`) remain explicit.
+those sections so runtime capability selection stays in one place; per-model guardrails (`ONEAPI_DEVICE_SELECTOR = level_zero:0`
+on `gemma-4-E4B`, `FASTPATH_ARCH = inkling2` on `Inkling-2-Mini`) remain explicit.

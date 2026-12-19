@@ -325,7 +325,7 @@ pub fn amz_date(ms: i64) -> String {
 
 #[derive(Clone)]
 pub struct S3Store {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     base: url::Url,
     bucket: String,
     region: String,
@@ -389,9 +389,9 @@ impl S3Store {
             root.push(c);
         }
         let root = root.trim_matches('/').to_owned();
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
             .map_err(|_| Fail::new("The backup destination could not be reached.", 502))?;
         Ok(S3Store {

@@ -720,7 +720,7 @@ async fn put(
     };
     let (app, data_dir, user) = (Arc::clone(app), data_dir.to_path_buf(), user.to_owned());
     // A client disconnect cannot cancel a partially committed save or its final fence.
-    tokio::spawn(async move { save(&app, &data_dir, &user, admin, body).await })
+    crate::egress::spawn_in_context(async move { save(&app, &data_dir, &user, admin, body).await })
         .await
         .unwrap_or_else(|_| unavailable())
 }
@@ -1147,7 +1147,7 @@ async fn serve_default(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         };
     }
     if method == Method::DELETE {
-        let done = tokio::spawn(async move {
+        let done = crate::egress::spawn_in_context(async move {
             tokio::task::spawn_blocking(move || {
                 let _held = DEFAULT_COMMIT.lock().unwrap_or_else(|p| p.into_inner());
                 server_store::json::remove_root_default_roles(&data_dir)
@@ -1169,7 +1169,7 @@ async fn serve_default(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     };
     let app = Arc::clone(app);
     // A client disconnect cannot cancel a write that has started.
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let catalogue = if app.config.auto_roles_native {
             served_catalogue_for_put(&app).await
         } else {

@@ -13,6 +13,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod diary_scope;
+
 /// Units per string (a token, a stored mode, a value) before the request is refused.
 pub const MAX_UNITS: usize = 65_536;
 /// Tools in one `set()` before the request is refused.

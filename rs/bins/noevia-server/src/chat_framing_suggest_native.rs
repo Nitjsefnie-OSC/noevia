@@ -577,6 +577,20 @@ pub(crate) async fn embed_texts(
     if off(app, &target, status.as_ref()) {
         return None;
     }
+    let resolved_url = target
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| app.config.maint.gate.as_ref().map(|g| g.base()))
+        .or_else(|| app.config.default_provider_row.1.get("baseUrl").as_str())
+        .unwrap_or("");
+    if crate::egress::check_outbound_url_async(resolved_url, &[])
+        .await
+        .is_err()
+    {
+        return None;
+    }
     embed_with_target(&target, texts).await
 }
 

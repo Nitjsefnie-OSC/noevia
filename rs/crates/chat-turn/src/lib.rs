@@ -28,6 +28,7 @@
 pub mod after;
 pub mod cap;
 pub mod client_result;
+pub mod echo;
 pub mod effort;
 pub mod egress;
 pub mod event;
@@ -36,6 +37,7 @@ pub mod guard;
 pub mod handoff;
 pub mod helpers;
 pub mod host;
+pub mod identity;
 pub mod js;
 pub mod native;
 pub mod parallel;

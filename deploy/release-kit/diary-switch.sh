@@ -124,7 +124,7 @@ if [ "$R" != 1 ]; then
     DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust
       # #3483: the standalone Diary answers a legacy (WebDAV) owner's every request with 503; refuse while one exists, and
       # when the web users directory cannot be read (never "no legacy owner" by default).
-      lo=$(diary_legacy_owners "$WS/users" "$DS/users" "$(env_get "$ENV" DIARY_LEGACY_USER_ID)") \
+      lo=$(diary_legacy_owners "$WS/users" "$DS/users" "$(env_get_norm "$ENV" DIARY_LEGACY_USER_ID)") \
         || die "standalone_legacy_owner_unknown (the web users directory $WS/users cannot be read; set WEB_STATE in kit.conf)"
       [ "$lo" = 0 ] || die "standalone_legacy_owner_present:$lo (legacy WebDAV Diary owners are not served in standalone mode; move them to app-managed storage first)" ;;
   esac

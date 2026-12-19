@@ -105,10 +105,26 @@ test('property: the port never accepts a value or micro-batch the JS refuses, an
       if (port === null) assert.match(`${u}|${b}`, /0[xXoObB]/);
       else assert.equal(port, js, `${JSON.stringify(u)} > ${JSON.stringify(b)}`);
     }
+    // 80a2991f2 added 5 placement levers (15 exact keys/aliases) to Rust llamacpp-presets and
+    // runtime llamacpp-presets.cjs; the sha256-frozen 18-key JS oracle does not contain them.
+    const PLACEMENT_ALIASES_80A2991F = Object.freeze({
+      'n-cpu-moe': 'n-cpu-moe', ncmoe: 'n-cpu-moe', LLAMA_ARG_N_CPU_MOE: 'n-cpu-moe',
+      'tensor-split': 'tensor-split', ts: 'tensor-split', LLAMA_ARG_TENSOR_SPLIT: 'tensor-split',
+      'main-gpu': 'main-gpu', mg: 'main-gpu', LLAMA_ARG_MAIN_GPU: 'main-gpu',
+      'split-mode': 'split-mode', sm: 'split-mode', LLAMA_ARG_SPLIT_MODE: 'split-mode',
+      threads: 'threads', t: 'threads', LLAMA_ARG_THREADS: 'threads',
+    });
     const raw = [];
     for (let i = 0; i < 100; i++) raw.push([randomText(rand, 3) + (rand() < 0.5 ? '-'.repeat(Math.floor(rand() * 3)) : '') + (rand() < 0.6 ? pick(rand, [...names, ...aliases]) : randomText(rand, 6)) + randomText(rand, 2), rand() < 0.1 ? null : randomText(rand, 8)]);
     const { options } = davParseWasm.llamacppPresetsCanonical(raw);
-    for (const [i, [k, v]] of raw.entries()) assert.deepEqual(options[i], presets.canonicalEntry(k, v), JSON.stringify(k));
+    for (const [i, [k, v]] of raw.entries()) {
+      const js = presets.canonicalEntry(k, v);
+      const norm = k.trim().replace(/^-+/, '');
+      const placement = Object.hasOwn(PLACEMENT_ALIASES_80A2991F, norm) ? PLACEMENT_ALIASES_80A2991F[norm] : null;
+      const expected = placement !== null ? [placement, js[1]] : js;
+      assert.deepEqual(options[i], expected, JSON.stringify(k));
+      assert.equal(runtime.canonical(norm) ?? null, expected[0], JSON.stringify(k));
+    }
   }
 });
 function pick(rand, list) { return list[Math.floor(rand() * list.length)]; }

@@ -249,11 +249,12 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
 
 /// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
 fn diary_frame(p: &Prepared) -> bool {
-    let diary = |s: &str| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary"));
-    p.space_id.as_deref().is_some_and(diary)
+    p.space_id
+        .as_deref()
+        .is_some_and(policy_leaves::diary_scope::is_diary_space)
         || p.chat_id
             .as_deref()
-            .is_some_and(|c| diary(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_')))
+            .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
         || p.project_id.as_deref().is_some_and(|id| {
             chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
         })
@@ -461,7 +462,7 @@ pub enum Setup {
 pub struct ProviderTurn {
     cut: Cut,
     rows: FrontRows<AppAccounts>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
     default_id: String,
     /// #844 PR-B: an external row's or a cloud route's egress gate.
     egress: Option<chat_turn::egress::Egress>,
@@ -475,7 +476,7 @@ impl ProviderTurn {
     }
 
     /// The engine client the front host of this turn must use (no proxy, no redirect followed).
-    pub fn client(&self) -> reqwest::Client {
+    pub fn client(&self) -> crate::egress::Client {
         self.client.clone()
     }
 
@@ -823,7 +824,7 @@ pub fn read_facts<A: Accounts>(
 pub async fn row_client(
     data_dir: Option<&Path>,
     url: &str,
-) -> Result<reqwest::Client, &'static str> {
+) -> Result<crate::egress::Client, &'static str> {
     use crate::provider_probe::{check_row_address, pinned_client, Refusal};
     let deadline = tokio::time::Instant::now() + ADDRESS_DEADLINE;
     match check_row_address(data_dir, url, deadline).await {
@@ -841,13 +842,13 @@ pub async fn row_client(
 /// client that follows redirects.
 ///
 /// [`ProviderHost`]: chat_upstream::host::ProviderHost
-pub fn provider_client() -> Option<reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+pub fn provider_client() -> Option<crate::egress::Client> {
+    static CLIENT: std::sync::OnceLock<Option<crate::egress::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })

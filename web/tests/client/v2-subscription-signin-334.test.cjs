@@ -374,7 +374,7 @@ test('reattach: a row with loginId reattaches without a new login; a replay clea
   });
 });
 
-test('Sign out asks first, posts …/logout, and the row reads "Not signed in"', async () => {
+test('Sign out asks first, posts …/logout, and the row reads "Not signed in" with no revoke warning when confirmed', async () => {
   const r = runner({ rows: { claude: { state: 'signed_in', plan: 'Max', email: 's…@gmail.com' } } });
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
@@ -387,6 +387,35 @@ test('Sign out asks first, posts …/logout, and the row reads "Not signed in"',
     await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Not signed in', 'row reads Not signed in');
     assert.ok(d.requests.some((q) => q.url === '/api/cli-providers/claude/logout' && q.method === 'POST'));
     assert.equal(has(d, '[data-cli-email]'), false, 'no email after sign-out');
+    assert.equal(has(d, '[data-cli-revoke-warning]'), false, 'confirmed revoke shows no warning');
+  });
+});
+
+test('Sign out with unconfirmed provider revoke still clears local state and shows plain revoke guidance without echoing tokens (#4110)', async () => {
+  const base = runner({ rows: { claude: { state: 'signed_in', plan: 'Max', email: 's…@gmail.com' } } });
+  const handler = (rel, method, body, req, res) => {
+    if (rel === '/api/cli-providers/claude/logout' && method === 'POST') {
+      base.st.rows.claude = { ...base.st.rows.claude, state: 'signed_out', plan: null, email: null, loginId: null };
+      return {
+        ...base.st.rows.claude,
+        revokeConfirmed: false,
+        revokeFailure: 'timed_out',
+        revokeWarning: 'SHOULD_NOT_ECHO_TOKEN_sk-ant-oat01-SECRET',
+      };
+    }
+    return base.handler(rel, method, body, req, res);
+  };
+  await withDom(server, { role: 'member', hash: '#/ai', handler }, async (d) => {
+    await openPane(d);
+    await d.click(await need(d, '[data-cli-row="claude"] [data-cli-signout]', 'Sign out'));
+    await need(d, '[data-cli-signout-dialog]', 'confirm dialog');
+    await d.click(d.q('[data-cli-signout-confirm]'));
+    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Not signed in', 'row reads Not signed in');
+    const warn = await need(d, '[data-cli-row="claude"] [data-cli-revoke-warning]', 'revoke warning shown');
+    assert.match(warn.textContent, /Signed out on this device; the provider did not confirm the revoke/);
+    assert.match(warn.textContent, /claude\.ai/);
+    assert.equal(warn.textContent.includes('SECRET'), false, 'UI must render catalogue copy, never raw server strings');
+    assert.equal(has(d, '[data-cli-email]'), false, 'local email cleared');
   });
 });
 

@@ -253,10 +253,20 @@ async fn tag_suggestions(app: &Arc<App>, req: Request<Body>, path: String) -> Re
     let limited = app
         .llm_rate
         .lock()
-        .map(|mut r| r.limited(&format!("diary-tags:{user}"), 30, 60_000, identity::now_ms()))
+        .map(|mut r| {
+            r.limited(
+                &format!("diary-tags:{user}"),
+                30,
+                60_000,
+                identity::now_ms(),
+            )
+        })
         .unwrap_or(false);
     if limited {
-        return error(429, "Too many tag suggestions. Wait a minute and try again.");
+        return error(
+            429,
+            "Too many tag suggestions. Wait a minute and try again.",
+        );
     }
     let object = match read_object(body, 4096).await {
         Ok(o) => o,
@@ -321,6 +331,41 @@ async fn diary_ctx(
     path: &str,
 ) -> Result<(Arc<server_diary::Diary>, Ctx, server_diary::Request), Box<Response<Body>>> {
     let (id, data_dir, _now) = gate(app, parts, path).await?;
+    // R9-1: When the tenant is Diary-tainted:
+    //   1. Refuse `/api/diary/storage-import` unconditionally.
+    //   2. Require `storage.kind == Kind::Local` for EVERY Diary op so no remote WebDAV/S3
+    //      descriptor is ever signed or forwarded to `noevia-diary`.
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &id.user.id).await {
+        if path == "/api/diary/storage-import" {
+            return Err(Box::new(
+                crate::hermes_diary_bridge::diary_tainted_refused_response(),
+            ));
+        }
+        let layer = Arc::clone(&app.identity);
+        let id_check = id.clone();
+        let dir_check = data_dir.clone();
+        let is_local_storage = tokio::task::spawn_blocking(move || {
+            let store = layer.store_blocking().ok()?;
+            let keys =
+                server_storage_reads::owner_secret::load_existing_keys(&dir_check, None).ok();
+            let projected = server_storage_reads::owner_secret::project_connection_with(
+                &store,
+                &id_check,
+                keys.as_ref(),
+            )
+            .ok()?;
+            Some(projected.connection().kind == server_storage_reads::protocol::Kind::Local)
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+        if !is_local_storage {
+            return Err(Box::new(
+                crate::hermes_diary_bridge::diary_tainted_refused_response(),
+            ));
+        }
+    }
     if let Some(refused) = claim_pending(&data_dir, &id.user.id).await {
         return Err(Box::new(refused));
     }

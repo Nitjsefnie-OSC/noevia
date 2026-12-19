@@ -582,7 +582,7 @@ impl Drop for RestoreGuard {
 impl RestoreResolver {
     fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<bool> {
         let resolver = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let mut guard = RestoreGuard {
                 resolver: Arc::clone(&resolver),
                 armed: true,
@@ -1024,7 +1024,7 @@ impl Worker {
             worker: Arc::clone(&worker),
             object: worker.with(|i| i.job_object),
         };
-        Some(tokio::spawn(async move {
+        Some(crate::egress::spawn_in_context(async move {
             let _guard = guard;
             worker.recover_held().await
         }))
@@ -1264,7 +1264,7 @@ impl Worker {
     /// whose launch slot is taken waits for the next (that launch saves first itself).
     fn spawn_save_retry(self: &Arc<Self>) {
         let worker = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             let mut wait = worker.limits.save_retry;
             loop {
                 tokio::time::sleep(wait).await;
@@ -1716,7 +1716,7 @@ impl Worker {
                 Arc::clone(&abort),
                 self.limits.memory_poll,
             );
-            Some(tokio::spawn(async move {
+            Some(crate::egress::spawn_in_context(async move {
                 loop {
                     tokio::time::sleep(every).await;
                     w.sample(index, &a);
@@ -2485,7 +2485,7 @@ impl Worker {
             worker: Arc::clone(&worker),
             object,
         };
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let _guard = guard;
             worker.run(hold).await;
         });
@@ -2886,7 +2886,7 @@ impl Worker {
         #[cfg(test)]
         test_changed();
         if self.recovery.load(Ordering::Acquire) {
-            tokio::spawn(Arc::clone(self).recover_after_loss());
+            crate::egress::spawn_in_context(Arc::clone(self).recover_after_loss());
         }
     }
 

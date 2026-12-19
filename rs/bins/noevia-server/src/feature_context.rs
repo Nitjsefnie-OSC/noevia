@@ -290,7 +290,7 @@ mod tests {
         let router = project_store::router_with_context(store, app.feature_context.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let _own = OwnListener(task.abort_handle());
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(4))
             .build()?;

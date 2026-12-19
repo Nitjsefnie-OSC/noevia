@@ -53,15 +53,22 @@ use std::time::{Duration, Instant};
 pub const GRACE: Duration = Duration::from_secs(30);
 
 /// What a turn with `webChip: false` is answered when this front cannot keep it off the web.
-pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on for it, or ask an administrator.";
+pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on in the Tools sheet, or ask an administrator.";
 
 /// A marked turn: its account, the web egress boxes it rules out, the names its message `@` mentions
 /// (noevia-rs#972: a mentioned web tool of another server stays allowed, as offer.rs keeps it), and once its
 /// [`Mark`] is dropped without [`Mark::end`], when the mark goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusalReason {
+    WebOff,
+    AccountBlocked,
+}
+
 struct Turn {
     user: String,
     off: Vec<&'static str>,
     mentioned: Vec<String>,
+    reason: RefusalReason,
     until: Option<Instant>,
 }
 
@@ -162,6 +169,21 @@ static BOXES: LazyLock<Vec<JValue>> =
         },
     );
 
+/// The curated tool names offered by the `web-search` box (for account-level permission checks).
+pub fn web_search_tools() -> Vec<String> {
+    BOXES
+        .iter()
+        .filter(|b| b.get("id").as_str() == Some(chat_prepare::tools_mode::WEB_SEARCH_BOX))
+        .flat_map(|b| match b.get("tools") {
+            JValue::Arr(tools) => tools
+                .iter()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 /// Whether curated box `id` offers tool `name`.
 fn offers(id: &str, name: &str) -> bool {
     BOXES
@@ -242,6 +264,9 @@ pub struct Facts {
     pub user_off: bool,
     /// The account has the Diary add-on on (the Diary context is real only then).
     pub diary_enabled: bool,
+    /// Every curated web-search tool is blocked for this account by admin/account tool policy (#3992).
+    /// When true, `webMode: "on"` and `@` mentions must never enable web search.
+    pub web_blocked: bool,
 }
 
 /// Notes a chat turn of `user` with request body `body` before it goes to core: [`mark_with`] with no account
@@ -266,6 +291,27 @@ pub fn mark_with(user: &str, body: &[u8], facts: Facts) -> Option<Mark> {
     // automatic one, and a turn Node serves has no web decision call: automatic is open only where the rules
     // alone call for the web. Anything else is closed here, as chip OFF was.
     let picked_web = matches!(body.get("turnToolboxes"), JValue::Arr(a) if a.iter().any(|t| t.as_str() == Some("web-search")));
+    // #3992: account/admin tool policy always wins over `webMode: "on"` and `@` mentions.
+    if facts.web_blocked {
+        let off = chat_prepare::tools_mode::WEB_EGRESS_BOXES.to_vec();
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        turns().insert(
+            id,
+            Turn {
+                user: user.to_owned(),
+                off: off.clone(),
+                mentioned: Vec::new(),
+                reason: RefusalReason::AccountBlocked,
+                until: None,
+            },
+        );
+        return Some(Mark {
+            id,
+            off,
+            chip_off: true,
+            ended: false,
+        });
+    }
     let choice = web_need::relayed_choice(
         body.get("webMode").as_str(),
         chip,
@@ -305,6 +351,7 @@ pub fn mark_with(user: &str, body: &[u8], facts: Facts) -> Option<Mark> {
             user: user.to_owned(),
             off: off.clone(),
             mentioned: at_mentions(message),
+            reason: RefusalReason::WebOff,
             until: None,
         },
     );
@@ -349,20 +396,34 @@ fn refused_at(user: &str, name: &str, now: Instant) -> Option<String> {
             .iter()
             .any(|id| offers(id, n))
     };
-    let blocked = turns().values().any(|t| {
-        t.holds(now)
+    let mut reason: Option<RefusalReason> = None;
+    for t in turns().values() {
+        if t.holds(now)
             && (t.user == user || user.is_empty())
             && (t.off.iter().any(|id| offers(id, name))
                 || web_tool_off(name, &t.mentioned, &curated))
-    });
-    blocked.then(|| refusal(name))
+        {
+            reason = match (reason, t.reason) {
+                (Some(RefusalReason::AccountBlocked), _) | (_, RefusalReason::AccountBlocked) => {
+                    Some(RefusalReason::AccountBlocked)
+                }
+                _ => Some(RefusalReason::WebOff),
+            };
+        }
+    }
+    reason.map(|r| refusal_for(name, r))
 }
 
-/// The text of [`refused`] for tool `name`.
-fn refusal(name: &str) -> String {
-    format!(
-        "ERROR: {name} was not run: Web search is off for this message (the Web chip), so nothing was sent to the web."
-    )
+/// The text of [`refused`] for tool `name` and refusal `reason` (#3992: never mentions removed "Web chip").
+fn refusal_for(name: &str, reason: RefusalReason) -> String {
+    match reason {
+        RefusalReason::WebOff => format!(
+            "ERROR: {name} was not run: Web search is off for this message, so nothing was sent to the web. Ask the user to set Web search to On or Auto in the Tools sheet."
+        ),
+        RefusalReason::AccountBlocked => format!(
+            "ERROR: {name} was not run: Web search is not allowed for this account, so nothing was sent to the web."
+        ),
+    }
 }
 
 /// Whether this front refuses core's web calls: core asks it for every MCP call (`NOEVIA_RUST_MCP_CALLS=1`
@@ -438,10 +499,14 @@ fn with_marks(line: &str, marked: bool, turn: &Relayed) -> Option<String> {
         && event.get("public") == &JValue::Undefined
         && public_tool(&name)
         && ran_public(turn, &name);
+    let text = event.get("text").as_str();
     let web_off = marked
         && event.get("reason") == &JValue::Undefined
-        && event.get("text").as_str() == Some(refusal(&name).as_str());
-    if !public && !web_off {
+        && text == Some(refusal_for(&name, RefusalReason::WebOff).as_str());
+    let account_blocked = marked
+        && event.get("reason") == &JValue::Undefined
+        && text == Some(refusal_for(&name, RefusalReason::AccountBlocked).as_str());
+    if !public && !web_off && !account_blocked {
         return None;
     }
     let JValue::Obj(items) = &mut event else {
@@ -454,6 +519,9 @@ fn with_marks(line: &str, marked: bool, turn: &Relayed) -> Option<String> {
         items.retain(|(k, _)| k != "notRun");
         items.push(("notRun".into(), JValue::Bool(true)));
         items.push(("reason".into(), JValue::from("webOff".to_owned())));
+    } else if account_blocked {
+        items.retain(|(k, _)| k != "notRun");
+        items.push(("notRun".into(), JValue::Bool(true)));
     }
     wtf16::stringify(&event)
 }
@@ -637,7 +705,12 @@ impl http_body::Body for Marked {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
@@ -693,6 +766,7 @@ mod tests {
                 Facts {
                     user_off: true,
                     diary_enabled: false,
+                    web_blocked: false,
                 },
                 true,
             ),
@@ -759,6 +833,7 @@ mod tests {
         let facts = Facts {
             user_off: true,
             diary_enabled: false,
+            web_blocked: false,
         };
         let user = format!("{USER}-pick-off");
         let m = mark_with(&user, b, facts).expect("the saved opt-out beats a pick");
@@ -1314,6 +1389,7 @@ mod tests {
             user: USER.to_owned(),
             off: vec!["web-search"],
             mentioned: Vec::new(),
+            reason: RefusalReason::WebOff,
             until,
         };
         let mut map = HashMap::from([
@@ -1337,5 +1413,79 @@ mod tests {
     fn a_body_that_is_not_an_object_is_not_marked() {
         assert!(mark(USER, b"[1]").is_none());
         assert!(mark(USER, b"\xff").is_none());
+    }
+    #[test]
+    fn refusal_text_never_mentions_web_chip_and_points_to_tools_sheet_3992() {
+        let user = format!("{USER}-3992-copy");
+        let m = mark(&user, &body(r#""webMode":"off""#)).expect("marked");
+        let text = refused(&user, "tavily_search").expect("refused");
+        assert!(
+            !text.to_ascii_lowercase().contains("web chip"),
+            "refusal must not mention removed Web chip: {text}"
+        );
+        assert!(
+            text.contains("Tools sheet"),
+            "refusal must point to the Tools sheet: {text}"
+        );
+        assert!(
+            !UNENFORCEABLE.to_ascii_lowercase().contains("web chip")
+                && UNENFORCEABLE.contains("Tools sheet"),
+            "UNENFORCEABLE must point to the Tools sheet: {UNENFORCEABLE}"
+        );
+        m.end();
+    }
+
+    #[test]
+    fn web_mode_on_auto_off_on_relayed_path_without_web_chip_3992() {
+        let user = format!("{USER}-3992-modes");
+        // webMode: "on" with no webChip allows tavily_search and tavily_extract on neutral prompts.
+        assert!(
+            mark(&user, &body(r#""webMode":"on""#)).is_none(),
+            "webMode on with no webChip must not be marked"
+        );
+        // webMode: "auto" with stray webChip: true on neutral prompt stays closed on Node.
+        let stray = mark(&user, &body(r#""webMode":"auto","webChip":true"#))
+            .expect("webMode auto ignores stray webChip: true");
+        assert!(refused(&user, "tavily_search").is_some());
+        assert!(refused(&user, "tavily_extract").is_some());
+        stray.end();
+        // webMode: "off" with stray webChip: true refuses even on web wording.
+        let off = mark(
+            &user,
+            br#"{"message":"What is the latest Rust release?","webMode":"off","webChip":true}"#,
+        )
+        .expect("webMode off marked");
+        assert!(off.chip_off());
+        assert!(refused(&user, "tavily_search").is_some());
+        assert!(refused(&user, "tavily_extract").is_some());
+        off.end();
+    }
+
+    #[test]
+    fn account_web_blocked_wins_over_web_mode_on_and_at_mentions_3992() {
+        let user = format!("{USER}-3992-blocked");
+        let facts = Facts {
+            web_blocked: true,
+            ..Facts::default()
+        };
+        let m = mark_with(
+            &user,
+            br#"{"message":"@web-search @tavily_search latest Rust release","webMode":"on","webChip":true}"#,
+            facts,
+        )
+        .expect("account web block must mark even with webMode on and @ mention");
+        assert!(
+            m.chip_off(),
+            "account block must fail closed when unenforceable"
+        );
+        for tool in ["tavily_search", "tavily_extract", "tavily_research"] {
+            let text = refused(&user, tool).expect("refused");
+            assert!(
+                text.contains("not allowed for this account"),
+                "{tool}: {text}"
+            );
+            assert!(!text.to_ascii_lowercase().contains("web chip"));
+        }
+        m.end();
     }
 }

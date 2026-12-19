@@ -113,11 +113,21 @@ class ComposeTests(unittest.TestCase):
     def test_the_image_names_the_unprivileged_user_and_its_home(self):
         dockerfile = (ROOT / "build/web.Dockerfile").read_text()
         self.assertRegex(dockerfile, r"groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home")
-        self.assertNotRegex(dockerfile, r"(?m)^USER\s", "the image default stays root (restore harness, older compose files)")
+        self.assertRegex(dockerfile, r"(?m)^USER 10001:10001\s*$", "#4317: image default must be unprivileged 10001:10001")
         self.assertRegex(
             dockerfile,
-            r"(?m)^RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/noevia-owner-loop\s*$",
-            "owner-loop state mount point must be pre-created owned by 10001:10001 for fresh named volumes",
+            r"install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop",
+            "home and owner-loop mount points must be pre-created owned by 10001:10001",
+        )
+        self.assertRegex(
+            dockerfile,
+            r"install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data",
+            "default data mount point must be pre-created owned by 10001:10001",
+        )
+        self.assertRegex(
+            dockerfile,
+            r"install -d -o 0 -g 10001 -m 0750 /run/tick-executor",
+            "tick-executor socket mount point must have group 10001",
         )
 
     def override(self, name):
@@ -608,7 +618,7 @@ class RealContainerTests(unittest.TestCase):
 
     def test_weaker_starts_are_refused(self):
         cases = {
-            "a default root container": ([], "running as root"),
+            "a default root container": (["--user", "0:0"], "running as root"),
             "dropped capabilities without no-new-privileges": (["--user", "10001:10001", "--cap-drop", "ALL"], "no-new-privileges"),
             "uid 10001 with the default capabilities": (["--user", "10001:10001", "--security-opt", "no-new-privileges:true"], "CapBnd holds capabilities"),
             "gid 0": (["--user", "10001:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true"], "gid 0"),
@@ -632,7 +642,7 @@ class RealContainerTests(unittest.TestCase):
         self.assertEqual(plain.returncode, 1, "root needs --root")
         more = self.container(self.REDUCED + ["--cap-add", "SETUID"], "bash /t/web-supervisor.sh --check-hardened --root %s" % CODE_ROOT_MASK)
         self.assertEqual(more.returncode, 1, "one capability more than the three")
-        default_root = self.container([], "bash /t/web-supervisor.sh --check-hardened --root %s" % CODE_ROOT_MASK)
+        default_root = self.container(["--user", "0:0"], "bash /t/web-supervisor.sh --check-hardened --root %s" % CODE_ROOT_MASK)
         self.assertEqual(default_root.returncode, 1, "docker's default root set is far wider")
 
     def test_the_phase_1_canary_line_is_what_the_reduced_root_container_prints(self):
@@ -658,7 +668,7 @@ class RealContainerTests(unittest.TestCase):
 
     def test_the_environment_can_only_tighten_never_relax(self):
         # root, wrong capabilities or no NNP stay refused whatever the Code switches say
-        for flags in ([], ["--user", "10001:10001"], self.REDUCED + ["--cap-add", "SETUID"]):
+        for flags in (["--user", "0:0"], ["--user", "10001:10001"], self.REDUCED + ["--cap-add", "SETUID"]):
             with self.subTest(flags=flags):
                 r = self.container(flags + ["-e", "NOEVIA_FEATURE_CODE_HARNESS=false"], "bash /t/web-supervisor.sh --require-hardened --root %s" % CODE_ROOT_MASK
                                    if "--cap-add" in flags else "bash /t/web-supervisor.sh --require-hardened")
@@ -668,22 +678,31 @@ class RealContainerTests(unittest.TestCase):
     def test_the_overlay_gate_command_rejects_an_image_without_the_hardened_pieces(self):
         text = (ROOT / "deploy/examples/overlay-release.sh").read_text()
         cmd = re.search(r"docker run --rm --network none --entrypoint sh \"cowork-web:\$NEW\" -c '([^']+)'", text).group(1)
-        old = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh", self.image, "-c", cmd])
-        self.assertNotEqual(old.returncode, 0, "an image from before this change has neither the user nor the flag")
         with tempfile.TemporaryDirectory() as d:
+            legacy_passwd = pathlib.Path(d) / "passwd.legacy"
+            legacy_passwd.write_text("root:x:0:0:root:/root:/bin/bash\n")
+            legacy_sup = pathlib.Path(d) / "legacy-supervisor.sh"
+            legacy_sup.write_text("#!/usr/bin/env bash\nexit 0\n")
+            old = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--entrypoint", "sh",
+                       "-v", f"{legacy_passwd}:/etc/passwd:ro", "-v", f"{legacy_sup}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
+            self.assertNotEqual(old.returncode, 0, "a pre-#4183 image has neither uid 10001 nor the hardened supervisor")
             passwd = pathlib.Path(d) / "passwd"
             passwd.write_text("noevia:x:10001:10001::/srv/noevia-home:/usr/sbin/nologin\n")
-            new = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
+            # A #4318 image defaults to 10001:10001; root runtime is rejected by id -u/-g check (L1)
+            root_run = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--entrypoint", "sh",
+                            "-v", f"{passwd}:/etc/passwd:ro", "-v", f"{SUPERVISOR}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
+            self.assertNotEqual(root_run.returncode, 0, "overlay gate must reject an image whose default runtime user is root")
+            new = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "10001:10001", "--entrypoint", "sh",
                        "-v", f"{passwd}:/etc/passwd:ro", "-v", f"{SUPERVISOR}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
             self.assertEqual(new.returncode, 0, new.stderr)
             wrong = pathlib.Path(d) / "passwd2"
             wrong.write_text("noevia:x:10002:10002::/srv/noevia-home:/usr/sbin/nologin\n")
-            bad = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
+            bad = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "10001:10001", "--entrypoint", "sh",
                        "-v", f"{wrong}:/etc/passwd:ro", "-v", f"{SUPERVISOR}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
             self.assertNotEqual(bad.returncode, 0, "a user named noevia with another uid does not count")
             stale = pathlib.Path(d) / "stale-supervisor.sh"
             stale.write_text("#!/usr/bin/env bash\n# --require-hardened profile_gate nested_mounts code_mode_detect: only in this comment\ncheck_hardened() { :; }\n")
-            old_script = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
+            old_script = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "10001:10001", "--entrypoint", "sh",
                               "-v", f"{passwd}:/etc/passwd:ro", "-v", f"{stale}:/app/web-supervisor.sh:ro", self.image, "-c", cmd])
             self.assertNotEqual(old_script.returncode, 0, "a supervisor that only mentions the new names in a comment is not the new one")
 

@@ -48,6 +48,7 @@ if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
 fi
 echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
 echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
+echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset}" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
@@ -964,6 +965,11 @@ reset; touch "$work/die-front"
 run UI_PORT=8021 NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_TOKEN_FD=99 NOEVIA_PROJECT_STORE_TOKEN_FILE=/tmp/inherited >/dev/null 2>"$work/err"; rc=$?
 check "store secret arrives via fd with NOEVIA_PROJECT_STORE_TOKEN unset in child env (#4174)" '[ $rc -eq 3 ] && grep -Eq "^node STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && grep -Eq "^front STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && [ "$(sed -n "s/^node STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" = "$(sed -n "s/^front STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" ]'
 
+# Slice 3a nit: an inherited owner-loop secret (any spelling) never reaches Core or the front under the shell supervisor.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 >/dev/null 2>"$work/err"; rc=$?
+check "inherited NOEVIA_OWNER_LOOP_SECRET, _FILE and _FD are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && ! grep -q "inherited-0123" "$work/log"'
+
 reset
 run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode >/dev/null 2>"$work/err"; rc=$?
 check "CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT is refused (#4174)" '[ $rc -eq 2 ] && grep -q "CODE_HARNESS_ENDPOINT" "$work/err" && [ ! -s "$work/log" ]'
@@ -1163,6 +1169,61 @@ check "the secret reached the front (64 chars) so the trace below is about a rea
 check "store_token is unset before Core and the front are started" '[ -n "$unset_line" ] && [ -n "$node_line" ] && [ "$unset_line" -lt "$node_line" ]'
 check "nothing after the unset expands the secret" '[ -n "$unset_line" ] && ! tail -n +"$((unset_line+1))" "$work/xtrace" | grep -qF -- "$secret_value"'
 check "the secret is never exported" '! grep -Eq "^\+* (export|declare -x|typeset -x) .*store_token" "$work/xtrace" && ! grep -Eq "(export|declare -x|typeset -x)[^#]*store_token" "$sup"'
+
+
+# sbstndalton/noevia#4205: NOEVIA_WEB_SUPERVISOR_RUST cutover switch (default OFF, strict, distinct from NOEVIA_RUST_SUPERVISOR).
+cat > "$work/stub-rust-sup" <<'RUSTSUP'
+#!/usr/bin/env bash
+printf 'RUST_SUP_EXEC pid=%s args=%s rust_sw=%s\n' "$$" "$*" "${NOEVIA_WEB_SUPERVISOR_RUST-unset}"
+exit 0
+RUSTSUP
+chmod +x "$work/stub-rust-sup"
+
+# Default OFF (unset, "", 0) runs the shell supervisor, never execs the Rust binary.
+for off_val in "" "0"; do
+  reset; touch "$work/die-front"
+  out="$(run NOEVIA_WEB_SUPERVISOR_RUST="$off_val" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" 2>"$work/err")"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$off_val' stays on shell supervisor (default OFF)" '[ $rc -eq 3 ] && ! grep -q "RUST_SUP_EXEC" <<<"$out" && grep -q "^front " "$work/log"'
+done
+
+# Invalid values refuse (exit 2) without starting anything and without echoing the value.
+for bad in 2 yes true on " 1" "1 " SECRETVALUE4205; do
+  reset
+  run NOEVIA_WEB_SUPERVISOR_RUST="$bad" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$bad' refuses (2), nothing started" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+  if [ "$bad" = SECRETVALUE4205 ]; then
+    check "#4205: invalid NOEVIA_WEB_SUPERVISOR_RUST value is never echoed" '! grep -q SECRETVALUE4205 "$work/err"'
+  fi
+done
+
+# Combining NOEVIA_WEB_SUPERVISOR_RUST=1 with NOEVIA_RUST_SUPERVISOR=1 (or invalid NOEVIA_RUST_SUPERVISOR) refuses (2).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + NOEVIA_RUST_SUPERVISOR=1 refuses (2)" '[ $rc -eq 2 ] && grep -q "cannot be combined with NOEVIA_RUST_SUPERVISOR=1" "$work/err" && [ ! -s "$work/log" ]'
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=bogus NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + invalid NOEVIA_RUST_SUPERVISOR refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1" "$work/err" && [ ! -s "$work/log" ]'
+
+# #4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without the test-only override marker refuses (2), never echoing the value.
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" >/dev/null 2>"$work/err"; rc=$?
+check "#4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without test marker refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err" && [ ! -s "$work/log" ]'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L2: --health also refuses NOEVIA_WEB_SUPERVISOR_BIN without test marker (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=SECRETVAL4250 bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L1: --health refuses malformed NOEVIA_WEB_SUPERVISOR_RUST (2) without echoing value" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1" "$work/err" && ! grep -q "SECRETVAL4250" "$work/err"'
+
+# Missing binary refuses (2) clearly (with explicit test-only marker).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err" && [ ! -s "$work/log" ]'
+
+# NOEVIA_WEB_SUPERVISOR_RUST=1 execs the binary (replacing bash, forwarding --check and --health).
+reset
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --check 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 execs noevia-web-supervisor and forwards --check" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--check rust_sw=1$" <<<"$out"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 --health execs noevia-web-supervisor --health" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--health rust_sw=1$" <<<"$out"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

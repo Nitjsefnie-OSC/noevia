@@ -172,10 +172,11 @@ export const fetchUsers = () => getJson<unknown>('/api/admin/users').then(parseU
 export const createInvitation = (role: 'admin' | 'member' = 'member') => postJson<{ token: string; expiresAt: number }>('/api/admin/invitations', { role });
 export const setUserDisabled = (id: string, disabled: boolean) => putJson<{ ok: true }>(`/api/admin/users/${encodeURIComponent(id)}/disabled`, { disabled });
 export const createRecovery = (id: string) => postJson<{ token: string; expiresAt: number }>(`/api/admin/users/${encodeURIComponent(id)}/recovery`, {});
-export const deleteUser = (id: string, username: string) => apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) }).then(async r => {
+export interface DeleteUserResult { ok: boolean; revokeConfirmed?: boolean; unconfirmedRevokes?: string[]; revokeWarning?: string }
+export const deleteUser = (id: string, username: string): Promise<DeleteUserResult> => apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) }).then(async r => {
   const result = await r.json();
   if (!r.ok) throw new Error(result.error || `Delete failed: ${r.status}`);
-  return result;
+  return result as DeleteUserResult;
 });
 export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
@@ -684,7 +685,7 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
 }
 
 /** #1509: the effort settings for the deployment (no project) or one project, shared in flight. */
-export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; effort: string; mode: string; admin: boolean }> {
+export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; maxEffort?: 'default' | 'low' | 'high'; effort: string; mode: string; admin: boolean }> {
   return cached(REASONING_KEY_PREFIX + (projectId || ''), () => getJson('/api/reasoning-settings' + (projectId ? '?projectId=' + encodeURIComponent(projectId) : '')), REASONING_TTL_MS);
 }
 
@@ -927,6 +928,9 @@ export async function* streamChat(
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;
+  /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
+  trimmedContent?: string;
+  repetitionSource?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */
@@ -1000,6 +1004,8 @@ export async function* streamChat(
         const event = JSON.parse(dataLine.slice(6));
         if (event.type === 'done' || event.type === 'error') completed = true;
         yield event;
+        // #3627: nothing follows a terminal error event; return immediately so `finally` cancels the reader.
+        if (event.type === 'error') return;
       }
     }
   }

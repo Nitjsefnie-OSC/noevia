@@ -52,7 +52,7 @@ test('the connectors list and the Nextcloud permissions: exactly GET /api/connec
 
 test('index.cjs mounts the three refusals before authentication and no longer builds their routes or caches', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
-  const pre = index.indexOf('const preAuth = requestAuth.authenticate(req);');
+  const pre = index.indexOf('const preAuth = requestAuth.authenticate(req)');
   for (const name of ['rust-mcp-directory', 'rust-toolboxes-permitted', 'rust-connectors']) {
     const at = index.indexOf(`require('./${name}.cjs').refuseOwned(req, res, { parseRequestUrl, json })`);
     assert.ok(at > 0 && at < pre, name);

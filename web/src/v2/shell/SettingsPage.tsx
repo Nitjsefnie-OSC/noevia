@@ -214,7 +214,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
   const { theme, setTheme, appearance, setAppearance, mode } = themeState;
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
   const custom = appearance.custom;
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode);
+  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
   const issues = custom ? contrastIssues(custom) : [];
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;

@@ -49,6 +49,22 @@ const wasmFile = process.env.DAV_PARSE_WASM || davParseWasm.DEFAULT_WASM;
 const skipWasm = !fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 const RANK = { none: 0, require: 1, prefetch: 2 };
 const RESHAPED_STAGE2 = 242; // of the 400 frozen service-limit cases, those the 40-character label target caps (noevia#3547)
+// #933 (8db094d97): creative-writing prompts without an explicit diary phrase suppress Stage 1
+// `diary` rules. Exact post-#933 outcomes for all 12 affected cases in the immutable pre-#933 freeze.
+const CREATIVE_DIARY_933 = Object.freeze({
+  403: { d: 'none', s: 'none', c: null, r: 'unsupported', ru: null, q: null, o: null, t: null },
+  604: { d: 'none', s: 'none', c: null, r: 'unconfigured', ru: null, q: null, o: null, t: null },
+  1629: { d: { tool: 'nc_webdav_find_by_name', mode: 'require' }, s: 'decision', c: 0.9984938516281545, r: null, ru: null, q: 'e7e05104b931b9b9', o: 6, t: null },
+  2531: { d: 'none', s: 'none', c: 0.1152988444082439, r: 'low-confidence', ru: null, q: '2554f0631d2b5cdb', o: 2, t: 2 },
+  2625: { d: 'none', s: 'none', c: null, r: 'fallback', ru: null, q: '1d159c0ad03b6a3a', o: 6, t: null },
+  2806: { d: 'none', s: 'none', c: 0.23073436901904643, r: 'low-confidence', ru: null, q: 'e28986e0d8a05d74', o: 4, t: null },
+  2915: { d: 'none', s: 'none', c: 0.1887725570704788, r: 'low-confidence', ru: null, q: '9c6e69948fdaa743', o: 4, t: null },
+  3048: { d: 'none', s: 'none', c: 0.656428744783625, r: 'none', ru: null, q: '0809421c85bf49a9', o: 5, t: null },
+  3367: { d: { tool: 'drive_search_files', mode: 'require' }, s: 'rule', c: null, r: null, ru: 'drive', q: null, o: null, t: null },
+  3452: { d: 'none', s: 'none', c: null, r: 'timeout', ru: null, q: '2676ba927ed4767c', o: 6, t: null },
+  3528: { d: 'none', s: 'none', c: null, r: 'unconfigured', ru: null, q: null, o: null, t: null },
+  3701: { d: 'none', s: 'none', c: null, r: 'error', ru: null, q: '459904935a38a567', o: null, t: null },
+});
 const modeOf = (d) => (d === 'none' ? 'none' : d.mode);
 // Guards a wrong test signature (options passed twice makes node:test take the second object as the body, so the
 // body never runs and the test reports ok): when the module is there, every guarded body must have run.
@@ -151,13 +167,20 @@ async function runFrozen(c) {
 
 test('frozen cases: the gate gives exactly what the live composition gave, and never forces more than the JS alone', { skip: skipWasm }, async () => {
   ran++;
-  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0, reshaped: 0, reshapedWeaker: 0 };
+  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0, reshaped: 0, reshapedWeaker: 0, creativeDiary933: 0 };
   for (const { i, in: c, js, live } of FROZEN.cases) {
     const now = await runFrozen(c);
     const label = `case ${i}: ${JSON.stringify(c.message).slice(0, 120)}`;
+    const creative933 = Object.hasOwn(CREATIVE_DIARY_933, i);
     // #3547: the request differs only where limits were given and the label target capped the options.
-    const reshaped = Boolean(c.limits) && now.q !== live.q;
-    if (reshaped) {
+    const reshaped = !creative933 && Boolean(c.limits) && now.q !== live.q;
+    if (creative933) {
+      count.creativeDiary933++;
+      assert.equal(live.ru, 'diary', label);
+      assert.match(c.message, /tell me a story/i, label);
+      assert.notEqual(now.r, 'impl-fault', label);
+      assert.deepEqual(now, CREATIVE_DIARY_933[i], label);
+    } else if (reshaped) {
       count.reshaped++;
       assert.notEqual(live.q, null, label);
       assert.notEqual(now.q, null, label);
@@ -183,7 +206,7 @@ test('frozen cases: the gate gives exactly what the live composition gave, and n
     assert.notEqual(live.r, 'impl-mismatch', label);
     // Nothing is weaker than the JS alone: not more forced, the same tool, the same arguments when prefetched.
     assert.ok(RANK[modeOf(now.d)] <= RANK[modeOf(js.d)], label);
-    if (now.d !== 'none') {
+    if (!creative933 && now.d !== 'none') {
       assert.equal(now.d.tool, js.d.tool, label);
       if (now.d.mode === 'prefetch') assert.deepEqual(now.d.args, js.d.args, label);
     }
@@ -195,7 +218,7 @@ test('frozen cases: the gate gives exactly what the live composition gave, and n
     if (now.s === 'rule') count.rule++;
     if (now.s === 'decision') count.decision++;
   }
-  assert.deepEqual(count, { total: 4000, sameAsJs: 3978, stricterThanJs: 22, forced: 1700, fault: 101, asked: 1140, rule: 1590, decision: 110, restated: 10, errored: 55, errorSame: 36, reshaped: 55, reshapedWeaker: 0 });
+  assert.deepEqual(count, { total: 4000, sameAsJs: 3966, stricterThanJs: 34, forced: 1690, fault: 101, asked: 1148, rule: 1579, decision: 111, restated: 10, errored: 55, errorSame: 36, reshaped: 55, reshapedWeaker: 0, creativeDiary933: 12 });
 });
 
 // The frozen JS alone, case by case: where the live composition (and so the gate) is stricter than it, it is only

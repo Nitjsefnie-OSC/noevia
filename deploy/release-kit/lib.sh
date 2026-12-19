@@ -79,7 +79,7 @@ kit_bound_stop() {
 }
 
 # Every key a kit.conf may hold (one kit.conf serves every script of a release kit; README.md describes each).
-KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE MIN_AVAILABLE_MEM_KIB WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL WEB_STATE"
+KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE MIN_AVAILABLE_MEM_KIB WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL WEB_STATE NOEVIA_WEB_UID WEB_HARDENING_MODE"
 # kit_conf <file>: reads KEY=VALUE lines of a kit.conf (never sourced: no shell runs from it) into
 # CONF_<KEY> variables. Blank lines and # comments are skipped; an unknown key, a repeated key or a value with a
 # character outside [A-Za-z0-9_./:@+,-] is refused, so a path or id can never carry a command.
@@ -169,6 +169,23 @@ kit_proc_script() {
 
 # .env helpers. env_get <file> <key>: the value of the first KEY= line, or '-' when there is none.
 env_get() { awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); f = 1; exit } END { if (!f) print "-" }' "$1"; }
+# env_get_norm <file> <key> (#3559): value of the last KEY=... assignment (`export ` prefix allowed), normalised like
+# Docker Compose + standalone.rs: strip trailing CR, trim outer whitespace, strip one matched pair of outer single or
+# double quotes, then trim inner whitespace/CR. Prints "-" when absent.
+env_get_norm() {
+  awk -v k="$2" "$KIT_AWK_KV"'{
+    if (!kv($0) || SEP != "=" || K != k) next
+    v = V
+    sub(/\r$/, "", v)
+    sub(/^[ \t\r]+/, "", v); sub(/[ \t\r]+$/, "", v)
+    n = length(v); q = substr(v, 1, 1)
+    if (n >= 2 && (q == "\"" || q == "\x27") && substr(v, n, 1) == q) {
+      v = substr(v, 2, n - 2)
+      sub(/^[ \t\r]+/, "", v); sub(/[ \t\r]+$/, "", v)
+    }
+    last = v; f = 1
+  } END { print f ? last : "-" }' "$1"
+}
 # env_put <file> <key> <value|-> : the file with KEY's line replaced (or appended, or removed for '-'), on stdout.
 env_put() {
   if [ "$3" = - ]; then awk -v k="$2" 'index($0, k "=") != 1' "$1"
@@ -445,14 +462,28 @@ diary_leaves() { echo DIARY_CORPUS_WRITE_IMPL DIARY_CORPUS_PARSE_IMPL DIARY_CORP
 diary_native_keys() { echo DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE DIARY_RUST_STANDALONE; }
 diary_switch_keys() { echo DIARY_MAIN DIARY_RUST_CONFIG DIARY_RUST_EMBEDDING DIARY_RUST_RECOVERY DIARY_RUST_EXCHANGE DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES "$(diary_native_keys)" "$(diary_leaves)"; }
 # diary_legacy_owners <web users dir> <Diary users dir> <DIARY_LEGACY_USER_ID value or ->: how many legacy Diary owners there are
-# (#3483): accounts whose web workspace has migration.json (the front then sends X-Cowork-Legacy-Owner) or the DIARY_LEGACY_USER_ID
-# account, whose Diary tenant directory has no managed-diary.active marker (not on app-managed storage). The standalone Diary
-# (DIARY_RUST_STANDALONE=1) answers every request of such an owner with a fixed 503. Prints the count, never an id; returns 1
-# (and prints nothing) when the web users directory cannot be listed, so a wrong path is never read as "no legacy owner".
+# (#3483, #3559): accounts whose web workspace has migration.json (the front then sends X-Cowork-Legacy-Owner) or the
+# DIARY_LEGACY_USER_ID account, whose Diary tenant directory has no managed-diary.active marker. Note (#3559 N3): this kit
+# checks only managed-diary.active, whereas noevia-diary (legacy_storage::is_managed_tenant_root) treats a tenant as managed
+# when either managed-diary.active exists or managed-diary.db has meta.active='1'. That difference fails in the safe
+# direction: the kit may over-refuse a tenant the Diary already treats as managed, and never under-refuses a legacy owner.
+# Normalises the DIARY_LEGACY_USER_ID argument (strips CR, outer whitespace, one matched outer quote pair, inner whitespace,
+# and lowercases) to match Docker Compose + standalone.rs::legacy_owner_startup_refusal. Prints the count, never an id;
+# returns 1 (and prints nothing) when the web users directory cannot be listed, so a wrong path is never read as "none".
 diary_legacy_owners() {
   local web=$1 diary=$2 legacy=${3:-} d u n=0 seen=" "
   [ -d "$web" ] && [ -r "$web" ] && [ -x "$web" ] || return 1
-  legacy=$(printf '%s' "$legacy" | tr 'A-F' 'a-f')
+  legacy=$(LEGACY_RAW="$legacy" awk 'BEGIN {
+    v = ENVIRON["LEGACY_RAW"]
+    sub(/\r$/, "", v)
+    sub(/^[ \t\r]+/, "", v); sub(/[ \t\r]+$/, "", v)
+    n = length(v); q = substr(v, 1, 1)
+    if (n >= 2 && (q == "\"" || q == "\x27") && substr(v, n, 1) == q) {
+      v = substr(v, 2, n - 2)
+      sub(/^[ \t\r]+/, "", v); sub(/[ \t\r]+$/, "", v)
+    }
+    printf "%s", tolower(v)
+  }')
   for d in "$web"/*/; do
     [ -d "$d" ] || continue
     u=$(basename -- "$d"); u=$(printf '%s' "$u" | tr 'A-F' 'a-f')

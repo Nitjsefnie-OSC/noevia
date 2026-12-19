@@ -117,6 +117,83 @@ mod tls_wire_tests {
                 assert!(io.read(&mut output).await.is_err());
             });
     }
+
+    #[test]
+    fn child_fails_closed_on_external_imds_and_cgnat_when_not_permitted() {
+        let tls = Arc::new(
+            ProductionTls::new()
+                .unwrap_or_else(|_| unreachable!())
+                .0
+                .as_ref()
+                .clone(),
+        );
+        let make_req = |url: &str| Request {
+            method: Method::Get,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body_cap: crate::TEXT_BYTES,
+            attempt_timeout: Duration::from_secs(2),
+            body: zeroize::Zeroizing::new(Vec::new()),
+        };
+        // Pre-DNS refusal: external domain, IPv4 public, IPv6 IMDS, CGNAT, .local are all refused
+        // WITHOUT calling the resolver when allow_external == false.
+        for blocked in [
+            "https://storage.example.com/dav/a.txt",
+            "https://1.1.1.1/dav/a.txt",
+            "http://[fd00:ec2::254]/latest/meta-data", // host-hygiene: allow link-local-ula -- R5-1/R5-5 child IPv6 IMDS test vector
+            "http://100.64.0.5:8080/dav/a.txt", // host-hygiene: allow cgnat-tailnet -- R5-1/R5-5 child CGNAT test vector
+            "http://169.254.169.254/latest/meta-data", // host-hygiene: allow link-local-ula -- R5-1 child IMDS test vector
+            "http://nas.local/dav/a.txt", // host-hygiene: allow local-hostname -- R5-1/R5-4 child local-hostname test vector
+        ] {
+            let called = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&called);
+            let attempt =
+                prepare_dns_checked(make_req(blocked), Arc::clone(&tls), false, |_, _| {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(std::iter::empty::<SocketAddr>())
+                })
+                .unwrap_or_else(|_| unreachable!());
+            assert!(
+                !called.load(Ordering::SeqCst),
+                "resolver must NOT run pre-DNS for {blocked}"
+            );
+            assert!(
+                matches!(attempt.0, OwnedDnsState::Refused(_)),
+                "expected child refusal for {blocked}"
+            );
+        }
+        // Post-DNS refusal: localhost resolving to a public IP must also be refused when !allow_external.
+        let rebound = prepare_dns_checked(
+            make_req("http://localhost:8080/dav/a.txt"),
+            Arc::clone(&tls),
+            false,
+            |_, port| Ok(std::iter::once(SocketAddr::from(([1, 1, 1, 1], port)))),
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert!(matches!(rebound.0, OwnedDnsState::Refused(_)));
+        // Local loopback literal IS allowed when !allow_external.
+        let local = prepare_dns_checked(
+            make_req("http://127.0.0.1:8080/dav/a.txt"),
+            Arc::clone(&tls),
+            false,
+            |_, _| Ok(std::iter::empty::<SocketAddr>()),
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert!(matches!(local.0, OwnedDnsState::Ready { .. }));
+        // Environment-independent CLI arg parser tests (R6-1): absent/other args fail closed;
+        // explicit ALLOW_EXTERNAL_ARG enables external egress.
+        assert!(!child_allows_external_from_args(std::iter::empty::<&str>()));
+        assert!(!child_allows_external_from_args([
+            "--storage-request-child"
+        ]));
+        assert!(!child_allows_external_from_args(["--allow-external=true"]));
+        assert!(child_allows_external_from_args([
+            "--storage-request-child",
+            ALLOW_EXTERNAL_ARG,
+        ]));
+        // Current test binary was not spawned with ALLOW_EXTERNAL_ARG -> fails closed.
+        assert!(!child_allows_external());
+    }
 }
 const STEP: usize = 4096;
 /// The request body: empty for a read, a write's bytes (noevia#2191 round 3), sent as one frame
@@ -377,21 +454,97 @@ struct PreparedTransport {
     identity: Option<rustls::pki_types::ServerName<'static>>,
     cap: usize,
 }
+/// Shared local-only IP predicate enforced inside the storage child when external egress is
+/// disabled or uncertified (R5-1 + R5-5): allows loopback, RFC 1918 private LAN, and RFC 4193
+/// IPv6 ULA excluding the AWS IPv6 IMDS prefix. Refuses IPv4 link-local/IMDS, CGNAT,
+/// `0.0.0.0`, multicast, and all public IPs.
+pub(crate) fn child_ip_is_local(ip: IpAddr) -> bool {
+    let normalized = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    match normalized {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 127
+                || o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            let s = v6.segments();
+            if s[0] == 0xfd00 && s[1] == 0x0ec2 {
+                return false;
+            }
+            (s[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn child_domain_is_strictly_local(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost" || h == "host.docker.internal" // host-hygiene: allow local-hostname -- standard Docker Desktop host alias
+}
+
+/// Explicit child-boundary CLI flag passed from parent to child (R6-1).
+/// Survives `isolated.rs::pump` `command.env_clear()` and cannot be accidentally inherited from
+/// parent environment variables. Absent flag fails CLOSED to local-only addresses inside the child.
+pub const ALLOW_EXTERNAL_ARG: &str = "--allow-external";
+
+/// Returns `true` ONLY when an explicit [`ALLOW_EXTERNAL_ARG`] CLI argument is present.
+/// Absent/other values fail CLOSED (`false`), completely independent of process environment.
+pub fn child_allows_external_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .any(|a| a.as_ref() == std::ffi::OsStr::new(ALLOW_EXTERNAL_ARG))
+}
+
+/// Returns `true` ONLY when the parent spawned the child with [`ALLOW_EXTERNAL_ARG`].
+pub fn child_allows_external() -> bool {
+    child_allows_external_from_args(std::env::args_os().skip(1))
+}
+
 /// Resolve synchronously on the calling owned main thread, outside the runtime.
 /// Std/libc internal allocation is not bounded by our fixed retained slots.
+///
+/// Enforces child-boundary external egress policy (R5-1 + R6-1): fails closed to local-only
+/// addresses whenever [`ALLOW_EXTERNAL_ARG`] was not explicitly passed by the parent.
 pub fn prepare_owned_dns(
     request: Request,
     policy: &ProductionTls,
 ) -> Result<OwnedDnsAttempt, Error> {
     use std::net::ToSocketAddrs;
-    prepare_dns_inner(request, Arc::clone(&policy.0), |host, port| {
-        (host, port).to_socket_addrs()
-    })
+    prepare_dns_checked(
+        request,
+        Arc::clone(&policy.0),
+        child_allows_external(),
+        |host, port| (host, port).to_socket_addrs(),
+    )
 }
+
 // Source-inclusion fixture seam only; no production resolver/config constructor.
+#[allow(dead_code)]
 pub(crate) fn prepare_dns_inner<I: Iterator<Item = SocketAddr>>(
     request: Request,
     tls: Arc<rustls::ClientConfig>,
+    resolver: impl FnOnce(&str, u16) -> io::Result<I>,
+) -> Result<OwnedDnsAttempt, Error> {
+    prepare_dns_checked(request, tls, true, resolver)
+}
+
+pub(crate) fn prepare_dns_checked<I: Iterator<Item = SocketAddr>>(
+    request: Request,
+    tls: Arc<rustls::ClientConfig>,
+    allow_external: bool,
     resolver: impl FnOnce(&str, u16) -> io::Result<I>,
 ) -> Result<OwnedDnsAttempt, Error> {
     if !matches!(
@@ -514,6 +667,17 @@ pub(crate) fn prepare_dns_inner<I: Iterator<Item = SocketAddr>>(
     if std::time::Instant::now() >= deadline {
         return refuse(Phase::Dns, TransportFailure::Timeout);
     }
+    if !allow_external {
+        match literal {
+            Some(ip) if !child_ip_is_local(ip) => {
+                return refuse(Phase::Dns, TransportFailure::Dns);
+            }
+            None if !child_domain_is_strictly_local(identity_host) => {
+                return refuse(Phase::Dns, TransportFailure::Dns);
+            }
+            _ => {}
+        }
+    }
     let addresses = if let Some(ip) = literal {
         collect_addresses(std::iter::once(SocketAddr::new(ip, port)), deadline)
     } else {
@@ -530,6 +694,13 @@ pub(crate) fn prepare_dns_inner<I: Iterator<Item = SocketAddr>>(
         Ok(addresses) => addresses,
         Err(error) => return refuse(Phase::Dns, error),
     };
+    if !allow_external {
+        for endpoint in addresses.slots.iter().take(addresses.count).flatten() {
+            if !child_ip_is_local(endpoint.ip()) {
+                return refuse(Phase::Dns, TransportFailure::Dns);
+            }
+        }
+    }
     if std::time::Instant::now() >= deadline {
         return refuse(Phase::Dns, TransportFailure::Timeout);
     }

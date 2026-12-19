@@ -1214,7 +1214,7 @@ async fn the_hermes_token_file_needs_its_upstream_and_a_private_file() {
     let tok = ("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE", file.clone());
     assert!(base(&[up.clone(), tok.clone()]).is_ok());
     // A token without a Hermes to send it to.
-    let err = base(&[tok.clone()]).err().unwrap();
+    let err = base(std::slice::from_ref(&tok)).err().unwrap();
     assert!(err.contains("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE"), "{err}");
     // A file others can read.
     std::fs::set_permissions(&tf, std::fs::Permissions::from_mode(0o644)).unwrap();

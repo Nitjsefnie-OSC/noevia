@@ -35,7 +35,7 @@ COPY rs/ /src/
 WORKDIR /src
 # Cache mounts: the crates and the compiled third-party dependencies are kept between builds (CI restores them). The find
 # touches every source first, so cargo reuses only dependencies, never an artifact of this tree's own code.
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
     find /src -path /src/target -prune -o -type f -exec touch {} +; \
@@ -51,11 +51,26 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
       if grep -qx 'rust-export = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-export"; fi; \
       if grep -q '^rust-chatgpt-status = ' bins/noevia-server/Cargo.toml; then features="$features,rust-chatgpt-status"; fi; \
       cargo build --release --locked -p noevia-server --features "$features"; \
-      cp target/release/noevia-server /out/noevia-server; \
+      cp target/release/noevia-server /out/noevia-server; rm -f target/release/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
     else \
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
     fi
+
+# The Rust web supervisor (sbstndalton/noevia#4205): rs/bins/web-supervisor, binary noevia-web-supervisor.
+# Built in its own stage with `cargo build --release --locked -p web-supervisor` and nothing else — never
+# `--all-features`, `--all-targets`, or `cargo test` here, so the test-only `tests` feature (and its
+# WEB_SUPERVISOR_TEST_FAIL_HARDENING hook) is never compiled into the shipped binary.
+FROM rust:1.99-slim-bookworm AS web-supervisor
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY rs/ /src/
+WORKDIR /src
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=noevia-web-supervisor-target,target=/src/target \
+    set -e; mkdir -p /out; \
+    find /src -path /src/target -prune -o -type f -exec touch {} +; \
+    cargo build --release --locked -p web-supervisor; \
+    cp target/release/noevia-web-supervisor /out/noevia-web-supervisor; rm -f target/release/noevia-web-supervisor
 
 # The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
 # SHA256SUMS and built alone with its own lock). Installed under /opt/autoengine (binary + rules and the
@@ -65,14 +80,14 @@ FROM rust:1.99-slim-bookworm AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-planner-target,target=/src/vendor/ae-plan/target \
     set -e; mkdir -p /opt/autoengine/share; \
     find /src -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
     if [ -f vendor/ae-plan/Cargo.toml ]; then \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
       cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
-      cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; \
+      cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; rm -f vendor/ae-plan/target/release/ae-plan; \
       cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
 
@@ -123,14 +138,12 @@ WORKDIR /app
 # tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
 # only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.
 RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 && rm -rf /var/lib/apt/lists/* && tini --version
-# sbstndalton/noevia#4183: the unprivileged account the compose `user: "10001:10001"` runs web as. The image's own
-# default stays root (a restore harness and older compose files start it that way); this only gives uid 10001 a
-# passwd entry, because node's os.userInfo() throws for a uid it cannot name, and Docker takes HOME from it. The home
-# directory is not created here: compose mounts a tmpfs on /srv/noevia-home for it. No shell, no login.
+# sbstndalton/noevia#4183, #4317: the unprivileged account (`USER 10001:10001` below) that web runs as by default.
+# Gives uid 10001 a passwd entry (node's os.userInfo() throws for an unnamed uid, and Docker takes HOME from it).
+# No shell, no login. Pre-create runtime mount points with uid/gid 10001 ownership so fresh named volumes and
+# deployments without explicit tmpfs/chown overrides are writable/traversable by 10001:10001.
 RUN groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
-# Owner-loop state mount point (slice 1, default-off): pre-create owned by 10001:10001 so Docker
-# initializes a fresh named volume writable by the non-root web profile.
-RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/noevia-owner-loop
+RUN install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop  && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data  && install -d -o 0 -g 10001 -m 0750 /run/tick-executor
 COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
@@ -151,6 +164,7 @@ COPY --from=build /app/tests/reference ./tests/reference
 # store with no switch; the supervisor refuses to start without it. The rs-less build leaves
 # /out empty and the image without the binary, which the supervisor refuses too.
 COPY --from=front /out/ /usr/local/bin/
+COPY --from=web-supervisor /out/noevia-web-supervisor /usr/local/bin/noevia-web-supervisor
 COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ARG OCI_REVISION=""
@@ -161,8 +175,11 @@ LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
       org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.version="${OCI_VERSION}" \
       org.opencontainers.image.created="${OCI_CREATED}"
+# sbstndalton/noevia#4317: run web unprivileged by default so Config.User is never empty or 0.
+# Root-only one-shots (web-init, web-root.override.yml, web-code-root.override.yml) explicitly set user: "0:0".
+USER 10001:10001
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
-# The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.
+# The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_WEB_SUPERVISOR_RUST=1, noevia-web-supervisor --health; with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.
 HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --retries=3 CMD ["bash", "/app/web-supervisor.sh", "--health"]
 CMD ["bash", "/app/web-supervisor.sh"]

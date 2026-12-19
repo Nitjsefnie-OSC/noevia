@@ -242,7 +242,7 @@ fn diary_bound(caller: &Caller) -> bool {
     let space = caller
         .space_id
         .as_deref()
-        .is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("diary"));
+        .is_some_and(policy_leaves::diary_scope::is_diary_space);
     let extras = caller
         .project
         .as_deref()

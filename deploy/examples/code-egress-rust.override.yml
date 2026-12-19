@@ -4,7 +4,7 @@
 # Merely building this image or observing --capabilities is NOT authenticated readiness.
 #
 # Before activation, explicitly prepare a NEW trusted local CODE_EGRESS_CONTROL_KEY_DIR:
-# canonical absolute path, owner CODE_EGRESS_KEY_UID (web's actual UID, default 0), group
+# canonical absolute path, owner CODE_EGRESS_KEY_UID (web's actual UID, default 10001; set 0 if using web-code-root.override.yml), group
 # CODE_EGRESS_KEY_GID (default 1006), mode 0750, no symlink path components. A preexisting
 # current.key must be regular, single-link, same UID/GID and mode 0440. Web creates/replaces
 # only that key. Neither container creates or repairs this directory or the old grant volume.
@@ -58,7 +58,7 @@ services:
       CODE_EGRESS_BIND: egress-rs-code
       CODE_EGRESS_PORT: ${CODE_EGRESS_PORT:-8040}
       CODE_EGRESS_CONTROL_KEY_FILE: /run/noevia-egress-control/current.key
-      CODE_EGRESS_CONTROL_KEY_UID: "${CODE_EGRESS_KEY_UID:-0}"
+      CODE_EGRESS_CONTROL_KEY_UID: "${CODE_EGRESS_KEY_UID:-10001}"
       CODE_EGRESS_CONTROL_KEY_GID: "${CODE_EGRESS_KEY_GID:-1006}"
       CODE_EGRESS_MAX_CONNECTIONS: ${CODE_EGRESS_MAX_CONNECTIONS:-256}
       CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: ${CODE_EGRESS_MAX_CONNECTIONS_PER_TASK:-64}
@@ -72,12 +72,13 @@ services:
           create_host_path: false
 
   web:
+    group_add: ["${CODE_EGRESS_KEY_GID:-1006}"]
     environment:
       CODE_EGRESS_IMPL: ${CODE_EGRESS_IMPL:-rust}
       CODE_EGRESS_PORT: ${CODE_EGRESS_PORT:-8040}
       CODE_EGRESS_RUST_HOST: egress-rs-code
       CODE_EGRESS_CONTROL_KEY_FILE: /run/noevia-egress-control/current.key
-      CODE_EGRESS_KEY_UID: "${CODE_EGRESS_KEY_UID:-0}"
+      CODE_EGRESS_KEY_UID: "${CODE_EGRESS_KEY_UID:-10001}"
       CODE_EGRESS_KEY_GID: "${CODE_EGRESS_KEY_GID:-1006}"
       # Grant lifetime (absolute, ms): default 2 h, capped at 24 h by the contract.
       CODE_EGRESS_GRANT_LIFETIME_MS: ${CODE_EGRESS_GRANT_LIFETIME_MS:-7200000}

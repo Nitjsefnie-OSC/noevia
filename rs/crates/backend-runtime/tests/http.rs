@@ -147,6 +147,40 @@ async fn actual_loopback_auth_csrf_and_native_chat_store() -> Result<(), Box<dyn
         .await?;
     assert_eq!(forbidden.status(), 403);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // #4222: Diary space variants (incl. NEL, invisible, full-width, dotted İ) are refused (409),
+    // and non-string spaceId values are refused early with 400 before any model call.
+    for space in [
+        "diary",
+        "Diary-notes",
+        "\u{0085}Diary-notes",
+        "\u{200B}Diary",
+        "\u{FF24}\u{FF29}\u{FF21}\u{FF32}\u{FF39}",
+        "D\u{0130}ARY",
+    ] {
+        let refused = client
+            .post(&url)
+            .header("cookie", cookie)
+            .header("x-csrf-token", csrf)
+            .header("origin", "https://noevia.example.test")
+            .header("content-type", "application/json")
+            .body(json!({"chatId":"chat1","message":"synthetic","spaceId":space}).to_string())
+            .send()
+            .await?;
+        assert_eq!(refused.status(), 409, "Diary variant {space:?}");
+    }
+    for bad in [json!(1), json!(true), json!({}), json!(["diary"])] {
+        let refused = client
+            .post(&url)
+            .header("cookie", cookie)
+            .header("x-csrf-token", csrf)
+            .header("origin", "https://noevia.example.test")
+            .header("content-type", "application/json")
+            .body(json!({"chatId":"chat1","message":"synthetic","spaceId":bad}).to_string())
+            .send()
+            .await?;
+        assert_eq!(refused.status(), 400, "non-string spaceId {bad}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let reply = client
         .post(&url)
         .header("cookie", cookie)
