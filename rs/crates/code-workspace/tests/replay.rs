@@ -1950,3 +1950,76 @@ fn legacy_walk_skips_hardlinked_fifo_and_socket() {
     assert_eq!(fs::metadata(&fifo).unwrap().mode() & 0o777, 0o666);
     assert_eq!(fs::metadata(&sock).unwrap().mode() & 0o777, 0o666);
 }
+
+#[test]
+fn chown_dir_fd_restores_mode_under_lock_dirs() {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    if rustix::process::geteuid().as_raw() != 0 {
+        let probe = Command::new("unshare").args(["-r", "true"]).status();
+        match probe {
+            Ok(st) if st.success() => {
+                let exe = std::env::current_exe().expect("current_exe");
+                let st = Command::new("unshare")
+                    .args([
+                        "-r",
+                        "--",
+                        exe.to_str().expect("utf8 exe path"),
+                        "--exact",
+                        "chown_dir_fd_restores_mode_under_lock_dirs",
+                        "--nocapture",
+                    ])
+                    .status()
+                    .expect("run test under unshare -r");
+                assert!(
+                    st.success(),
+                    "chown_dir_fd_restores_mode_under_lock_dirs failed under unshare -r: {st}"
+                );
+                return;
+            }
+            Ok(st) => {
+                eprintln!(
+                    "skipping chown_dir_fd_restores_mode_under_lock_dirs: unshare -r exited {st}"
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!(
+                    "skipping chown_dir_fd_restores_mode_under_lock_dirs: unshare -r unavailable ({e})"
+                );
+                return;
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    let sub = tree.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::set_permissions(&tree, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(sub.join("file.txt"), "hello
+").unwrap();
+    fs::set_permissions(sub.join("file.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+
+    let fd = open(
+        &tree,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    code_workspace::chown_dir_fd(&fd, "tree", Ids { uid: 0, gid: 0 }).unwrap();
+
+    assert_eq!(
+        fs::symlink_metadata(&tree).unwrap().mode() & 0o777,
+        0o755,
+        "lock_dirs must restore tree directory mode instead of leaving 0700"
+    );
+    assert_eq!(
+        fs::symlink_metadata(&sub).unwrap().mode() & 0o777,
+        0o755,
+        "lock_dirs must restore subdirectory mode instead of leaving 0700"
+    );
+}

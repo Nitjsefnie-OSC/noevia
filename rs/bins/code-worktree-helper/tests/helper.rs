@@ -732,3 +732,67 @@ fn h1_peer_gid_mismatch_is_refused() -> TestResult {
     res?;
     Ok(())
 }
+
+#[test]
+fn l1_stale_bind_dirs_cleaned_without_following_symlinks() -> TestResult {
+    let (_td, cfg, _helper) = setup()?;
+    let sock_dir = cfg.socket_path.parent().ok_or("no socket parent")?;
+
+    // Stale staging dir (`.bind-1-0`) with a leftover socket owned by us must be removed.
+    let stale = sock_dir.join(".bind-1-0");
+    fs::create_dir(&stale)?;
+    fs::set_permissions(&stale, fs::Permissions::from_mode(0o700))?;
+    let _stale_sock = UnixListener::bind(stale.join("s"))?;
+    drop(_stale_sock);
+
+    // Symlink named `.bind-link` pointing to an outside directory must NOT be removed or followed.
+    let outside = tempfile::tempdir()?;
+    let keep_file = outside.path().join("keep");
+    fs::write(&keep_file, "ok")?;
+    let sym = sock_dir.join(".bind-link");
+    std::os::unix::fs::symlink(outside.path(), &sym)?;
+
+    // Non-empty `.bind-extra` containing a regular file must be left untouched.
+    let nonempty = sock_dir.join(".bind-extra");
+    fs::create_dir(&nonempty)?;
+    fs::set_permissions(&nonempty, fs::Permissions::from_mode(0o700))?;
+    fs::write(nonempty.join("note"), "leave-me")?;
+
+    let bound = bind_listener(&cfg)?;
+    assert!(!stale.exists(), "stale .bind-1-0 staging dir should be removed");
+    assert!(
+        sym.symlink_metadata().is_ok(),
+        "symlink .bind-* must not be removed"
+    );
+    assert!(keep_file.exists(), "symlink target must not be touched");
+    assert!(
+        nonempty.join("note").exists(),
+        "non-empty .bind-* with regular file must be left untouched"
+    );
+    bound.unlink_if_same();
+    Ok(())
+}
+
+#[test]
+fn l2_peer_gid_checked_independently_when_peer_uid_is_none() -> TestResult {
+    let (_td, mut cfg, _helper) = setup()?;
+    let self_gid = rustix::process::getegid().as_raw();
+    cfg.peer_uid = None;
+    cfg.peer_gid = Some(if self_gid == 12345 { 12346 } else { 12345 });
+    let helper = Arc::new(WorktreeHelper::open(cfg.clone())?);
+    let bound = bind_listener(&cfg)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv = thread::spawn(move || serve(helper, bound, stop_srv));
+
+    let req = format!(
+        "{}\n",
+        json!({"schema_version": 1, "op": "chown_worktree", "token": TEST_TOKEN, "run_id": RUN_ID})
+    );
+    let resp = send_line(&cfg.socket_path, req.as_bytes())?;
+    assert_eq!(resp.get("error"), Some(&json!("peer_gid_mismatch")));
+    stop.store(true, Ordering::Release);
+    let res = srv.join().map_err(|_| "server thread panicked")?;
+    res?;
+    Ok(())
+}
