@@ -70,6 +70,14 @@ services:
     environment:
       VERIFY_SOCKET_GID: "${NOEVIA_WEB_GID:-10001}"
       VERIFY_PEER_UID: "${NOEVIA_WEB_UID:-10001}"
+    # Prevent Docker named-volume copy-up from resetting an empty 0:10001 0750 volume
+    # back to the image directory's default 0:0 0770 on container recreate.
+    volumes:
+      - type: volume
+        source: code-verify-socket
+        target: /run/noevia-verify
+        volume:
+          nocopy: true
 
   web:
     user: "${NOEVIA_WEB_UID:-10001}:${NOEVIA_WEB_GID:-10001}"
