@@ -8,6 +8,7 @@ import argparse
 import http.cookiejar
 import json
 import os
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -124,6 +125,10 @@ def parse_args(argv=None):
     return args
 
 
+def build_kit_conf_cmd(kit_conf):
+    return f"awk -F= {shlex.quote('$1=="WEB_HARDENING_MODE"{print $2}')} {shlex.quote(kit_conf)}"
+
+
 def remote(ssh_target, *cmd):
     return sh(["ssh", "-n", ssh_target, *cmd])
 
@@ -176,7 +181,7 @@ def main(argv=None):
 
     # Determine expected token mode from kit.conf WEB_HARDENING_MODE (unprivileged=440, reduced-root=640)
     if args.kit_conf:
-        rc_k, kit_mode = remote(args.ssh_target, "awk", "-F=", '$1=="WEB_HARDENING_MODE"{print $2}', args.kit_conf)
+        rc_k, kit_mode = remote(args.ssh_target, build_kit_conf_cmd(args.kit_conf))
     else:
         remote_script = (
             f"cur=$(basename \"$(readlink -f {args.app_data_dir}/current)\"); "

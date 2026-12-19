@@ -119,7 +119,7 @@ def main(argv=None):
         # 1. Mint never-expire service token
         st, _, txt = req(admin, cj_a, "POST", "/api/admin/service-tokens", {
             "label": label,
-            "scopes": ["brain:read"],
+            "scopes": ["brain_read"],
             "days": "never",
         })
         created = json.loads(txt) if st in (200, 201) else {}
