@@ -16,7 +16,9 @@
 services:
   web:
     user: "0:0"
+    cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
     command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
     tmpfs: !reset []
     depends_on:

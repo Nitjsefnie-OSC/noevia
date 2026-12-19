@@ -146,8 +146,8 @@ pub(crate) async fn manager(
 ) -> Option<(u16, Value)> {
     let settings = &app.config.model_manager;
     let base = settings.loader_url.as_deref().filter(|u| !u.is_empty())?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = crate::egress::Client::builder()
+        .no_redirects()
         .no_proxy()
         .timeout(deadline)
         .build()

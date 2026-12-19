@@ -11,6 +11,9 @@ const selectorSource = fs.readFileSync(path.join(__dirname, 'native-supervisor-e
 const dockerfile = fs.readFileSync(path.join(__dirname, 'Dockerfile'), 'utf8');
 const image = Object.freeze({
   node: '/usr/local/bin/node',
+  python: '/usr/bin/python3',
+  sessionReaper: '/srv/session-reaper.py',
+  nondumpableAddon: '/srv/nondumpable.node',
   oldSupervisor: '/srv/supervisor.cjs',
   wasmLoader: '/srv/sandbox-bridge-wasm.cjs',
   nativeSupervisor: '/usr/local/libexec/noevia/code-sandbox-supervisor',
@@ -26,6 +29,10 @@ function fixture(t) {
   const events = path.join(root, 'events');
   fs.writeFileSync(files.node, [
     '#!/bin/sh',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
     'if [ "$1" = "-e" ]; then',
     '  printf "preflight\\n" >> "$NOEVIA_TEST_EVENTS"',
     '  [ "$NOEVIA_TEST_PREFLIGHT_FAIL" = 1 ] && exit 9',
@@ -36,10 +43,23 @@ function fixture(t) {
   ].join('\n') + '\n', { mode: 0o555 });
   fs.writeFileSync(files.nativeSupervisor, [
     '#!/bin/sh',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
     'printf "native:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$SANDBOX_BRIDGE_IMPL" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
-  for (const key of ['sessionHelper', 'opencode', 'oldSupervisor', 'wasmLoader']) {
+  fs.writeFileSync(files.python, [
+    '#!/bin/sh',
+    'if [ -n "${GCONV_PATH-}${LOCPATH-}${NLSPATH-}${HOSTALIASES-}${RES_OPTIONS-}${GETCONF_DIR-}${OPENSSL_CONF-}${OPENSSL_MODULES-}${SSL_CERT_FILE-}${NODE_OPTIONS-}${NODE_PATH-}${NODE_EXTRA_CA_CERTS-}${PYTHONSTARTUP-}${PYTHONPATH-}${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}" ]; then',
+    '  printf "leaked-env\\n" >> "$NOEVIA_TEST_EVENTS"',
+    '  exit 9',
+    'fi',
+    'printf "python:%s\n" "$*" >> "$NOEVIA_TEST_EVENTS"',
+    'exit 0',
+  ].join('\n') + '\n', { mode: 0o555 });
+  for (const key of ['sessionHelper', 'sessionReaper', 'nondumpableAddon', 'opencode', 'oldSupervisor', 'wasmLoader']) {
     fs.writeFileSync(files[key], '#!/bin/sh\nexit 0\n', { mode: 0o555 });
   }
   let selector = selectorSource;
@@ -89,6 +109,10 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-session-exec/);
   assert.match(dockerfile, /COPY --chmod=0555 native-supervisor-entrypoint\.sh \/srv\/native-supervisor-entrypoint\.sh/);
   assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
+  assert.match(dockerfile, /^COPY --chmod=0555 session-reaper\.py \/srv\/session-reaper\.py$/m);
+  assert.match(dockerfile, /-Wl,--build-id=none -Wl,-z,relro,-z,now -Wl,-z,noexecstack/);
+  assert.match(dockerfile, /^COPY --from=nondumpable-addon --chmod=0555 \/nondumpable\.node \/srv\/nondumpable\.node$/m);
+  assert.match(dockerfile, /enableNonDumpable\("\/srv\/nondumpable\.node"\)/);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);
@@ -111,10 +135,14 @@ test('default and explicit Node rollback exec the existing supervisor, even with
   f.remove('nativeSupervisor');
   f.remove('sessionHelper');
   for (const mode of [undefined, 'node']) {
-    const env = mode === undefined ? {} : { CODE_SANDBOX_SUPERVISOR_IMPL: mode };
+    const env = {
+      NODE_OPTIONS: '--require=/tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      ...(mode === undefined ? {} : { CODE_SANDBOX_SUPERVISOR_IMPL: mode }),
+    };
     const run = f.run(env);
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.events, ['node:' + f.files.oldSupervisor]);
+    assert.deepEqual(run.events, [`python:-I -S ${f.files.sessionReaper} --supervise-node ${f.files.node} ${f.files.oldSupervisor}`]);
   }
 });
 
@@ -187,4 +215,64 @@ test('symlinked helper is refused before preflight or native start', (t) => {
   const run = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
   assert.equal(run.status, 2);
   assert.deepEqual(run.events, []);
+});
+
+test('node mode refuses missing or symlinked session-reaper without starting supervisor', (t) => {
+  const f = fixture(t);
+  f.remove('sessionReaper');
+  const missing = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(missing.status, 2);
+  assert.deepEqual(missing.events, []);
+
+  fs.chmodSync(f.immutable, 0o755);
+  fs.symlinkSync(f.files.oldSupervisor, f.files.sessionReaper);
+  fs.chmodSync(f.immutable, 0o555);
+  const linked = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(linked.status, 2);
+  assert.deepEqual(linked.events, []);
+});
+
+test('node mode refuses missing or symlinked nondumpable addon without starting supervisor', (t) => {
+  const f = fixture(t);
+  f.remove('nondumpableAddon');
+  const missing = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(missing.status, 2);
+  assert.deepEqual(missing.events, []);
+
+  fs.chmodSync(f.immutable, 0o755);
+  fs.symlinkSync(f.files.oldSupervisor, f.files.nondumpableAddon);
+  fs.chmodSync(f.immutable, 0o555);
+  const linked = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(linked.status, 2);
+  assert.deepEqual(linked.events, []);
+});
+
+test('both node and rust modes scrub startup loader and runtime injection vars (GCONV_PATH, OPENSSL_*, NODE_*, PYTHON*, LD_*)', (t) => {
+  const f = fixture(t);
+  const hostileEnv = {
+    GCONV_PATH: '/tmp/evil-gconv',
+    LOCPATH: '/tmp/evil-loc',
+    NLSPATH: '/tmp/evil-nls',
+    HOSTALIASES: '/tmp/evil-hosts',
+    RES_OPTIONS: 'debug',
+    GETCONF_DIR: '/tmp/evil-getconf',
+    OPENSSL_CONF: '/tmp/evil-openssl.cnf',
+    OPENSSL_MODULES: '/tmp/evil-ossl-mods',
+    SSL_CERT_FILE: '/tmp/evil-ca.pem',
+    NODE_OPTIONS: '--require=/tmp/evil.js',
+    NODE_PATH: '/tmp/evil-node-modules',
+    NODE_EXTRA_CA_CERTS: '/tmp/evil-ca.pem',
+    PYTHONSTARTUP: '/tmp/evil-py.py',
+    PYTHONPATH: '/tmp/evil-py',
+    LD_PRELOAD: '/tmp/evil.so',
+    LD_AUDIT: '/tmp/evil-audit.so',
+    LD_LIBRARY_PATH: '/tmp/evil-lib',
+  };
+  const nodeRun = f.run({ ...hostileEnv, CODE_SANDBOX_SUPERVISOR_IMPL: 'node' });
+  assert.equal(nodeRun.status, 0, nodeRun.stderr);
+  assert.deepEqual(nodeRun.events, [`python:-I -S ${f.files.sessionReaper} --supervise-node ${f.files.node} ${f.files.oldSupervisor}`]);
+
+  const rustRun = f.run({ ...hostileEnv, CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
+  assert.equal(rustRun.status, 0, rustRun.stderr);
+  assert.deepEqual(rustRun.events, ['preflight', 'native:' + f.files.opencode + ':rust']);
 });

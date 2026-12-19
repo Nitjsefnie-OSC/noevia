@@ -343,7 +343,7 @@ pub fn spawn(
 ) -> Option<tokio::task::JoinHandle<()>> {
     let layer = app.feature_context.clone()?;
     let app = Arc::clone(app);
-    Some(tokio::spawn(async move {
+    Some(crate::egress::spawn_in_context(async move {
         tokio::select! {
             () = tokio::time::sleep(GRACE) => {}
             _ = stop.wait_for(|s| *s) => return,

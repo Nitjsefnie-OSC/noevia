@@ -31,6 +31,8 @@ const SLOT_WAIT: Duration = Duration::from_secs(10);
 pub struct RemoteStorage {
     projected: owner_secret::ProjectedConnection,
     program: PathBuf,
+    egress_source: std::sync::Arc<crate::egress::TaintSource>,
+    user: String,
     cancelled: AtomicBool,
     _permit: Permit,
 }
@@ -87,6 +89,14 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: project storage write skipped: the storage endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
+    // R5-1: Diary-tainted tenant cannot write/read external connected storage via ChildTransport.
+    if !crate::egress::url_allowed_for_source(
+        &app.egress_source,
+        Some(authn.user.id.as_str()),
+        &connection.base_url,
+    ) {
+        return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
+    }
     let Some(program) = app.storage_child.clone() else {
         return Opened::Refused(503, BUSY);
     };
@@ -104,6 +114,8 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
     Opened::Dav(Box::new(RemoteStorage {
         projected,
         program,
+        egress_source: std::sync::Arc::clone(&app.egress_source),
+        user: authn.user.id.as_str().to_owned(),
         cancelled: AtomicBool::new(false),
         _permit: permit,
     }))
@@ -113,19 +125,35 @@ impl RemoteStorage {
     fn connection(&self) -> &Connection {
         self.projected.connection()
     }
-    fn transport(&self) -> ChildTransport<'_> {
-        ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
+    /// Re-checks tenant Diary taint on EVERY operation (R6-5(1): prevents mid-session bypass).
+    fn checked_transport(&self) -> Result<ChildTransport<'_>, &'static str> {
+        let conn = self.connection();
+        if !crate::egress::url_allowed_for_source(
+            &self.egress_source,
+            Some(self.user.as_str()),
+            &conn.base_url,
+        ) {
+            return Err(crate::egress::TAINTED_ERR_CODE);
+        }
+        let allow_external = !self
+            .egress_source
+            .is_tainted_blocking(Some(self.user.as_str()));
+        Ok(
+            ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
+                .with_external_egress(allow_external),
+        )
     }
 }
 
 impl ProjectStorage for RemoteStorage {
     fn create_folder(&self, path: &str) -> Result<bool, String> {
-        writes::create_folder(self.connection(), path, &mut self.transport())
+        let mut t = self.checked_transport().map_err(str::to_owned)?;
+        writes::create_folder(self.connection(), path, &mut t)
             .map(|f| f.existed)
             .map_err(|e| e.message)
     }
     fn write_new(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let mut t = self.transport();
+        let mut t = self.checked_transport().map_err(str::to_owned)?;
         let written = writes::write_file(
             self.connection(),
             path,
@@ -140,15 +168,20 @@ impl ProjectStorage for RemoteStorage {
         Ok(())
     }
     fn delete_file(&self, path: &str) -> Result<bool, FileError> {
-        writes::delete_file(self.connection(), path, &mut self.transport()).map_err(|e| FileError {
+        let mut t = self.checked_transport().map_err(|msg| FileError {
+            kind: None,
+            status: 403,
+            message: msg.to_owned(),
+        })?;
+        writes::delete_file(self.connection(), path, &mut t).map_err(|e| FileError {
             kind: failure_kind(&e),
             status: e.status,
             message: e.message,
         })
     }
     fn remove_empty_folder(&self, path: &str) -> Result<(bool, &'static str), String> {
-        writes::remove_empty_folder(self.connection(), path, &mut self.transport())
-            .map_err(|e| e.message)
+        let mut t = self.checked_transport().map_err(str::to_owned)?;
+        writes::remove_empty_folder(self.connection(), path, &mut t).map_err(|e| e.message)
     }
 }
 

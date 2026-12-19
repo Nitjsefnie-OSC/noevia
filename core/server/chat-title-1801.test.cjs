@@ -147,3 +147,37 @@ test('#1801 review: the same field changed on both sides is this process\'s; the
   const disk = P({ chats: [{ id: 'c1', title: 'There', updatedAt: 2, preview: 'p1' }] });
   assert.deepEqual(mergeProject(ours, base, disk).chats, [{ id: 'c1', title: 'Here', updatedAt: 2, preview: 'p1' }]);
 });
+
+test('#3546: setChatTitleAsync awaits async saveProjects/saveFreeChats persistence before resolving', async () => {
+  const { createProjectStore } = require('./projects.cjs');
+  let projectFlushed = false;
+  let freeFlushed = false;
+  const ws = {
+    userId: 'qa-3546',
+    projects: [{ id: 'p1', name: 'QA', chats: [{ id: 'c1', title: 'New task', updatedAt: 1, preview: '' }] }],
+    freeChats: [{ id: 'f1', title: 'QA prompt', updatedAt: 1 }],
+    saveProjects: () => new Promise((resolve) => setTimeout(() => { projectFlushed = true; resolve(); }, 40)),
+    saveFreeChats: () => new Promise((resolve) => setTimeout(() => { freeFlushed = true; resolve(); }, 40)),
+  };
+  const view = (field) => new Proxy([], {
+    get(_t, prop) { const v = ws[field][prop]; return typeof v === 'function' ? v.bind(ws[field]) : v; },
+    set(_t, prop, value) { ws[field][prop] = value; return true; },
+    ownKeys() { return Reflect.ownKeys(ws[field]); },
+    getOwnPropertyDescriptor(_t, prop) { const d = Reflect.getOwnPropertyDescriptor(ws[field], prop); return d && { ...d, configurable: true }; },
+  });
+  const store = createProjectStore({
+    fs, path, rag: {}, storageClient: { isBrowsable: () => false },
+    documentSources: {}, authService: {}, currentWorkspace: () => ws,
+    PROJECTS: view('projects'), FREE_CHATS: view('freeChats'),
+    PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null,
+  });
+  const okP = await store.setChatTitleAsync('p1', 'c1', 'QA Saved Project Title', 'QA prompt');
+  assert.equal(okP, true);
+  assert.equal(projectFlushed, true, 'saveProjects Promise must settle before setChatTitleAsync resolves');
+  assert.equal(ws.projects[0].chats[0].title, 'QA Saved Project Title');
+
+  const okF = await store.setChatTitleAsync(null, 'f1', 'QA Saved Free Title', 'QA prompt');
+  assert.equal(okF, true);
+  assert.equal(freeFlushed, true, 'saveFreeChats Promise must settle before setChatTitleAsync resolves');
+  assert.equal(ws.freeChats[0].title, 'QA Saved Free Title');
+});

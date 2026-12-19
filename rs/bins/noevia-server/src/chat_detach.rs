@@ -346,7 +346,7 @@ pub async fn keep_running<T: Send + 'static>(
 ) -> Option<T> {
     DRAINS.fetch_add(1, Ordering::SeqCst);
     let counted = Counted;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _counted = counted;
         work.await
     })
@@ -393,7 +393,7 @@ pub fn drain_with_error(
     }
     let (tx, rx) = mpsc::channel(CLIENT_FRAMES);
     DRAINS.fetch_add(1, Ordering::SeqCst);
-    tokio::spawn(run(body, tx, d, errored));
+    crate::egress::spawn_in_context(run(body, tx, d, errored));
     Response::from_parts(parts, Body::new(Client(rx)))
 }
 

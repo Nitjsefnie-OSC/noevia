@@ -416,7 +416,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     // the work, not to the connection.
     let app = Arc::clone(app);
     let actor = id.user.id.clone();
-    match tokio::spawn(async move {
+    match crate::egress::spawn_in_context(async move {
         let _one = one;
         run(app, actor).await
     })

@@ -4,7 +4,7 @@
 // synchronized with the FINAL per-request tool list (after template rejection, prefetch drops, and
 // more_tools widening).
 
-const ASSISTANT = 'Noevia';
+const ASSISTANT = 'Novie';
 
 const IDENTITY_ANCHOR =
   'When the owner states a fact about their own setup, believe it.\n';
@@ -186,7 +186,7 @@ function toolsCapabilityBlock(toolsOffered, boundTools = []) {
 
 function part({ model = null, local = false, machine = null, providerLabel = null, toolsOffered = false, boundTools = [] } = {}) {
   const cleanModel = clean(model);
-  const lines = [`You are ${ASSISTANT}, the owner's personal assistant.`];
+  const lines = [`You are ${ASSISTANT}, the owner's personal AI partner living inside Noevia.`];
   let whereLine = null;
   if (local) {
     const cleanMachine = clean(machine);

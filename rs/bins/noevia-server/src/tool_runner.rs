@@ -335,7 +335,7 @@ pub struct Call {
 /// The Diary-touched mark core writes before a Diary tool runs (`diary-scope.cjs` `markDiaryTouched`): an empty file
 /// under the account's folder named for the sha256 of the chat's safe id (the id itself when nothing of it is safe).
 /// Present, or not readable for any reason but absence, is yes.
-fn diary_marked(user_dir: &Path, chat: &str) -> bool {
+pub(crate) fn diary_marked(user_dir: &Path, chat: &str) -> bool {
     use sha2::{Digest, Sha256};
     let safe: String = chat
         .chars()
@@ -847,7 +847,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
             composed.clone(),
             Arc::clone(&stopped),
         );
-        tokio::spawn(async move {
+        crate::egress::spawn_in_context(async move {
             match plan {
                 Plan::Drive { args, .. } => drive(&app, &user, &run, args, composed).await,
                 Plan::PageSave(args) => page_save(&data_dir, &user, &run, &args, composed).await,
@@ -1780,7 +1780,12 @@ mod never_standing_tests {
     fn the_schedule_write_and_the_page_save_are_never_standing_and_reads_are_not() {
         assert!(never_standing_call("schedule_create"));
         assert!(never_standing_call(PAGE_SAVE));
-        for name in ["schedule_preview", "drive_create_file", "diary_append", "get_current_time"] {
+        for name in [
+            "schedule_preview",
+            "drive_create_file",
+            "diary_append",
+            "get_current_time",
+        ] {
             assert!(!never_standing_call(name), "{name}");
         }
     }

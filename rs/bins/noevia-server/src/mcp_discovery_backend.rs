@@ -199,7 +199,7 @@ pub fn warm(app: &Arc<App>) {
     };
     let fail_ttl_ms = timing(&app.config.mcp).fail_ttl_ms.max(0) as u64;
     let source = Arc::clone(&handle.source);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         warm_source(source, fail_ttl_ms).await;
     });
 }
@@ -220,7 +220,7 @@ pub(crate) fn nudge_internal_bound(app: &Arc<App>) {
         return;
     }
     let source = Arc::clone(&handle.source);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _ = source.discover(true).await;
     });
 }

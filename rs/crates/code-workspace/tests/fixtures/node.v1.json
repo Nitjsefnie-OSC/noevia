@@ -1,9 +1,9 @@
 {
  "generator": "crates/code-workspace/tools/gen-fixtures.cjs",
  "sources": {
-  "code-workspace.cjs": "6241fc912ab6ae35be20c2456d47aa48aa68930250163a61c0012e17706bf632"
+  "code-workspace.cjs": "130b84dba0a47a3a6dcd9721d5db50ed3f68b8c3c99ac9d874edc36112c3fe8f"
  },
- "git": "git version 2.39.5",
+ "git": "git version 2.53.0",
  "scenarios": {
   "worktree": [
    {
@@ -97,7 +97,39 @@
       "qa-repo": {
        "refs": "refs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -187,7 +219,39 @@
       "qa-repo": {
        "refs": "refs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -281,7 +345,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -349,7 +445,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -406,7 +534,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -473,7 +633,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -519,7 +711,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -566,7 +790,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -614,7 +870,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -879,7 +1167,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -1003,7 +1323,39 @@
       "qa-repo": {
        "refs": "refs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -1066,7 +1418,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -1145,7 +1529,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000004 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000004\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000004\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -1222,7 +1638,39 @@
       "qa-repo": {
        "refs": "refs/heads/feature/x 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/main 823bb027579e04bd0f510002aef917aa5cdef8cb\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 79fa7c7c15cd8c17b9422d339c2f2e2f3ee4f797\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000004 823bb027579e04bd0f510002aef917aa5cdef8cb\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD 823bb027579e04bd0f510002aef917aa5cdef8cb\nbranch refs/heads/feature/x\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -1454,15 +1902,31 @@
     "taskId": "00000000-0000-4000-8000-000000000001",
     "repo": "repos/qa-empty",
     "result": {
-     "error": {
-      "status": 255,
-      "code": null,
-      "link": null,
-      "message": "Command failed: git worktree add -B noevia/task-00000000-0000-4000-8000-000000000001 <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\n<stderr>"
+     "ok": {
+      "taskId": "00000000-0000-4000-8000-000000000001",
+      "repo": "<BASE>/repos/qa-empty",
+      "branch": "noevia/task-00000000-0000-4000-8000-000000000001",
+      "path": "<BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001",
+      "home": "<BASE>/tenant/code-workspaces/.harness-home/00000000-0000-4000-8000-000000000001",
+      "status": "held",
+      "mode": "clone",
+      "baseSha": null,
+      "baseBranch": "main",
+      "owner": null,
+      "noevia": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "capabilities": [],
+      "domains": [],
+      "pinned": [],
+      "epoch": "qa-epoch-1",
+      "claimedAt": 1000
      }
     },
     "snapshot": {
      "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-empty\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/tenant/code-workspaces/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":null,\"baseBranch\":\"main\",\"owner\":null,\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
       "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-empty\n\tdirectory = <BASE>/repos/qa-empty/.git\n"
      },
      "git": {
@@ -1476,6 +1940,9 @@
       "tenant/code-workspaces/",
       "tenant/code-workspaces/.harness-home/",
       "tenant/code-workspaces/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001/.git/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
       "tenant/code-workspaces/trusted-repositories.gitconfig"
      ],
      "trees": [],
@@ -1501,9 +1968,57 @@
     "ws": "w",
     "taskId": "00000000-0000-4000-8000-000000000001",
     "result": {
-     "ok": null
+     "ok": {
+      "taskId": "00000000-0000-4000-8000-000000000001",
+      "repo": "<BASE>/repos/qa-empty",
+      "branch": "noevia/task-00000000-0000-4000-8000-000000000001",
+      "path": "<BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001",
+      "home": "<BASE>/tenant/code-workspaces/.harness-home/00000000-0000-4000-8000-000000000001",
+      "status": "released",
+      "mode": "clone",
+      "baseSha": null,
+      "baseBranch": "main",
+      "owner": null,
+      "noevia": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "capabilities": [],
+      "domains": [],
+      "pinned": [],
+      "epoch": "qa-epoch-1",
+      "claimedAt": 1000,
+      "releasedAt": 1001,
+      "headSha": null,
+      "error": null
+     }
     },
-    "snapshot": "same"
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-empty\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/tenant/code-workspaces/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"released\",\"mode\":\"clone\",\"baseSha\":null,\"baseBranch\":\"main\",\"owner\":null,\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000,\"releasedAt\":1001,\"headSha\":null,\"error\":null}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-empty\n\tdirectory = <BASE>/repos/qa-empty/.git\n"
+     },
+     "git": {
+      "qa-empty": {
+       "refs": "",
+       "worktrees": "worktree <BASE>/repos/qa-empty\nHEAD 0000000000000000000000000000000000000000\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/.harness-home/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
    }
   ],
   "pins": [
@@ -1671,7 +2186,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1711,7 +2261,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1751,7 +2336,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1793,7 +2413,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1866,7 +2521,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1935,7 +2625,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -1983,7 +2708,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2028,7 +2788,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2103,7 +2898,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2179,7 +3009,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000003\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2230,7 +3095,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000003\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2311,7 +3211,42 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n/.claude/settings.local.json\n/7\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "/.claude/settings.local.json",
+        "/7",
+        ""
+       ]
       },
       "qa-tracks-pin": {
        "refs": "refs/heads/main 7d5d283f3bf0ad781545509d626c8676eca1835f\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 7d5d283f3bf0ad781545509d626c8676eca1835f\n",
@@ -2425,7 +3360,40 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2460,7 +3428,40 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2526,7 +3527,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2573,7 +3610,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2617,7 +3690,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2687,7 +3796,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000003\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2764,7 +3909,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -2877,7 +4058,43 @@
       "qa-repo": {
        "refs": "refs/heads/main b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000002 b160e757f21f1619064c06748af2671ac30b00f7\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 b160e757f21f1619064c06748af2671ac30b00f7\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000002\nHEAD b160e757f21f1619064c06748af2671ac30b00f7\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000002\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n\n# noevia: harness state, not the task's work\n/.claude/settings.local.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        "",
+        "# noevia: harness state, not the task's work",
+        "/.claude/settings.local.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5271,7 +6488,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5361,7 +6611,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5405,7 +6688,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5457,7 +6773,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/main\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5567,7 +6916,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/main\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5792,7 +7174,40 @@
       "qa-repo": {
        "refs": "refs/heads/main d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5902,7 +7317,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -5983,7 +7431,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6080,7 +7561,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6133,7 +7647,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 2aff18ae78e2fb79853b5f76ba280449121460da\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000001\nHEAD 2aff18ae78e2fb79853b5f76ba280449121460da\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000001\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6208,7 +7755,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 2aff18ae78e2fb79853b5f76ba280449121460da\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6295,7 +7875,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 2aff18ae78e2fb79853b5f76ba280449121460da\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\nworktree <BASE>/tenant/code-workspaces/00000000-0000-4000-8000-000000000003\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\nbranch refs/heads/noevia/task-00000000-0000-4000-8000-000000000003\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6360,7 +7973,40 @@
       "qa-repo": {
        "refs": "refs/heads/main 1422655800a4e54e3cd1b48481c0a5a101e1e1c6\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 2aff18ae78e2fb79853b5f76ba280449121460da\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000003 d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\n",
        "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD d9134232f9ccb2615dd20c5fe6ae8523c283a9ea\ndetached\n\n",
-       "exclude": "\n# noevia: harness state, not the task's work\n.cache/\n.config/\n.local/\n.opencode/\n.claude/\n.codex/\n.qwen/\n.pi/\n.dsh/\nopencode.json\nopencode.jsonc\n.aider*\nnode_modules/.cache/\n/opencode.json\n"
+       "exclude": [
+        "",
+        "# noevia: harness state, not the task's work",
+        ".cache/",
+        ".config/",
+        ".local/",
+        ".opencode/",
+        ".claude/",
+        ".codex/",
+        ".qwen/",
+        ".pi/",
+        ".dsh/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider*",
+        "node_modules/.cache/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".tox/",
+        ".nox/",
+        ".hypothesis/",
+        ".coverage",
+        "*.egg-info/",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        ".parcel-cache/",
+        ".turbo/",
+        ".DS_Store",
+        "/opencode.json",
+        ""
+       ]
       }
      },
      "tenant": [
@@ -6405,6 +8051,505 @@
       "ok": false,
       "code": "no_base_branch",
       "reason": "The task did not fork from a named branch, so there is nothing to fast-forward."
+     }
+    },
+    "snapshot": "same"
+   }
+  ],
+  "bytecode-exclude": [
+   {
+    "op": "repo",
+    "name": "qa-repo",
+    "files": {
+     "README.md": "scratch\n",
+     "tracked.pyc": "old\n",
+     ".gitignore": "!keep.pyc\n"
+    },
+    "snapshot": {
+     "records": {},
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [],
+     "trees": [],
+     "outside": [],
+     "modes": {
+      "root": null,
+      "homes": null
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "ws",
+    "name": "c",
+    "epoch": "qa-epoch-1",
+    "treeRoot": "trees",
+    "owner": "self",
+    "snapshot": "same"
+   },
+   {
+    "op": "clock",
+    "t": 1000,
+    "snapshot": "same"
+   },
+   {
+    "op": "claim",
+    "ws": "c",
+    "taskId": "00000000-0000-4000-8000-000000000001",
+    "repo": "repos/qa-repo",
+    "result": {
+     "ok": {
+      "taskId": "00000000-0000-4000-8000-000000000001",
+      "repo": "<BASE>/repos/qa-repo",
+      "branch": "noevia/task-00000000-0000-4000-8000-000000000001",
+      "path": "<BASE>/trees/00000000-0000-4000-8000-000000000001",
+      "home": "<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001",
+      "status": "held",
+      "mode": "clone",
+      "baseSha": "18257958b5d2d518c7f8e9304287f292ba4d5e75",
+      "baseBranch": "main",
+      "owner": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "noevia": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "capabilities": [],
+      "domains": [],
+      "pinned": [],
+      "epoch": "qa-epoch-1",
+      "claimedAt": 1000
+     }
+    },
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "dir",
+    "path": "trees/00000000-0000-4000-8000-000000000001/__pycache__",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "dir",
+    "path": "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/add.py",
+    "text": "def add(a, b): return a + b\n",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/add.py",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/__pycache__/add.cpython-311.pyc",
+    "text": "bytecode",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/add.cpython-311.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/add.py",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/state",
+    "text": "cache",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/state",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/add.cpython-311.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/add.py",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/loose.pyc",
+    "text": "bc",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/state",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/add.cpython-311.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/add.py",
+      "trees/00000000-0000-4000-8000-000000000001/loose.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/keep.pyc",
+    "text": "unignored\n",
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"held\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/",
+      "trees/.harness-home/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/",
+      "trees/00000000-0000-4000-8000-000000000001/.git/",
+      "trees/00000000-0000-4000-8000-000000000001/.gitignore",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/",
+      "trees/00000000-0000-4000-8000-000000000001/.pytest_cache/v/state",
+      "trees/00000000-0000-4000-8000-000000000001/README.md",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/",
+      "trees/00000000-0000-4000-8000-000000000001/__pycache__/add.cpython-311.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/add.py",
+      "trees/00000000-0000-4000-8000-000000000001/keep.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/loose.pyc",
+      "trees/00000000-0000-4000-8000-000000000001/tracked.pyc"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "write",
+    "path": "trees/00000000-0000-4000-8000-000000000001/tracked.pyc",
+    "text": "updated\n",
+    "snapshot": "same"
+   },
+   {
+    "op": "release",
+    "ws": "c",
+    "taskId": "00000000-0000-4000-8000-000000000001",
+    "result": {
+     "ok": {
+      "taskId": "00000000-0000-4000-8000-000000000001",
+      "repo": "<BASE>/repos/qa-repo",
+      "branch": "noevia/task-00000000-0000-4000-8000-000000000001",
+      "path": "<BASE>/trees/00000000-0000-4000-8000-000000000001",
+      "home": "<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001",
+      "status": "released",
+      "mode": "clone",
+      "baseSha": "18257958b5d2d518c7f8e9304287f292ba4d5e75",
+      "baseBranch": "main",
+      "owner": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "noevia": {
+       "uid": "<uid>",
+       "gid": "<gid>"
+      },
+      "capabilities": [],
+      "domains": [],
+      "pinned": [],
+      "epoch": "qa-epoch-1",
+      "claimedAt": 1000,
+      "releasedAt": 1001,
+      "headSha": "1306177fac968d2a13f6bfae1ddaec6aa9cd8093",
+      "error": null
+     }
+    },
+    "snapshot": {
+     "records": {
+      "00000000-0000-4000-8000-000000000001.json": "{\"taskId\":\"00000000-0000-4000-8000-000000000001\",\"repo\":\"<BASE>/repos/qa-repo\",\"branch\":\"noevia/task-00000000-0000-4000-8000-000000000001\",\"path\":\"<BASE>/trees/00000000-0000-4000-8000-000000000001\",\"home\":\"<BASE>/trees/.harness-home/00000000-0000-4000-8000-000000000001\",\"status\":\"released\",\"mode\":\"clone\",\"baseSha\":\"18257958b5d2d518c7f8e9304287f292ba4d5e75\",\"baseBranch\":\"main\",\"owner\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"noevia\":{\"uid\":\"<uid>\",\"gid\":\"<gid>\"},\"capabilities\":[],\"domains\":[],\"pinned\":[],\"epoch\":\"qa-epoch-1\",\"claimedAt\":1000,\"releasedAt\":1001,\"headSha\":\"1306177fac968d2a13f6bfae1ddaec6aa9cd8093\",\"error\":null}",
+      "trusted-repositories.gitconfig": "[safe]\n\tdirectory = <BASE>/repos/qa-repo\n\tdirectory = <BASE>/repos/qa-repo/.git\n"
+     },
+     "git": {
+      "qa-repo": {
+       "refs": "refs/heads/main 18257958b5d2d518c7f8e9304287f292ba4d5e75\nrefs/heads/noevia/task-00000000-0000-4000-8000-000000000001 1306177fac968d2a13f6bfae1ddaec6aa9cd8093\n",
+       "worktrees": "worktree <BASE>/repos/qa-repo\nHEAD 18257958b5d2d518c7f8e9304287f292ba4d5e75\nbranch refs/heads/main\n\n",
+       "exclude": null
+      }
+     },
+     "tenant": [
+      "tenant/code-workspaces/",
+      "tenant/code-workspaces/00000000-0000-4000-8000-000000000001.json",
+      "tenant/code-workspaces/trusted-repositories.gitconfig"
+     ],
+     "trees": [
+      "trees/.harness-home/"
+     ],
+     "outside": [],
+     "modes": {
+      "root": "700",
+      "homes": "755"
+     },
+     "pwned": false
+    }
+   },
+   {
+    "op": "change",
+    "ws": "c",
+    "taskId": "00000000-0000-4000-8000-000000000001",
+    "result": {
+     "ok": {
+      "baseSha": "18257958b5d2d518c7f8e9304287f292ba4d5e75",
+      "headSha": "1306177fac968d2a13f6bfae1ddaec6aa9cd8093",
+      "files": [
+       {
+        "path": "add.py",
+        "patch": "diff --git a/add.py b/add.py\nnew file mode 100644\nindex 0000000..9bc8bf7\n--- /dev/null\n+++ b/add.py\n@@ -0,0 +1 @@\n+def add(a, b): return a + b"
+       },
+       {
+        "path": "keep.pyc",
+        "patch": "diff --git a/keep.pyc b/keep.pyc\nnew file mode 100644\nindex 0000000..4afa460\n--- /dev/null\n+++ b/keep.pyc\n@@ -0,0 +1 @@\n+unignored"
+       },
+       {
+        "path": "tracked.pyc",
+        "patch": "diff --git a/tracked.pyc b/tracked.pyc\nindex 3367afd..519c15e 100644\n--- a/tracked.pyc\n+++ b/tracked.pyc\n@@ -1 +1 @@\n-old\n+updated"
+       }
+      ],
+      "truncated": false
      }
     },
     "snapshot": "same"

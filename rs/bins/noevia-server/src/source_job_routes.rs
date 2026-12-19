@@ -137,16 +137,19 @@ pub(crate) fn with_storage<T>(
     authn: &server_auth::Identity,
     f: impl FnOnce(&server_projects::source_storage::Storage<'_>) -> T,
 ) -> T {
-    #[cfg(feature = "rust-storage-browse")]
-    {
-        let opened = crate::source_storage_io::open(app, authn);
-        f(&opened.storage())
-    }
-    #[cfg(not(feature = "rust-storage-browse"))]
-    {
-        let _ = (app, authn);
-        f(&server_projects::source_storage::Storage::None)
-    }
+    let ctx = crate::egress::EgressContext::for_tenant(app, &authn.user.id);
+    crate::extraction::with_blocking_egress_context(Some(ctx), || {
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            let opened = crate::source_storage_io::open(app, authn);
+            f(&opened.storage())
+        }
+        #[cfg(not(feature = "rust-storage-browse"))]
+        {
+            let _ = (app, authn);
+            f(&server_projects::source_storage::Storage::None)
+        }
+    })
 }
 
 /// The hold of an automatic sync (before a job exists), or none.
@@ -346,7 +349,7 @@ pub async fn run_sync(
     work: Work,
 ) -> Response<Body> {
     let app = Arc::clone(app);
-    tokio::spawn(run_sync_task(app, authn, account, work))
+    crate::egress::spawn_in_context(run_sync_task(app, authn, account, work))
         .await
         .unwrap_or_else(|_| reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true))
 }
@@ -414,7 +417,7 @@ pub async fn start(
 ) -> Response<Body> {
     let (reply, answer) = tokio::sync::oneshot::channel();
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         operate(app, authn, account, work, regate, reply).await;
     });
     answer

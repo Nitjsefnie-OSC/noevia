@@ -210,6 +210,13 @@ pub async fn serve(
     // `/browser/{task}/cancel` (`/browser/cancel`, without a task, is a start in core's pattern).
     let cancel =
         method == "POST" && target.task.is_some() && target.action.as_deref() == Some("cancel");
+    // R3-1: Refuse starting or driving external browser tasks while this tenant is Diary-tainted.
+    if !cancel
+        && method == "POST"
+        && crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let facts = match task_routes::browser_flag(app, &user, admin).await {
         // Core cannot be asked: a cancel of a task this front runs for this admin's workspace still
         // goes ahead (sbstndalton/noevia#2698), so a running browser session stays stoppable while

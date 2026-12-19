@@ -25,6 +25,7 @@ struct Proof {
 }
 /// Whether Node is PROVEN absent right now (the front's node_presence.rs): `true` only on that proof, never on
 /// a timeout or any other doubt.
+pub type EgressGuard = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub type NodeAbsent = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
 >;
@@ -44,6 +45,7 @@ pub struct Http {
     /// defer the outbox and media workers.
     local: bool,
     client: Client,
+    egress_guard: Option<EgressGuard>,
     loader: Option<Url>,
     loader_token: Option<Zeroizing<String>>,
     inference: Url,
@@ -144,6 +146,7 @@ impl Http {
             inference: url(inference)?,
             inference_token: inference_token.map(Zeroizing::new),
             kept: Default::default(),
+            egress_guard: None,
         })
     }
     pub fn loader_configured(&self) -> bool {
@@ -160,6 +163,10 @@ impl Http {
     /// noevia#3259: every local proof (this front runs without Node) additionally needs `absent` to say Node
     /// is provably not there, so a Node that appears beside the front-only owner stops it instead of running a
     /// second owner.
+    pub fn with_egress_guard(mut self, guard: EgressGuard) -> Self {
+        self.egress_guard = Some(guard);
+        self
+    }
     pub fn with_node_check(mut self, absent: NodeAbsent) -> Self {
         self.node_absent = Some(absent);
         self
@@ -201,6 +208,11 @@ impl Http {
         timeout: Duration,
         cap: usize,
     ) -> Result<(u16, Value), String> {
+        if let Some(guard) = &self.egress_guard {
+            if !guard(url.as_str()) {
+                return Err("diary_tainted_external_refused".into());
+            }
+        }
         let operation = async {
             let host = url.host_str().ok_or_else(err)?;
             let host = host.trim_matches(['[', ']']);

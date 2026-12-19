@@ -274,7 +274,7 @@ pub(crate) fn cached_models(app: &App) -> Option<Vec<JValue>> {
 pub struct Loader {
     base: Option<String>,
     token: Option<String>,
-    client: reqwest::Client,
+    client: crate::egress::Client,
 }
 // Config is Debug, but neither the configured URL nor its token may enter diagnostics.
 impl std::fmt::Debug for Loader {
@@ -291,8 +291,8 @@ impl Loader {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.trim_end_matches('/').to_owned()),
             token: get("MODEL_LOADER_TOKEN").filter(|v| !v.is_empty()),
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            client: crate::egress::Client::builder()
+                .no_redirects()
                 .no_proxy()
                 .build()
                 .map_err(|_| "model scan client unavailable".to_owned())?,

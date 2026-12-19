@@ -35,7 +35,10 @@ const COMMITTER = Object.freeze({ name: 'noevia', email: 'noevia@localhost' });
 // None of it is the task's work, and a real run committed thousands of such files — a sqlite
 // database and a nested git repository among them — into the branch.
 const HARNESS_LEAVINGS = ['.cache/', '.config/', '.local/', '.opencode/', '.claude/', '.codex/', '.qwen/', '.pi/', '.dsh/',
-  'opencode.json', 'opencode.jsonc', '.aider*', 'node_modules/.cache/'];
+  'opencode.json', 'opencode.jsonc', '.aider*', 'node_modules/.cache/',
+  '__pycache__/', '*.py[cod]', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/',
+  '.tox/', '.nox/', '.hypothesis/', '.coverage', '*.egg-info/',
+  '.eslintcache', '*.tsbuildinfo', '.parcel-cache/', '.turbo/', '.DS_Store'];
 const BRANCH_PREFIX = 'noevia/task-';
 const BRANCH_NAME_OK = (name) => /^[\w./-]+$/.test(name) && !name.includes('..') && !name.startsWith('-');
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
