@@ -90,11 +90,11 @@ test('the classic client is gone: no classic entry, config or page is left, and 
 
 test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
-  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants'\]/);
+  // Mobile bottom bar (L38 PR 4): Agents, Chat, Diary and More, the same in every mode; Projects sits under More with the other surfaces.
+  assert.match(shell, /const PHONE_TABS = \[/);
+  assert.match(shell, /data-phone-tab="more"/);
   assert.match(shell, /More/);
 });
 
@@ -155,16 +155,14 @@ test('rail sections reorder with Move Up / Move Down and drag, and hide individu
   const { DEFAULT_LAYOUT, moveRailSection, reorderRail, setRailVisible, visibleRailSections } = layoutModel();
   const ids = (rail) => rail.map((e) => e.id);
   const rail = DEFAULT_LAYOUT.rail;
-  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents']);
-  assert.deepEqual(ids(moveRailSection(rail, 'recents', -1)), ['quick', 'surfaces', 'recents', 'projects']);
-  assert.deepEqual(ids(moveRailSection(rail, 'quick', 1)), ['surfaces', 'quick', 'projects', 'recents']);
-  assert.equal(moveRailSection(rail, 'quick', -1), rail, 'the top section cannot move up');
+  assert.deepEqual(ids(rail), ['projects', 'recents'], 'the Chat list has two movable sections (L38 PR 3: Quick actions and Surfaces went with the pages they listed)');
+  assert.deepEqual(ids(moveRailSection(rail, 'recents', -1)), ['recents', 'projects']);
+  assert.equal(moveRailSection(rail, 'projects', -1), rail, 'the top section cannot move up');
   assert.equal(moveRailSection(rail, 'recents', 1), rail, 'the bottom section cannot move down');
-  assert.deepEqual(ids(reorderRail(rail, 3, 0)), ['recents', 'quick', 'surfaces', 'projects']);
-  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents'], 'helpers do not mutate');
+  assert.deepEqual(ids(reorderRail(rail, 1, 0)), ['recents', 'projects']);
+  assert.deepEqual(ids(rail), ['projects', 'recents'], 'helpers do not mutate');
   const hidden = setRailVisible(rail, 'projects', false);
-  assert.deepEqual(visibleRailSections(hidden), ['quick', 'surfaces', 'recents']);
-  assert.deepEqual(visibleRailSections(reorderRail(hidden, 3, 0), true), ['quick', 'surfaces'], 'collapsed rail draws icon sections only');
+  assert.deepEqual(visibleRailSections(hidden), ['recents']);
 });
 
 test('a stored layout is normalized: bad values fall back, rail ids dedupe and missing ones return', () => {
@@ -175,9 +173,9 @@ test('a stored layout is normalized: bad values fall back, rail ids dedupe and m
     modeSwitch: 'topbar', suggestions: 'nope', quickPills: 'hide', inspector: 'pinned', density: 'compact',
   });
   assert.deepEqual(l.rail, [
-    { id: 'recents', visible: false }, { id: 'quick', visible: true }, { id: 'surfaces', visible: true }, { id: 'projects', visible: true },
+    { id: 'recents', visible: false }, { id: 'projects', visible: true },
   ]);
-  assert.equal(l.modeSwitch, 'topbar');
+  assert.equal('modeSwitch' in l, false, 'the Chat | Agent switcher setting is gone; an old stored value is ignored');
   assert.equal(l.suggestions, 'show');
   assert.equal(l.quickPills, 'hide');
   assert.equal(l.inspector, 'pinned');
@@ -197,7 +195,8 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
-  assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
+  assert.match(settings, /appearancePage && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
+  assert.match(settings, /const appearancePage = isMobile \? activeGroup === 'appearance' : view\.page === 'Appearance' \|\| view\.page === 'Layout';/);
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
   assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.restoreDefaults/);
   assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
@@ -215,26 +214,24 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.match(read('shell', 'layout.ts'), /usePref<Layout>\('layout'/, 'layout persists as noevia.v2.layout');
   assert.match(read('shell', 'layout.ts'), /ds\.density = 'compact'/);
   assert.ok(tokens.includes(':root[data-density="compact"] {'));
-  assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail, collapsed\)/);
+  assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail\)/);
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /center=\{segmentInTopbar \? <ModeSegment \/> : undefined\}/);
-  assert.match(chat, /layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
+  assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
-  assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
+  assert.match(read('shell', 'SurfaceLayout.tsx'), /<QuickToggles \/>/, 'the Engine pill is always drawn: it is the one way into Engine');
+  assert.doesNotMatch(read('shell', 'SurfaceLayout.tsx'), /quickPills/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
 });
 
 // Agents hub + parity pass (2026-11-28).
 test('the rail offers no Daily brief or Spaces entry, one desktop Settings control, and links to Diary only as the Diary surface', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  const actions = rail.slice(rail.indexOf('const TOP_ACTIONS'), rail.indexOf('];', rail.indexOf('const TOP_ACTIONS')));
-  assert.doesNotMatch(actions, /brief/i);
-  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
+  assert.doesNotMatch(rail, /brief/i);
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
-  assert.match(rail, /<AccountRow collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'the desktop rail passes no gear');
-  assert.match(actions, /id: 'scheduled', label: 'rail\.scheduled', icon: Clock, to: 'agents', sub: 'tasks'/);
-  assert.doesNotMatch(actions, /'diary'/);
-  assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
+  assert.match(rail, /<ProfileButton collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'one profile button, no Settings row and no gear');
+  assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
+  // Diary's own list (Journal, Files) is the one place the rail links into Diary, and only while you are in Diary.
+  assert.doesNotMatch(rail.replace(/function DiaryList[\s\S]*?\n}\n/, '').replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
   const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
   assert.doesNotMatch(diary, /brief/i, 'Diary stays a personal journal');
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
@@ -242,50 +239,18 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   assert.match(routes, /export function useSubroute\(\)/);
 });
 
-test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', () => {
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /export const AGENT_TABS = \['feed', 'tasks', 'outputs', 'access'\] as const/);
-  assert.match(agents, /: tabs\[0\];/, 'the first tab is the default: Feed with the switch on or the backend answering');
-  assert.match(agents, /unfinished \? AGENT_TABS/, 'Feed leads AGENT_TABS');
-  for (const tab of ['feed', 'tasks', 'outputs', 'access']) assert.match(agents, new RegExp(`<TabsContent value="${tab}"`));
-  // The sample parts below show with "Show unfinished features" on (tests/client/v2-unfinished.test.cjs checks the off view).
-  // Feed: channel pills, proactive cards, AG-UI approvals, inline harness chooser kept.
-  assert.match(agents, /agents\.ch\.everything/);
-  assert.match(agents, /t\('agents\.ch\.new'\)/);
-  assert.match(agents, /t\('agents\.openBrowser'\)/);
-  assert.match(agents, />\{t\('agents\.approve'\)\}<\/button>[\s\S]*>\{t\('agents\.deny'\)\}<\/button>/);
-  assert.match(agents, /<HarnessChooser/);
-  // Tasks: filters, statuses with the amber half-dot, quick add.
-  for (const f of ['fToday', 'fAll', 'fResolved', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
-  assert.match(agents, /running: 'agents\.state\.running', 'needs-input': 'agents\.state\.needsInput', queued: 'agents\.state\.queued', done: 'agents\.state\.done',\s+failed: 'agents\.state\.failed', cancelled: 'agents\.state\.cancelled'/);
-  assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
-  assert.match(agents, /placeholder=\{t\('agents\.tasks\.addPlaceholder'\)\}/);
-  // Outputs open in the inspector; Access lists the vault as never in model context.
-  assert.match(agents, /openInspector\('output'\)/);
-  assert.match(agents, /t\('agents\.access\.vault'\)/);
-  assert.match(agents, /t\('agents\.access\.suggested'\)/);
-  assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
-  assert.match(agents, /t\('agents\.desktop\.start'\)/);
-  assert.match(agents, /t\('agents\.desktop\.end'\)/);
-  const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
-  assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
-  for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {
-    assert.match(mock, new RegExp(`title: '${g}'`), g);
-  }
-  assert.match(mock, /Morning briefing/);
-});
-
-test('legacy parity: chat search, pin, rename, move, export, archive and delete; web search and connectors in the composer', () => {
+test('legacy parity: chat search, pin, rename, move, export, archive and delete; the Tools sheet in the composer', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   for (const label of ["t('rail.unpin') : t('rail.pin')", 'rail.rename', 'rail.exportMarkdown', 'rail.moveToProject', "t('rail.unarchive') : t('rail.archive')", "t('common.delete')", 'rail.archivedChats', 'rail.searchChats']) {
     assert.ok(rail.includes(label), label);
   }
   assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>\{t\('common\.delete'\)\}<\/AlertDialogAction>/, 'delete asks first');
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composer, /useWebChip\(chatId, home\)/);
-  assert.doesNotMatch(composer, /usePref\('webSearch'/);
-  assert.match(composer, /Connectors \(MCP\)/);
-  assert.match(composer, /Add files/);
+  // L38 PR 7b: one Tools button (no Web chip, no + menu); attach is the paperclip, and the Tools sheet links to the connections.
+  assert.doesNotMatch(composer, /useWebChip|usePref\('webSearch'|Connectors \(MCP\)|Add files|From the vault|Project context|DropdownMenu/);
+  assert.match(composer, /<ToolsSheet chat=\{toolsChat\} \/>/);
+  assert.match(composer, /data-control="attach"/);
+  assert.match(fs.readFileSync(path.join(V2, 'components', 'ToolsSheet.tsx'), 'utf8'), /openSettings\('Integrations'\)[\s\S]*chat\.tools\.manage/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   // Phase 2: Pin and Export live once, in the chat's rail menu; the chat header keeps only Copy chat.
   assert.ok(chat.includes('Copy chat'));
@@ -310,13 +275,15 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
   }
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine'/);
-  assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<EnginePane \/>/);
+  const accountsAi = fs.readFileSync(path.join(V2, 'shell', 'AccountsAiPane.tsx'), 'utf8');
+  assert.match(settings, /<PrivacyPane[\s\S]*<DataPane archive=\{isMobile\} \/>[\s\S]*<AccountPane \/>/);
+  assert.match(accountsAi, /<EnginePane \/>[\s\S]*<StorageSection[^>]*\/>[\s\S]*<ConnectorsSection \/>[\s\S]*<AccountPane \/>/);
 });
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.match(rail, /RAIL_ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && !\(omitSurfaces && omitSurfaces\.includes\(s\)\) && surfaceVisible\(s, facts\)\)/);
-  assert.match(rail, /hideProjects=\{projectsShown\}/);
+  assert.doesNotMatch(rail, /RAIL_ORDER|hideProjects/, 'no surface rows: Projects is the one section that lists them (L38 PR 3)');
+  assert.equal((rail.match(/<ProjectsList\b/g) || []).length, 1, 'ProjectsList is drawn in one place');
 });
 
 test('npm run build is the v2 build only: it empties dist/ and also writes the same page as index.html', () => {
@@ -333,54 +300,24 @@ test('npm run build is the v2 build only: it empties dist/ and also writes the s
 });
 
 // Round 2 (2026-11-28): Agent Workspace Mode, away summary, AG-UI cards, parity fixes.
-test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, picked in Settings → Layout', () => {
-  const { AGENT_MODES, DEFAULT_LAYOUT, normalizeLayout } = layoutModel();
-  assert.deepEqual(AGENT_MODES.map((m) => m.id), ['briefing', 'stream', 'console']);
-  assert.deepEqual(AGENT_MODES.map((m) => m.label), ['Briefing Hub', 'Minimal Stream', 'Operator Console']);
-  assert.equal(DEFAULT_LAYOUT.agentMode, 'briefing');
-  assert.equal(normalizeLayout({ agentMode: 'console' }).agentMode, 'console');
-  assert.equal(normalizeLayout({ agentMode: 'bogus' }).agentMode, 'briefing');
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
-  assert.match(settings, /<Section title="Agent workspace mode"[\s\S]*<AgentModePicker value=\{layout\.agentMode\}/);
-  assert.match(settings, /role="radiogroup" aria-label="Agent workspace mode"/);
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /if \(mode === 'stream'\)[\s\S]*<StreamView/);
-  assert.match(agents, /if \(mode === 'console'\)[\s\S]*<ConsoleView/);
-  assert.match(agents, /setLayout\(\{ \.\.\.layout, agentMode: m\.id \}\)/, 'header switcher writes the same setting');
-  assert.match(agents, /<BackgroundDots/);
-  for (const pane of ['agents.console.sessions', 'agents.console.workspace', 'agents.console.toolCallsHead']) assert.ok(agents.includes(`t('${pane}')`), pane);
-  assert.match(agents, /mode === 'stream' \? t\('agents\.pages\.backStream'\) : t\('agents\.pages\.backConsole'\)/, 'Tasks/Outputs/Access stay reachable in every mode');
-});
-
-test('Briefing Hub opens with what matters: away summary, approvals first, diff and gate cards', () => {
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /agents\.away\.title/);
-  assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
-  assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && onBrowser && <(?:Button|button)[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
-  assert.match(agents, /t\('agents\.flow\.open'\)/);
-  const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
-  assert.match(mock, /state: 'gate'/);
-  assert.match(mock, /diff: VAULT_DIFF/);
-});
-
 test('parity: Stop generating, global shortcuts, one Search chats button in the rail', () => {
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
   assert.match(composer, /aria-label=\{t\('chat\.composer\.stop'\)\} onClick=\{onStop\}/);
   assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{chat\.streaming\} onStop=\{chat\.stop\}/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*openSettingsPage\(\)[\s\S]*k === 'o' && e\.shiftKey/);
+  assert.match(shell, /k === ','[\s\S]*openSettingsPage\(\)[\s\S]*k === 'o' && e\.shiftKey/);
+  assert.match(fs.readFileSync(path.join(V2, 'shell', 'CommandPalette.tsx'), 'utf8'), /e\.key\.toLowerCase\(\) !== 'k'/, '⌘K is the palette\'s own, in every mode');
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.equal(rail.match(/aria-label=\{t\('rail\.searchChats'\)\}/g).length, 1);
 });
 
-test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Web chip', () => {
+test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Tools sheet', () => {
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
-  for (const f of ['Agents.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  for (const f of ['Agents.tsx', 'Projects.tsx']) assert.doesNotMatch(read('surfaces', f), /data\/mock|preview=/, `${f} shows no sample data`);
   // The Models page shows no sample data at all (2026-12-08), so it has no preview note either.
   for (const f of ['Engine.tsx', 'EngineGet.tsx', 'AiModels.tsx']) assert.doesNotMatch(read('surfaces', f), /PreviewNote|data\/mock/, `${f} shows no sample data`);
   const rail = read('shell', 'Rail.tsx');
@@ -394,18 +331,17 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /createProject\(/);
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
-  // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
-  assert.match(read('data', 'chat-streams.ts'), /chosenWebChip\(chatId\) \?\? webSaved\(boxes\)[\s\S]*turnBoxesFor\(text, boxes, \[WEB_BOX\]\)[\s\S]*webChip,/);
+  // The turn says whether web search was pinned (webMode) and carries no tool list: the server decides what to offer.
+  assert.match(read('data', 'chat-streams.ts'), /\.\.\.webModeRequest\(chatId\),/);
+  assert.doesNotMatch(read('data', 'chat-streams.ts'), /turnToolboxes|turnBoxesFor|fetchPermittedTools/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);
   assert.match(chat, /chat\.noAnswer/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
-  // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ink" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/button>/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/button>/);
-  assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /setSampleDecided/, 'a sample card has no answered state (#328: the dead Approved/Denied/Undo branch is gone)');
+  // There are no sample cards to answer any more, and a project page starts a chat inside its project.
+  assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /agents\.sample\.cardNoAgent|setSampleDecided/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
   assert.match(read('surfaces', 'Chat.tsx'), /const started = peekProjectChat\(chatId\);/);

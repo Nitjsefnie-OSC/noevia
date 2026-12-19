@@ -211,7 +211,7 @@ pub struct Maint {
     pub(crate) last_loaded: model_state::LastLoaded,
     /// The model-card source: `https://huggingface.co`, or the QA source.
     pub(crate) card_base: String,
-    pub(crate) source_client: reqwest::Client,
+    pub(crate) source_client: crate::egress::Client,
     /// Node's own maintenance gate: the arbiter when the inference gate gives no hold.
     pub(crate) node: Arc<node_lease::NodeLeases>,
     /// The maintenance lease authority (row J): the one table of who holds the engine.
@@ -235,6 +235,8 @@ pub struct Maint {
     local: Arc<AtomicBool>,
     /// #2356: every hold this front's work took, for [`Self::preempt_maintenance`].
     preemptible: gate::Preemptible,
+    /// noevia#4179: background model work that stops when this front asks for a maintenance hold.
+    background: engine_admission::background::Registry,
     /// `UI_DATA_DIR` and the 16-digit suffix of the state files.
     pub data_dir: Option<PathBuf>,
     pub suffix: String,
@@ -314,17 +316,19 @@ impl Maint {
         let llama = kind == server_stats::Kind::LlamaCpp;
         let router = if llama {
             Some(
-                router::Router::new(engine.base(), key.as_deref())?.with_budget_fence(
-                    data_dir
-                        .as_ref()
-                        .map(|d| d.join(format!("budget-watch-{suffix}"))),
-                    first(get, &["LLAMACPP_PRESET_PATH"]).map(PathBuf::from),
-                    budget_watch::NodeBridge::new(
-                        first(get, &["NOEVIA_LEGACY_UPSTREAM"]).as_deref(),
-                        get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
-                    )?
-                    .with_budget_source(inference_budget.clone()),
-                ),
+                router::Router::new(engine.base(), key.as_deref())?
+                    .with_gate_admin(get("INFERENCE_GATE_ADMIN_TOKEN").as_deref())
+                    .with_budget_fence(
+                        data_dir
+                            .as_ref()
+                            .map(|d| d.join(format!("budget-watch-{suffix}"))),
+                        first(get, &["LLAMACPP_PRESET_PATH"]).map(PathBuf::from),
+                        budget_watch::NodeBridge::new(
+                            first(get, &["NOEVIA_LEGACY_UPSTREAM"]).as_deref(),
+                            get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
+                        )?
+                        .with_budget_source(inference_budget.clone()),
+                    ),
             )
         } else {
             None
@@ -380,8 +384,8 @@ impl Maint {
         let card_base = first(get, &["NOEVIA_QA_MODEL_CARD_SOURCE"])
             .map(|u| u.trim_end_matches('/').to_owned())
             .unwrap_or_else(|| "https://huggingface.co".into());
-        let source_client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let source_client = crate::egress::Client::builder()
+            .no_redirects()
             .no_proxy()
             .build()
             .map_err(|e| format!("model card client: {e}"))?;
@@ -477,6 +481,7 @@ impl Maint {
             drain: std::sync::Mutex::new(evidence_live::DrainState::default()),
             local: Arc::new(AtomicBool::new(false)),
             preemptible: gate::Preemptible::default(),
+            background: engine_admission::background::global().clone(),
             data_dir,
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
@@ -572,6 +577,16 @@ impl Maint {
         lease_for: Option<Duration>,
         recovery: bool,
     ) -> Result<Hold, HoldRefusal> {
+        // noevia#4179: a front with no gate cannot hold at all (and a caller that never got its
+        // reservation never reaches here), so neither of those stops background work for nothing.
+        if self.gate.is_none() {
+            return Err(HoldRefusal::NeedsGate);
+        }
+        // Background model work in flight (none registers yet) stops now, so this hold neither waits
+        // for it nor finds the engine busy because of it. A lease longer than node_lease::MAX_LEASE is
+        // refused only once the gate has answered that it has no hold of its own, and that answer is
+        // the very request background work would make busy, so this ask comes first.
+        self.background.preempt();
         let hold = self
             .acquire_untracked(reason, max, need_gate, lease_for, recovery)
             .await?;

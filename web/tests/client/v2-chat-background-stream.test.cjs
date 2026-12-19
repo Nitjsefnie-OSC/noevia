@@ -31,9 +31,7 @@ function createWorld(initial = {}, opts = {}) {
   let ignoreAbort = false;
   let abortDelayMs = 0;
   let freeChatsGate = null;
-  let permittedToolsGate = null;
   let freeChatWaiters = 0;
-  let permittedToolsWaiters = 0;
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') {
@@ -65,13 +63,7 @@ function createWorld(initial = {}, opts = {}) {
       }
     }
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
-    if (rel.startsWith('/api/toolboxes/permitted')) {
-      if (permittedToolsGate) {
-        permittedToolsWaiters += 1;
-        await permittedToolsGate.promise;
-      }
-      return { mode: 'chat', boxes: [] };
-    }
+    if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: [] };
     if (rel === '/api/freechats' && method === 'POST') {
       if (freeChatsGate) {
         freeChatWaiters += 1;
@@ -174,7 +166,6 @@ function createWorld(initial = {}, opts = {}) {
     streams,
     streamList,
     get freeChatWaiters() { return freeChatWaiters; },
-    get permittedToolsWaiters() { return permittedToolsWaiters; },
     setFailAssistantSaves(v) { failAssistantSaves = v; },
     setIgnoreAbort(v) { ignoreAbort = v; },
     setAbortDelayMs(v) { abortDelayMs = v; },
@@ -186,16 +177,6 @@ function createWorld(initial = {}, opts = {}) {
     releaseFreeChats() {
       const gate = freeChatsGate;
       freeChatsGate = null;
-      gate?.resolve();
-    },
-    holdPermittedTools() {
-      let resolve;
-      const promise = new Promise((r) => { resolve = r; });
-      permittedToolsGate = { promise, resolve };
-    },
-    releasePermittedTools() {
-      const gate = permittedToolsGate;
-      permittedToolsGate = null;
       gate?.resolve();
     },
     handler,
@@ -470,6 +451,8 @@ test('B1: clearChatStreams / sign-out / 401 / account-switch aborts streams, cle
     await d.act(async () => { streamA.push({ type: 'delta', text: 'Private answer ' }); });
     await d.waitFor(() => d.q('[data-testid="probe-b1"]')?.textContent === 'Private answer ');
 
+    streamsMod.rememberGeneratedTitle('chat-a', 'Private generated title');
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), 'Private generated title');
     const savesBeforeClear = world.saves.length;
     const freePostsBeforeClear = world.freeChatPosts.length;
 
@@ -777,41 +760,6 @@ test('pre-stream abort during upsertChat await settles streaming to false and al
   });
 });
 
-test('pre-stream pagehide during fetchPermittedTools await, then pageshow: streaming settles and Send works', async () => {
-  const world = createWorld();
-  await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
-    const h = await setupHarness(d, world);
-    await d.waitFor(() => h.workspace.loaded, { what: 'workspace loaded' });
-    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
-    const streamingState = await d.ssr('/src/v2/data/streaming-state.ts');
-
-    world.holdPermittedTools();
-    await d.act(async () => { void h.chat.send('Held in permitted tools'); });
-    await d.waitFor(() => world.permittedToolsWaiters === 1, { what: 'fetchPermittedTools in flight' });
-    assert.equal(h.chat.streaming, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
-    await d.act(async () => { world.releasePermittedTools(); });
-
-    await d.waitFor(() => !h.chat.streaming && !streamsMod.isChatStreaming('chat-a') && !streamingState.anyChatStreaming(), {
-      what: 'streaming settled to false after pagehide in fetchPermittedTools',
-    });
-    assert.equal(h.chat.messages.at(-1)?.interrupted, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pageshow')); });
-    await d.act(async () => { void h.chat.send('After bfcache restore'); });
-    await d.waitFor(() => world.streams.has('chat-a'), { what: 'new stream started after pageshow' });
-    const streamA = world.streams.get('chat-a');
-    await d.act(async () => {
-      streamA.push({ type: 'delta', text: 'Recovered after tools abort' });
-      streamA.finish();
-    });
-    await d.waitFor(() => !h.chat.streaming && world.saves.some((s) => s.chatId === 'chat-a' && s.history.at(-1)?.content === 'Recovered after tools abort'), {
-      what: 'follow-up send after pageshow saved',
-    });
-  });
-});
-
 async function runB1SessionEventTest(eventName, waitForClearedScreen) {
   const world = createWorld();
   world.setIgnoreAbort(true);
@@ -854,6 +802,8 @@ async function runB1SessionEventTest(eventName, waitForClearedScreen) {
     assert.equal(streamsMod.hasChatStream('chat-a'), false, `entry removed on ${eventName}`);
     assert.equal(streamsMod.getChatStreamSnapshot('chat-a'), null, `snapshot removed on ${eventName}`);
     assert.equal(streamingState.anyChatStreaming(), false, `streaming-state cleared on ${eventName}`);
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), null, `auto-title map cleared on ${eventName}`);
+    assert.equal((await d.ssr('/src/shared/safe-storage.ts')).safeSession.get('noevia:auto-titles'), null, `sessionStorage auto-titles cleared on ${eventName}`);
 
     await d.act(async () => {
       streamA.push({ type: 'delta', text: 'Late secret' });
@@ -879,4 +829,217 @@ test('B1: dispatching ACCOUNT_CHANGED_EVENT clears running streams and blocks po
     accountChangedEvent = (await d.ssr('/src/shared/account-session.ts')).ACCOUNT_CHANGED_EVENT;
   });
   await runB1SessionEventTest(accountChangedEvent, (d) => d.waitFor(() => !d.q('[data-testid="probe-b1-event"]'), { what: 'signed-in tree unmounted on account change' }));
+});
+
+test('#4105: edit-and-re-run on turn 1 resets and regenerates the chat title (including after a server-generated title)', async () => {
+  const promptA = 'What is the exact total cost across all rows in sample.csv?';
+  const promptB = 'Which item in sample.csv has the highest quantity?';
+  const world = createWorld(
+    { 'chat-4105': { history: [], revision: null } },
+    { freeChats: [] },
+  );
+  await withDom(server, { hash: '#/chat/chat-4105', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    streamsMod.clearGeneratedTitle('chat-4105');
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    function Probe() {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === 'chat-4105') ?? null;
+      chatRef = useChat('chat-4105', row, Boolean(row), row?.projectId ?? null);
+      const title = row?.title ?? '';
+      return d.React.createElement('div', { 'data-testid': 'probe-4105' }, title);
+    }
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe)));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'chat loaded' });
+
+    // Turn 1: send prompt A, receive answer + server-generated title.
+    await d.act(async () => { void chatRef.send(promptA); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'first stream started' });
+    const s1 = world.streamList[0];
+    await d.act(async () => {
+      s1.push({ type: 'delta', text: 'The total cost is $12.50.' });
+      s1.push({ type: 'done', model: 'm' });
+      s1.push({ type: 'title', title: 'Sample CSV Total Cost' });
+      s1.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === 'Sample CSV Total Cost', { what: 'generated title A adopted' });
+
+    // Edit-and-re-run turn 1 with prompt B: title must immediately update from prompt A's title to prompt B,
+    // and then adopt the regenerated server title for prompt B.
+    const turn1Id = chatRef.messages.find((m) => m.role === 'user')?.id;
+    assert.ok(turn1Id, 'turn 1 user message id present');
+    await d.act(async () => { chatRef.editAndRerun(turn1Id, promptB); });
+    await d.waitFor(() => world.streamList.length === 2, { what: 'edit-and-rerun stream started' });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === promptB, { what: 'title reset to prompt B' });
+
+    const s2 = world.streamList[1];
+    await d.act(async () => {
+      s2.push({ type: 'delta', text: 'Apples have the highest quantity.' });
+      s2.push({ type: 'done', model: 'm' });
+      s2.push({ type: 'title', title: 'Highest Quantity Item' });
+      s2.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === 'Highest Quantity Item', { what: 'regenerated title B adopted' });
+  });
+});
+
+test('#3546: switched-away kept chat still adopts post-done title event and does not overwrite it on later sends', async () => {
+  const promptA = 'QA 3546 switched-away prompt';
+  const world = createWorld(
+    { 'chat-3546-a': { history: [], revision: null }, 'chat-3546-b': { history: [], revision: null } },
+    { freeChats: [{ id: 'chat-3546-b', title: 'Chat B', updatedAt: 50, createdAt: 50 }] },
+  );
+  await withDom(server, { hash: '#/chat/chat-3546-a', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    streamsMod.clearGeneratedTitle('chat-3546-a');
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    let setActiveId;
+    function ChatView({ chatId }) {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === chatId) ?? null;
+      chatRef = useChat(chatId, row, Boolean(row), row?.projectId ?? null);
+      return d.React.createElement('div', { 'data-testid': 'active-chat' }, chatId);
+    }
+    function Shell() {
+      const [active, setActive] = d.React.useState('chat-3546-a');
+      setActiveId = setActive;
+      wsRef = useWorkspace();
+      const titleA = wsRef.chats.find((c) => c.id === 'chat-3546-a')?.title ?? '';
+      return d.React.createElement(
+        'div',
+        null,
+        d.React.createElement('div', { 'data-testid': 'title-a' }, titleA),
+        d.React.createElement(ChatView, { key: active, chatId: active }),
+      );
+    }
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Shell)));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'chat A loaded' });
+
+    // Send in chat A (server marks turn kept), then switch away to chat B so viewers(chat-3546-a) == 0.
+    await d.act(async () => { void chatRef.send(promptA); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'stream A started' });
+    const sA = world.streamList[0];
+    await d.act(async () => {
+      sA.push({ type: 'detach', kept: true });
+      sA.push({ type: 'delta', text: 'Answer for A.' });
+    });
+    await d.act(async () => { setActiveId('chat-3546-b'); });
+    await d.waitFor(() => d.q('[data-testid="active-chat"]')?.textContent === 'chat-3546-b', { what: 'switched to chat B' });
+
+    // Server sends done, then title (as contract §1.3 requires).
+    await d.act(async () => { sA.push({ type: 'done', model: 'm' }); });
+    await d.settle(20);
+    await d.act(async () => {
+      sA.push({ type: 'title', chatId: 'chat-3546-a', title: 'QA Background Title' });
+      sA.finish();
+    });
+    await d.waitFor(
+      () => d.q('[data-testid="title-a"]')?.textContent === 'QA Background Title',
+      { what: 'post-done title adopted while switched away' },
+    );
+    const savedA = world.freeChatPosts.at(-1)?.chats?.find((c) => c.id === 'chat-3546-a');
+    assert.equal(savedA?.title, 'QA Background Title', 'workspace freeChats post carries generated title');
+  });
+});
+
+test('#3546: project chat starting with New task placeholder adopts generated title while free chat New task does not', async () => {
+  const prompt = 'QA 3546 project prompt';
+  const world = createWorld(
+    { 'p-chat-1': { history: [], revision: null }, 'f-chat-1': { history: [], revision: null } },
+    {
+      freeChats: [{ id: 'f-chat-1', title: 'New task', updatedAt: 10, createdAt: 10 }],
+      projects: [{ id: 'proj-3546', name: 'QA Project', chats: [{ id: 'p-chat-1', title: 'New task', updatedAt: 10, createdAt: 10 }] }],
+    },
+  );
+  await withDom(server, { hash: '#/chat/p-chat-1', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    function Probe({ chatId }) {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === chatId) ?? null;
+      chatRef = useChat(chatId, row, Boolean(row), row?.projectId ?? null);
+      return d.React.createElement('div', { 'data-testid': 'probe-title' }, row?.title ?? '');
+    }
+    // 1. Project chat with "New task" placeholder must adopt generated title.
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe, { chatId: 'p-chat-1' })));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'project chat loaded' });
+    await d.act(async () => { void chatRef.send(prompt); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'project stream started' });
+    const sp = world.streamList[0];
+    await d.act(async () => {
+      sp.push({ type: 'delta', text: 'Project answer.' });
+      sp.push({ type: 'done', model: 'm' });
+      sp.push({ type: 'title', chatId: 'p-chat-1', title: 'QA Project Title' });
+      sp.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-title"]')?.textContent === 'QA Project Title', { what: 'project chat title adopted' });
+
+    // 2. Free chat manually named "New task" (f-chat-1) must NOT be overwritten by first send or generated title.
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe, { chatId: 'f-chat-1' })));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded && d.q('[data-testid="probe-title"]')?.textContent === 'New task', { what: 'free chat f-chat-1 loaded' });
+    await d.act(async () => { void chatRef.send(prompt); });
+    await d.waitFor(() => world.streamList.length === 2, { what: 'free chat stream started' });
+    const sf = world.streamList[1];
+    await d.act(async () => {
+      sf.push({ type: 'delta', text: 'Free answer.' });
+      sf.push({ type: 'done', model: 'm' });
+      sf.push({ type: 'title', chatId: 'f-chat-1', title: 'QA Overwrite Attempt' });
+      sf.finish();
+    });
+    await d.settle(40);
+    assert.equal(d.q('[data-testid="probe-title"]')?.textContent, 'New task', 'free chat named New task must not be overwritten');
+    const savedFree = world.freeChatPosts.at(-1)?.chats?.find((c) => c.id === 'f-chat-1');
+    assert.equal(savedFree?.title, 'New task', 'freeChats post must preserve New task on free chat');
+
+    // 3. Also verify startChatStream adopts generated title when row is absent and upsert meta is undefined.
+    const upserted = [];
+    const sRes = streamsMod.startChatStream({
+      chatId: 'brand-new-3546',
+      home: 'proj-3546',
+      text: prompt,
+      prior: [],
+      fallbackMessages: [],
+      initialRevision: null,
+      initialSaveQueue: Promise.resolve(),
+      getLatestInitialRevision: () => null,
+      modelChoice: null,
+      getChat: () => null,
+      patchChat: async () => {},
+      upsertChat: async (_home, _id, make) => { upserted.push(make(undefined)); },
+    });
+    await d.waitFor(() => world.streamList.length === 3, { what: 'brand-new stream started' });
+    const sn = world.streamList[2];
+    await d.act(async () => {
+      sn.push({ type: 'delta', text: 'Answer.' });
+      sn.push({ type: 'done', model: 'm' });
+      sn.push({ type: 'title', chatId: 'brand-new-3546', title: 'QA Unlisted Title' });
+      sn.finish();
+    });
+    await sRes;
+    assert.equal(upserted.at(-1)?.title, 'QA Unlisted Title', 'missing meta on title event must adopt generated title');
+  });
 });

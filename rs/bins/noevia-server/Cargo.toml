@@ -51,12 +51,16 @@ rust-free-chats = []
 # sbstndalton/noevia#1071: GET/POST chat context are permanent native routes.
 # (src/routes.rs PROJECT_WRITES; slice 1: a free chat's attachments project).
 rust-project-writes = []
+# The thin client of the harness objective service (src/harness_bridge.rs; NOEVIA_HARNESS_V1, off by default).
+harness-client = ["dep:harness-client"]
 
 [dependencies]
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
 noevia-browser-sidecar = { path = "../noevia-browser-sidecar" }
+agent-schedule = { path = "../../crates/agent-schedule" }
 agent-status = { path = "../../crates/agent-status" }
+harness-client = { path = "../../crates/harness-client", optional = true }
 autotune-plan = { path = "../../crates/autotune-plan" }
 autotune-runner = { path = "../../crates/autotune-runner" }
 autoengine-link = { path = "../../crates/autoengine-link" }
@@ -97,7 +101,8 @@ zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 s3-sign = { path = "../../crates/s3-sign" }
 storage-path = { path = "../../crates/storage-path", optional = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rustix = { version = "=1.1.5", features = ["fs"] }
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+nix = { version = "0.30", features = ["fs", "dir"] }
 boot-schema = { path = "../../crates/boot-schema" }
 google-token-seal = { path = "../../crates/google-token-seal" }
 egress = { path = "../../crates/egress" }
@@ -153,7 +158,10 @@ code-acp = { path = "../../crates/code-acp" }
 browser-cdp = { path = "../../crates/browser-cdp" }
 browser-task = { path = "../../crates/browser-task" }
 kiwix-tools = { path = "../../crates/kiwix-tools" }
+local-search = { path = "../../crates/local-search" }
+code-actions = { path = "../../crates/code-actions" }
 code-harness = { path = "../../crates/code-harness" }
+code-harness-config = { path = "../../crates/code-harness-config" }
 code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }
@@ -175,6 +183,8 @@ url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # Agents S1 (agents_runner.rs, agents_routes.rs; NOEVIA_AGENTS_FEED): the feed/run/audit store.
 server-agents = { path = "../../crates/server-agents" }
+# Native workflows (flows.rs), NOEVIA_FEATURE_NATIVE_WORKFLOWS.
+server-workflows = { path = "../../crates/server-workflows" }
 server-store = { path = "../../crates/server-store" }
 server-projects = { path = "../../crates/server-projects" }
 server-specialists = { path = "../../crates/server-specialists" }
@@ -184,6 +194,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 sha2 = "0.10"
+hmac = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs"] }
 
 [build-dependencies]
@@ -203,6 +214,8 @@ tenant-assertion = { path = "../../crates/tenant-assertion" }
 cli-runner = { path = "../cli-runner" }
 # tests/gateway.rs: real inference-gate contract test for owner-class tokens and sticky owner hold.
 noevia-inference-gate = { path = "../noevia-inference-gate" }
+# tests/gateway.rs: the sandbox model proxy against the real gateway.
+sandbox-model-proxy = { path = "../sandbox-model-proxy" }
 tempfile = "3"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["http1", "client", "server"] }

@@ -394,7 +394,7 @@ fn local_engine(provider: &JValue, defaults: &Defaults) -> bool {
     }
 }
 
-/// `/(?:^|[/_])qwen3(?:\.5)?[-_]/i.test(model)`.
+/// `/(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]/i.test(model)`.
 fn qwen3(model: &str) -> bool {
     let chars: Vec<char> = model.chars().collect();
     let at = |i: usize, lower: char| {
@@ -404,15 +404,27 @@ fn qwen3(model: &str) -> bool {
     };
     (0..chars.len()).any(|start| {
         let boundary = start == 0 || matches!(chars.get(start - 1), Some('/' | '_'));
-        if !boundary || !"qwen3".chars().enumerate().all(|(k, c)| at(start + k, c)) {
+        if !boundary || !"qwen".chars().enumerate().all(|(k, c)| at(start + k, c)) {
             return false;
         }
-        let after = start + 5;
-        let sep = |i: usize| matches!(chars.get(i), Some('-' | '_'));
-        sep(after)
-            || (chars.get(after) == Some(&'.')
-                && chars.get(after + 1) == Some(&'5')
-                && sep(after + 2))
+        let Some(&major) = chars.get(start + 4) else {
+            return false;
+        };
+        if !('3'..='9').contains(&major) {
+            return false;
+        }
+        let mut after = start + 5;
+        if chars.get(after) == Some(&'.') {
+            let mut j = after + 1;
+            while chars.get(j).is_some_and(char::is_ascii_digit) {
+                j += 1;
+            }
+            if j == after + 1 {
+                return false;
+            }
+            after = j;
+        }
+        matches!(chars.get(after), Some('-' | '_'))
     })
 }
 
@@ -501,6 +513,24 @@ pub fn answer(default: &str, effort: &str, mode: &str, admin: bool) -> String {
     )
 }
 
+/// `{ default, effort, mode, admin, maxEffort }` for the #4202 member cap contract.
+pub fn answer_with_max(
+    default: &str,
+    effort: &str,
+    mode: &str,
+    admin: bool,
+    max_effort: &str,
+) -> String {
+    let text = |s: &str| wtf16::stringify(&JValue::Str(s.to_string())).unwrap_or_default();
+    format!(
+        "{{\"default\":{},\"effort\":{},\"mode\":{},\"admin\":{admin},\"maxEffort\":{}}}",
+        text(default),
+        text(effort),
+        text(mode),
+        text(max_effort)
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -508,13 +538,24 @@ mod tests {
 
     #[test]
     fn qwen3_pattern() {
-        for yes in ["qwen3-8b", "org/Qwen3_x", "a_QWEN3.5-b", "qwen3.5_"] {
+        for yes in [
+            "qwen3-8b",
+            "org/Qwen3_x",
+            "a_QWEN3.5-b",
+            "qwen3.5_",
+            "qwen3.6-x",
+            "Qwen3.8-Flash-Next-GSQ",
+            "Qwen4-35B-A3B-Q8_0",
+            "org/Qwen5-32B",
+        ] {
             assert!(qwen3(yes), "{yes}");
         }
         for no in [
             "qwen3",
             "xqwen3-8b",
-            "qwen3.6-x",
+            "xqwen4-35b",
+            "qwen2.5-7b",
+            "qwen25-7b",
             "qwen30-x",
             "qwen3.5",
             "a.qwen3-x",

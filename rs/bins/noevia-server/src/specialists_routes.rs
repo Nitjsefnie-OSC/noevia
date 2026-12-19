@@ -21,6 +21,7 @@
 use crate::{identity, project_routes, reply, App};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method, Request, Response, StatusCode};
+use js_json::JValue;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use server_specialists::{Error, Store};
@@ -944,6 +945,9 @@ async fn start_run(
     spec_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return refused;
+    }
     let req: StartRunRequest = match json_body(body, 256 * 1024).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -1032,21 +1036,30 @@ async fn start_run(
     }
     let turn_bytes = serde_json::to_vec(&Value::Object(turn_body)).unwrap_or_default();
 
-    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes, None).await {
+    // noevia#4088: the run is a turn of the assistant's one conversation. What was asked is saved first, as the web
+    // client saves a chat message, and the front saves the reply, since the run's reader saves neither.
+    let asked = save_asked(app, &authn.user.id, &chat_id, &message).await;
+    let keeper = crate::chat_detach::Detach::held_by_front(&authn.user.id, &chat_id);
+
+    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes, Some(Arc::clone(&keeper)))
+        .await
+    {
         crate::chat_prepare_native::Outcome::Response(res)
             if res.status() == StatusCode::OK && crate::chat_wire::is_ndjson(res.headers()) =>
         {
             let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
             match reservation.commit(cancel_tx) {
                 crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
-                    tokio::spawn(crate::specialist_runs::drive_run(
+                    crate::egress::spawn_in_context(crate::specialist_runs::drive_run(
                         handle,
                         res.into_body(),
                         cancel_rx,
+                        keeper,
                     ));
                     ok(StatusCode::CREATED, &json!({ "run": summary }))
                 }
                 crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
+                    never_started(asked, &keeper).await;
                     drop(res);
                     failure(
                         StatusCode::CONFLICT,
@@ -1058,6 +1071,7 @@ async fn start_run(
         }
         crate::chat_prepare_native::Outcome::Response(res) => {
             drop(reservation);
+            take_back(asked).await;
             res
         }
         // noevia-web#337: a turn the native preparation leaves to core is not run. A run is driven from the native
@@ -1067,6 +1081,7 @@ async fn start_run(
         // plain answer, and the defer reason goes to the log only.
         crate::chat_prepare_native::Outcome::Defer(reason) => {
             drop(reservation);
+            take_back(asked).await;
             eprintln!(
                 "specialist run: {}",
                 crate::chat_prepare_native::deferred_line(reason)
@@ -1078,6 +1093,107 @@ async fn start_run(
             )
         }
     }
+}
+
+/// The message a run saved.
+struct Asked {
+    data_dir: std::path::PathBuf,
+    user: String,
+    chat: String,
+    /// The transcript's revision with the message in it.
+    revision: String,
+}
+
+/// Adds `message` to the end of the assistant's conversation (noevia#4088). `None` when nothing was written: the
+/// run still goes ahead, and the failure goes to the log.
+async fn save_asked(app: &Arc<App>, user: &str, chat: &str, message: &str) -> Option<Asked> {
+    use server_projects::transcript::{self, Base, Origin, Saved};
+    let data_dir = app.config.data_dir.clone()?;
+    let (user, chat, message) = (user.to_owned(), chat.to_owned(), message.to_owned());
+    tokio::task::spawn_blocking(move || {
+        // A save from another tab between the read and the write is read again, not overwritten.
+        for _ in 0..3 {
+            let current = transcript::read(&data_dir, &user, &chat)
+                .map_err(|e| eprintln!("specialist run: conversation not read: {e:?}"))
+                .ok()?;
+            let mut next = match current.history {
+                JValue::Arr(messages) => messages,
+                _ => Vec::new(),
+            };
+            next.push(JValue::obj([
+                ("role", JValue::from("user")),
+                ("content", JValue::from(message.as_str())),
+                ("at", JValue::Num(crate::identity::now_ms() as f64)),
+            ]));
+            let base = Base::Revision(current.revision);
+            match transcript::write_as(&data_dir, &user, &chat, &next, &base, None, Origin::Turn) {
+                Ok(Saved::Saved { revision }) => {
+                    return Some(Asked {
+                        data_dir,
+                        user,
+                        chat,
+                        revision,
+                    })
+                }
+                Ok(Saved::Conflict { .. }) => {}
+                Ok(Saved::Deleted) => return None,
+                Err(e) => {
+                    eprintln!("specialist run: message not saved: {e:?}");
+                    return None;
+                }
+            }
+        }
+        eprintln!("specialist run: message not saved: the conversation kept changing");
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// noevia#4088: a run cancelled before it started answered nothing: what was asked is taken back, as for a
+/// refused turn, and the turn is stopped, which dropping its answer would not do for a held one.
+async fn never_started(asked: Option<Asked>, keeper: &crate::chat_detach::Detach) {
+    take_back(asked).await;
+    keeper.stop();
+}
+
+/// Takes a refused run's message out again. All or nothing: the save holds only while the conversation is still
+/// exactly as [`save_asked`] left it, so a change made since is never overwritten. Only the last entry goes, so
+/// entries the chat cap archived in the meantime stay archived once.
+async fn take_back(asked: Option<Asked>) {
+    use server_projects::transcript::{self, Base, Origin, Saved};
+    let Some(a) = asked else { return };
+    let _ = tokio::task::spawn_blocking(move || {
+        let current = match transcript::read(&a.data_dir, &a.user, &a.chat) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("specialist run: refused message not taken back: {e:?}");
+                return;
+            }
+        };
+        let JValue::Arr(mut messages) = current.history else {
+            return;
+        };
+        messages.pop();
+        let base = Base::Revision(a.revision);
+        match transcript::write_as(
+            &a.data_dir,
+            &a.user,
+            &a.chat,
+            &messages,
+            &base,
+            None,
+            Origin::Turn,
+        ) {
+            Ok(Saved::Saved { .. } | Saved::Deleted) => {}
+            Ok(Saved::Conflict { .. }) => {
+                eprintln!("specialist run: refused message kept: the conversation changed")
+            }
+            Err(e) => eprintln!("specialist run: refused message not taken back: {e:?}"),
+        }
+    })
+    .await;
 }
 
 /// What a run start answers when its turn cannot be served here (noevia-web#337).
@@ -1428,6 +1544,9 @@ async fn interrupt_run(
     run_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, user_id).await {
+        return refused;
+    }
     let req: InterruptRequest = match json_body(body, SMALL_BODY).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -1541,6 +1660,7 @@ use axum::response::IntoResponse;
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
     use super::*;
 
     #[test]
@@ -1564,6 +1684,64 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_never_started_has_its_turn_stopped() {
+        let keeper =
+            crate::chat_detach::Detach::held_by_front("qa-user-4088", "specialist-chat-qa-4088");
+        assert!(!keeper.stopped());
+        never_started(None, &keeper).await;
+        assert!(keeper.stopped());
+    }
+
+    /// noevia#4088: the take-back holds only while the conversation is exactly as the save left it.
+    #[tokio::test]
+    async fn a_refused_message_is_taken_back_only_from_an_unchanged_conversation() {
+        use server_projects::transcript::{self, Base, Origin, Saved};
+        let dir = tempfile::tempdir().expect("synthetic");
+        let (user, chat) = ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "specialist-chat-qa");
+        std::fs::create_dir_all(dir.path().join("users").join(user)).expect("synthetic");
+        let say = |text: &str| {
+            JValue::obj([
+                ("role", JValue::from("user")),
+                ("content", JValue::from(text)),
+            ])
+        };
+        let write = |history: &[JValue], base: Base| match transcript::write_as(
+            dir.path(),
+            user,
+            chat,
+            history,
+            &base,
+            None,
+            Origin::Turn,
+        ) {
+            Ok(Saved::Saved { revision }) => revision,
+            _ => panic!("not saved"),
+        };
+        let read = || transcript::read(dir.path(), user, chat).expect("synthetic");
+        let length = || match read().history {
+            JValue::Arr(messages) => messages.len(),
+            _ => 0,
+        };
+        let asked = |revision: String| {
+            Some(Asked {
+                data_dir: dir.path().to_owned(),
+                user: user.into(),
+                chat: chat.into(),
+                revision,
+            })
+        };
+        let first = write(&[say("asked")], Base::Absent);
+        write(
+            &[say("asked"), say("said since")],
+            Base::Revision(first.clone()),
+        );
+        take_back(asked(first)).await;
+        assert_eq!(length(), 2, "a conversation that changed is left alone");
+        take_back(asked(read().revision)).await;
+        assert_eq!(length(), 1);
     }
 
     #[test]

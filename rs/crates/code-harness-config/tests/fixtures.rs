@@ -113,6 +113,7 @@ fn opts(i: &JValue) -> PinOptions<'_> {
         api_key: st(i.get("apiKey")),
         context_tokens: num(i.get("contextTokens")),
         output_tokens: num(i.get("outputTokens")),
+        denied: &[],
     }
 }
 

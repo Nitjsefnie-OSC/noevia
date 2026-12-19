@@ -150,7 +150,13 @@ fn snapshot(base: &Path, repos: &[String]) -> JValue {
     for r in repos {
         let repo = base.join("repos").join(r);
         let exclude =
-            fs::read_to_string(repo.join(".git/info/exclude")).map_or(JValue::Null, JValue::Str);
+            fs::read_to_string(repo.join(".git/info/exclude")).map_or(JValue::Null, |s| {
+                JValue::Arr(
+                    s.split('\n')
+                        .map(|line| JValue::Str(line.to_string()))
+                        .collect(),
+                )
+            });
         git.push((
             r.clone(),
             JValue::obj([
@@ -474,7 +480,7 @@ fn fixture_records_its_source() {
     // updated on purpose.
     assert_eq!(
         f.get("sources").get("code-workspace.cjs").as_str(),
-        Some("6241fc912ab6ae35be20c2456d47aa48aa68930250163a61c0012e17706bf632")
+        Some("130b84dba0a47a3a6dcd9721d5db50ed3f68b8c3c99ac9d874edc36112c3fe8f")
     );
 }
 
@@ -520,7 +526,7 @@ fn every_node_scenario_replays() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 10);
+    assert_eq!(seen, 11);
 }
 
 /// Claiming an empty repository (no commits yet) must succeed on every git version (#3126) by
@@ -1742,4 +1748,169 @@ fn empty_repo_claim_commit_and_release_work_on_git_239() {
         .as_str()
         .is_some_and(|e| e.contains("core.fsmonitor")));
     assert!(tree2.exists(), "hostile tree must be kept for inspection");
+}
+
+#[test]
+fn task_diff_excludes_bytecode_and_cache_dirs_with_gitignore_semantics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let repo = base.join("scratch");
+    fs::create_dir_all(&repo).unwrap();
+    shell(&["init", "-q", "--template=", "-b", "main"], &repo);
+    fs::write(repo.join("README.md"), "scratch\n").unwrap();
+    fs::write(repo.join("tracked.pyc"), "old\n").unwrap();
+    fs::write(repo.join(".gitignore"), "!keep.pyc\n").unwrap();
+    shell(&["add", "."], &repo);
+    shell(&["commit", "-qm", "QA first"], &repo);
+
+    // 1. Clone mode: uncommitted source + bytecode/cache files -> only real files in change().
+    let ws = Workspaces::with(
+        Options {
+            dir: base.join("tenant").to_str().unwrap().to_string(),
+            tree_root: Some(base.join("trees").to_str().unwrap().to_string()),
+            owner: None,
+            noevia: None,
+            mode: Some(code_workspace::Mode::Clone),
+            epoch: "qa-epoch-1".into(),
+            change_max_buffer: None,
+        },
+        Box::new(|| 1000.0),
+        Git {
+            extra_env: vec![
+                ("GIT_AUTHOR_DATE".into(), DATE.into()),
+                ("GIT_COMMITTER_DATE".into(), DATE.into()),
+            ],
+            ..Git::default()
+        },
+        Box::new(chown_tree),
+    );
+
+    let id1 = "00000000-0000-4000-8000-000000003535";
+    let claimed = ws
+        .claim(Claim {
+            task_id: id1,
+            repo_path: repo.to_str().unwrap(),
+            branch: None,
+            capabilities: &[],
+            domains: &[],
+            pinned: &[],
+        })
+        .unwrap();
+    let tree = Path::new(claimed.get("path").as_str().unwrap());
+    for (rel, body) in [
+        ("add.py", "def add(a, b):\n    return a + b\n"),
+        (
+            "test_add.py",
+            "from add import add\nassert add(1, 2) == 3\n",
+        ),
+        ("__pycache__/add.cpython-311.pyc", "bytecode"),
+        ("__pycache__/test_add.cpython-311.pyc", "bytecode"),
+        ("pkg/sub/__pycache__/mod.cpython-311.pyc", "nested"),
+        ("loose.pyc", "bc"),
+        ("loose.pyo", "bc"),
+        ("loose.pyd", "bc"),
+        (".pytest_cache/v/cache/lastfailed", "{}"),
+        (".mypy_cache/3.11/add.data.json", "{}"),
+        (".ruff_cache/0.5.0/state", "x"),
+        (".tox/py311/log.txt", "x"),
+        (".nox/py311/log.txt", "x"),
+        (".hypothesis/examples/abc", "x"),
+        (".coverage", "cov"),
+        ("pkg.egg-info/PKG-INFO", "info"),
+        (".eslintcache", "[]"),
+        ("tsconfig.tsbuildinfo", "{}"),
+        (".parcel-cache/a", "x"),
+        (".turbo/runs/1", "x"),
+        (".DS_Store", "ds"),
+        ("tracked.pyc", "updated\n"),
+        ("keep.pyc", "unignored\n"),
+    ] {
+        let full = tree.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full, body).unwrap();
+    }
+    let released = ws.release(id1, false).unwrap();
+    assert_eq!(released.get("status").as_str(), Some("released"));
+    let change = ws.change(id1, 200).unwrap();
+    let paths: Vec<&str> = match change.get("files") {
+        JValue::Arr(items) => items
+            .iter()
+            .filter_map(|f| f.get("path").as_str())
+            .collect(),
+        other => panic!("expected files array, got {other:?}"),
+    };
+    assert_eq!(
+        paths,
+        vec!["add.py", "keep.pyc", "test_add.py", "tracked.pyc"]
+    );
+
+    // 2. Bytecode-only run makes no commit -> change() returns no_change.
+    let id2 = "00000000-0000-4000-8000-000000003536";
+    let c2 = ws
+        .claim(Claim {
+            task_id: id2,
+            repo_path: repo.to_str().unwrap(),
+            branch: None,
+            capabilities: &[],
+            domains: &[],
+            pinned: &[],
+        })
+        .unwrap();
+    let tree2 = Path::new(c2.get("path").as_str().unwrap());
+    fs::create_dir_all(tree2.join("__pycache__")).unwrap();
+    fs::write(tree2.join("__pycache__/only.cpython-311.pyc"), "bc").unwrap();
+    ws.release(id2, false).unwrap();
+    let err = ws.change(id2, 200).unwrap_err();
+    assert_eq!(err.code, Some("no_change"));
+
+    // 3. Worktree mode: git add -A skips __pycache__ and caches.
+    let wt_ws = Workspaces::with(
+        Options {
+            dir: base.join("tenant-wt").to_str().unwrap().to_string(),
+            tree_root: None,
+            owner: None,
+            noevia: None,
+            mode: Some(code_workspace::Mode::Worktree),
+            epoch: "qa-epoch-1".into(),
+            change_max_buffer: None,
+        },
+        Box::new(|| 1000.0),
+        Git {
+            extra_env: vec![
+                ("GIT_AUTHOR_DATE".into(), DATE.into()),
+                ("GIT_COMMITTER_DATE".into(), DATE.into()),
+            ],
+            ..Git::default()
+        },
+        Box::new(chown_tree),
+    );
+    let id3 = "00000000-0000-4000-8000-000000003537";
+    let c3 = wt_ws
+        .claim(Claim {
+            task_id: id3,
+            repo_path: repo.to_str().unwrap(),
+            branch: None,
+            capabilities: &[],
+            domains: &[],
+            pinned: &[],
+        })
+        .unwrap();
+    let tree3 = Path::new(c3.get("path").as_str().unwrap());
+    fs::create_dir_all(tree3.join("__pycache__")).unwrap();
+    fs::write(tree3.join("__pycache__/wt.cpython-311.pyc"), "bc").unwrap();
+    fs::write(tree3.join("wt.py"), "x = 1\n").unwrap();
+    shell(&["add", "-A"], tree3);
+    shell(&["commit", "-qm", "QA worktree"], tree3);
+    wt_ws.release(id3, false).unwrap();
+    let change3 = wt_ws.change(id3, 200).unwrap();
+    let paths3: Vec<&str> = match change3.get("files") {
+        JValue::Arr(items) => items
+            .iter()
+            .filter_map(|f| f.get("path").as_str())
+            .collect(),
+        other => panic!("expected files array, got {other:?}"),
+    };
+    assert_eq!(paths3, vec!["wt.py"]);
 }

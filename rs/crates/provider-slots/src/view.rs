@@ -1,7 +1,9 @@
 //! What reads answer: the admin listing (§1.4), the member redaction and the status view (§1.7).
 
-use crate::validate::lane_clash;
-use crate::{effective_slot_for, Facts, Lane, Record, Residency, Row, Slot, SlotView};
+use crate::validate::{cloud_overflow_usable, lane_clash};
+use crate::{
+    effective_slot_for, Facts, Lane, Record, Residency, Row, Slot, SlotView, CLOUD_PREFIX,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -23,11 +25,27 @@ pub fn model_known(row: &Row, facts: &Facts) -> Option<bool> {
 /// (R4). `cloud_hold` needs the instance cloud-hold default (BE-N2), which does not exist yet.
 pub fn problems(row: &Row, rows: &[Row], facts: &Facts) -> Vec<&'static str> {
     let mut out = Vec::new();
+    // A stored `cloud:` entry that can no longer serve (a sign-in row, #3977; a row that is gone or off) is skipped.
+    let overflow_unavailable = row
+        .record
+        .policy
+        .overflow_order
+        .iter()
+        .filter_map(|e| e.strip_prefix(CLOUD_PREFIX))
+        .any(|pid| !cloud_overflow_usable(pid, facts));
     if row.record.provider_id.is_none() {
+        if overflow_unavailable {
+            out.push("overflow_unavailable");
+        }
         return out;
     }
     match effective_slot_for(&row.record, facts) {
-        SlotView::Unset => return out,
+        SlotView::Unset => {
+            if overflow_unavailable {
+                out.push("overflow_unavailable");
+            }
+            return out;
+        }
         SlotView::Unavailable => out.push("provider_missing"),
         SlotView::Serves(p) if !p.enabled => out.push("provider_disabled"),
         SlotView::Serves(_) => {
@@ -42,6 +60,9 @@ pub fn problems(row: &Row, rows: &[Row], facts: &Facts) -> Vec<&'static str> {
     let table: BTreeMap<Slot, Record> = rows.iter().map(|r| (r.slot, r.record.clone())).collect();
     if lane_clash(&table, row.slot, &row.record) {
         out.push("device_conflict");
+    }
+    if overflow_unavailable {
+        out.push("overflow_unavailable");
     }
     out
 }

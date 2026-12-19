@@ -274,9 +274,10 @@ pub fn parse_service_url_in(raw: &str, link_local: bool, paths: &[&str]) -> Opti
 /// Whether every answer for `name` is on this network, resolved now. `Err(true)`: the name did
 /// not resolve (transient); `Err(false)`: an answer is not on this network.
 async fn check_name(name: &str, link_local: bool) -> Result<(), bool> {
-    let lookup = tokio::net::lookup_host((name.trim_end_matches('.'), 0));
+    let lookup = crate::egress::lookup_host(name.trim_end_matches('.'), 0);
     let answers: Vec<SocketAddr> = match tokio::time::timeout(LOOKUP_DEADLINE, lookup).await {
-        Ok(Ok(a)) => a.collect(),
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) if crate::egress::is_diary_tainted_error(&e) => return Err(false),
         _ => return Err(true),
     };
     if answers.is_empty() {
@@ -300,8 +301,7 @@ impl reqwest::dns::Resolve for LocalOnly {
         let link_local = self.link_local;
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let answers: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let answers: Vec<SocketAddr> = crate::egress::lookup_host(host.as_str(), 0).await?;
             if answers.is_empty() || !answers.iter().all(|a| is_local(a.ip(), link_local)) {
                 return Err(Box::new(std::io::Error::other(
                     "refused: the name does not resolve only to addresses on this network",
@@ -395,6 +395,7 @@ pub(crate) fn machine_url_for(
     let machines: Vec<(&str, &str)> = machines
         .iter()
         .filter(|m| m.truthy() && m.get("name").as_str().is_some())
+        .filter(|m| !matches!(m.get("enabled"), JValue::Bool(false)))
         .filter_map(|m| {
             let id = m.get("id").as_str()?;
             let address = m.get("address").as_str()?;
@@ -804,9 +805,9 @@ async fn connection_test(app: &Arc<App>, value: JValue) -> Response<Body> {
 
 /// `GET <base>/health` answered `{"ready":true}` within the deadline and the cap.
 async fn health(base: &str, auth: Option<&str>) -> bool {
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(LocalOnly { link_local: true }))
         .build()
     else {

@@ -253,8 +253,8 @@ async fn lookup(data_dir: Option<&Path>, name: &str) -> Vec<IpAddr> {
         }
     }
     let _ = data_dir;
-    match tokio::net::lookup_host((name, 0u16)).await {
-        Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+    match crate::egress::lookup_host(name, 0u16).await {
+        Ok(addrs) => addrs.into_iter().map(|a| a.ip()).collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -357,6 +357,12 @@ pub(crate) async fn check_target(
     scope: Scope,
     deadline: Instant,
 ) -> Result<Target, Refusal> {
+    if crate::egress::check_outbound_url_async(url.as_str(), &[])
+        .await
+        .is_err()
+    {
+        return Err(Refusal::NotAllowed);
+    }
     check_with(
         app.config.data_dir.as_deref(),
         Some(app),
@@ -458,10 +464,10 @@ impl reqwest::dns::Resolve for Pinned {
 
 /// A client that connects only to `target`'s checked addresses: its one resolver is [`Pinned`]
 /// (no second lookup, every other name refused), no proxy from the environment, no redirect.
-fn pinned_builder(target: &Target) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+fn pinned_builder(target: &Target) -> crate::egress::ClientBuilder {
+    crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(Pinned {
             name: target.name.clone(),
             addrs: target.addrs.clone(),
@@ -474,7 +480,7 @@ fn pinned_builder(target: &Target) -> reqwest::ClientBuilder {
 /// IP-literal target was checked as it is and is never looked up. Its requests must go to the
 /// target's own host (the turn's bound address). `None` when it cannot be built: the caller then
 /// sends nothing.
-pub(crate) fn pinned_client(target: &Target) -> Option<reqwest::Client> {
+pub(crate) fn pinned_client(target: &Target) -> Option<crate::egress::Client> {
     // An IP literal is never looked up, so it is checked again here as fetch_models does.
     if target.name.is_none()
         && !target
@@ -570,6 +576,12 @@ pub(crate) async fn probe_models(
 ) -> Result<Probe, Refusal> {
     let deadline = Instant::now() + timeout;
     let url = models_url(base).ok_or(Refusal::Invalid)?;
+    if crate::egress::check_outbound_url_async(url.as_str(), &[])
+        .await
+        .is_err()
+    {
+        return Err(Refusal::NotAllowed);
+    }
     let target = check_target(app, url, scope, deadline).await?;
     Ok(fetch_models(&target, key, deadline).await)
 }

@@ -32,6 +32,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { useFeature } from '../data/features';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
+import '../i18n/common';
 import '../i18n/engine';
 import { plainError } from '../lib/errors';
 import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view';
@@ -51,8 +52,11 @@ import { useLibraryAvailable } from '../data/ai-availability';
 import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
 import { AiModels } from './AiModels';
-import { CliProviderDetail, CliProviderRows, useCliProviders } from './CliProviders';
+import { useCliProviders } from './CliProviders';
+import { cliStatusLine } from '../lib/cli-provider-status';
+import { openSettingsPage } from '../shell/settings-nav';
 import type { CliName } from '../../shared/cli-providers-api';
+import type { V2Key } from '../i18n';
 import { accentDotClass, ProviderDetail } from './ProviderDetail';
 import { SlotEditor, useSlotsAvailable } from './SlotEditor';
 
@@ -72,7 +76,8 @@ const DRIVER_ICONS: Record<string, LucideIcon> = {
   openrouter: Cloud,
 };
 
-const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
+// L31: on a phone the four tabs fit a 390 px screen (px-2.5) instead of clipping the last one at the edge.
+const TAB = 'inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs';
 const TAB_ON = 'bg-selected font-medium text-fg';
 const TAB_OFF = 'text-fg-muted transition-colors duration-fast hover:text-fg';
 
@@ -95,7 +100,7 @@ function StatusDotIndicator({ dot }: { dot: 'warning' | 'error' | null }) {
   );
 }
 
-export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
+export function AiSurface({ embedded = false, sub: heldSub }: { embedded?: boolean; sub?: string } = {}) {
   const t = useT();
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
@@ -125,14 +130,14 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   const [discovered, setDiscovered] = useState<DiscoveredProvider[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
-  // #334: a subscription sign-in row picked in the list; it shows its own detail instead of a provider's.
-  const [selectedCli, setSelectedCli] = useState<CliName | null>(null);
 
   // Members get the same pane read-only (T3 "Limited permissions"); only an administrator adds, edits or discovers.
   const enabled = aiPane.on && aiProviders.on;
   // "Who answers what" opens the slot editor here when the server has the slots routes; otherwise the tab keeps its old link.
   const slotsOn = useSlotsAvailable(enabled);
-  const sub = useSubroute();
+  const urlSub = useSubroute();
+  // Inside the Settings dialog the tab is named by the address fragment, which the page around this one has read.
+  const sub = heldSub ?? urlSub;
   // While the first read is out, #/ai/who shows neither tab's content, so a direct link does not flash the providers list.
   const showWho = slotsOn !== false && sub === 'who';
   // S5: the Models tab lives here (#/ai/models), no longer a link out to the Engine page.
@@ -186,16 +191,27 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
         setLoadingStatus(false);
       });
 
+    return () => {
+      live = false;
+    };
+  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // #4035: /api/models/machines is administrator-only; never trigger 403s for members.
+  useEffect(() => {
+    if (!enabled || !isAdmin) {
+      setMachines(null);
+      return;
+    }
+    let live = true;
     fetchMachines()
       .then((v) => {
         if (live) setMachines(v);
       })
       .catch(() => undefined);
-
     return () => {
       live = false;
     };
-  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, isAdmin]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -241,7 +257,6 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
     setProviders(nextRows);
     if (selectId) {
       setSelectedId(selectId);
-      setSelectedCli(null);
       setDeviceId(null);
     } else {
       setSelectedId((cur) => (cur && nextRows.some((r) => r.id === cur) ? cur : (nextRows[0]?.id ?? null)));
@@ -297,14 +312,20 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   // providers are not set up here. The Library, On <machine> and Available tabs of the Models view work without them.
   if (!enabled || hiddenBy404) {
     if (!libraryAvailable) return null;
+    const libraryOnly = (
+      <>
+        <header className="flex flex-col gap-2">
+          {!embedded && <h1 className="font-display text-display">{t('ai.tab.models')}</h1>}
+          <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
+        </header>
+        <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
+      </>
+    );
+    if (embedded) return <div data-ai-embedded="" className="flex min-w-0 flex-col gap-6">{libraryOnly}</div>;
     return (
-      <SurfaceLayout title={embedded ? t('ai.tab.library') : t('ai.tab.models')}>
+      <SurfaceLayout title={t('ai.tab.models')}>
         <Column width="page" className="flex flex-col gap-6 py-10">
-          <header className="flex flex-col gap-2">
-            <h1 className="font-display text-display">{embedded ? t('ai.tab.library') : t('ai.tab.models')}</h1>
-            <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
-          </header>
-          <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
+          {libraryOnly}
         </Column>
       </SurfaceLayout>
     );
@@ -331,17 +352,31 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   const selectedSummary = selectedProvider
     ? getProviderStatusSummary(selectedProvider, selectedStatus, loadingStatus, Boolean(statusError))
     : null;
-  // The sign-in runner lives with the app: its rows sit under the app's machine tab (or in the only list there is).
-  const cliRows = !device || device === (webHost ?? homeDevice) ? cli.providers : [];
-  const selectedCliProvider = cliRows.find((p) => p.cli === selectedCli) ?? null;
+  const cliShortKey: Record<CliName, V2Key> = {
+    claude: 'ai.accounts.short.claude',
+    agy: 'ai.accounts.short.agy',
+    codex: 'ai.accounts.short.codex',
+    freebuff: 'ai.accounts.short.freebuff',
+  };
+  const subCliRows = cli.providers.filter((p) => p.cli !== 'freebuff');
+  const cliSummaryText = cli.loading
+    ? t('common.loading')
+    : subCliRows.length > 0
+      ? subCliRows
+          .map((p) => {
+            const line = cliStatusLine(p);
+            const statusWord = p.state === 'unknown' && p.checkedAt == null ? t('ai.cli.status.notChecked') : t(line.key, line.params);
+            return t('ai.accounts.item', { provider: t(cliShortKey[p.cli]), status: statusWord });
+          })
+          .join(' · ')
+      : t('ai.accounts.noneSignedIn');
   const selectedMachineName =
     machines && selectedProvider && selectedDriver
       ? resolveProviderMachineName(selectedProvider, selectedDriver.id, machines)
       : null;
 
-  return (
-    <SurfaceLayout title={t('ai.page.title')}>
-      <Column width="page" className="flex flex-col gap-6 py-10">
+  const body = (
+    <>
         <header className="flex flex-col gap-2">
           {!embedded && <h1 className="font-display text-display">{t('ai.page.title')}</h1>}
           {scopeMachine ? (
@@ -357,7 +392,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
         </header>
 
         <nav aria-label={t('ai.page.navAria')} className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+          <span data-ai-pill-tabs="" className="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-surface p-1 max-md:w-full max-md:flex-wrap max-md:gap-0.5 max-md:rounded-xl">
             <button
               type="button"
               data-ai-tab="providers"
@@ -380,7 +415,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
               type="button"
               data-ai-tab="who"
               aria-current={showWho ? 'page' : undefined}
-              onClick={() => (slotsOn ? go('ai', 'who') : go('engine', 'connections'))}
+              onClick={() => (slotsOn ? go('ai', 'who') : go('engine', 'roles'))}
               className={cn(TAB, showWho ? TAB_ON : TAB_OFF)}
             >
               {t('ai.tab.whoAnswers')}
@@ -523,10 +558,34 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
             </p>
           )}
 
-          {cli.error && (
-            <p role="alert" data-cli-load-error className="text-sm text-danger">
-              {t('ai.cli.loadFailed')}
-            </p>
+          {cli.visible && (
+            <div
+              data-ai-accounts-link=""
+              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-sm font-medium text-fg">{t('ai.accounts.title')}</span>
+                {cli.error ? (
+                  <p role="alert" data-cli-load-error="" className="text-xs text-danger">
+                    {t('ai.cli.loadFailed')}
+                  </p>
+                ) : (
+                  <p data-ai-accounts-summary="" className="text-xs text-fg-muted">
+                    {cliSummaryText}
+                  </p>
+                )}
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-ai-accounts-manage=""
+                className="shrink-0 self-start sm:self-center max-md:min-h-touch"
+                onClick={() => openSettingsPage('accounts-ai')}
+              >
+                {t('ai.accounts.manage')}
+              </Button>
+            </div>
           )}
 
           {statusError && (
@@ -554,7 +613,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
               <div role="group" aria-labelledby="ai-devices-label" className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
                 {devices.map((name) => (
                   <button key={name} type="button" data-device-tab={name} aria-pressed={device === name}
-                    onClick={() => { setDeviceId(name); setSelectedId(null); setSelectedCli(null); setToggleError(null); }}
+                    onClick={() => { setDeviceId(name); setSelectedId(null); setToggleError(null); }}
                     className={cn(TAB, device === name ? TAB_ON : TAB_OFF)}>
                     {name}
                   </button>
@@ -573,7 +632,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
                       const status = statusById[provider.id];
                       const summary = getProviderStatusSummary(provider, status, loadingStatus, Boolean(statusError));
                       const version = formatProviderVersion(status?.version);
-                      const selected = !selectedCliProvider && selectedProvider?.id === provider.id;
+                      const selected = selectedProvider?.id === provider.id;
                       return (
                         <button
                           key={provider.id}
@@ -583,7 +642,6 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
                           aria-pressed={selected}
                           onClick={() => {
                             setSelectedId(provider.id);
-                            setSelectedCli(null);
                             setToggleError(null);
                           }}
                           className={cn(
@@ -610,16 +668,11 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
                       );
                     })}
                   </div>
-                  <CliProviderRows providers={cliRows} selected={selectedCliProvider?.cli ?? null} onSelect={(c) => { setSelectedCli(c); setToggleError(null); }} />
                 </ScrollArea>
               </div>
 
               <div data-provider-detail className="ai-providers-detail min-w-0">
-                {selectedCliProvider ? (
-                  <ScrollArea className="ai-providers-detail-scroll">
-                    <CliProviderDetail provider={selectedCliProvider} onProvider={cli.update} reload={cli.reload} onGone={() => { cli.hide(); setSelectedCli(null); }} />
-                  </ScrollArea>
-                ) : selectedProvider && selectedDriver && selectedSummary ? (
+                {selectedProvider && selectedDriver && selectedSummary ? (
                   <ScrollArea className="ai-providers-detail-scroll">
                     {toggleError && (
                       <p role="alert" data-provider-toggle-error className="px-4 pt-4 text-sm text-danger sm:px-6">
@@ -648,18 +701,39 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </section>
         )}
+    </>
+  );
+
+  const wizard = (
+    <AddProviderDialog
+      open={wizardOpen}
+      onOpenChange={setWizardOpen}
+      drivers={drivers}
+      machines={machines}
+      prefill={wizardPrefill}
+      onCreated={async (created) => {
+        await reloadProvidersAndStatus(created?.id);
+      }}
+      renderDriverIcon={(icon, className) => <DriverIcon icon={icon} className={className} />}
+    />
+  );
+
+  // #3990: when embedded inside Models & connections, do not render a nested SurfaceLayout / second top bar.
+  if (embedded) {
+    return (
+      <div data-ai-embedded="" className="flex min-w-0 flex-col gap-6">
+        {body}
+        {wizard}
+      </div>
+    );
+  }
+
+  return (
+    <SurfaceLayout title={t('ai.page.title')}>
+      <Column width="page" className="flex flex-col gap-6 py-10">
+        {body}
       </Column>
-      <AddProviderDialog
-        open={wizardOpen}
-        onOpenChange={setWizardOpen}
-        drivers={drivers}
-        machines={machines}
-        prefill={wizardPrefill}
-        onCreated={async (created) => {
-          await reloadProvidersAndStatus(created?.id);
-        }}
-        renderDriverIcon={(icon, className) => <DriverIcon icon={icon} className={className} />}
-      />
+      {wizard}
     </SurfaceLayout>
   );
 }

@@ -33,7 +33,7 @@ const { isSystemModel, modelPathFromArgs, SYSTEM_MODEL_DELETE_REASON, SYSTEM_MOD
 // the router's error shape; the model manager passes on a refusal it got while asking for a lease in its own shape.
 // Other failures (the memory budget, for one) keep their answers.
 const GATE_CODES = new Set(['inference_queue_full', 'inference_queue_timeout', 'engine_unavailable', 'engine_switch_stuck', 'lease_unknown',
-  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held']);
+  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held', 'automated_load_denied']);
 function refusalOf(r) {
   const b = r?.body, e = b?.error;
   if (!Number.isInteger(r?.status) || r.status < 400 || r.status > 599) return null;

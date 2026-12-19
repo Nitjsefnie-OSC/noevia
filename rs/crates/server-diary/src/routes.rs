@@ -1169,7 +1169,7 @@ impl Diary {
                 }
             }
         }
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|e| std::cmp::Reverse(e.0));
         found.dedup_by(|a, b| a.0 == b.0);
         found.truncate(on_this_day::MAX_ENTRIES);
         answer(

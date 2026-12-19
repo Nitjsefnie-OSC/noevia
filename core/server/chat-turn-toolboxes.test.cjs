@@ -22,7 +22,7 @@ const BOXES = [
   { id: 'oauth-box', tools: [{ type: 'function', function: { name: 'oauth_list' } }] },
 ];
 
-async function run(t, { turnToolboxes, projectToolboxes = ['core'], diary = false, narrow = false, boxes = BOXES, user = { id: 'synthetic-user', role: 'member' } }) {
+async function run(t, { turnToolboxes, projectToolboxes = ['core'], diary = false, narrow = false, webMode, boxes = BOXES, user = { id: 'synthetic-user', role: 'member' } }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-turn-boxes-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const res = new EventEmitter(); res.writeHead = () => {}; const written = []; res.write = (c) => { written.push(String(c)); }; res.end = () => { res.writableEnded = true; res.emit('finish'); };
   let routed = null, offered = null;
@@ -50,7 +50,7 @@ async function run(t, { turnToolboxes, projectToolboxes = ['core'], diary = fals
     lastLoadedModel: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
     allToolboxes: () => boxes, executeToolCall: async () => 'unused', grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, awaitApproval: async () => 'deny', recordUsage() {}, recordToolUse() {},
   });
-  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'fixture-chat', message: 'synthetic question', ...(turnToolboxes ? { turnToolboxes } : {}) });
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'fixture-chat', message: 'synthetic question', ...(turnToolboxes ? { turnToolboxes } : {}), ...(webMode ? { webMode } : {}) });
   const events = written.join('').split('\n').filter((l) => l.startsWith('data: ')).map((l) => { try { return JSON.parse(l.slice(6)); } catch { return null; } }).filter(Boolean);
   return { routed, offered, events };
 }
@@ -81,7 +81,7 @@ test('the "Using:" scope carries the box ids beside the joined English text, so 
     { id: 'diary', label: 'Diary', source: 'mcp', inApp: true, tools: BOXES[2].tools },
     { id: 'web-search', label: 'Web search', source: 'mcp', tools: BOXES[1].tools },
   ];
-  const f = await run(t, { narrow: true, diary: true, boxes, projectToolboxes: ['core', 'diary', 'web-search'] });
+  const f = await run(t, { narrow: true, diary: true, webMode: 'on', boxes, projectToolboxes: ['core', 'diary', 'web-search'] });
   const scope = f.events.find((e) => e.type === 'tools_scope');
   assert.equal(scope.text, 'Core, Diary, Web search', 'the joined string is unchanged for older clients');
   assert.deepEqual(scope.boxes, [
@@ -100,7 +100,7 @@ test('the "Using:" scope marks every in-app box the server ships, MCP-backed or 
   const shipped = buildInAppBoxes().allToolboxes().filter((b) => b.id !== 'gdrive');
   const foreign = { id: 'their-box', label: 'Theirs', source: 'mcp', tools: [{ type: 'function', function: { name: 'their_tool' } }] };
   const boxes = [...shipped, foreign];
-  const f = await run(t, { narrow: true, diary: true, boxes, projectToolboxes: boxes.map((b) => b.id) });
+  const f = await run(t, { narrow: true, diary: true, webMode: 'on', boxes, projectToolboxes: boxes.map((b) => b.id) });
   const scope = f.events.find((e) => e.type === 'tools_scope');
   const byId = Object.fromEntries(scope.boxes.map((b) => [b.id, b]));
   for (const box of shipped) assert.equal(byId[box.id].inApp, true, `tools_scope ${box.id} (source ${box.source})`);

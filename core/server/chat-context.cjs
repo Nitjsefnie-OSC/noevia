@@ -599,7 +599,7 @@ async function compactOverflow({ messages, tools = [], limit, limitSource = '', 
     else summaryText = summary;
   }
   const effectiveCeiling = trimCeiling !== null ? trimCeiling : policy.hardCeiling;
-  let trimmed = false;
+  let truncated = 0;
   const currentUsed = (list) => measure(buildCompactedPrefix(system, preserved, summaryText, list), tools, limit, limitSource, model).used;
   if (currentUsed(tail) > effectiveCeiling) {
     tail = tail.map((m) => ({ ...m }));
@@ -612,13 +612,13 @@ async function compactOverflow({ messages, tools = [], limit, limitSource = '', 
       if (cur <= TOOL_RESULT_FLOOR) continue;
       const keep = Math.max(TOOL_RESULT_FLOOR, cur - ((used - effectiveCeiling) * 3 + 128));
       const shortened = keepHeadAndTail(tail[i].content, keep);
-      if (shortened !== tail[i].content) { tail[i].content = shortened; trimmed = true; }
+      if (shortened !== tail[i].content) { tail[i].content = shortened; truncated++; }
     }
   }
   const next = buildCompactedPrefix(system, preserved, summaryText, tail);
   const meter = measure(next, tools, limit, limitSource, model);
   const state = cut > 0 ? { summary: formatPreservedBlock(preserved, summaryText), covered: cut, prefix: fingerprint(older), compactedAt: Date.now() } : {};
-  return { messages: next, meter, state, checkpoint, compacted: cut > 0 || trimmed, covered: cut, usedExtractiveFallback };
+  return { messages: next, meter, state, checkpoint, compacted: cut > 0 || truncated > 0, covered: cut, truncated, usedExtractiveFallback };
 }
 
 module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,COMPACTION_THRESHOLD_CAP,OVERFLOW_RESERVE_FLOOR,OVERFLOW_RESERVE_PCT,FALLBACK_HARD_CTX,MIN_VALID_CTX,compactionPolicy,parseCtxSizeFromArgs,extractHardCtxFromModelEntry,rememberHardCtx,recallHardCtx,resolveHardCtxForModel,MAX_CHECKPOINT_AGE_MS,checkpointFile,deleteCompactionCheckpoint,saveCompactionCheckpoint,extractPreservedState,formatPreservedBlock,buildCompactedPrefix,extractiveSummary,compactOverflow,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,OVERFLOW_EXHAUSTED_TEXT,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};

@@ -35,17 +35,27 @@ async function mountApp(d) {
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const h = d.React.createElement;
   await d.mount(h(SessionGate, { signIn: () => h('p', null, 'sign in') }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(AgentsAvailabilityProvider, null, h(AreasProvider, null, h(AppShell))))))));
-  await d.waitFor(() => d.qa('button').some((b) => b.getAttribute('aria-label') === 'Settings' || ['Settings', 'More'].includes(b.textContent.trim())), { timeout: 30000, what: 'the shell with its Settings (or phone More) button' });
+  await d.waitFor(() => d.q('[data-profile-button]') || d.q('button[data-phone-tab="more"]'), { timeout: 30000, what: 'the shell with its profile (or phone More) button' });
   void SettingsPage;
 }
 
 const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
 const toAccount = async (d) => {
-  // Settings is a routed page: the list of pages is the nav inside it (on a phone it is the whole screen until a page is chosen).
-  const btn = await d.waitFor(() => d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Account'), { what: 'the Account page link' });
-  await d.click(btn);
+  // A wide screen has Account as its own page in the sidebar.
+  const pageBtn = d.q('[data-settings-page] [data-settings-page-btn="account"]');
+  if (pageBtn) { await d.click(pageBtn); return; }
+  // On phone, tap Accounts & AI from the 6-group list first.
+  const listBtn = d.q('[data-settings-page] nav.snav-list [data-settings-group-btn="accounts-ai"]');
+  if (listBtn) await d.click(listBtn);
+  const toggle = await d.waitFor(() => d.q('[data-section-toggle="account"]'), { what: 'the Your Noevia account collapsible header' });
+  if (toggle.getAttribute('aria-expanded') !== 'true') await d.click(toggle);
 };
-const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings' || b.textContent.trim() === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
+// Settings is the one item in the profile menu at the foot of the sidebar (L38 PR 3; on a phone, in the More sheet's profile button).
+const openSettings = async (d) => {
+  const profile = d.q('[data-profile-button]');
+  await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+  await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
+  await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
 // On a phone Settings is the whole screen and Escape does not leave it, so the caller waits on what it wants to see instead.
 const closeSettings = async (d, waitClosed = true) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); if (waitClosed) await d.waitFor(() => !d.q('[data-settings-page]'), { what: 'Settings closed' }); };
 // Waits for the outcome of the save: the switch changed, or the refused save said so.
@@ -113,11 +123,13 @@ test('phone: the Diary tab appears right after the switch is turned on', async (
   await withDom(server, { handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), addEventListener() {}, removeEventListener() {} });
     await mountApp(d);
-    const tab = () => d.qa('nav button').filter((b) => b.textContent.trim() === 'Diary');
+    const tab = () => d.qa('nav[data-phone-tabs] button').filter((b) => b.textContent.trim() === 'Diary');
     assert.equal(tab().length, 0, 'Diary off: no Diary tab');
-    const settings = d.qa('button').find((b) => /^Settings$/.test(b.getAttribute('aria-label') || '') || b.textContent.trim() === 'Settings');
-    assert.ok(settings || d.byText('button', 'More'), 'a way to reach Settings on the phone');
-    if (settings) await d.click(settings); else { await d.click(d.byText('button', 'More')); await d.click(d.byText('button', 'Settings')); }
+    // Settings on a phone is the profile button in the More sheet (the one way in).
+    await d.click(d.q('button[data-phone-tab="more"]'));
+    const profile = await d.waitFor(() => d.q('[data-more-sheet] [data-profile-button]'), { what: 'the profile button in More' });
+    await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
     await toAccount(d);
     await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' });
     await flip(d);

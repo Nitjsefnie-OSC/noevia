@@ -92,21 +92,81 @@ export function publicRead(c: ToolCallView): c is ToolCallView & { result: strin
   return c.public === true && c.status !== 'error' && c.status !== 'denied' && typeof c.result === 'string';
 }
 
-/** web#297 R5-3: the pages a reply's public reads returned, as http(s) links in their results, first seen first, each address once. A
- *  private tool's result is never read here. The label is the site's host name. */
+const SOURCE_LABEL_MAX = 48;
+
+const TRACKING_QUERY_PARAMS = new Set([
+  'ref', 'ref_src', 'ref_url', 'source', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'igshid', 'si',
+]);
+
+/** Normalizes a URL for source deduplication: strips `www.`, trailing slashes, fragments, and
+ *  tracking query params (`utm_*`, `ref`, etc.), and sorts remaining query parameters. */
+function canonicalWebKey(url: URL): string {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  const port = url.port ? `:${url.port}` : '';
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+  const kept: [string, string][] = [];
+  url.searchParams.forEach((v, k) => {
+    const lk = k.toLowerCase();
+    if (lk.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lk)) return;
+    kept.push([k, v]);
+  });
+  kept.sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
+  const search = kept.length ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}` : '';
+  return `${url.protocol}//${host}${port}${path}${search}`;
+}
+
+function shortPathSnippet(url: URL): string {
+  const clean = url.pathname.replace(/\/+$/, '');
+  if (!clean || clean === '/') return '';
+  return clean.length > 28 ? `…${clean.slice(-27)}` : clean;
+}
+
+function truncateLabel(text: string, max = SOURCE_LABEL_MAX): string {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+/** web#297 R5-3 / #4034: the pages a reply's public reads returned, first seen first, deduplicated across
+ *  identical/fragment URLs. Prefers concise page titles from structured search results, and disambiguates
+ *  multiple untitled pages on the same host with a short path snippet so pills never repeat bare domains. */
 export function webSources(calls: ToolCallView[] | undefined): WebSource[] {
-  const out: WebSource[] = [];
+  const items: { url: string; host: string; path: string; title: string | null }[] = [];
   const seen = new Set<string>();
+  const push = (href: string, rawTitle: string | null) => {
+    const parsed = webUrl(href);
+    if (!parsed) return;
+    const key = canonicalWebKey(parsed);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const host = parsed.hostname.replace(/^www\./, '');
+    const title = rawTitle && rawTitle.toLowerCase() !== host.toLowerCase() ? rawTitle : null;
+    items.push({ url: parsed.href, host, path: shortPathSnippet(parsed), title });
+  };
   for (const c of calls ?? []) {
     if (!c || !publicRead(c)) continue;
-    for (const part of linkParts(c.result)) {
-      if (!part.href || seen.has(part.href)) continue;
-      seen.add(part.href);
-      out.push({ url: part.href, label: new URL(part.href).hostname.replace(/^www\./, '') });
-      if (out.length === WEB_SOURCES_MAX) return out;
+    const results = parseSearchResults(c.result);
+    if (results) {
+      for (const r of results) {
+        push(r.url, r.title);
+        if (items.length === WEB_SOURCES_MAX) break;
+      }
+    } else {
+      for (const part of linkParts(c.result)) {
+        if (!part.href) continue;
+        push(part.href, null);
+        if (items.length === WEB_SOURCES_MAX) break;
+      }
     }
+    if (items.length === WEB_SOURCES_MAX) break;
   }
-  return out;
+  const hostCounts = new Map<string, number>();
+  for (const it of items) hostCounts.set(it.host, (hostCounts.get(it.host) ?? 0) + 1);
+  return items.map((it) => {
+    if (it.title) return { url: it.url, label: truncateLabel(it.title) };
+    if ((hostCounts.get(it.host) ?? 0) > 1 && it.path) {
+      return { url: it.url, label: truncateLabel(`${it.host}${it.path}`) };
+    }
+    return { url: it.url, label: it.host };
+  });
 }
 
 // web#307: a web search tool answers with JSON ({ results: [{ url, title, content }] }), sometimes after a one-line note that the server
@@ -138,8 +198,10 @@ export function parseSearchResults(raw: string | undefined): SearchResult[] | nu
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const url = webUrl(flat(rec.url));
-    if (!url || seen.has(url.href)) continue;
-    seen.add(url.href);
+    if (!url) continue;
+    const key = canonicalWebKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const host = url.hostname.replace(/^www\./, '');
     const snippet = flat(rec.content ?? rec.snippet).replace(/^#+\s*/, '');
     out.push({ url: url.href, title: flat(rec.title) || host, host, snippet: snippet.length > SNIPPET_MAX ? `${snippet.slice(0, SNIPPET_MAX - 1).trimEnd()}…` : snippet });

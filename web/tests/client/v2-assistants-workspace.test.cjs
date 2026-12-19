@@ -22,6 +22,7 @@ function hiddenWorld(flags = {}) {
   const enc = new TextEncoder();
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags };
+    if (rel === '/api/chats/specialist-chat-cw1/history' && method === 'GET') return { history: [{ role: 'user', content: 'Earlier note.' }], revision: 'r1' };
     if (rel === '/api/specialists/cw1/runs' && method === 'POST') return json({ run: { id: 'run-896' } }, 201);
     if (rel === '/api/specialists/cw1/runs/run-896/events' && method === 'GET') {
       const frames = [
@@ -37,7 +38,7 @@ function hiddenWorld(flags = {}) {
 }
 
 for (const flag of ['absent', 'off', 'on']) {
-  test(`specialistRuns ${flag}: the Assistant page asks no hidden project route, shows no chats error and opens the ongoing conversation`, async () => {
+  test(`specialistRuns ${flag}: the Assistant page asks no hidden project route, shows no chats error and shows its conversation`, async () => {
     const { handler } = hiddenWorld(flag === 'absent' ? {} : { specialistRuns: flag === 'on' });
     await withDom(server, { role: 'admin', hash: '#/assistants/cw1', handler }, async (d) => {
       await mountShell(d);
@@ -45,10 +46,7 @@ for (const flag of ['absent', 'off', 'on']) {
       assert.match(d.text(), /Writer/);
       assert.deepEqual(hiddenProjectRequests(d).map((r) => `${r.method} ${r.url}`), [], 'no request names the hidden project');
       assert.doesNotMatch(d.text(), /Could not load chats/);
-      const open = d.byText('main button', 'Open the ongoing conversation');
-      assert.ok(open, 'the ongoing conversation is offered');
-      await d.click(open);
-      assert.equal(d.w.location.hash, '#/chat/specialist-chat-cw1');
+      assert.match(d.q('main ol[aria-label="Conversation"]').textContent, /Earlier note\./);
     });
   });
 }

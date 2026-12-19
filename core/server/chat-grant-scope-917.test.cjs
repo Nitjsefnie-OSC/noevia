@@ -17,6 +17,9 @@ const WRITE = 'drive_trash_file';
 
 function harness(t, { holder = () => undefined } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-grant-917-'));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const user = { id: 'synthetic-user' };
   // A free chat's context project (diary-extras.cjs chatProjectId) resolves without a projectId.

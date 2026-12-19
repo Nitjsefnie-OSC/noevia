@@ -31,6 +31,7 @@ use chat_turn::host::{
 };
 use chat_turn::js;
 use chat_turn::native::{self, Ended, Helpers, Process};
+use chat_turn::parallel::{Batch, ParallelConfig};
 use chat_turn::prepared::Prepared;
 use chat_upstream::binding::{self, Binding};
 use chat_upstream::host::{self as phost, ProviderHost, Rows, RowsNow, Unsupported};
@@ -160,6 +161,10 @@ struct Fake {
     no_prefetch_answer: Mutex<bool>,
     /// The `[stages]` lines `stage_log` was given.
     stages: Mutex<Vec<String>>,
+    /// A tool call that never answers: the client leaves as it starts.
+    hang: bool,
+    /// The exchange keys `abort_in_flight_tools` was given.
+    aborted: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -193,6 +198,18 @@ impl Host for Fake {
     }
     fn left(&self) -> bool {
         *self.left.lock().unwrap()
+    }
+    fn cancelled(&self) -> impl Future<Output = ()> + Send {
+        std::future::poll_fn(|_| {
+            if *self.left.lock().unwrap() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+    }
+    fn abort_in_flight_tools(&self, exchange_key: &str) {
+        self.aborted.lock().unwrap().push(exchange_key.to_owned());
     }
     fn now_ms(&self) -> f64 {
         NOW
@@ -341,6 +358,10 @@ impl Host for Fake {
     }
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
         self.call(format!("execute {}", run.name));
+        if self.hang {
+            *self.left.lock().unwrap() = true;
+            std::future::pending::<()>().await;
+        }
         Ran::Done {
             text: "QA time: 2026-11-14T11:00:00Z".into(),
             failed: false,
@@ -585,6 +606,47 @@ fn wrapped_turns_write_the_plain_turns_events() {
             || c.starts_with("load")
             || c.starts_with("mtp")));
     }
+}
+
+/// A Stop during a batch on a provider row reaches the front: the row's host forwards the wait for it
+/// and the abort.
+#[test]
+fn a_provider_row_forwards_cancel_to_a_running_batch() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let inner = Fake {
+        hang: true,
+        ..Fake::default()
+    };
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    let run = ToolRun {
+        project_id: None,
+        name: "get_current_time".into(),
+        args: "{}".into(),
+        allowed: vec!["get_current_time".into()],
+        routes: Vec::new(),
+        chat_key: None,
+        exchange_key: "qa-exchange".into(),
+        edit_target: None,
+        grant: None,
+    };
+    let mut batch = Batch::new(&host, vec![run], ParallelConfig::default());
+    let mut next = pin!(batch.next());
+    let mut cx = Context::from_waker(Waker::noop());
+    let started = std::time::Instant::now();
+    let first = loop {
+        if let Poll::Ready(v) = next.as_mut().poll(&mut cx) {
+            break v;
+        }
+        assert!(
+            started.elapsed().as_secs() < 5,
+            "the batch did not end when the client left"
+        );
+    };
+
+    assert!(first.is_none());
+    assert_eq!(*inner.aborted.lock().unwrap(), ["qa-exchange"]);
 }
 
 #[test]

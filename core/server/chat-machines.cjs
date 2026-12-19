@@ -228,7 +228,7 @@ function createChatMachines({ machines, health = null, fetchImpl = defaultServic
    * have); `vision`: llama-server's modalities.vision. Bounded: one GET, PROPS_TIMEOUT_MS, PROPS_BODY_CAP.
    */
   async function propsFacts(t) {
-    const r = await machineFetch(`${t.baseUrl}/props?model=${encodeURIComponent(t.model)}`, { method: 'GET', signal: AbortSignal.timeout(PROPS_TIMEOUT_MS) });
+    const r = await machineFetch(`${t.baseUrl}/props?model=${encodeURIComponent(t.model)}&autoload=false`, { method: 'GET', signal: AbortSignal.timeout(PROPS_TIMEOUT_MS) });
     if (!r.ok) { try { await r.body?.cancel?.(); } catch { /* nothing */ } return null; }
     return propsFactsOf(JSON.parse(await readCapped(r, PROPS_BODY_CAP)));
   }
@@ -317,7 +317,7 @@ function createChatMachines({ machines, health = null, fetchImpl = defaultServic
   function propsSource(t) {
     return {
       props: async (model) => {
-        const r = await machineFetch(`${t.baseUrl}/props?model=${encodeURIComponent(model)}`, { method: 'GET', signal: AbortSignal.timeout(PROPS_TIMEOUT_MS) });
+        const r = await machineFetch(`${t.baseUrl}/props?model=${encodeURIComponent(model)}&autoload=false`, { method: 'GET', signal: AbortSignal.timeout(PROPS_TIMEOUT_MS) });
         if (!r.ok) { try { await r.body?.cancel?.(); } catch { /* nothing */ } return { ok: false, status: r.status }; }
         return { ok: true, status: r.status, body: JSON.parse(await readCapped(r, PROPS_BODY_CAP)) };
       },

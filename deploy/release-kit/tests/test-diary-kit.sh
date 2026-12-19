@@ -9,6 +9,10 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/release-kit-diary.XXXXXX")"
 . "$(dirname "$kit")/backups/tests/crypt-fixture.sh"
 trap 'crypt_fixture_cleanup; chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
 crypt_fixture "$work/crypt" 1 || { echo "release-kit diary: age is needed (AGE_BIN_DIR or PATH)"; exit 1; }
+# Portable in-place file helpers (#3559 N5: no GNU in-place sed flag or GNU \n in replacement strings).
+sed_inplace() { local f=$1; shift; sed "$@" "$f" >"$f.tmp" && mv "$f.tmp" "$f"; }
+drop_lines_re() { local pat=$1 f=$2; awk -v p="$pat" '$0 !~ p' "$f" >"$f.tmp" && mv "$f.tmp" "$f"; }
+insert_after_exact() { local line=$1 add=$2 f=$3; awk -v l="$line" -v a="$add" '{ print } $0 == l { print a }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"; }
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; printf '%s\n' "${out:-}" | sed 's/^/    | /' | tail -25; fi; }
 export PATH="$here/fake:$PATH" KIT_BACKUP_SPARE_BYTES=0
@@ -203,7 +207,7 @@ setup bn2; run bash "$K/backup-diary.sh"; BN=$(sed -n 's/.*backup=verified B=\([
 mkdir -m 700 "$S/elsewhere"; cp -a "$(cat "$BN/ssd-copy.path")" "$S/elsewhere/$(basename "$BN")"; echo "$S/elsewhere/$(basename "$BN")" >"$BN/ssd-copy.path"
 run bash "$K/manifest-compare.sh" "$BN"; check "#3586: an ssd-copy.path outside DIARY_FLIPS_DIR/copies/ is refused (manifest-compare)" '[ $rc != 0 ]'
 : >"$FAKE/events"; run bash "$K/rollback-diary.sh" "$BN"; check "#3586: ... and by rollback-diary.sh before anything changes" '[ $rc != 0 ] && grep -q no_manifest-stop.sha_in_backup <<<"$out" && ! grep -q "^up" "$FAKE/events"'
-setup bn3; sed -i "s/^AGE_SHA256=.*/AGE_SHA256=$(printf '0%.0s' {1..64})/" "$work/crypt/crypt.conf"; : >"$FAKE/events"; run env DRY=1 bash "$K/backup-diary.sh"
+setup bn3; sed_inplace "$work/crypt/crypt.conf" "s/^AGE_SHA256=.*/AGE_SHA256=$(printf '0%.0s' {1..64})/"; : >"$FAKE/events"; run env DRY=1 bash "$K/backup-diary.sh"
 check "#3586: with the encryption not ready backup-diary.sh refuses (also in DRY) and never stops the Diary" '[ $rc != 0 ] && grep -q backup_error=encryption_not_ready <<<"$out" && ! grep -q "^stop" "$FAKE/events" && [ -z "$(ls "$BR")" ]'
 crypt_fixture_pin "$work/crypt"
 
@@ -241,7 +245,7 @@ dform df8 '\tDIARY_RUST_ANSWER = "on"\r\n'; drb; check "#3229: Diary rollback re
 dform df9 'DIARY_RUST_ANSWER=-\n'; drb; check "#3229: Diary rollback removes KEY=- (equals absent marker)" 'dok && grep -q "\[<dash>\] -> \[-\]" <<<"$out"'
 dform df10 'DIARY_RUST_ANSWER=on\nexport DIARY_RUST_ANSWER="shadow"\n  DIARY_RUST_ANSWER=\n'; drb; check "#3229: Diary rollback removes every KEY line when duplicated" 'dok'
 dform df11 'DIARY_RUST_ANSWER=on'; drb; check "#3229: Diary rollback removes the last line of a .env with no final newline" 'dok'
-dform df12 'QA_LAST=9\n'; sed -i "s/^QA_OTHER=2$/QA_OTHER=2\nDIARY_RUST_ANSWER=on/" "$A/config/.env"; base=$(grep -v "^$DK=" "$A/config/.env" | h /dev/stdin); drb
+dform df12 'QA_LAST=9\n'; insert_after_exact "QA_OTHER=2" "DIARY_RUST_ANSWER=on" "$A/config/.env"; base=$(grep -v "^$DK=" "$A/config/.env" | h /dev/stdin); drb
 check "#3229: a KEY line in the middle of the file goes and every other line stays byte for byte" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^# $DK=on (a comment" "$A/config/.env" && grep -q "^QA_OTHER=2$" "$A/config/.env" && grep -q "^  QA_INDENT=3$" "$A/config/.env" && grep -q "^QA_LAST=9$" "$A/config/.env"'
 dform df13 'DIARY_RUST_ANSWER=on\n'; printf 'QA_TAIL=1\r\n' >>"$A/config/.env"; base=$(grep -v "^$DK=" "$A/config/.env" | h /dev/stdin); drb
 check "#3229: a CRLF neighbour line stays untouched" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^QA_TAIL=1"$'"'"'\r'"'"'"$" "$A/config/.env"'
@@ -252,7 +256,7 @@ check "#3229: diary-switch.sh ROLLBACK=1 with the matching label still works" '[
 dform df15 'DIARY_RUST_ANSWER=true\n'; drb; check "#3229: a non-strict value still rolls back" 'dok'
 setup df16; printf '# %s=on only a comment\n  # %s=on\nDIARY_RUST_ANSWER_OTHER=on\n' "$DK" "$DK" >>"$A/config/.env"; drb
 check "#3229: a comment or prefix-similar key is no switch line: nothing to roll back" '[ $rc = 64 ] && grep -q "${DK}_not_set" <<<"$out"'
-dform df17 'DIARY_RUST_ANSWER=on\n'; sed -i "/DIARY_RUST_ANSWER: /d" "$C/docker-compose.override.yml"; obase=$(h "$C/docker-compose.override.yml"); drb
+dform df17 'DIARY_RUST_ANSWER=on\n'; drop_lines_re "DIARY_RUST_ANSWER: " "$C/docker-compose.override.yml"; obase=$(h "$C/docker-compose.override.yml"); drb
 check "#3229: a .env line whose override line is already gone still rolls back (named, not refused)" 'dok && grep -q "^NOTE the override has 0 line" <<<"$out"'
 dform df18 'DIARY_RUST_ANSWER="on"\n'; run bash "$K/diary-rollback-switch.sh" "$DK" shadow
 check "#3229: a step-back rollback on -> shadow works even when the live line was quoted" '[ $rc = 0 ] && grep -qx "DIARY_RUST_ANSWER=shadow" "$A/config/.env" && [ "$(cval "$DK")" = shadow ]'
@@ -351,7 +355,7 @@ printf 'DIARY_LEGACY_USER_ID=%s\n' "$(tr a-f A-F <<<"$U1")" >>"$A/config/.env"
 run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
 check "#3483: DIARY_LEGACY_USER_ID naming a tenant not on app-managed storage is a legacy owner (any case)" \
   '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_present:1" <<<"$out"'
-sed -i '/^DIARY_LEGACY_USER_ID=/d' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
+drop_lines_re '^DIARY_LEGACY_USER_ID=' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
 run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
 check "#3483: a web users directory the kit cannot read refuses the switch (fail closed)" \
   '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_unknown" <<<"$out" && [ "$(envh)" = "$before" ]'
@@ -373,7 +377,7 @@ printf 'DIARY_LEGACY_USER_ID=%s\n' "$(tr a-f A-F <<<"$U2")" >>"$A/config/.env"
 run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
 check "#3515: DIARY_LEGACY_USER_ID naming an unmanaged tenant fails the check (any case)" \
   '[ $rc = 2 ] && grep -qx "diary_legacy_owners=1" <<<"$out" && ! grep -qi "$U2" <<<"$out"'
-sed -i '/^DIARY_LEGACY_USER_ID=/d' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
+drop_lines_re '^DIARY_LEGACY_USER_ID=' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
 run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
 check "#3515: an unreadable web users directory is unknown, never none (exit 3)" '[ $rc = 3 ] && grep -q "diary_legacy_owners=unknown" <<<"$out"'
 mv "$A/state/web/users.qa-moved" "$A/state/web/users"
@@ -383,6 +387,26 @@ run bash "$K/check-diary-legacy.sh" --bogus
 check "#3515: an unknown option is a usage error (exit 64)" '[ $rc = 64 ]'
 printf 'COMPOSE_DIR=%s\n' "$C" >"$S/no-appdata.conf"; run bash "$K/check-diary-legacy.sh" --conf "$S/no-appdata.conf"
 check "#3515: a kit.conf without APPDATA is refused, never a built-in path (exit 64)" '[ $rc = 64 ] && grep -q conf_appdata_missing <<<"$out"'
+
+# ---- #3559 N2: normalise DIARY_LEGACY_USER_ID (quotes, whitespace, CRLF, export, last-wins) ----
+setup s6legacynorm
+cp "$A/config/.env" "$S/env.base"
+U2_UP=$(tr a-f A-F <<<"$U2")
+for raw in   "DIARY_LEGACY_USER_ID=\"$U2\""   "DIARY_LEGACY_USER_ID='$U2'"   "DIARY_LEGACY_USER_ID=\"  $U2_UP  \"$(printf '\r')"   "export DIARY_LEGACY_USER_ID=$U2$(printf '\r')"   "DIARY_LEGACY_USER_ID=\nDIARY_LEGACY_USER_ID=\"$U2\""; do
+  cp "$S/env.base" "$A/config/.env"; printf "%b\n" "$raw" >>"$A/config/.env"
+  run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+  check "#3559 N2: check-diary-legacy.sh normalises quoted/CRLF/export DIARY_LEGACY_USER_ID"     '[ $rc = 2 ] && grep -qx "diary_legacy_owners=1" <<<"$out" && ! grep -qi "$U2" <<<"$out"'
+done
+cp "$S/env.base" "$A/config/.env"; printf 'DIARY_MAIN=rust\nDIARY_LEGACY_USER_ID=" %s "\r\n' "$U2_UP" >>"$A/config/.env"
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "#3559 N2: diary-switch.sh refuses DIARY_RUST_STANDALONE=1 when quoted/CRLF DIARY_LEGACY_USER_ID is unmanaged"   '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_present:1" <<<"$out" && ! grep -qi "$U2" <<<"$out"'
+for clear in   "DIARY_LEGACY_USER_ID=\"\""   "DIARY_LEGACY_USER_ID=\"   \"$(printf '\r')"   "DIARY_LEGACY_USER_ID=$U2\nDIARY_LEGACY_USER_ID=\"\""; do
+  cp "$S/env.base" "$A/config/.env"; printf "%b\n" "$clear" >>"$A/config/.env"
+  run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+  check "#3559 N2: empty/cleared DIARY_LEGACY_USER_ID reports 0 legacy owners"     '[ $rc = 0 ] && grep -qx "diary_legacy_owners=0" <<<"$out"'
+done
+run bash -c '. "$1/lib.sh"; diary_legacy_owners "$2" "$3" "$4"' _ "$K" "$A/state/web/users" "$A/state/diary/users" "$(printf '"%s"\r' "$U2_UP")"
+check "#3559 N2: diary_legacy_owners normalises direct quoted/CRLF argument" '[ $rc = 0 ] && [ "$out" = 1 ]'
 
 # ---- PB25 SIGPIPE regression: rollback-diary.sh:47 with production-size (>128 KB) override ----
 setup rbd_sigpipe

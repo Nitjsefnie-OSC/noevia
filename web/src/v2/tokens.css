@@ -73,6 +73,7 @@
   --dur-instant: 60ms;
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-wake: 640ms;
   --dur-sheet: 300ms;
   --ease-out: cubic-bezier(.165, .84, .44, 1);
   --ease-snap: cubic-bezier(.32, .72, 0, 1);
@@ -415,7 +416,7 @@
   --inspector-min: 320px;
   --inspector-max: 520px;
   --topbar-h: 48px;
-  --tabbar-h: 56px;
+  --tabbar-h: 64px;
   --row-h: 32px;
   --control-h: 36px;
   --canvas-split: 420px;
@@ -439,7 +440,7 @@
 :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
 :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
 /* Settings → Layout → Interface density: tighter rows, topbar and controls. */
-:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 52px; }
+:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 60px; }
 
 /* Font choices. */
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -451,8 +452,14 @@
 
 @media (pointer: coarse) {
   :root { --control-h: 44px; }
-  /* iOS Safari zooms the page on focus when a text field's font is under 16px (the v2 inputs use text-sm). */
-  input, textarea, select { font-size: max(16px, 1em); }
+  /* iOS Safari zooms the page on focus when a text field's font is under 16px. !important because class rules (the composer, the command palette)
+     set 15px on their own fields and would win otherwise. A field that is already bigger says data-field-size="large" and keeps its own size.
+     Pinch-zoom stays on: the viewport meta never sets maximum-scale or user-scalable. */
+  :where(input, textarea, select):not([data-field-size="large"]) { font-size: max(16px, 1em) !important; }
+  /* A long press on a control must not select its label like page text. */
+  :where(button, [role="button"], [role="tab"], summary) { -webkit-user-select: none; user-select: none; }
+  /* The small type sizes carry a 16px line, so a multi-line field needs its own line height once its type is 16px. */
+  textarea:is(.text-xs, .text-sm) { line-height: 1.5; }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */
@@ -620,6 +627,43 @@
 @utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
 @utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
+/* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
+@utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
+@utility h-settings { height: var(--settings-h); }
+/* Its height follows the screen that is really visible (an on-screen keyboard, the notch), so its heading and Close stay on it. */
+[data-settings-modal] { --settings-h: min(64rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
+/* On a dark theme the dialog is told from the dimmed page by tone, not an outline: its page sits a step up, and its cards a step above that. */
+[data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
+/* Taller and wider than other dialogs: the general height and width caps do not apply. */
+[data-slot="dialog-content"][data-settings-modal] { width: min(74rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
+/* Under the dialog's own header the page needs less room above its search. */
+[data-settings-modal] .settings { padding-top: var(--sp-5); }
+/* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
+.snav-col { position: sticky; top: var(--sp-4); align-self: start; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; max-height: calc(100dvh - 8rem); }
+[data-settings-modal] .snav-col { max-height: calc(var(--settings-h) - 3.5rem - var(--sp-4) * 2); }
+.snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
+.snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
+.snav-col .snav .grp { padding: 0 var(--sp-3) var(--sp-1); }
+@media (pointer: coarse) { .snav-col .snav button { min-height: var(--tap); } }
+
+/* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
+@utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }
+@utility max-h-preview-image { max-height: min(24rem, calc(100dvh - 7rem)); }
+/* A list that may be cut by a short screen: a shade at the bottom edge while there is more below. */
+@utility scroll-cue-y {
+  background:
+    linear-gradient(transparent, var(--elevated) 60%) center bottom / 100% 32px no-repeat local,
+    linear-gradient(transparent, color-mix(in oklab, var(--text) 18%, transparent)) center bottom / 100% 14px no-repeat scroll,
+    var(--elevated);
+}
+/* Dialogs and sheets fit the screen that is really visible: under the keyboard, on a phone held sideways, inside the notch.
+   On a tall screen a dialog keeps the roomier 85 % cap; on a short one it takes the whole height bar a hairline. */
+@utility max-h-overlay { max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem); @media (min-height: 40rem) { max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.85), calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem)); } }
+@utility w-overlay { width: calc(100% - 1rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); }
+@utility top-overlay { top: calc(var(--visible-viewport-top, 0px) + var(--visible-viewport-height, 100dvh) / 2 + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2); }
+@utility inset-y-visible { top: var(--visible-viewport-top, 0px); height: var(--visible-viewport-height, 100dvh); }
+@utility pl-safe { padding-left: env(safe-area-inset-left, 0px); }
+@utility pr-safe { padding-right: env(safe-area-inset-right, 0px); }
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
@@ -630,10 +674,15 @@
 @layer base {
   * { border-color: var(--border); }
   html, body { height: 100%; }
+  /* No double-tap zoom (so taps are not delayed or misread), pinch-zoom and panning unchanged. No pull-to-refresh or page bounce: panes scroll, the page does not. */
+  html { touch-action: manipulation; overscroll-behavior: none; }
+  /* A phone on its side: keep the app out from under the notch and the rounded corners (viewport-fit=cover). */
+  #root { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
   /* The body never scrolls (§6 rule 7); panels own their ScrollArea. */
   body {
     margin: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg);
     color: var(--text);
     font-family: var(--ui-font);
@@ -660,11 +709,21 @@
   &::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
 @utility h-dialog { height: min(40rem, 85dvh); }
+/* L31: press feedback for a phone button (scale on press, 120 ms, none with reduced motion). */
+@utility press {
+  transition-property: color, background-color, opacity, transform;
+  &:active { transform: scale(.97); }
+  @media (prefers-reduced-motion: reduce) { &:active { transform: none; } }
+}
+/* L31: a corner control that clears the notch in an installed app (12 px under the safe-area inset). */
+@utility top-safe-3 { top: calc(env(safe-area-inset-top, 0px) + 0.75rem); }
 @utility min-w-chart { min-width: 30rem; }
 @utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }
 @utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
 @utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
+/* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
+@utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 /* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
 @utility fill-spark { fill: var(--logo-spark, var(--accent)); }
@@ -673,34 +732,49 @@
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
 :root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
 
-/* S3a AI Providers card: stacked below 48rem container width, 17rem list + detail beside it at >= 48rem (T3 pattern). */
+/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 40rem wide (the Settings dialog's column is 41.5rem), stacked otherwise (T3 pattern). */
 .ai-providers-container {
   container-type: inline-size;
   container-name: ai-providers;
 }
-@container ai-providers (min-width: 48rem) {
-  .ai-providers-grid {
-    display: grid;
-    grid-template-columns: 17rem minmax(0, 1fr);
-    height: min(44rem, calc(100dvh - 11rem));
-    min-height: 32rem;
+/* Stacked (a narrow window): the list is a short scrolling strip so the chosen provider's details, and its Sign in or Add form, stay near the top of the page. */
+.ai-providers-scroll {
+  height: min(15rem, 38dvh);
+}
+/* S4b r2: a touch screen gets 44px tap targets on every button of the Providers page (the on/off switch keeps its own 48px hit area). */
+@media (pointer: coarse) {
+  [data-providers-models] button:not([role="switch"]) {
+    min-height: 44px;
+    min-width: 44px;
   }
-  .ai-providers-list {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    border-right: 1px solid var(--border);
-    border-bottom: 0;
-  }
-  .ai-providers-scroll {
-    min-height: 0;
-    flex: 1 1 0%;
-  }
-  .ai-providers-detail {
-    min-height: 0;
-  }
-  .ai-providers-detail-scroll {
-    height: 100%;
+}
+@media (min-width: 48rem) {
+  @container ai-providers (min-width: 40rem) {
+    .ai-providers-grid {
+      display: grid;
+      grid-template-columns: 17rem minmax(0, 1fr);
+      /* One scroll region: the grid takes the window's height left under the page heading, so the list and the details scroll on their own and the page does not. */
+      height: min(44rem, calc(100dvh - 17rem));
+      min-height: 22rem;
+    }
+    .ai-providers-list {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      border-bottom: 0;
+    }
+    .ai-providers-scroll {
+      min-height: 0;
+      height: auto;
+      flex: 1 1 0%;
+    }
+    .ai-providers-detail {
+      min-height: 0;
+    }
+    .ai-providers-detail-scroll {
+      height: 100%;
+    }
   }
 }
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
@@ -722,8 +796,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--surface); border-right: 1px solid var(--border); overflow: hidden }
 .side-head { display: flex; align-items: center; gap: var(--sp-1); height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4); flex: none }
 .side.collapsed .side-head { justify-content: center; padding: 0 }
-.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text) }
-.side-scroll { flex: 1; overflow: auto; padding: var(--sp-1) var(--sp-2) var(--sp-3); overscroll-behavior: contain }
+.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text); text-decoration: none; border-radius: var(--radius-sm) }
+.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.side-scroll { flex: 1; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); overscroll-behavior: contain }
 .side.collapsed .side-scroll, .side.collapsed .side-foot { padding-left: var(--sp-2); padding-right: var(--sp-2) }
 .nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
 .nav-i > span:not(.badge):not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -746,18 +821,721 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .side-foot { flex: none; padding: var(--sp-2); border-top: 1px solid var(--border) }
 .avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--field); display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--text-muted); flex: none }
 
+/* L38 PR 3: one rail skeleton in every mode. Search (the ⌘K palette's door), the mode's primary action, the mode's list, one profile button. Quiet: 32px rows,
+   an 8px selected pill, no icon where the words are enough, section labels that stay put while the list scrolls. */
+.side-top { flex: none; display: flex; flex-direction: column; gap: var(--sp-1); padding: 0 var(--sp-2) var(--sp-2) }
+.side.collapsed .side-top { align-items: center }
+.rail-search { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); background: var(--field); color: var(--text-subtle); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
+.rail-search > span { flex: 1; min-width: 0 }
+.rail-search kbd { font: inherit; font-size: var(--fs-tab); padding: 0 var(--sp-1); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--border) }
+.side.collapsed .rail-search { width: var(--control-sm); justify-content: center; padding: 0 }
+@media (hover: hover) and (pointer: fine) { .rail-search:hover { background: var(--hover); color: var(--text) } }
+.nav-i.primary, .nav-i.primary .i { color: var(--text) }
+.nav-i.primary { font-weight: 500 }
+.side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); margin-top: 0; padding-top: var(--sp-3); padding-bottom: var(--sp-1); background: var(--surface) }
+.profile { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: calc(var(--row-h) + var(--sp-2)); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease }
+.profile .who { flex: 1; min-width: 0 }
+.side.collapsed .profile { justify-content: center; padding: 0 }
+@media (hover: hover) and (pointer: fine) { .profile:hover { background: var(--hover) } }
+
+/* ⌘K command palette (CommandPalette.tsx). */
+[data-slot="dialog-content"].palette { top: calc(var(--visible-viewport-top, 0px) + max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem)); translate: -50% 0; max-width: 36rem; max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.86 - 0.5rem), calc(var(--visible-viewport-height, 100dvh) - max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem) - env(safe-area-inset-bottom, 0px) - 0.5rem)); gap: 0; padding: 0; overflow: hidden }
+/* A phone held sideways has no room to hang the palette a seventh of the way down. */
+@media (max-height: 30rem) { [data-slot="dialog-content"].palette { top: calc(var(--visible-viewport-top, 0px) + env(safe-area-inset-top, 0px) + 0.5rem); max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem) } }
+.palette-field { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--topbar-h); padding: 0 calc(var(--tap) + var(--sp-2)) 0 var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text-subtle); @variant phone { min-height: max(var(--topbar-h), calc(var(--tap) + 4px)); } }
+/* #3991: keep the close button vertically centred in the search header row on both desktop (32 px) and phone (44 px tap target) so it never drops onto the divider. */
+[data-slot="dialog-content"].palette > [data-slot="dialog-close"] { top: calc((var(--topbar-h) - 32px) / 2); right: var(--sp-2); @variant phone { top: calc((max(var(--topbar-h), calc(var(--tap) + 4px)) - var(--tap)) / 2); right: var(--sp-1); } }
+/* A finger gets the full-size Close on a tablet too, centred in a row tall enough for it. */
+@media (pointer: coarse) {
+  .palette-field { min-height: max(var(--topbar-h), calc(var(--tap) + 4px)); }
+  [data-slot="dialog-content"].palette > [data-slot="dialog-close"] { top: calc((max(var(--topbar-h), calc(var(--tap) + 4px)) - var(--tap)) / 2); right: var(--sp-1); }
+}
+.palette-field input { flex: 1; min-width: 0; align-self: stretch; background: transparent; color: var(--text); font-size: 15px; outline: none }
+.palette-field input::placeholder { color: var(--text-subtle) }
+.palette-list { flex: 0 1 auto; min-height: 0; max-height: 24rem; overflow: auto; padding: var(--sp-2) }
+.palette-label { padding: var(--sp-2) var(--sp-2) var(--sp-1); font-size: var(--fs-label); color: var(--text-subtle) }
+.palette-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row); text-align: left }
+.palette-row.on { background: var(--selected); color: var(--text) }
+.palette-row .i { color: var(--text-subtle) }
+.palette-row .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.palette-row .hint.ell { flex: none; max-width: 40%; font-size: var(--fs-meta); color: var(--text-subtle) }
+.palette-empty { padding: var(--sp-6) var(--sp-4); font-size: var(--fs-row); color: var(--text-subtle); text-align: center }
+
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
 .top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
-.top .menu-btn { display: inline-grid; width: var(--tap); height: var(--tap) }
-.top[data-mobile] { padding: env(safe-area-inset-top, 0px) var(--sp-2) 0 }
-.top[data-mobile] .title { display: none }
+/* L31 phone bar: an iOS-style navigation bar. Its height counts the notch inset (the old bar squeezed its 48 px row under it in an installed
+   app). Menu or back on the left, the page name next to it once the page's own large heading has scrolled away (SurfaceLayout usePhoneBar),
+   actions on the right, and a hairline only once something has scrolled under it. */
+.top[data-mobile] { height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) var(--sp-1) 0; gap: 0; border-bottom-color: transparent; transition: border-color var(--dur-base) ease }
+.top[data-mobile][data-scrolled] { border-bottom-color: var(--border) }
+/* With the Agents | Chat switch above it, the switch row is the top of the phone screen: it takes the notch inset and the page bar below it
+   does not (one inset, not two), and the switch drops its own hairline so the two rows read as one header. */
+@media (max-width: 767px) {
+  .mode-container .mode-header { border-bottom: 0; padding-top: env(safe-area-inset-top, 0px) } /* beats mode-switch.css, which loads later */
+  .mode-container:has(.mode-header) ~ * .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+}
+.top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 16px; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
+.top[data-mobile][data-title-shown] .title { opacity: 1; transform: none }
+.top[data-mobile] .sp { display: none }
+.top[data-mobile] .icon-btn { border-radius: var(--radius-full) }
+.top[data-mobile] .icon-btn .i { width: 22px; height: 22px }
+.back-btn { display: inline-flex; flex: none; align-items: center; gap: 2px; min-width: var(--tap); height: var(--tap); padding: 0 var(--sp-3) 0 var(--sp-1); border-radius: var(--radius-full); color: var(--accent); font-size: 16px; font-weight: 500; white-space: nowrap; transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
+.back-btn .i { width: 24px; height: 24px }
+.back-btn:active { transform: scale(.96) }
+.top:not([data-mobile]) .back-btn { color: var(--text-muted); font-size: var(--fs-row); height: var(--control-sm) }
+@media (hover: hover) and (pointer: fine) { .back-btn:hover { background: var(--hover) } }
+/* L31 phone page headings: the large title is 28 px on a phone (34 px pushed two-word names onto two lines next to a button), and it
+   sits 16 px under the bar (Column max-md:pt-4). */
+@media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
+:root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
+/* Phone More sheet, the one menu on a phone: a title row with search, apps and pages as one tile grid, then the mode's list (the desktop sidebar's),
+   with the account pinned at the bottom. Tone (--field on the sheet's --elevated), not outlines, makes the groups. */
+.more-head { display: flex; flex: none; align-items: center; gap: 0; padding: 0 var(--sp-2) 0 var(--sp-4) }
+.more-head .icon-btn { border-radius: var(--radius-full) }
+.more-title { flex: 1; padding: var(--sp-1) var(--sp-4) var(--sp-2) 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em }
+.more-sheet { display: flex; flex-direction: column; min-height: 0 }
+.more-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-4) var(--sp-2) }
+.more-foot { flex: none; border-top: 1px solid var(--border); padding: var(--sp-2) var(--sp-4) }
+.more-group { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--field); overflow: hidden }
+.more-group + .more-group { margin-top: var(--sp-3) }
+.more-row { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+.more-row { color: var(--text) } /* the agent Stop row keeps its own danger colour (text-danger) */
+.more-row .i { width: 20px; height: 20px; color: var(--text-muted) }
+.more-row:active { background: var(--selected) }
+.more-group > * + *::before { content: ""; position: absolute; top: 0; right: 0; left: calc(var(--sp-4) + 20px + var(--sp-3)); height: 1px; background: var(--border); pointer-events: none }
+.more-group > :first-child::before { display: none }
+.more-group > * + * { position: relative }
+.more-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2) }
+.more-tile { flex-direction: column; justify-content: center; gap: var(--sp-1); min-height: 56px; padding: var(--sp-2) var(--sp-1); border-radius: var(--radius-lg); background: var(--field); font-size: 12px; text-align: center }
+.more-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto }
+.more-tile[aria-current="page"] { background: var(--selected) }
+.more-newtab { margin-top: var(--sp-2) }
+.more-mode { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); padding-top: var(--sp-2); border-top: 1px solid var(--border) }
+/* A phone's finger targets are 44 px: the list's rows and the profile button. */
+.more-mode .nav-i, .more-mode .recent { min-height: 44px; font-size: 16px }
+.more-foot .profile { min-height: 44px; font-size: 16px }
+@media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--hover) } }
 
-.tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--bg); border-top: 1px solid var(--border); box-sizing: border-box }
-.tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: var(--sp-1); font-size: var(--fs-tab); color: var(--text-subtle) }
+/* L31 phone tab bar: a floating capsule on the page colour instead of a flat strip with a hairline. The capsule is a tone step up (--elevated)
+   with a soft edge; the current tab sits on its own --selected capsule, so where you are no longer rests on grey-versus-white text alone.
+   --tabbar-h is the whole bar above the home indicator (capsule + its margin); the corner tray (bottom-tabbar) still clears it. */
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-4) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar::before { content: ""; position: absolute; inset: 6px var(--sp-3) calc(6px + env(safe-area-inset-bottom, 0px)); border-radius: var(--radius-full); background: var(--elevated); box-shadow: inset 0 0 0 1px var(--border), 0 10px 30px -14px rgb(0 0 0 / .55); pointer-events: none }
+.tabbar button { position: relative; z-index: var(--z-raise); display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-full); font-size: 11px; font-weight: 500; letter-spacing: .01em; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
-.tabbar .i { width: 20px; height: 20px }
-.tbadge { position: absolute; top: var(--sp-1); left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
-.recent a { color: inherit }
+.tabbar button[aria-current="page"]::after, .tabbar button.cur::after { content: ""; position: absolute; inset: 4px 0; z-index: -1; border-radius: var(--radius-full); background: var(--selected) }
+.tabbar .i { width: 22px; height: 22px }
+.tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .tabbar button:active, :root:not([data-motion="full"]) .back-btn:active { transform: none } }
+
+/* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a
+   bottom sheet may use the whole height. Without this the composer's buttons start below the bottom bar. Every target stays at least 44px. */
+@media (max-width: 767px) and (max-height: 30rem) {
+  :root:root { --tabbar-h: 48px }
+  .tabbar { padding-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
+  .tabbar::before { inset-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
+  .tabbar button { grid-auto-flow: column; justify-content: center; align-items: center; gap: var(--sp-2) }
+  .chat-home { padding-block: var(--sp-2) }
+  .chat-home .greet { flex-direction: row; justify-content: center; gap: var(--sp-3); margin-bottom: var(--sp-3) }
+  [data-composer-hint] { display: none }
+  [data-context-meter="ok"] { display: none }
+  [data-slot="drawer-content"] { max-height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem) }
+}
+/* Only put the textarea and button row side-by-side when the short viewport is wide enough (landscape phone >= 480px);
+   on a portrait phone with the software keyboard open (e.g. 390x460), keep the full-width balanced button row underneath. */
+@media (min-width: 480px) and (max-width: 767px) and (max-height: 30rem) {
+  .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--sp-2); padding-block: var(--sp-2) }
+  .composer > * { flex: 1 0 100% }
+  .composer > textarea { flex: 1 1 12rem; width: auto; min-width: 0; min-height: 2.75rem; max-height: 6rem; align-self: center; padding-block: 0.625rem }
+  .composer > .comp-row { flex: 0 0 auto; margin: 0 0 0 auto }
+}
+.recent a { color: inherit; border-radius: var(--radius-sm) }
+.recent a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+
+/* Compact 3-column chat model picker (desktop popover & mobile bottom sheet). */
+@keyframes model-picker-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+:root {
+  --radix-popover-content-available-height: initial;
+  --radix-popover-content-transform-origin: initial;
+}
+[data-slot="popover-content"].model-picker-pop {
+  width: min(536px, calc(100vw - 1.5rem));
+  max-height: min(404px, var(--radix-popover-content-available-height, 404px), calc(100dvh - 1.5rem));
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  transform-origin: var(--radix-popover-content-transform-origin, bottom right);
+  animation: model-picker-in var(--dur-fast) var(--ease-out);
+}
+[data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
+  background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="popover-content"].model-picker-pop { animation: none; }
+}
+[data-slot="popover-content"].model-picker-pop:has([data-no-effort="true"]) {
+  width: min(404px, calc(100vw - 1.5rem));
+}
+.model-picker-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.model-picker-grid {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.model-picker-rail {
+  width: 48px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 0;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.model-picker-rail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.model-picker-rail-foot {
+  flex: none;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding-top: var(--sp-1);
+  margin-top: var(--sp-1);
+  border-top: 1px solid var(--border);
+}
+.model-picker-rail-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.model-picker-rail-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.model-picker-rail-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.model-picker-rail-btn:active {
+  transform: scale(0.95);
+}
+.model-picker-rail-btn[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text);
+}
+.model-picker-rail-btn[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  right: -9px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+.model-picker-center {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.model-picker-effort {
+  width: 148px;
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+}
+.model-picker-effort-btn {
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.model-picker-effort-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.model-picker-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.model-picker-effort-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+[data-model-picker-list-scroll] {
+  scrollbar-width: thin;
+}
+.model-picker-search:focus-within {
+  border-bottom-color: var(--accent);
+}
+.model-picker-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 20px;
+  outline: none;
+}
+.model-picker-search input::placeholder {
+  color: var(--text-subtle);
+}
+.model-picker-search input::-webkit-search-cancel-button,
+.model-picker-mobile-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.model-picker-row-wrap {
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-row-wrap:hover {
+  background: var(--hover);
+}
+.model-picker-row-wrap.is-selected {
+  background: var(--selected);
+}
+[data-model-picker="mobile"] .model-picker-row-btn { font-size: 15px; line-height: 20px; }
+[data-theme="dark"] .model-picker-row-wrap.is-selected {
+  background: color-mix(in oklab, var(--elevated) 85%, var(--text) 10%);
+}
+.model-picker-default-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+.model-picker-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--text-subtle);
+  font-family: var(--mono-font);
+  font-size: 11px;
+  line-height: 1;
+}
+.model-picker-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.model-picker-monogram.is-sub {
+  background: color-mix(in oklab, var(--accent) 14%, var(--field));
+  border-color: color-mix(in oklab, var(--accent) 30%, var(--border));
+  color: var(--text);
+}
+.model-picker-monogram.is-compact {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+}
+.model-picker-unavail-group,
+.model-picker-use-project {
+  border-top: 1px solid var(--border);
+}
+
+/* Mobile T3-faithful bottom sheet */
+[data-slot="drawer-content"].model-picker-sheet {
+  height: min(82dvh, calc(var(--visible-viewport-height, 100dvh) * 0.85));
+  max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.5rem);
+  overflow: clip;
+  outline: none;
+  border-top: 1px solid var(--border);
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+}
+[data-theme="dark"] [data-slot="drawer-content"].model-picker-sheet {
+  background: color-mix(in oklab, var(--bg) 94%, var(--elevated));
+}
+.model-picker-mobile-root {
+  overflow: clip;
+}
+.model-picker-mobile-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: clip;
+}
+.model-picker-mobile-rail {
+  width: 58px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 6px 8px;
+  gap: 4px;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.model-picker-mobile-rail-foot {
+  flex: none;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+}
+.model-picker-mobile-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 12px;
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.model-picker-mobile-rail-btn:active {
+  transform: scale(0.95);
+}
+.model-picker-mobile-rail-btn[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text);
+}
+[data-theme="dark"] .model-picker-mobile-rail-btn[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--elevated) 85%, var(--text) 10%);
+}
+.model-picker-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  flex: none;
+}
+.model-picker-options-wrap {
+  flex: none;
+  padding: 10px 10px 4px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+.model-picker-options-label {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 0 4px 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.model-picker-options-card {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  overflow: hidden;
+}
+[data-theme="dark"] .model-picker-options-card {
+  background: color-mix(in oklab, var(--elevated) 80%, var(--bg));
+}
+.model-picker-options-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 0 14px;
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-options-row:active:not(:disabled) {
+  background: var(--hover);
+}
+.model-picker-options-row:disabled {
+  opacity: 0.6;
+}
+.model-picker-options-row-sep {
+  border-top: 1px solid var(--border);
+}
+.model-picker-mobile-search-wrap {
+  flex: none;
+  padding: 8px 12px 10px;
+}
+.model-picker-mobile-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--field);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+[data-theme="dark"] .model-picker-mobile-search {
+  background: color-mix(in oklab, var(--elevated) 88%, var(--text) 4%);
+}
+.model-picker-mobile-search:focus-within {
+  border-color: var(--accent);
+}
+.model-picker-mobile-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 22px;
+  outline: none;
+}
+.model-picker-mobile-search-input::placeholder {
+  color: var(--text-subtle);
+}
+
+@media (max-height: 480px) {
+  [data-slot="drawer-content"].model-picker-sheet {
+    height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem);
+    max-height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem);
+  }
+  .model-picker-mobile-rail {
+    padding: 4px 6px 4px;
+    gap: 2px;
+  }
+  .model-picker-mobile-rail-foot {
+    padding-top: 4px;
+  }
+  .model-picker-pane-head {
+    padding: 2px 10px 2px;
+  }
+  .model-picker-options-wrap {
+    padding: 4px 10px 2px;
+  }
+  .model-picker-options-label {
+    display: none;
+  }
+  .model-picker-options-row {
+    min-height: 32px;
+    padding: 0 12px;
+  }
+  .model-picker-options-effort-bar {
+    padding-bottom: 4px;
+  }
+  .model-picker-options-effort-bar .model-picker-effort-btn {
+    min-height: 36px;
+  }
+  .model-picker-options-note {
+    padding-bottom: 4px;
+  }
+  .model-picker-mobile-search-wrap {
+    padding: 4px 10px 4px;
+  }
+  .model-picker-mobile-search {
+    min-height: 38px;
+  }
+}
+[data-keyboard-open="true"] .model-picker-pane-head {
+  padding: 2px 10px 2px;
+}
+[data-keyboard-open="true"] .model-picker-options-wrap {
+  padding: 6px 10px 2px;
+}
+[data-keyboard-open="true"] .model-picker-options-label {
+  display: none;
+}
+[data-keyboard-open="true"] .model-picker-mobile-search-wrap {
+  padding: 6px 10px 6px;
+}
+@media (pointer: coarse) {
+  .model-picker-effort .model-picker-effort-btn {
+    min-height: 44px;
+  }
+}
+
+.model-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  flex: none;
+}
+.model-picker-scope {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  width: 100%;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--field);
+}
+.model-picker-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 2px var(--sp-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.model-picker-scope-btn:hover {
+  color: var(--text);
+}
+.model-picker-scope-btn.is-active {
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.model-picker-scope-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.model-picker-signin-row {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--selected) 45%, transparent);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+[data-model-picker="mobile"] .model-picker-signin-row {
+  min-height: 45px;
+}
+.model-picker-signin-row:hover,
+.model-picker-signin-row:focus-visible {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selected) 75%, transparent);
+}
+.model-picker-signin-cta {
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-signin-row:hover .model-picker-signin-cta,
+.model-picker-signin-row:focus-visible .model-picker-signin-cta {
+  border-color: var(--accent);
+}
+@media (pointer: coarse) {
+  [data-slot="popover-content"].model-picker-pop {
+    width: min(536px, calc(100vw - 1.5rem));
+  }
+  .model-picker-rail {
+    width: 56px;
+  }
+  .model-picker-rail-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+  .model-picker-rail-btn[aria-pressed="true"]::after {
+    right: -6px;
+  }
+  .model-picker-row-btn,
+  .model-picker-effort-btn,
+  .model-picker-scope-btn,
+  .model-picker-show-all {
+    min-height: 44px;
+  }
+  .model-picker-show-all {
+    display: inline-flex;
+    align-items: center;
+  }
+  .model-picker-search,
+  .model-picker-effort-head {
+    height: 45px;
+    min-height: 45px;
+  }
+  .model-picker-search input {
+    min-height: 44px;
+  }
+  .model-picker-search-clear {
+    width: 44px;
+    height: 44px;
+    margin-right: -8px;
+    border-radius: var(--radius-md);
+  }
+  .model-picker-rail-list {
+    gap: 2px;
+    padding: 2px 0;
+  }
+  .model-picker-kbd {
+    display: none;
+  }
+  .model-picker-star {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 767px) {
+  .model-picker-sheet select,
+  .model-picker-sheet input { font-size: 16px; line-height: 22px; }
+}
+:root[data-layout="mobile"] .model-picker-sheet select,
+:root[data-layout="mobile"] .model-picker-sheet input { font-size: 16px; line-height: 22px; }
 
 /* #230 Phone baseline: every control a thumb can hit is at least 44 x 44 px (WCAG 2.5.5, Apple 44 pt), whatever class it was written with.
    Low specificity and inside the base layer, so a utility on the control (`phone:min-h-0`, `phone:size-11`) still wins. Opt out with
@@ -771,5 +1549,4 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     @variant phone { min-height: 44px; }
   }
 }
-.more-fold > .nav-i { color: var(--text-subtle); font-size: var(--fs-row) }
 #rail-more[hidden] { display: none }

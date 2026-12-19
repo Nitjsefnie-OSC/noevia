@@ -1,0 +1,15 @@
+# Guarded roots: any delete at, under or above one of these needs an owner-approved list entry.
+# A bare name (ai-models) matches that name under any pool or share. An absolute path guards everything at, under or
+# above it. The built-in default is the lines below.
+ai-models
+noevia-backups
+backups
+archive
+/mnt
+/srv
+
+# Other machines' data roots. Static mode (any `ssh other rm ...`) only knows the lines above; add the roots of every machine the
+# hook's agents may ssh to whose data is NOT under /mnt or /srv, or run the hook with `--host <name>` for that machine. Examples:
+# /volume1
+# /data
+# /opt/llama/models

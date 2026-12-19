@@ -25,10 +25,16 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_RUST_PROJECT_STORE_CONFIRMED",
     "NOEVIA_PROJECT_STORE_PORT",
     "NOEVIA_PROJECT_STORE_TOKEN",
+    "NOEVIA_PROJECT_STORE_TOKEN_FD",
+    "NOEVIA_PROJECT_STORE_TOKEN_FILE",
+    "NOEVIA_OWNER_LOOP_SECRET",
+    "NOEVIA_OWNER_LOOP_SECRET_FD",
+    "NOEVIA_OWNER_LOOP_SECRET_FILE",
     "NOEVIA_FRONT_CLIENT_IP",
     "NOEVIA_FRONT_WRITE_FENCE",
     "NOEVIA_LEGACY_CLAIM_BIN",
     "NOEVIA_START_ID",
+    "NOEVIA_FRONT_ONLY",
 ];
 
 /// Retired deployment switches (sbstndalton/noevia#1071): a leftover only warns and reaches no process.
@@ -139,6 +145,13 @@ mod tests {
         let mut env = Env::from_pairs([
             ("NOEVIA_RUST_AUTH_CONFIRMED", "1"),
             ("NOEVIA_START_ID", "spoof"),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "spoof-token"),
+            ("NOEVIA_PROJECT_STORE_TOKEN_FD", "7"),
+            ("NOEVIA_PROJECT_STORE_TOKEN_FILE", "/tmp/spoof"),
+            ("NOEVIA_OWNER_LOOP_SECRET", "spoof-loop"),
+            ("NOEVIA_OWNER_LOOP_SECRET_FD", "6"),
+            ("NOEVIA_OWNER_LOOP_SECRET_FILE", "/tmp/spoof-loop"),
+            ("NOEVIA_FRONT_ONLY", "1"),
             ("NOEVIA_RUST_AUTH", ""),
             ("NOEVIA_RUST_PROJECTS", "1"),
             ("KEEP", "1"),
@@ -149,6 +162,13 @@ mod tests {
         assert!(warnings[1].contains("NOEVIA_RUST_PROJECTS is retired"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH_CONFIRMED"));
         assert!(!env.is_set("NOEVIA_START_ID"));
+        assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN"));
+        assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FD"));
+        assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FILE"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FD"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FILE"));
+        assert!(!env.is_set("NOEVIA_FRONT_ONLY"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH"));
         assert!(env.is_set("KEEP"));
     }

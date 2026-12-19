@@ -4,7 +4,8 @@
 //! access token) whose `client_name` is `service:<label>:<scopes>` (`server_auth::service`), with ONE
 //! access token (`nvs_…`, no refresh token). server-auth restricts such a grant to the operations its
 //! scopes name (`chat`: `POST /api/chat`, `agent`: `POST /api/agents/runs`, `brain_read`:
-//! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here), whether or not the
+//! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here; `workspace:hermes`,
+//! always alone, opens only `/app/hermes/`), whether or not the
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
@@ -24,6 +25,8 @@ pub const PATH: &str = "/api/admin/service-tokens";
 pub const MAX_PER_ACCOUNT: i64 = 5;
 /// Longest a service token lives, and the default.
 pub const MAX_DAYS: i64 = 90;
+/// The same for a `workspace:hermes` token: shorter, because it reaches whatever Hermes may run.
+pub const MAX_HERMES_DAYS: i64 = 30;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn reply(r: Reply) -> Result<Option<Outcome>, Fault> {
@@ -195,11 +198,23 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
-            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap",
+            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, web_search, workspace:hermes",
         ));
     };
     scopes.sort_unstable();
     scopes.dedup();
+    if scopes.contains(&Scope::WorkspaceHermes) && scopes.len() != 1 {
+        return reply(Reply::error(
+            400,
+            "workspace:hermes cannot be combined with other scopes",
+        ));
+    }
+    if scopes.contains(&Scope::WebSearch) && scopes.len() != 1 {
+        return reply(Reply::error(
+            400,
+            "web_search cannot be combined with other scopes",
+        ));
+    }
     if scopes.contains(&Scope::InferenceOwner)
         && !scopes.contains(&Scope::Inference)
         && !scopes.contains(&Scope::InferenceLocal)
@@ -209,10 +224,15 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             "inference:owner requires inference or inference:local",
         ));
     }
+    let longest = if scopes.contains(&Scope::WorkspaceHermes) {
+        MAX_HERMES_DAYS
+    } else {
+        MAX_DAYS
+    };
     let days = match body.get("days") {
-        JValue::Undefined | JValue::Null => MAX_DAYS,
+        JValue::Undefined | JValue::Null => longest,
         other => match other.as_num() {
-            Some(n) if n.is_finite() && n >= 1.0 => (n.floor() as i64).min(MAX_DAYS),
+            Some(n) if n.is_finite() && n >= 1.0 => (n.floor() as i64).min(longest),
             _ => return reply(Reply::error(400, "days must be a number of at least 1")),
         },
     };

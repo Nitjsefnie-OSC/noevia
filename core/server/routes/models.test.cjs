@@ -1042,3 +1042,48 @@ test('download GET pairs an exact refusal with bounded trusted adapter facts', a
   assert.deepEqual((await facts(null)).body, { kind: 'disabled' });
   assert.equal(polls, polled + 2);
 });
+
+test('PUT /api/model-manager/sections/:name with real LlamaCppManager accepts placement levers (threads, n-cpu-moe, tensor-split, main-gpu, split-mode)', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dav = require('../dav-parse-wasm.cjs');
+  const wasmFile = process.env.DAV_PARSE_WASM || dav.DEFAULT_WASM;
+  if (!fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED !== '1') {
+    t.skip('dav-parse.wasm not built');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'models-route-placement-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const presetPath = path.join(dir, 'models.ini');
+  fs.writeFileSync(presetPath, 'version = 1\n[*]\nbatch-size = 2048\n[chat-syn]\nmodel = /models/chat-syn.gguf\nthreads = 16\n');
+  const { createLlamaCppManager } = require('../llamacpp-manager.cjs');
+  const realManager = createLlamaCppManager({
+    baseUrl: 'http://synthetic',
+    presetPath,
+    fetchJson: async () => ({ ok: true, status: 200, body: { data: [] } }),
+  });
+  const f = fixture({
+    env: { MODEL_LOADER_URL: 'http://loader' },
+    manager: { presetRefusal: realManager.presetRefusal },
+  });
+  await f.call(
+    'PUT',
+    '/api/model-manager/sections/chat-syn',
+    {
+      baseRevision: 'r',
+      values: {
+        'ctx-size': '8192',
+        threads: '16',
+        'n-cpu-moe': '13',
+        'tensor-split': '49,33',
+        'main-gpu': '1',
+        'split-mode': 'layer',
+      },
+      extras: 't = 8\nLLAMA_ARG_N_CPU_MOE = 12\n# comment',
+    },
+    'admin',
+  );
+  const reply = f.sent.pop();
+  assert.equal(reply.status, 200, `section save with placement levers must not 400 invalid_size: ${JSON.stringify(reply)}`);
+  assert.equal(f.fetched.length, 1, 'save must be forwarded to model-manager upstream');
+  assert.equal(f.fetched[0].url, 'http://loader/api/v1/sections/chat-syn');
+});

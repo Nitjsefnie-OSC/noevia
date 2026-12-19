@@ -49,14 +49,21 @@ async fn reads_are_byte_identical_and_never_load_or_wake() {
         "/models",
         "/v1/models",
         "/health",
+        "/props",
+        "/metrics",
         "/props?model=route-code&autoload=false",
         "/metrics?model=route-code&autoload=false",
-        "/slots?model=route-code&autoload=false",
         "/props?model=route-smart&autoload=false",
         "/metrics?model=route-smart&autoload=false",
     ] {
         let (direct, through) = both(&router, &gate, path).await;
         assert_eq!(direct, through, "{path}");
+    }
+    // noevia#4178: /slots is never forwarded through the gate.
+    for blocked in ["/slots", "/slots?model=route-code&autoload=false"] {
+        let r = client().get(gate.url(blocked)).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{blocked}");
+        assert_eq!(json_of(r).await["error"]["code"], "path_not_allowed");
     }
     assert_eq!(
         router.loads_of(SMART),
@@ -107,7 +114,7 @@ async fn gate_headers_are_removed_and_the_rest_forwarded() {
     }
     // The body arrives byte for byte (the synthetic fields drive the fake).
     let r = client()
-        .post(gate.url("/echo"))
+        .post(gate.url("/v1/embeddings?echo=1"))
         .body("{\"no\":\"model\",\"x\":[1,2,3]}")
         .send()
         .await

@@ -113,3 +113,16 @@ test('#3603: a large message that was answered is not dropped from the chat', as
     unansweredNote: 'NOTE', summarize: async () => 'A synthetic summary.' }).then(() => 'prepared', (e) => e.message);
   assert.match(outcome, /One message is too large to compact safely|will not fit/, 'unchanged: it is real history, not a refused turn');
 });
+
+test('#3627: a 600k-character message gets the refusal and closes the HTTP response promptly', async (t) => {
+  const { requests, turn } = harness(t);
+  assert.equal(HUGE.length, 600000);
+  const started = Date.now();
+  const events = await turn(HUGE, []);
+  const elapsedMs = Date.now() - started;
+  const errors = events.filter((e) => e.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, 'message_too_long');
+  assert.equal(requests.length, 0, 'no model call');
+  assert.ok(elapsedMs < 5000, `600k refusal should finish in <5s, took ${elapsedMs}ms`);
+});

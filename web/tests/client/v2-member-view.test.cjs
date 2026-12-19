@@ -41,8 +41,13 @@ async function page(d) {
 test('a member sees a read-only Models page: Models and Connections, Usage as a quieter link, a plain note, no change controls', async () => {
   await withDom(server, { role: 'member', hash: '#/engine', handler }, async (d) => {
     await page(d);
-    assert.deepEqual(tabs(d), ['Models', 'Connections']);
-    assert.deepEqual(moreLinks(d), ['Usage']);
+    assert.equal(d.q('[data-engine-pill-tabs]'), null, 'unified page has no 8-tab bar');
+    assert.ok(d.q('[data-engine-section="models"]'), 'Models visible');
+    assert.ok(d.q('[data-engine-section="connections"]'), 'Connections visible');
+    assert.ok(d.q('[data-engine-toggle="usage"]'), 'Usage disclosure reachable');
+    assert.equal(d.q('[data-engine-toggle="get"]'), null, 'Get a model hidden for member');
+    assert.equal(d.q('[data-engine-toggle="autotune"]'), null, 'Auto-tune hidden for member');
+    assert.equal(d.q('[data-engine-toggle="memory"]'), null, 'Memory & idle hidden for member');
     assert.match(d.text(), /Models & connections/);
     assert.match(d.text(), /Only an administrator can add or change them\./);
     assert.doesNotMatch(d.text(), /Local engine|classic Models page/);
@@ -63,8 +68,14 @@ test('a member sees a read-only Models page: Models and Connections, Usage as a 
 test('an administrator gets Models, Get a model and Connections, and Auto-tune, Memory & idle and Usage as secondary links', async () => {
   await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
     await page(d);
-    assert.deepEqual(tabs(d), ['Models', 'Get a model', 'Connections', 'AI']);
-    assert.deepEqual(moreLinks(d), ['Auto-tune', 'Memory & idle', 'Usage']);
+    assert.equal(d.q('[data-engine-pill-tabs]'), null, 'unified page has no 8-tab bar');
+    assert.ok(d.q('[data-engine-section="models"]'));
+    assert.ok(d.q('[data-engine-section="connections"]'));
+    assert.ok(d.q('[data-engine-toggle="get"]'));
+    assert.ok(d.q('[data-engine-toggle="ai"]'));
+    assert.ok(d.q('[data-engine-toggle="autotune"]'));
+    assert.ok(d.q('[data-engine-toggle="memory"]'));
+    assert.ok(d.q('[data-engine-toggle="usage"]'));
     assert.match(d.text(), /Models & connections/);
     assert.doesNotMatch(d.text(), /Local engine/);
   });
@@ -76,7 +87,8 @@ test('a member does not send the admin-only requests, and a member deep link to 
       await page(d);
       const urls = d.requests.map((r) => r.url);
       assert.equal(urls.some((u) => /^\/api\/(model-manager|models\/(machines|autotune|inference-budget|idle-unload)|auto-roles)/.test(u)), false, `${hash}: ${urls.join(' ')}`);
-      if (hash !== '#/engine/machines') assert.equal(d.q('nav [data-section][aria-current="page"]').textContent.trim(), 'Models', hash);
+      assert.ok(d.q('[data-engine-section="models"]'), hash);
+      assert.equal(d.q('[data-engine-get-panel]'), null, `${hash}: admin Get panel never opens for member`);
     });
   }
 });
@@ -90,15 +102,13 @@ for (const [role, shows] of [['member', false], ['admin', true]]) {
       assert.equal(/Machines/.test(d.text()), shows, 'machines are for administrators');
     });
   });
-  test(`Settings > Integrations: storage address ${shows ? 'shown to' : 'hidden from'} a ${role}; AI services point to Models & connections`, async () => {
+  test(`Settings > Integrations: storage address ${shows ? 'shown to' : 'hidden from'} a ${role}`, async () => {
     await withDom(server, { role, handler }, async (d) => {
-      const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
-      await d.mount(d.React.createElement(IntegrationsPane));
+      const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx');
+      const { ConnectorsSection } = await d.ssr('/src/v2/shell/ConnectorsSection.tsx');
+      await d.mount(d.React.createElement(d.React.Fragment, null, d.React.createElement(StorageSection), d.React.createElement(ConnectorsSection)));
       await d.settle(120);
       assert.equal(/internal-nextcloud/.test(d.text()), shows);
-      assert.match(d.text(), /now live on Models & connections/);
-      await d.click(d.byText('button', 'Open Models & connections'));
-      assert.equal(d.w.location.hash, '#/engine/connections');
     });
   });
 }

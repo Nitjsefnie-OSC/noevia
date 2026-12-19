@@ -59,7 +59,7 @@ async function screen(d) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
   await d.settle(300);
 }
-const chip = (d) => d.q('button[aria-label^="Model"]');
+const chip = (d) => d.q('button[aria-label^="Model "]');
 const rows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();
 const headings = (d) => d.qa('[data-slot="popover-content"] h3').map((h) => h.textContent.trim());
@@ -93,7 +93,7 @@ test('R1: a project on this server\'s own provider (named, or by its legacy name
     await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
       await screen(d);
       await openList(d);
-      assert.ok(headings(d).includes('This chat'), `This chat is offered (${provider})`);
+      assert.ok(d.q('[data-picker-scope] [data-scope="chat"]'), `This chat scope toggle is offered (${provider})`);
       assert.ok(rows(d).length >= 3, 'Auto and the models');
     });
   }

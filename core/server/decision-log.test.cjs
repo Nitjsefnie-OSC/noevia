@@ -183,3 +183,11 @@ test('#2777: a line that holds JSON null is skipped by summarize, like a line th
   assert.equal(s.route.n, 1);
   assert.deepEqual(s.route.selected, { fast: 1 });
 });
+
+test('L38 F8: summarize counts the per-turn chat-path entries by path and reason, and nothing else of them', () => {
+  const s = summarize([
+    JSON.stringify({ kind: 'chat-path', path: 'rust' }), JSON.stringify({ kind: 'chat-path', path: 'node', diary: false, compact: false }),
+    JSON.stringify({ kind: 'chat-path', path: 'deferred', reason: 'catalogue' }), JSON.stringify({ kind: 'chat-path', path: 'deferred', reason: 'catalogue' }),
+  ]);
+  assert.deepEqual(s.chatPath, { n: 4, path: { rust: 1, node: 1, deferred: 2 }, reason: { catalogue: 2 } });
+});

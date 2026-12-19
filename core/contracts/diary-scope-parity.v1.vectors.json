@@ -1,0 +1,652 @@
+{
+  "version": 1,
+  "description": "Shared Node + Rust parity vectors for Diary space, chat id, tool name, and journal marker normalisation (noevia#4222, noevia#4249).",
+  "space": [
+    {
+      "input": "diary",
+      "want": true
+    },
+    {
+      "input": "Diary",
+      "want": true
+    },
+    {
+      "input": "DIARY",
+      "want": true
+    },
+    {
+      "input": "Diary-notes",
+      "want": true
+    },
+    {
+      "input": "diary-extras",
+      "want": true
+    },
+    {
+      "input": "DIARY_extras",
+      "want": true
+    },
+    {
+      "input": "diaryX",
+      "want": true
+    },
+    {
+      "input": "dIaRy-1",
+      "want": true
+    },
+    {
+      "input": " diary",
+      "want": true
+    },
+    {
+      "input": "diary ",
+      "want": true
+    },
+    {
+      "input": "  Diary  ",
+      "want": true
+    },
+    {
+      "input": "  Diary-notes  ",
+      "want": true
+    },
+    {
+      "input": "\tDiary-notes\n",
+      "want": true
+    },
+    {
+      "input": "\r\u000b\fDIARY",
+      "want": true
+    },
+    {
+      "input": "\u0085Diary-notes",
+      "want": true
+    },
+    {
+      "input": "\u0085diary\u0085",
+      "want": true
+    },
+    {
+      "input": "\u00a0DIARY\u2003",
+      "want": true
+    },
+    {
+      "input": "\u1680Diary",
+      "want": true
+    },
+    {
+      "input": "\u2000Diary",
+      "want": true
+    },
+    {
+      "input": "\u200aDiary",
+      "want": true
+    },
+    {
+      "input": "\u2028Diary",
+      "want": true
+    },
+    {
+      "input": "\u2029Diary",
+      "want": true
+    },
+    {
+      "input": "\u202fDiary",
+      "want": true
+    },
+    {
+      "input": "\u205fDiary",
+      "want": true
+    },
+    {
+      "input": "\u3000Diary",
+      "want": true
+    },
+    {
+      "input": "\u00adDiary",
+      "want": true
+    },
+    {
+      "input": "Di\u00adary",
+      "want": true
+    },
+    {
+      "input": "\u034fDiary",
+      "want": true
+    },
+    {
+      "input": "\u180eDiary",
+      "want": true
+    },
+    {
+      "input": "\u200bDiary",
+      "want": true
+    },
+    {
+      "input": "D\u200biary",
+      "want": true
+    },
+    {
+      "input": " \u200b Diary ",
+      "want": true
+    },
+    {
+      "input": "\u200cDiary",
+      "want": true
+    },
+    {
+      "input": "\u200dDiary",
+      "want": true
+    },
+    {
+      "input": "\u200eDiary",
+      "want": true
+    },
+    {
+      "input": "\u200fDiary",
+      "want": true
+    },
+    {
+      "input": "\u2060Diary",
+      "want": true
+    },
+    {
+      "input": "\u2061Diary",
+      "want": true
+    },
+    {
+      "input": "\u2062Diary",
+      "want": true
+    },
+    {
+      "input": "\u2063Diary",
+      "want": true
+    },
+    {
+      "input": "\u2064Diary",
+      "want": true
+    },
+    {
+      "input": "\ufeffDiary",
+      "want": true
+    },
+    {
+      "input": " \ufeff\u0085\u200bDiary-notes ",
+      "want": true
+    },
+    {
+      "input": "\uff24\uff29\uff21\uff32\uff39",
+      "want": true
+    },
+    {
+      "input": "\uff44iary",
+      "want": true
+    },
+    {
+      "input": "\uff24\uff49\uff41\uff52\uff59\uff0d\uff4e\uff4f\uff54\uff45\uff53",
+      "want": true
+    },
+    {
+      "input": "\u3000\uff24\uff29\uff21\uff32\uff39\u0085",
+      "want": true
+    },
+    {
+      "input": "D\u0130ARY",
+      "want": true
+    },
+    {
+      "input": "D\u0130ary-notes",
+      "want": true
+    },
+    {
+      "input": "  D\u0130ARY  ",
+      "want": true
+    },
+    {
+      "input": "\u0085\u200bD\u0130ary-notes",
+      "want": true
+    },
+    {
+      "input": "",
+      "want": false
+    },
+    {
+      "input": "   ",
+      "want": false
+    },
+    {
+      "input": "\u0085",
+      "want": false
+    },
+    {
+      "input": "\u200b",
+      "want": false
+    },
+    {
+      "input": "\ufeff",
+      "want": false
+    },
+    {
+      "input": "free",
+      "want": false
+    },
+    {
+      "input": "work-notes",
+      "want": false
+    },
+    {
+      "input": "my-diary",
+      "want": false
+    },
+    {
+      "input": "not-diary",
+      "want": false
+    },
+    {
+      "input": "dia",
+      "want": false
+    },
+    {
+      "input": "diar",
+      "want": false
+    },
+    {
+      "input": "diar\u00fd",
+      "want": false
+    },
+    {
+      "input": "d\u0430ry",
+      "want": false
+    },
+    {
+      "input": "\u202aDiary",
+      "want": true
+    },
+    {
+      "input": "D\u202eiary",
+      "want": true
+    },
+    {
+      "input": "\u2066Diary",
+      "want": true
+    },
+    {
+      "input": "\u2069Diary",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary",
+      "want": true
+    },
+    {
+      "input": "\ufe00Diary",
+      "want": true
+    },
+    {
+      "input": "\u061cDiary",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01Diary",
+      "want": true
+    },
+    {
+      "input": "D\udb40\udc7fiary",
+      "want": true
+    },
+    {
+      "input": "\u3164Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b4Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b5Diary",
+      "want": true
+    },
+    {
+      "input": "\u115fDiary",
+      "want": true
+    },
+    {
+      "input": "\u1160Diary",
+      "want": true
+    },
+    {
+      "input": "\u180bDiary",
+      "want": true
+    },
+    {
+      "input": "\u180fDiary",
+      "want": true
+    },
+    {
+      "input": "\u206aDiary",
+      "want": true
+    },
+    {
+      "input": "\u206fDiary",
+      "want": true
+    },
+    {
+      "input": "\uffa0Diary",
+      "want": true
+    },
+    {
+      "input": "\ufff0Diary",
+      "want": true
+    },
+    {
+      "input": "\ufff8Diary",
+      "want": true
+    },
+    {
+      "input": "\ud82f\udca0Diary",
+      "want": true
+    },
+    {
+      "input": "\ud834\udd73Diary",
+      "want": true
+    },
+    {
+      "input": "\u202a",
+      "want": false
+    },
+    {
+      "input": "\udb40\udc01",
+      "want": false
+    }
+  ],
+  "chatId": [
+    {
+      "input": "diary-abc",
+      "want": true
+    },
+    {
+      "input": "Diary_abc",
+      "want": true
+    },
+    {
+      "input": " diary-abc",
+      "want": true
+    },
+    {
+      "input": "\u0085diary-abc",
+      "want": true
+    },
+    {
+      "input": "D\u0130ary-abc",
+      "want": true
+    },
+    {
+      "input": "\u200bdiary_abc",
+      "want": true
+    },
+    {
+      "input": "\uff24\uff29\uff21\uff32\uff39\uff0dabc",
+      "want": true
+    },
+    {
+      "input": "\uff44iary\uff3f1",
+      "want": true
+    },
+    {
+      "input": "diary",
+      "want": false
+    },
+    {
+      "input": "diaryx",
+      "want": false
+    },
+    {
+      "input": "diaries-1",
+      "want": false
+    },
+    {
+      "input": "chat-1",
+      "want": false
+    },
+    {
+      "input": "",
+      "want": false
+    },
+    {
+      "input": "   ",
+      "want": false
+    },
+    {
+      "input": "\u202adiary-abc",
+      "want": true
+    },
+    {
+      "input": "\u2066diary_abc",
+      "want": true
+    },
+    {
+      "input": "d\ufe0fiary-1",
+      "want": true
+    },
+    {
+      "input": "\u061cdiary_2",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01diary-3",
+      "want": true
+    },
+    {
+      "input": "\u3164diary_4",
+      "want": true
+    },
+    {
+      "input": "\u17b4diary-5",
+      "want": true
+    }
+  ],
+  "tool": [
+    {
+      "input": "diary",
+      "want": true
+    },
+    {
+      "input": "diary_search",
+      "want": true
+    },
+    {
+      "input": "diary-read",
+      "want": true
+    },
+    {
+      "input": "Diary_append",
+      "want": true
+    },
+    {
+      "input": "mcp__noevia_diary__search",
+      "want": true
+    },
+    {
+      "input": "noevia-diary.search",
+      "want": true
+    },
+    {
+      "input": "srv/diary_read",
+      "want": true
+    },
+    {
+      "input": " diary_read",
+      "want": true
+    },
+    {
+      "input": "\u0085diary_read",
+      "want": true
+    },
+    {
+      "input": "\u200bdiary_read",
+      "want": true
+    },
+    {
+      "input": "D\u0130ARY_read",
+      "want": true
+    },
+    {
+      "input": "\uff24\uff29\uff21\uff32\uff39_read",
+      "want": true
+    },
+    {
+      "input": "srv/\uff24\uff49\uff41\uff52\uff59\uff0dread",
+      "want": true
+    },
+    {
+      "input": "mcp__\uff24\uff29\uff21\uff32\uff39__search",
+      "want": true
+    },
+    {
+      "input": "srv/\u200bnoevia_diary.read",
+      "want": true
+    },
+    {
+      "input": "diaries_search",
+      "want": false
+    },
+    {
+      "input": "search_diary",
+      "want": false
+    },
+    {
+      "input": "dia",
+      "want": false
+    },
+    {
+      "input": "",
+      "want": false
+    },
+    {
+      "input": "tavily_search",
+      "want": false
+    },
+    {
+      "input": "\u202adiary_search",
+      "want": true
+    },
+    {
+      "input": "\u2066diary_read",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary_append",
+      "want": true
+    },
+    {
+      "input": "\u061cdiary_list",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01diary_search",
+      "want": true
+    },
+    {
+      "input": "\u3164diary_read",
+      "want": true
+    },
+    {
+      "input": "\u17b4diary_read",
+      "want": true
+    },
+    {
+      "input": "mcp__\u2066noevia_diary__search",
+      "want": true
+    }
+  ],
+  "marker": [
+    {
+      "input": "diary",
+      "want": true
+    },
+    {
+      "input": "Diary-notes",
+      "want": true
+    },
+    {
+      "input": "\u0085Diary-notes",
+      "want": true
+    },
+    {
+      "input": "\u200bDiary",
+      "want": true
+    },
+    {
+      "input": "\uff24\uff29\uff21\uff32\uff39",
+      "want": true
+    },
+    {
+      "input": "journal",
+      "want": true
+    },
+    {
+      "input": "  \u0085JOURNAL-2026  ",
+      "want": true
+    },
+    {
+      "input": "\uff2a\uff2f\uff35\uff32\uff2e\uff21\uff2c",
+      "want": true
+    },
+    {
+      "input": "cowork-diary-extras",
+      "want": true
+    },
+    {
+      "input": " \u200bCOWORK-DIARY-EXTRAS ",
+      "want": true
+    },
+    {
+      "input": "free",
+      "want": false
+    },
+    {
+      "input": "work-notes",
+      "want": false
+    },
+    {
+      "input": "my-diary",
+      "want": false
+    },
+    {
+      "input": "my-journal",
+      "want": false
+    },
+    {
+      "input": "",
+      "want": false
+    },
+    {
+      "input": "\u202aDiary",
+      "want": true
+    },
+    {
+      "input": "\u2066journal",
+      "want": true
+    },
+    {
+      "input": "D\ufe0fiary",
+      "want": true
+    },
+    {
+      "input": "\u061cDiary",
+      "want": true
+    },
+    {
+      "input": "\udb40\udc01cowork-diary-extras",
+      "want": true
+    },
+    {
+      "input": "\u3164Diary",
+      "want": true
+    },
+    {
+      "input": "\u17b4journal",
+      "want": true
+    }
+  ]
+}

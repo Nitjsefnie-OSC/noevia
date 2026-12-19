@@ -237,6 +237,22 @@ const SCENARIOS = {
     { op: 'change', ws: 'w', taskId: T3 },
     { op: 'mergePreflight', ws: 'w', taskId: T3, sha: '{tip:noevia/task-' + T3 + '}' },
   ],
+  'bytecode-exclude': [
+    { op: 'repo', name: 'qa-repo', files: { 'README.md': 'scratch\n', 'tracked.pyc': 'old\n', '.gitignore': '!keep.pyc\n' } },
+    { op: 'ws', name: 'c', epoch: 'qa-epoch-1', treeRoot: 'trees', owner: 'self' },
+    { op: 'clock', t: 1000 },
+    { op: 'claim', ws: 'c', taskId: T1, repo: 'repos/qa-repo' },
+    { op: 'dir', path: `${CL(T1)}/__pycache__` },
+    { op: 'dir', path: `${CL(T1)}/.pytest_cache/v` },
+    { op: 'write', path: `${CL(T1)}/add.py`, text: 'def add(a, b): return a + b\n' },
+    { op: 'write', path: `${CL(T1)}/__pycache__/add.cpython-311.pyc`, text: 'bytecode' },
+    { op: 'write', path: `${CL(T1)}/.pytest_cache/v/state`, text: 'cache' },
+    { op: 'write', path: `${CL(T1)}/loose.pyc`, text: 'bc' },
+    { op: 'write', path: `${CL(T1)}/keep.pyc`, text: 'unignored\n' },
+    { op: 'write', path: `${CL(T1)}/tracked.pyc`, text: 'updated\n' },
+    { op: 'release', ws: 'c', taskId: T1 },
+    { op: 'change', ws: 'c', taskId: T1 },
+  ],
   'pipeline-clone': [
     { op: 'repo', name: 'qa-repo', files: { 'a.txt': 'a\n', 'readme.TXT': 'plain readme\n' } },
     { op: 'ws', name: 'c', epoch: 'qa-epoch-1', treeRoot: 'trees', owner: 'self' },
@@ -404,7 +420,7 @@ function snapshot(base, repos) {
     git[r] = {
       refs: norm(base, shell(['for-each-ref', '--format=%(refname) %(objectname)'], repo)),
       worktrees: norm(base, shell(['worktree', 'list', '--porcelain'], repo)),
-      exclude: (() => { try { return fs.readFileSync(path.join(repo, '.git', 'info', 'exclude'), 'utf8'); } catch { return null; } })(),
+      exclude: (() => { try { return fs.readFileSync(path.join(repo, '.git', 'info', 'exclude'), 'utf8').split('\n'); } catch { return null; } })(),
     };
   }
   return { records, git, tenant: walk(base, 'tenant'), trees: walk(base, 'trees'), outside: walk(base, 'outside'),

@@ -63,11 +63,11 @@ async function runViewport(browser, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
   const tap = (loc) => (phone ? loc.tap() : loc.click());
-  // On the phone the chat list lives in the "Chats and projects" sheet.
+  // On the phone the chat list lives in the More sheet.
   const openList = async (p) => {
     if (!phone) return;
     if (await p.locator('section[aria-label="All chats"]').isVisible().catch(() => false)) return;
-    await tap(p.getByRole('button', { name: 'Chats and projects' }).first());
+    await tap(p.locator('button[data-phone-tab="more"]'));
     await p.locator('section[aria-label="All chats"]').waitFor({ state: 'visible', timeout: 10000 });
   };
   const rowMenu = async (p, title, item) => {
@@ -204,7 +204,12 @@ async function runViewport(browser, opts) {
     check(after, `${tag}: R5-1 the notice comes after the answer`);
     const sources = p.locator('[data-role="assistant"] [role="group"][aria-label="Sources"]').last();
     await sources.locator('a[data-web-source]').first().waitFor({ state: 'visible', timeout: 10000 });
-    check((await sources.locator('a[data-web-source]').allInnerTexts()).join(',') === 'nodejs.org,example.org', `${tag}: R5-3 Sources lists the two sites`);
+    const webChips = await sources.locator('a[data-web-source]').evaluateAll((els) => els.map((e) => ({ text: (e.textContent || '').trim(), href: e.getAttribute('href') || '' })));
+    check(
+      webChips.map((c) => c.text).join(',') === 'Node.js previous releases,Node 24 notes'
+      && webChips.map((c) => c.href).join(',') === 'https://nodejs.org/en/about/previous-releases,https://www.example.org/node-24-notes',
+      `${tag}: R5-3 Sources lists the two pages with titles and URLs (${webChips.map((c) => `${c.text} -> ${c.href}`).join(' | ')})`,
+    );
     check(!(await sources.innerText()).includes('search_tool'), `${tag}: R5-3 no tool name in the Sources row`);
     // web#307: the opened search card lists its pages as links a thumb can open, the raw JSON one tap away.
     await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'Search tool' }).last());
@@ -261,16 +266,19 @@ async function runViewport(browser, opts) {
   if (phone) {
     for (const page of ['appearance', 'layout', 'privacy', 'memory', 'account']) {
       await p.goto(`${BASE}/ui-v2.html#/settings/${page}`);
-      const sw = p.locator('[role="dialog"] [role="switch"]');
+      // Settings renders as a full page on phones (a dialog only on wider screens).
+      const sw = p.locator('main [role="switch"], [role="dialog"] [role="switch"]');
       await sw.first().waitFor({ state: 'visible', timeout: 10000 });
       // A switch stays disabled until its page has read its value (Memory: until the memory settings answer), which takes longer than a fixed pause
       // when several scripts run at once: wait for one that can be used, then let the rest of the page settle.
-      await p.locator('[role="dialog"] [role="switch"]:enabled').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
+      await p.locator('main [role="switch"]:enabled, [role="dialog"] [role="switch"]:enabled').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
       await p.waitForTimeout(300);
+      // End SettingsPage's #section anchor-hold (which yields to the first wheel/touch/pointer/key) before scrolling each switch into view.
+      await p.evaluate(() => { window.dispatchEvent(new Event('wheel', { bubbles: true })); });
       const res = [];
       for (const el of await sw.all()) {
         if (!(await el.isVisible()) || (await el.isDisabled())) continue; // a switch the browser cannot use (notifications in a headless browser) takes no tap
-        await el.evaluate((e) => e.scrollIntoView({ block: 'center' })); // the whole 44 px band in view, not just the track
+        await el.evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' })); // the whole 44 px band in view, not just the track
         res.push(await el.evaluate((e) => {
           const r = e.getBoundingClientRect();
           const cx = r.left + r.width / 2, cy = r.top + r.height / 2;

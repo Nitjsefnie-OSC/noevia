@@ -57,9 +57,9 @@ test('the Settings page offers every page in a labelled list; on a phone that li
   // Wide: the list sits beside the page, the open page is marked, and the page has its own heading.
   await withDom(server, { hash: '#/settings/appearance', role: 'admin', handler: () => json({}, 404) }, async (d) => {
     await mountPage(d);
-    const wide = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    assert.ok(wide.includes('Members') && wide.includes('Your data') && wide.includes('Advanced'));
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim(), 'Appearance');
+    const wide = d.qa('nav[aria-label="Settings pages"] [data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
+    for (const id of ['providers', 'engine', 'general', 'appearance', 'devices', 'members']) assert.ok(wide.includes(id), id);
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-page-btn'), 'appearance');
     assert.equal(d.q('[data-settings-page] h1').textContent, 'Appearance');
     assert.equal(d.q('[data-settings-back]'), null, 'no back control beside the list');
     assert.equal(d.q('select[aria-label="Settings page"]'), null, 'the old phone <select> is gone');
@@ -69,14 +69,15 @@ test('the Settings page offers every page in a labelled list; on a phone that li
   await withDom(server, { hash: '#/settings', role: 'admin', handler: () => json({}, 404) }, async (d) => {
     phone(d);
     await mountPage(d);
-    const list = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    assert.ok(list.includes('Features') && list.includes('Appearance'), 'the same pages as the wide list');
+    const ids = d.qa('nav[aria-label="Settings pages"] [data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
+    assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system'], 'the 6 consolidated groups');
     assert.equal(d.q('.sbody'), null, 'only the list is on screen');
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), null, 'no page is open yet');
-    await d.click(d.qa('nav[aria-label="Settings pages"] button').find((b) => b.textContent.trim() === 'Features'));
+    await d.click(d.q('[data-settings-group-btn="system"]'));
     await d.settle();
-    assert.equal(d.w.location.hash, '#/settings/features');
-    assert.equal(d.q('[data-settings-page] h1').textContent, 'Features');
+    assert.equal(d.w.location.hash, '#/settings/system');
+    assert.equal(d.q('[data-settings-page] h1').textContent, 'System');
+    assert.ok(d.q('[data-settings-section="features"]'), 'admin sees Features inside System');
     assert.equal(d.q('nav[aria-label="Settings pages"]'), null, 'the list gives way to the page');
     await d.click(d.q('[data-settings-back]'));
     await d.settle();
@@ -85,13 +86,16 @@ test('the Settings page offers every page in a labelled list; on a phone that li
   });
 });
 
-test('a member is offered no administrator page in the phone list either', async () => {
+test('a member sees no administrator sections inside System on phone either', async () => {
   await withDom(server, { role: 'member', hash: '#/settings', handler: () => json({}, 404) }, async (d) => {
     phone(d);
     await mountPage(d);
-    const pages = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    for (const p of ['Members', 'Features', 'Advanced']) assert.ok(!pages.includes(p), p);
-    assert.ok(pages.includes('Response style') && pages.includes('Memory') && pages.includes('Your data'));
+    await d.click(d.q('[data-settings-group-btn="system"]'));
+    await d.settle();
+    for (const slug of ['members', 'features', 'web-address', 'advanced']) {
+      assert.equal(d.q(`[data-settings-section="${slug}"]`), null, `member does not see ${slug}`);
+    }
+    assert.ok(d.q('[data-settings-section="devices"]') && d.q('[data-settings-section="about"]'));
   });
 });
 

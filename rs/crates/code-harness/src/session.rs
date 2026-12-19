@@ -22,6 +22,8 @@ use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
 use code_actions::host as actions;
+use code_actions::policy::{self, Base, Known, Mode, Outcome};
+use code_actions::Action;
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +139,11 @@ pub trait Host: Send + Sync {
     fn now(&self) -> f64;
     /// The guard stopped the task: stop the agent (Node: `halt.abort()` on the next tick).
     fn halt(&self);
+    /// The person's Always / Ask / Never profile (#4089), read at each decision. A host with no
+    /// profile to give leaves the harness as it was: reading allowed, everything else asked.
+    fn policy(&self) -> Known {
+        Known::Profile(policy::Profile::default())
+    }
 }
 
 /// The task the session belongs to.
@@ -239,6 +246,11 @@ struct State {
     pending_stage: Option<String>,
     guard: Option<ExecutorGuard<Hooks>>,
     unnamed: u64,
+    /// Tool calls the person's settings already refused through a permission request (#4089).
+    refused: Vec<String>,
+    /// The first call the harness ran in a category the person set to Never without asking: the
+    /// category and what the person is told. The task is stopped for it.
+    policy_stop: Option<(&'static str, String)>,
 }
 
 /// One task's session.
@@ -407,6 +419,8 @@ impl Session {
                 pending_stage: None,
                 guard,
                 unnamed: 0,
+                refused: Vec::new(),
+                policy_stop: None,
             }),
         }
     }
@@ -428,10 +442,24 @@ impl Session {
 
     /// Whether the guard stopped the task, and the error the task then ends with.
     pub fn blocked(&self) -> Option<crate::tool_schemas::BlockedError> {
-        self.lock()
-            .guard
-            .as_ref()
-            .and_then(ExecutorGuard::blocked_error)
+        let st = self.lock();
+        if let Some(blocked) = st.guard.as_ref().and_then(ExecutorGuard::blocked_error) {
+            return Some(blocked);
+        }
+        st.policy_stop.as_ref().map(|(category, reason)| {
+            let message =
+                format!("{reason} The agent did it without asking, so the task was stopped; what it already did may have taken effect, and anything it read may have reached the model.");
+            crate::tool_schemas::BlockedError {
+                public_message: message.clone(),
+                message,
+                code: "blocked",
+                result: JValue::obj([
+                    ("blocked", JValue::Bool(true)),
+                    ("reason", s("code_policy")),
+                    ("category", s(category)),
+                ]),
+            }
+        })
     }
 
     fn record(&self, entry: Vec<(&str, JValue)>) {
@@ -464,6 +492,29 @@ impl Session {
             JValue::Bool(true)
         } else {
             JValue::Null
+        }
+    }
+
+    /// Whether every file a call names is confirmed inside the workspace (#4089). A file is named
+    /// by the ACP `locations` and by the input's own path fields (`path`, `filePath`,
+    /// `file_path`, `absolute_path`, ...), and a glob's fixed root counts too. `Some(true)` only
+    /// when all are confirmed inside; one confirmed outside is `Some(false)`; anything nobody could
+    /// place is `None`. A search that names nothing runs in the workspace (every harness searches
+    /// its working directory by default); a read that names nothing is not confirmed.
+    fn placement(&self, call: &JValue, classified: &JValue) -> Option<bool> {
+        let paths = named_paths(call, classified);
+        if paths.is_empty() {
+            let searches = call.get("kind").as_str() == Some("search")
+                || own_tool(&self.task.harness, call, classified) == Some(Own::Read);
+            return searches.then_some(true);
+        }
+        let verdicts: Vec<Option<bool>> = paths.iter().map(|p| self.host.contains(p)).collect();
+        if verdicts.contains(&Some(false)) {
+            Some(false)
+        } else if verdicts.iter().all(|v| *v == Some(true)) {
+            Some(true)
+        } else {
+            None
         }
     }
 
@@ -543,10 +594,17 @@ impl Session {
         let domains = JValue::Arr(self.task.domains.iter().map(|d| s(d)).collect());
         let verdict = actions::decide(&classified, &capabilities, &domains, in_workspace.as_bool());
         let action = classified.get("action").clone();
-        let reason = verdict.get("reason").clone();
-        match verdict.get("decision").as_str() {
+        let placed = self.placement(&tool_call, &classified);
+        let (decision, reason, by_settings) =
+            self.apply_policy(&tool_call, &classified, &verdict, placed);
+        match Some(decision) {
             Some("deny") => {
                 st.counts.denied += 1;
+                if let Some(key) = key_of(tool_call.get("toolCallId")) {
+                    if st.refused.len() < MAX_KNOWN_CALLS {
+                        st.refused.push(key);
+                    }
+                }
                 drop(st);
                 self.record(vec![
                     ("event", s("code.refused")),
@@ -566,6 +624,17 @@ impl Session {
             }
             Some("allow") => {
                 st.counts.allowed += 1;
+                drop(st);
+                if by_settings {
+                    self.record(vec![
+                        ("event", s("code.policy")),
+                        ("action", action),
+                        (
+                            "decision",
+                            s("allowed by the person\u{2019}s Always setting"),
+                        ),
+                    ]);
+                }
                 return Ok(actions::pick_option(&options, "allow_once"));
             }
             _ => {}
@@ -646,6 +715,132 @@ impl Session {
         Self::reject(&options, &s(why))
     }
 
+    /// The decision once the person's profile has had its say (#4089): `(decision, reason, by
+    /// settings)`, the decision being `deny`, `ask` or `allow`. A denial stays a denial; a Never
+    /// refuses; an Always settles only a plain call in a category that can be Always; a profile
+    /// that cannot be read leaves nothing allowed that the harness did not already allow, and
+    /// asks about it. The rules are `code_actions::policy::apply`.
+    fn apply_policy(
+        &self,
+        tool_call: &JValue,
+        classified: &JValue,
+        verdict: &JValue,
+        placed: Option<bool>,
+    ) -> (&'static str, JValue, bool) {
+        let reason = verdict.get("reason").clone();
+        let base = match verdict.get("decision").as_str() {
+            Some("deny") => return ("deny", reason, false),
+            Some("allow") => Base::Allow,
+            _ => Base::Ask,
+        };
+        let categories = categories_of(&self.task.harness, tool_call, classified, placed);
+        let classes = classes_of(classified);
+        let flag = |name: &str, otherwise: bool| match classified.get(name) {
+            JValue::Bool(b) => *b,
+            _ => otherwise,
+        };
+        let standable = flag("standable", true)
+            && *verdict.get("standable") != JValue::Bool(false)
+            && !classes
+                .iter()
+                .any(|c| matches!(c, Action::Delete | Action::GitPush));
+        let call = policy::Call {
+            categories: &categories,
+            readable: flag("readable", false),
+            simple: flag("simple", false),
+            standable,
+        };
+        match policy::apply(base, &call, &self.host.policy()) {
+            Outcome::Deny(why) => ("deny", s(&why), true),
+            Outcome::Allow => ("allow", reason, base == Base::Ask),
+            Outcome::Ask if base == Base::Allow => {
+                ("ask", s("Your Code settings ask first for this."), true)
+            }
+            Outcome::Ask => ("ask", reason, false),
+        }
+    }
+
+    /// The backstop (#4089): a call that ran in a category the person set to Never and that no
+    /// permission request refused. Harnesses read, search and call their own tools without
+    /// asking, so the profile cannot rely on being asked; the config pinned for the task denies
+    /// what each harness lets it deny, and this stops the task at the first call that still got
+    /// through.
+    ///
+    /// It looks only at a call that has ended. A harness reports a tool as running before it
+    /// checks its own permission (opencode 1.18.31 sends `in_progress`, and only then asks or
+    /// refuses), so a running call is not yet one that got through. A call that `completed` ran. A
+    /// call that `failed` is the harness's own refusal when its config denies the category
+    /// ([`code_harness_config::config_denies`]); for any other pair it may have run and failed
+    /// after its effect (a connected tool's error, a command that ends `; false`), so it counts
+    /// too. The price is that the call has already run when the task is stopped.
+    fn never_hit(&self, st: &State, update: &JValue) -> Option<(&'static str, String)> {
+        let status = update.get("status").as_str();
+        if st.policy_stop.is_some() || !matches!(status, Some("completed" | "failed")) {
+            return None;
+        }
+        let Known::Profile(profile) = self.host.policy() else {
+            return None;
+        };
+        if key_of(update.get("toolCallId")).is_some_and(|k| st.refused.contains(&k)) {
+            return None;
+        }
+        let call = merged_call(st, update);
+        let classified = actions::classify(&call);
+        let placed = self.placement(&call, &classified);
+        categories_of(&self.task.harness, &call, &classified, placed)
+            .into_iter()
+            .filter(|c| profile.mode(c) == Mode::Never)
+            .find(|c| {
+                status == Some("completed")
+                    || !code_harness_config::config_denies(&self.task.harness, c)
+            })
+            .map(|c| (c, policy::never_reason(c)))
+    }
+
+    /// Ends what is waiting and stops the agent, as the executor guard does (the halt runs on its
+    /// own thread: the session's lock may be held by the caller, and stopping may wait on it).
+    fn stop_for_policy(&self, category: &str, reason: &str) {
+        self.record(vec![
+            ("event", s("code.refused")),
+            ("category", s(category)),
+            ("reason", s(reason)),
+            ("stopped", JValue::Bool(true)),
+        ]);
+        let _ = self.event(
+            "approval.decided",
+            JValue::obj([
+                ("decision", s("denied")),
+                ("action", s(category)),
+                ("reason", s(reason)),
+                ("automatic", JValue::Bool(true)),
+            ]),
+        );
+        self.ended.end();
+        let host = self.host.clone();
+        if std::thread::Builder::new()
+            .name("code-harness halt".into())
+            .spawn(move || {
+                std::thread::sleep(HALT_AFTER);
+                host.halt();
+            })
+            .is_err()
+        {
+            self.host.halt();
+        }
+    }
+
+    /// A file call the person's settings say never to (#4089): refused as the agent's own fault.
+    fn never_by_settings(&self, category: &str) -> Result<(), Refusal> {
+        if let Known::Profile(profile) = self.host.policy() {
+            if profile.mode(category) == Mode::Never {
+                let why = policy::never_reason(category);
+                self.record(vec![("event", s("code.refused")), ("reason", s(&why))]);
+                return Err(Refusal::invalid(&why));
+            }
+        }
+        Ok(())
+    }
+
     /// noevia's file API for the agent, inside the worktree or not at all: the path contains()
     /// judged, resolved against the worktree.
     fn inside(&self, target: &JValue) -> Result<String, Refusal> {
@@ -696,6 +891,7 @@ impl Session {
     /// `fs/read_text_file`: `{ content }`, optionally a line window.
     pub fn read_text_file(&self, params: &JValue) -> Result<JValue, Refusal> {
         self.guard_fs(false, params)?;
+        self.never_by_settings("read_workspace")?;
         let target = self.inside(params.get("path"))?;
         let root = self.host.root();
         let content =
@@ -731,6 +927,7 @@ impl Session {
     /// `fs/write_text_file`: checked again at write time, recorded as `tool.completed`.
     pub fn write_text_file(&self, params: &JValue) -> Result<JValue, Refusal> {
         self.guard_fs(true, params)?;
+        self.never_by_settings("edit_workspace")?;
         let content = params.get("content");
         let text = if content.is_nullish() {
             String::new()
@@ -773,6 +970,9 @@ impl Session {
                 }
                 st.counts.tools += 1;
                 known(&mut st, update);
+                if let Some(hit) = self.never_hit(&st, update) {
+                    return self.stopped(st, hit);
+                }
                 let classified = actions::classify(update);
                 let name = or(update.get("title"), or(update.get("kind"), s("tool")));
                 if update.get("toolCallId").truthy() {
@@ -798,6 +998,9 @@ impl Session {
                 let status = update.get("status").as_str();
                 let done = matches!(status, Some("completed" | "failed"));
                 let id = update.get("toolCallId");
+                if let Some(hit) = self.never_hit(&st, update) {
+                    return self.stopped(st, hit);
+                }
                 if done {
                     if let Some(key) = key_of(id) {
                         st.calls.retain(|(k, _)| *k != key);
@@ -886,6 +1089,18 @@ impl Session {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn stopped(
+        &self,
+        mut st: std::sync::MutexGuard<'_, State>,
+        hit: (&'static str, String),
+    ) -> Result<(), Refusal> {
+        let (category, reason) = hit;
+        st.policy_stop = Some((category, reason.clone()));
+        drop(st);
+        self.stop_for_policy(category, &reason);
         Ok(())
     }
 
@@ -1058,6 +1273,416 @@ fn normalize(p: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+fn class_of(name: &str) -> Option<Action> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    Action::from_units(&units)
+}
+
+/// The action classes a classified call holds (its `actions`, or its one `action`).
+fn classes_of(classified: &JValue) -> Vec<Action> {
+    let mut classes: Vec<Action> = match classified.get("actions") {
+        JValue::Arr(all) => all
+            .iter()
+            .filter_map(|c| c.as_str().and_then(class_of))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if classes.is_empty() {
+        classes.extend(classified.get("action").as_str().and_then(class_of));
+    }
+    classes
+}
+
+/// What a call is, by the name the harness gave it (#4089).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Own {
+    /// A tool of a connected account (an MCP tool), by the harness's own marker: `mcp_tools`.
+    Connected,
+    /// One of the agent's own network tools: `network`.
+    Web,
+    /// One of the agent's own tools that reads files (a directory listing, a search) the harness
+    /// reports as kind `other`: a read of what it names.
+    Read,
+    /// One of the agent's own bookkeeping tools (a to-do list, a sub-task, a skill, a language
+    /// server): none of the seven categories.
+    Plain,
+    /// One of DeepSeek's own file-changing tools (`write`, `edit`, `str_replace_editor`), which it
+    /// reports as kind `other`: `edit_workspace`, and whatever its action class says too.
+    Edit,
+    /// A call of kind `other` nobody can tell: it fails closed and counts as all seven categories
+    /// at once (a read, an edit, a command, a network call, a connected tool, ...), so a Never on
+    /// any of them stops it without a card and an Ask asks (#4220).
+    Unknown,
+}
+
+/// DeepSeek's own file-changing tools, which it announces as kind `other`, titled by the tool name,
+/// with no path described (`@deepseek-ai/dsh-tool-fs` and `dsh-tool-str-replace-editor` 0.1.7-alpha.2):
+/// `edit_workspace`. Only for that harness: another harness that sends one of these names as kind
+/// `other` is not known to mean the same thing, so there the name stays [`Own::Unknown`], which counts
+/// as every category (#4220).
+const DEEPSEEK_EDIT: [&str; 3] = ["write", "edit", "str_replace_editor"];
+
+/// Tools that change files on every harness that has them (none is a shell or a connected tool), so
+/// a kind-`other` call with one of these names is `edit_workspace`: a Never on editing stops it, and the
+/// backstop finds it too.
+const EDIT_ANYWHERE: [&str; 3] = ["apply_patch", "multiedit", "patch"];
+
+/// The agent's own tools that report as kind `other`, by the names the pinned harnesses give them
+/// (lower-cased): OpenCode's `todowrite`, `task`, `skill`, `lsp`, `invalid`, ...; Claude Code's
+/// `TodoWrite`, `Task`, `ExitPlanMode`, ...; Qwen Code's `agent`, `todo_write`, `save_memory`,
+/// `cron_*`, `task_*`, ... (`_meta.toolName`); DeepSeek's `todo_write`, `get_goal`.
+const OWN_PLAIN: [&str; 48] = [
+    "todowrite",
+    "todoread",
+    "todo_write",
+    "todo_read",
+    "task",
+    "agent",
+    "skill",
+    "lsp",
+    "invalid",
+    "batch",
+    "question",
+    "ask_user_question",
+    "plan_enter",
+    "plan_exit",
+    "exitplanmode",
+    "exit_plan_mode",
+    "enter_plan_mode",
+    "get_goal",
+    "set_goal",
+    "save_memory",
+    "memory",
+    "killshell",
+    "bashoutput",
+    "slashcommand",
+    "cron_create",
+    "cron_list",
+    "cron_delete",
+    "loop_wakeup",
+    "create_sub_session",
+    "list_agents",
+    "task_stop",
+    "task_create",
+    "task_update",
+    "task_list",
+    "team_create",
+    "team_delete",
+    "team_plan_approval",
+    "request_shutdown",
+    "send_message",
+    "structured_output",
+    "tool_search",
+    "wait_threads",
+    "speak_to_user",
+    "record_artifact",
+    "record_source",
+    "artifact",
+    "report_findings",
+    "update_goal",
+];
+
+/// The agent's own network tools that report as kind `other`.
+const OWN_WEB: [&str; 7] = [
+    "webfetch",
+    "websearch",
+    "codesearch",
+    "web_fetch",
+    "web_search",
+    "google_web_search",
+    "image_gen",
+];
+
+/// The agent's own file-reading tools that report as kind `other` (OpenCode's `list`, which it
+/// never asks about; the rest for a harness that does not give them a read kind).
+const OWN_READ: [&str; 11] = [
+    "list",
+    "ls",
+    "list_directory",
+    "glob",
+    "grep",
+    "grep_search",
+    "find",
+    "read",
+    "read_file",
+    "read_many_files",
+    "zoom_image",
+];
+
+/// The built-in tools whose names OpenCode spells with an underscore. OpenCode names an MCP tool
+/// `<server>_<tool>`, with no marker, so any other listed name with an underscore may be a
+/// connected tool that happens to share a built-in's name (`task_list`, `read_file`, `web_fetch`):
+/// for OpenCode those names are not trusted as built-ins.
+const OPENCODE_UNDERSCORED: [&str; 3] = ["plan_enter", "plan_exit", "apply_patch"];
+
+/// The kinds the ACP defines. A call whose kind is missing or none of these is told apart like a
+/// call of kind `other`.
+const ACP_KINDS: [&str; 9] = [
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "execute",
+    "think",
+    "fetch",
+    "switch_mode",
+];
+
+/// The name a harness gave the tool a call is of, and whether the harness itself said it: Qwen
+/// Code's `_meta.toolName`, Claude Code's `_meta.claudeCode.toolName` (both filled from the
+/// harness's own tool registry, which the model cannot write), else the title the call was
+/// announced with (OpenCode titles a bash call by its command, which the model writes).
+fn tool_name(call: &JValue) -> (String, bool) {
+    let meta = call.get("_meta");
+    let from_meta = [meta.get("toolName"), meta.get("claudeCode").get("toolName")]
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .map(str::to_lowercase);
+    match from_meta {
+        Some(name) => (name, true),
+        None => (
+            call.get("title")
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_lowercase(),
+            false,
+        ),
+    }
+}
+
+/// What a call is by the name of its tool. A connected account's tool is told by the harness's
+/// own marker (`mcp__<server>__<tool>` for Claude Code and Qwen Code, `mcp_...`, or OpenCode's
+/// `context7_*`), trusted when the harness said the name (`_meta`) and, for a name read from a
+/// title, only for a call of kind `other`, `read` or `search`: a title can be a command the model
+/// wrote (`mcp_=1 curl ...`), so a call of any other kind keeps its own classification. Otherwise
+/// only a call whose kind is `other`, missing or unrecognised is looked at: the agent's own tools
+/// by list (for OpenCode, an underscored name only when it really is a built-in), and any other
+/// name is [`Own::Unknown`] (a call that has no name and describes no command too). A call that
+/// describes a command and has an unlisted name is left to its action class.
+fn own_tool(harness: &str, call: &JValue, classified: &JValue) -> Option<Own> {
+    let (name, from_meta) = tool_name(call);
+    let kind = call.get("kind").as_str().unwrap_or("");
+    let plain_kind = matches!(kind, "other" | "read" | "search");
+    if (name.starts_with("mcp_") || name.starts_with("context7_")) && (from_meta || plain_kind) {
+        return Some(Own::Connected);
+    }
+    if ACP_KINDS.contains(&kind) {
+        return None;
+    }
+    let has_command = !classified.get("command").as_str().is_none_or(str::is_empty);
+    let shadowed = harness == "opencode"
+        && name.contains('_')
+        && !OPENCODE_UNDERSCORED.contains(&name.as_str());
+    if shadowed {
+        Some(Own::Unknown)
+    } else if (harness == "deepseek" && DEEPSEEK_EDIT.contains(&name.as_str()))
+        || EDIT_ANYWHERE.contains(&name.as_str())
+    {
+        Some(Own::Edit)
+    } else if OWN_PLAIN.contains(&name.as_str()) {
+        Some(Own::Plain)
+    } else if OWN_WEB.contains(&name.as_str()) {
+        Some(Own::Web)
+    } else if OWN_READ.contains(&name.as_str()) {
+        Some(Own::Read)
+    } else if name.is_empty() && has_command {
+        None
+    } else {
+        Some(Own::Unknown)
+    }
+}
+
+/// Every Code category: what a call nobody can tell counts as.
+const ALL_CATEGORIES: [&str; 7] = [
+    "read_workspace",
+    "edit_workspace",
+    "shell",
+    "network",
+    "read_outside_workspace",
+    "mcp_tools",
+    "os_actions",
+];
+
+/// The Code categories a call falls under (#4089):
+/// - a read is `read_outside_workspace` unless every file it names is confirmed inside the
+///   workspace (`placed`): a path nobody could place counts as outside, and so does a read that
+///   names none (see [`Session::placement`] for what names a file);
+/// - by the name of the tool ([`own_tool`]): a connected account's tool is `mcp_tools` (a harness's own `other`-kind
+///   connected tool with a `command` field is not a shell command; any other kind adds what it is
+///   too), one of the agent's own
+///   network tools is `network`, its own file-reading tools are reads, its own file-changing tools
+///   are `edit_workspace`, its own bookkeeping tools are nothing, and a call of kind `other` nobody
+///   can tell is all seven categories at once;
+/// - ACP kind `think` (#4227): `code-actions` maps `think` to `Action::None` (`approval: "never"`,
+///   "Read-only."), so `category_for` returns `None`; it is placed in `read_workspace` (the one
+///   category whose default is `Always`, so normal thinking stays allowed with no card, while
+///   setting reading or every category to `Never` refuses it with no card and stops it in the
+///   backstop).
+fn categories_of(
+    harness: &str,
+    tool_call: &JValue,
+    classified: &JValue,
+    placed: Option<bool>,
+) -> Vec<&'static str> {
+    let outside = placed != Some(true);
+    let mut categories: Vec<&'static str> = Vec::new();
+    match own_tool(harness, tool_call, classified) {
+        // Connected adds to what the call is otherwise (a read the harness sent as `read` is a read
+        // too); only a call of kind `other` is nothing but a connected tool.
+        Some(Own::Connected) => {
+            categories.push("mcp_tools");
+            if tool_call.get("kind").as_str() == Some("other") {
+                return categories;
+            }
+        }
+        Some(Own::Web) => return vec!["network"],
+        Some(Own::Plain) => return Vec::new(),
+        Some(Own::Read) => {
+            return vec![policy::category_for(Action::Read, outside).unwrap_or("read_workspace")]
+        }
+        // An edit is `edit_workspace`. Kind `other` is classed as a command by default, which a file
+        // edit is not; it keeps its action classes only when it really carries a command.
+        Some(Own::Edit) => {
+            categories.push("edit_workspace");
+            if classified.get("command").as_str().is_none_or(str::is_empty) {
+                return categories;
+            }
+        }
+        // Fail closed (#4220): nobody can say what the call does, so it counts as everything.
+        Some(Own::Unknown) => categories.extend(ALL_CATEGORIES),
+        None => {}
+    }
+    for class in classes_of(classified) {
+        if let Some(category) = policy::category_for(class, outside) {
+            if !categories.contains(&category) {
+                categories.push(category);
+            }
+        }
+    }
+    // #4227: `think` maps to `Action::None` (`category_for` -> `None`), leaving `categories` empty;
+    // put it under `read_workspace` so Never refuses it (and default Always allows it with no card).
+    if tool_call.get("kind").as_str() == Some("think") && !categories.contains(&"read_workspace") {
+        categories.push("read_workspace");
+    }
+    categories
+}
+
+/// The input fields a harness puts a file in.
+const PATH_FIELDS: [&str; 9] = [
+    "path",
+    "file_path",
+    "filePath",
+    "filepath",
+    "absolute_path",
+    "absolutePath",
+    "directory",
+    "dir",
+    "root",
+];
+
+/// The fixed directory a glob starts in: what precedes its first wildcard, up to the last `/`.
+/// What a glob library can expand to somewhere outside counts as `/`: `~`, a `..` segment anywhere,
+/// and a brace alternative that starts with `/`, `~` or `..` (`{/etc,src}/*`). A relative pattern is
+/// the workspace's.
+fn glob_root(pattern: &str) -> Option<String> {
+    let escapes =
+        |part: &str| part.starts_with('/') || part.starts_with('~') || part.starts_with("..");
+    if pattern.starts_with('~') || pattern.split('/').any(|part| part == "..") {
+        return Some("/".into());
+    }
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        let inner = rest.get(open + 1..).unwrap_or("");
+        let close = inner.find('}').unwrap_or(inner.len());
+        if inner.get(..close).unwrap_or("").split(',').any(escapes) {
+            return Some("/".into());
+        }
+        rest = inner.get(close..).unwrap_or("");
+    }
+    if !pattern.starts_with('/') {
+        return None;
+    }
+    let fixed = pattern
+        .find(['*', '?', '[', '{'])
+        .map_or(pattern, |i| pattern.get(..i).unwrap_or(""));
+    let root = match fixed.rfind('/') {
+        Some(0) | None => "/",
+        Some(i) => fixed.get(..i).unwrap_or("/"),
+    };
+    Some(root.to_owned())
+}
+
+/// Every file a call names: its ACP `locations` (already in `classified`), the path fields of its
+/// input, and the root of a glob (`glob`, and a `pattern` of a tool that is not a grep).
+fn named_paths(call: &JValue, classified: &JValue) -> Vec<JValue> {
+    let mut paths: Vec<JValue> = match classified.get("paths") {
+        JValue::Arr(p) => p.clone(),
+        _ => Vec::new(),
+    };
+    let mut add = |text: &str| {
+        let value = JValue::Str(text.to_owned());
+        if !text.is_empty() && !paths.contains(&value) {
+            paths.push(value);
+        }
+    };
+    let raw = call.get("rawInput");
+    if let JValue::Obj(fields) = raw {
+        for (key, value) in fields {
+            match (value, key.as_str()) {
+                (JValue::Str(text), k) if PATH_FIELDS.contains(&k) => add(text),
+                (JValue::Arr(items), "paths") => {
+                    for item in items {
+                        if let Some(text) = item.as_str() {
+                            add(text);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let title = call.get("title").as_str().unwrap_or("").to_lowercase();
+        let grep = title.contains("grep") || title.contains("search");
+        for key in ["glob", "pattern"] {
+            if key == "pattern" && grep {
+                continue;
+            }
+            if let Some(root) = raw.get(key).as_str().and_then(glob_root) {
+                add(&root);
+            }
+        }
+    }
+    paths
+}
+
+/// The announced call with this update's own fields laid over it.
+fn merged_call(st: &State, update: &JValue) -> JValue {
+    let stored = key_of(update.get("toolCallId")).and_then(|key| {
+        st.calls
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    });
+    let mut merged = match stored {
+        Some(JValue::Obj(items)) => items,
+        _ => Vec::new(),
+    };
+    if let JValue::Obj(fields) = update {
+        for (k, v) in fields {
+            // A harness names a finished call after its result (`median.js`): the name it gave the
+            // tool when it announced it stays.
+            let named = k == "title" && merged.iter().any(|(m, t)| m == "title" && t.truthy());
+            if !v.is_nullish() && k != "sessionUpdate" && !named {
+                wtf16::set(&mut merged, k, v.clone());
+            }
+        }
+    }
+    JValue::Obj(merged)
 }
 
 /// The announced call, merged by id; bounded; the request's own fields win later.

@@ -54,7 +54,8 @@ async function screen(d) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
   await d.settle(300);
 }
-const chip = (d) => d.q('button[aria-label^="Model"]');
+// "Model Auto" (English) or "Modell Auto" (German); the Models page pill ("Models off", "Modelle aus") is a different button.
+const chip = (d) => d.qa('button[aria-label]').find((b) => /^Modell? /.test(b.getAttribute('aria-label')));
 const pop = (d) => d.q('[data-slot="popover-content"]');
 const rows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();
@@ -99,7 +100,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.match(pop(d).textContent, /Free chats use your routing default\. Choose a model inside a project\./);
       assert.equal(rows(d).length, 0, 'no live rows');
-      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoFast or Smart'));
+      const modelButtons = d.qa('[data-slot="popover-content"] [data-model-row]').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.trim().startsWith('Auto'));
       assert.ok(modelButtons.length >= 3, 'Auto and both models are listed');
       assert.ok(modelButtons.every((b) => b.disabled), 'every one of them is disabled');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
@@ -122,7 +123,7 @@ test('feature on, a new chat: Auto first, the installed chat models after; a pic
     await openList(d);
     assert.ok(pop(d), 'the list opens');
     assert.doesNotMatch(pop(d).textContent, /Free chats use your routing default/);
-    assert.match(pop(d).textContent, /This choice applies to this chat only\./);
+    assert.doesNotMatch(pop(d).textContent, /This choice applies to this chat only\./, 'T3-faithful picker omits helper prose');
     assert.equal(pop(d).querySelector('[role="menu"]').getAttribute('aria-label'), 'Model');
     assert.deepEqual(rows(d).map(rowText), ['Auto', 'Fast', 'Smart', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(rows(d).every((r) => !r.disabled), 'every row is live');
@@ -230,8 +231,10 @@ test('a project chat with the feature on (PR A\'s view): the project\'s own pick
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', "the project's model");
     await openList(d);
-    assert.equal(rows(d).length, 3, "PR B: a project chat's own list sits above the project's controls");
-    const pick = d.qa('[data-slot="popover-content"] button').find((b) => b.getAttribute('role') !== 'menuitemradio' && b.textContent.includes('Synthetic-Chat-B'));
+    assert.equal(rows(d).length, 3, 'flat list shows Auto and the two models');
+    await d.click(d.q('[data-slot="popover-content"] [data-picker-scope] [data-scope="project"]'));
+    await d.settle(50);
+    const pick = d.qa('[data-slot="popover-content"] [data-model-row]').find((b) => b.textContent.includes('Synthetic-Chat-B'));
     await d.click(pick);
     await d.settle(300);
     assert.deepEqual(w.configSaves, [{ routing: 'manual', model: 'Synthetic-Chat-B' }]);
@@ -298,8 +301,9 @@ test('the words come in the interface language', async () => {
   await withDom(server, { hash: '#/chat', handler: w.handler, language: 'de-DE' }, async (d) => {
     await screen(d);
     await openList(d);
-    assert.match(pop(d).textContent, /Diese Auswahl gilt nur für diesen Chat\./);
-    assert.doesNotMatch(pop(d).textContent, /This choice applies/);
+    assert.match(pop(d).textContent, /Denkstufe/);
+    assert.match(pop(d).textContent, /Standard/);
+    assert.doesNotMatch(pop(d).textContent, /Thinking level|This choice applies/);
   });
 });
 

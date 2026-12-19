@@ -103,14 +103,15 @@ async function walkAdmin(browser, size, scheme) {
   const at = `admin ${size} ${scheme}`;
   const label = `qa-hermes-${size[0]}${scheme[0]}`;
   const { ctx, page, seen } = await openAt(browser, size, scheme, '#/settings/service-tokens', 'qa-v2');
-  const dlg = page.getByRole('dialog').first();
-  await dlg.waitFor({ state: 'visible', timeout: 20000 });
-  const pane = dlg.locator('[data-service-tokens-pane]');
+  const settings = page.locator('[data-settings-page]');
+  await settings.waitFor({ state: 'visible', timeout: 20000 });
+  const pane = settings.locator('[data-service-tokens-pane]');
   await pane.waitFor({ state: 'visible', timeout: 15000 });
   await pane.locator('[data-service-token-row="qa-n8n"]').waitFor({ state: 'visible', timeout: 15000 });
 
-  const h1 = (await dlg.locator('h1').innerText()).trim();
-  check(h1 === 'Service tokens', `${at}: heading is Service tokens (${h1})`);
+  // A phone opens the section inside Accounts & AI; a wide screen has a page for it.
+  const holder = size === 'mobile' ? '[data-section-body="service-tokens"]' : '[data-settings-section="service-tokens"]';
+  check(await settings.locator(holder).first().isVisible(), `${at}: the address opens Service tokens`);
   check((await pane.locator('[data-service-token-row="qa-hermes-seed"] [data-owner-priority-badge]').count()) === 1, `${at}: seeded owner token has Owner priority badge`);
   check((await pane.locator('[data-service-token-row="qa-n8n"] [data-owner-priority-badge]').count()) === 0, `${at}: ordinary token has no Owner priority badge`);
   check(!(await pane.innerText()).includes('nvs_'), `${at}: list does not leak token secret`);
@@ -181,17 +182,9 @@ async function walkAdmin(browser, size, scheme) {
 async function walkMember(browser, size, scheme) {
   const at = `member ${size} ${scheme}`;
   const { ctx, page, seen } = await openAt(browser, size, scheme, '#/settings/service-tokens', 'qa-member');
-  const dlg = page.getByRole('dialog').first();
-  await dlg.waitFor({ state: 'visible', timeout: 20000 });
-
-  if (size === 'desktop') {
-    const count = await dlg.locator('nav[aria-label="Settings pages"] button', { hasText: 'Service tokens' }).count();
-    check(count === 0, `${at}: desktop nav hides Service tokens`);
-  } else {
-    const opts = await dlg.locator('select[aria-label="Settings page"] option').allInnerTexts();
-    check(!opts.includes('Service tokens'), `${at}: mobile select hides Service tokens`);
-  }
-  check((await dlg.locator('[data-service-tokens-pane]').count()) === 0, `${at}: pane is not mounted for member`);
+  await page.locator('[data-accounts-ai-pane]').waitFor({ state: 'visible', timeout: 20000 });
+  check((await page.locator('[data-settings-section="service-tokens"]').count()) === 0, `${at}: the Service tokens section is hidden`);
+  check((await page.locator('[data-service-tokens-pane]').count()) === 0, `${at}: pane is not mounted for member`);
   check(seen.svcReqs.length === 0, `${at}: zero /api/admin/service-tokens requests (${seen.svcReqs.join(', ')})`);
   check(seen.errors.length === 0, `${at}: zero page errors`);
   await shot(page, `svctok-${size}-${scheme}-member-hidden`);

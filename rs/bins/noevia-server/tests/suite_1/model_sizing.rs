@@ -554,3 +554,127 @@ async fn sizing_uses_the_enforced_live_budget_and_refuses_an_unavailable_bridge(
         .unwrap();
     assert_eq!(row, r#"{"budgetGib":24}"#);
 }
+
+#[tokio::test]
+async fn section_with_placement_levers_sizes_and_reads_correctly() {
+    let cases: Value = serde_json::from_str(CASES).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    lay(&root, &cases, &cases["scenarios"][0]);
+
+    let baseline_ini = concat!(
+        "version = 1\n",
+        "[*]\n",
+        "cache-ram = 1024\n",
+        "[good]\n",
+        "model = /models/good.gguf\n",
+        "ctx-size = 8192\n",
+    );
+    let placed_ini = concat!(
+        "version = 1\n",
+        "[*]\n",
+        "cache-ram = 1024\n",
+        "t = 8\n",
+        "[good]\n",
+        "model = /models/good.gguf\n",
+        "ctx-size = 8192\n",
+        "ncmoe = 13\n",
+        "ts = 49,33\n",
+        "mg = 1\n",
+        "sm = layer\n",
+        "LLAMA_ARG_THREADS = 16\n",
+    );
+    let ini_path = root.join("models.ini");
+    let _db = seed_database(d.path(), Some(r#"{"budgetGib":16}"#));
+    let (engine_port, _seen) = router(200, cases["listing"].as_str().unwrap().to_owned()).await;
+    let env = vec![
+        ("MODEL_MANAGER_KIND".into(), "llamacpp".into()),
+        (
+            "MODEL_MANAGER_BASE_URL".into(),
+            format!("http://127.0.0.1:{engine_port}/v1"),
+        ),
+        (
+            "LLAMACPP_PRESET_PATH".into(),
+            ini_path.display().to_string(),
+        ),
+        (
+            "LLAMACPP_MODELS_PATH".into(),
+            root.join("models").display().to_string(),
+        ),
+        ("NOEVIA_RUST_MODEL_FACTS".into(), "1".into()),
+    ];
+    let (addr, stop) = start(d.path(), &env, Some(16.0)).await;
+
+    std::fs::write(&ini_path, baseline_ini).unwrap();
+    let (st_base, _, body_base) = call(
+        addr,
+        "GET",
+        "/api/models/estimate?model=good",
+        &cookie(ADMIN),
+    )
+    .await;
+    assert_eq!(st_base, 200, "{body_base}");
+    let base_est: Value = serde_json::from_str(&body_base).unwrap();
+
+    std::fs::write(&ini_path, placed_ini).unwrap();
+    let (st_est, _, body_est) = call(
+        addr,
+        "GET",
+        "/api/models/estimate?model=good",
+        &cookie(ADMIN),
+    )
+    .await;
+    assert_eq!(st_est, 200, "{body_est}");
+    let placed_est: Value = serde_json::from_str(&body_est).unwrap();
+    assert_eq!(
+        placed_est, base_est,
+        "placement levers must not break or distort estimate"
+    );
+
+    let (st_sug, _, body_sug) = call(
+        addr,
+        "GET",
+        "/api/models/preset/suggest?model=good",
+        &cookie(ADMIN),
+    )
+    .await;
+    assert_eq!(st_sug, 200, "{body_sug}");
+    let placed_sug: Value = serde_json::from_str(&body_sug).unwrap();
+    assert_eq!(placed_sug["model"], "good");
+    assert_eq!(placed_sug["arch"], "llama");
+    assert_eq!(placed_sug["values"]["ctx-size"], "32768");
+    assert!(
+        placed_sug["estimateGib"]
+            .as_f64()
+            .is_some_and(|g| g > 0.0 && g <= 16.0),
+        "{placed_sug}"
+    );
+
+    let (st_pre, _, body_pre) =
+        call(addr, "GET", "/api/models/preset?model=good", &cookie(ADMIN)).await;
+    assert_eq!(st_pre, 200, "{body_pre}");
+    let preset: Value = serde_json::from_str(&body_pre).unwrap();
+    assert_eq!(preset["options"]["ctx-size"], "8192");
+    assert_eq!(preset["options"]["n-cpu-moe"], "13");
+    assert_eq!(preset["options"]["tensor-split"], "49,33");
+    assert_eq!(preset["options"]["main-gpu"], "1");
+    assert_eq!(preset["options"]["split-mode"], "layer");
+    assert_eq!(preset["options"]["threads"], "16");
+    assert_eq!(preset["defaults"]["threads"], "8");
+    let fields = preset["fields"].as_array().unwrap();
+    for lever in [
+        "n-cpu-moe",
+        "tensor-split",
+        "main-gpu",
+        "split-mode",
+        "threads",
+    ] {
+        assert!(
+            fields.contains(&Value::String(lever.into())),
+            "missing placement lever {lever} in preset fields: {fields:?}"
+        );
+    }
+
+    let _ = stop.send(());
+}

@@ -16,7 +16,7 @@
 # NOEVIA_REMOTE_<ROLE>_HEALTH_URL and optional _AUTH_FILE variables; LAN/Tailscale only, bounded). A service
 # that fails NOEVIA_REMOTE_FAIL_THRESHOLD (default 2) consecutive runs alerts once; its recovery sends one
 # notice. State: "<state file>.remote". No web admin credential is used or needed. Unset: nothing runs.
-# Exit status: 0 ok, 2 docker failure, 64 usage error. Notify failures leave the
+# Exit status: 0 ok, 2 docker failure or invalid/unmatched --prefix (#3530), 64 usage error. Notify failures leave the
 # old state line in place so the next run retries the alert.
 set -uo pipefail
 
@@ -58,6 +58,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ -z "$prefix" || ! "$prefix" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+  echo "error: invalid --prefix '$prefix' (must be non-empty and match [A-Za-z0-9][A-Za-z0-9_.-]*)" >&2
+  exit 2
+fi
 
 if command -v notify >/dev/null 2>&1; then
   notify_bin="notify"
@@ -148,6 +153,23 @@ old=""
 [[ -f "$state" ]] && old="$(cat "$state")"
 first_run=false
 [[ -f "$state" ]] || first_run=true
+
+# #3530: refuse a --prefix that matches no live container and no existing state entry
+# when the state file already tracks other containers (likely a typo in --prefix).
+if [[ -z "$current" && -n "$old" ]]; then
+  old_has_prefix=false
+  while IFS= read -r l; do
+    [[ -n "$l" ]] || continue
+    if [[ "${l%%"$tab"*}" == "$prefix"* ]]; then
+      old_has_prefix=true
+      break
+    fi
+  done <<< "$old"
+  if [[ "$old_has_prefix" == false ]]; then
+    echo "error: --prefix '$prefix' matches no containers and none of the existing state entries in $state; refusing to drop old state" >&2
+    exit 2
+  fi
+fi
 
 lookup() { # name text -> matching line
   local n

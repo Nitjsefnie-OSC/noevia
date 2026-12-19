@@ -1,0 +1,4 @@
+PROTECTED: do not delete this directory or anything in it.
+Why: <what it holds and why it is the only copy>
+Owner decision needed to remove: <who>
+(delete-guard refuses any delete of this directory, its contents or any parent of it while this file exists.)

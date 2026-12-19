@@ -60,12 +60,14 @@
 //! the gate returned and nothing from the request picks another user's files.
 
 pub mod assets;
+pub mod assistant_record;
 pub mod autotune_settings;
 pub mod chat_delete;
 pub mod chat_download;
 pub mod chat_meta;
 pub mod chat_move;
 pub mod chats;
+pub mod cli_provider_prefs;
 pub mod config;
 pub mod context;
 pub mod context_window;

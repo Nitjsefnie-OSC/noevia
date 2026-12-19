@@ -72,7 +72,7 @@ const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth - 
 
 
 
-const chip = (p) => p.locator('button[aria-label^="Model"]').first();
+const chip = (p) => p.locator('button[aria-label^="Model "]').first();
 async function sendText(p, text) {
   await p.locator('textarea[aria-label="Message"]').fill(text);
   await p.locator('button[aria-label="Send"]').click();

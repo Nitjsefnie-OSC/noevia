@@ -82,7 +82,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
   // noevia#2115: the inference gate in front of the router decides which chat model runs and is the
   // only process that unloads one in use (inference-gate-client.cjs). `gate` is for tests.
-  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken });
+  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: process.env.INFERENCE_GATE_USER_TOKEN || null });
   // An unload that may end a request in progress: the admin header, and `force` for the gate.
   const forcedUnload = (model, timeout) => request('/models/unload', { method: 'POST', body: JSON.stringify({ model, force: true }), headers: gateClient.adminHeaders() || {} }, timeout);
   const unsupported = operation => Promise.resolve({ ok: false, status: 501, body: { error: `${operation} is not exposed by this llama.cpp adapter` } });
@@ -91,7 +91,8 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // Set once evidenceStore/importEvidence exist below; the tracker is created first because
   // presets/evidence require the request() helper this closure also builds.
   let onDownloadCompleted=null;
-  const tracker=require('./llamacpp-downloads.cjs').createDownloadTracker({base,headers,file:downloadStatePath,fetchStream,onCompleted:model=>onDownloadCompleted?.(model)});
+  const trackerHeaders=extra=>headers({...(gateClient.adminHeaders?.()||{}),...extra});
+  const tracker=require('./llamacpp-downloads.cjs').createDownloadTracker({base,headers:trackerHeaders,file:downloadStatePath,fetchStream,onCompleted:model=>onDownloadCompleted?.(model)});
   const store=presetPath ? require('./llamacpp-presets.cjs').createPresetStore(presetPath,{writer:presetWriter,cacheRam:autoconfig.cacheRam||null}) : null;
   // Every commit (apply, calibration, auto-tune, restores) settles an uncertain Model Loader
   // write by reading models.ini back instead of assuming nothing changed (#339).
@@ -468,10 +469,36 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     const fromPreset=presets?presets.files(model):{};
     return {model:flag(['--model','-m'])||fromPreset.model,mmproj:flag(['--mmproj','-mm'])||fromPreset.mmproj};
   }
+  // noevia#3595: for a split GGUF (<stem>-NNNNN-of-MMMMM.<ext>), sum every part 1..=total under the
+  // read-only mounts and read GGUF metadata from shard 1; refuse when any part is missing or invalid.
+  function localModelFile(containerPath) {
+    const primary = localFile(containerPath);
+    if (!primary) return { error: "The model file is not visible under noevia's read-only model mounts.", status: 404 };
+    const slash = containerPath.lastIndexOf("/") + 1;
+    const baseName = containerPath.slice(slash);
+    const m = /^(.*)-(\d{5})-of-(\d{5})(\.[^.]+)$/.exec(baseName);
+    if (!m) return { modelFile: primary };
+    const stem = containerPath.slice(0, slash) + m[1];
+    const idx = Number(m[2]), total = Number(m[3]), ext = m[4];
+    const missing = { error: "A split model part is missing under noevia's read-only model mounts.", status: 404 };
+    if (!(idx >= 1 && total >= 1 && idx <= total && total <= 256)) return missing;
+    if (total === 1) return { modelFile: primary };
+    let size = 0;
+    let firstFile = primary.file;
+    for (let part = 1; part <= total; part += 1) {
+      const hit = part === idx ? primary : localFile(`${stem}-${String(part).padStart(5, "0")}-of-${String(total).padStart(5, "0")}${ext}`);
+      if (!hit) return missing;
+      if (part === 1) firstFile = hit.file;
+      size += hit.size;
+      if (!Number.isSafeInteger(size)) return missing;
+    }
+    return { modelFile: { file: firstFile, size } };
+  }
   async function readModel(model) {
     const files=await modelFiles(model);
-    const modelFile=localFile(files.model);
-    if(!modelFile)return {error:'The model file is not visible under noevia\'s read-only model mounts.',status:404};
+    const resolved=localModelFile(files.model);
+    if(resolved.error)return resolved;
+    const modelFile=resolved.modelFile;
     const mmproj=files.mmproj?localFile(files.mmproj):null;
     if(files.mmproj&&!mmproj)return {error:'The vision projector is not visible under noevia\'s read-only model mounts.',status:404};
     const {readSummary}=require('./gguf-meta.cjs');
@@ -829,7 +856,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     pull: ({ checkpoint }) => mutate(async () => {
       if (!/^[\w.-]+\/[\w.-]+(?::[\w.-]+)?$/.test(checkpoint || '')) return { ok: false, status: 400, body: { error: 'Choose a Hugging Face repository and quantization' } };
       tracker.requested(checkpoint);
-      const response = await post('/models', { model: checkpoint });
+      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }), headers: gateClient.adminHeaders?.() || {} }, 120000);
       if(!response.ok)tracker.rejected(checkpoint);
       return response.ok ? { ...response, body: { ...response.body, id: checkpoint, modelName: checkpoint } } : response;
     }),

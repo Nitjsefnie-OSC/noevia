@@ -5,7 +5,7 @@
 import { apiFetch } from './api';
 import { streamSseFrames } from './agui-sse';
 
-export const CLI_NAMES = ['claude', 'agy', 'freebuff'] as const;
+export const CLI_NAMES = ['claude', 'agy', 'freebuff', 'codex'] as const;
 export type CliName = (typeof CLI_NAMES)[number];
 
 export type CliState = 'checking' | 'not_installed' | 'signed_out' | 'signed_in' | 'needs_attention' | 'unavailable' | 'unknown';
@@ -24,8 +24,14 @@ export interface CliProvider {
   email: string | null;
   checkedAt: number | null;
   canSignIn: boolean;
+  /** S4a: the account's own switch. Off keeps the sign-in but takes no turns; a server without the switch (or an unswitchable row) reads as on. */
+  enabled: boolean;
   /** Set while a sign-in is running, so a reload can reattach to it. */
   loginId: string | null;
+  /** #4110: set on logout responses; false when the CLI's remote revoke failed, timed out, or could not run. */
+  revokeConfirmed?: boolean;
+  /** #4110: structured reason when revokeConfirmed is false. Never carries raw CLI output or tokens. */
+  revokeFailure?: 'failed' | 'timed_out' | 'unavailable';
 }
 
 export interface CliLogin {
@@ -48,7 +54,7 @@ export type CliApiError = Error & { status: number; code?: string; retryAfter?: 
 export const CLI_INPUT_MAX_BYTES = 4096;
 
 /** The hosts a sign-in page may be on (§6). The server filters too; the page checks again before it makes a link. */
-export const SIGN_IN_HOSTS: readonly string[] = ['claude.ai', 'platform.claude.com', 'console.anthropic.com', 'accounts.google.com'];
+export const SIGN_IN_HOSTS: readonly string[] = ['claude.ai', 'platform.claude.com', 'console.anthropic.com', 'accounts.google.com', 'auth.openai.com'];
 
 /** The address to open for a `url` event, or null when it is not https on an allowed host (or carries a login or a port). */
 export function signInHref(href: unknown): string | null {
@@ -79,7 +85,12 @@ export function parseCliProvider(v: unknown): CliProvider | null {
     email: str(o.email),
     checkedAt: typeof o.checkedAt === 'number' ? o.checkedAt : null,
     canSignIn: o.canSignIn === true,
+    enabled: o.enabled !== false,
     loginId: str(o.loginId),
+    ...(typeof o.revokeConfirmed === 'boolean' ? { revokeConfirmed: o.revokeConfirmed } : {}),
+    ...(o.revokeFailure === 'failed' || o.revokeFailure === 'timed_out' || o.revokeFailure === 'unavailable'
+      ? { revokeFailure: o.revokeFailure }
+      : {}),
   };
 }
 
@@ -121,6 +132,12 @@ async function providerFrom(p: Promise<unknown>): Promise<CliProvider> {
   const parsed = parseCliProvider(await p);
   if (!parsed) throw Object.assign(new Error('Unexpected answer'), { status: 500 }) as CliApiError;
   return parsed;
+}
+
+/** PUT /api/cli-providers/<cli>/enabled: turns the account on or off for chats. Never signs out or removes a credential. */
+export async function setCliProviderEnabled(cli: CliName, enabled: boolean): Promise<boolean> {
+  const res = await call<{ enabled?: unknown }>(`${base(cli)}/enabled`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
+  return res?.enabled !== false;
 }
 
 export const refreshCliProvider = (cli: CliName) => providerFrom(post(`${base(cli)}/refresh`));

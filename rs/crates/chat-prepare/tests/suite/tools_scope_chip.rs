@@ -41,6 +41,7 @@ fn turn_scope(project_boxes: &[&str], chips: &[&str]) -> Offer {
     let ready = |_: &Toolbox| true;
     let account_ready = |_: &str| true;
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: None,
         message: "QA question",

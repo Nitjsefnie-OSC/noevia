@@ -175,21 +175,22 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
-    assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Backups'), true);
-    assert.equal(d.w.location.hash, '#/settings/backups', 'the address is the page');
+    assert.ok(d.q('[data-settings-modal] [data-settings-page]'), 'on a desktop Settings is open in its dialog');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'backups');
+    assert.equal(d.w.location.hash, '#/settings/backups', 'the page keeps its address');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups page rendered for admin');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'privacy', 'a member lands beside it without admin content');
+    assert.equal(d.q('[data-settings-section="backups"]'), null, 'Backups admin section is hidden for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });
   await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' });
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an unknown page opens the first');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-page-btn'), 'providers', 'an unknown page opens the default page (Providers)');
   });
 });
 
@@ -238,8 +239,9 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell))));
-    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'unified agent rail' });
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    await d.mount(d.React.createElement(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell)))));
+    await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'unified agent rail' });
     assert.ok(d.q('[data-mode="classic"]'), 'persistent Chat/Agents mode switch visible');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
   });
@@ -247,9 +249,10 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell))));
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    await d.mount(d.React.createElement(AgentsAvailabilityOverride, { value: { available: false, settled: true } }, d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell)))));
     await d.settle(120);
-    assert.equal(d.w.location.hash, '#/engine', 'direct #/engine route preserved');
+    assert.equal(d.w.location.hash, '#/settings/engine', 'a direct #/engine address opens the Models page of the Settings dialog');
     assert.ok(d.q('[data-mode="classic"]'));
   });
 });

@@ -43,8 +43,58 @@ const MORE_TOOLS_JSON: &str = r#"{"type":"function","function":{"name":"more_too
 /// `automaticHead`: the defaults and the Project documents box, resolved before any addition.
 const HEAD: [&str; 2] = [DEFAULT_TOOLBOXES[0], PROJECT_DOCS_BOX];
 
+/// L38 F8: which personal toolboxes a turn may be offered ([`chat_egress::is_personal_box`]) and which boxes the
+/// person turned off. The default is the legacy behaviour (`personal_gate` false), which the recorded Node
+/// fixtures replay; the live server turns the gate on.
+///
+/// Privacy invariant (with `personal_gate` on): outside the Diary, a personal box is offered only when the
+/// person chose it: the project's own saved list, this turn's `turnToolboxes` pick, or their saved opt-in
+/// (`personal_on`). Automatic, the connected-connector default and the message's wording never add one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolPolicy {
+    /// Apply the personal rules and `off`.
+    pub personal_gate: bool,
+    /// The turn is a Diary turn: personal boxes are the default there, and the Diary box is always offered
+    /// (when the add-on is on). On the live Rust path this is only the Diary-extras project: a `diary*` space is
+    /// deferred to Core before preparation, so those turns are not gated here (the Node path gates them).
+    pub diary_context: bool,
+    /// The person's saved opt-in: personal box ids that are on in every chat.
+    pub personal_on: Vec<String>,
+    /// The person's saved opt-out: box ids (never `core`) that are never offered.
+    pub off: Vec<String>,
+}
+
+impl ToolPolicy {
+    /// The live policy (the gate on) for a turn: `diary_context`, and the person's saved `tools` choices.
+    /// The server builds its policy only here, so a test of this is a test of the live gate.
+    pub fn for_turn(diary_context: bool, personal_on: Vec<String>, off: Vec<String>) -> Self {
+        ToolPolicy {
+            personal_gate: true,
+            diary_context,
+            personal_on,
+            off,
+        }
+    }
+
+    /// Whether `id` may be offered given whether the person picked it for this turn or project (`explicit`).
+    pub fn allows(&self, id: &str, explicit: bool) -> bool {
+        if !self.personal_gate {
+            return true;
+        }
+        if id != "core" && self.off.iter().any(|o| o == id) {
+            return false;
+        }
+        !chat_egress::is_personal_box(id)
+            || explicit
+            || self.diary_context
+            || self.personal_on.iter().any(|p| p == id)
+    }
+}
+
 /// What chat.cjs reads for a turn's tools.
 pub struct ToolTurn<'a> {
+    /// L38 F8: the personal-tool and opt-out rules ([`ToolPolicy`]).
+    pub policy: ToolPolicy,
     /// The turn's project record; `null` without one.
     pub project: &'a JValue,
     /// `diaryExtras?.PROJECT_ID` (`None` without the module).
@@ -186,10 +236,30 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
         }),
         None => {}
     }
+    // L38 F8: the Diary turn always has the Diary box (it stays subject to the add-on check just below).
+    if t.policy.personal_gate
+        && t.policy.diary_context
+        && t.boxes.iter().any(|b| b.id == "diary")
+        && !selected.iter().any(|s| s == "diary")
+    {
+        selected.push("diary".to_string());
+    }
     // chat.cjs: without the Diary add-on every "diary" entry goes, however often a stored project
     // list names it (noevia#2585; before that core removed only the first).
     if !t.diary_enabled {
         selected.retain(|id| id != "diary");
+    }
+    // L38 F8: personal boxes only where the person chose them (or in the Diary), and nothing they turned off.
+    if t.policy.personal_gate {
+        // This turn's own "web on" (`web_chip` true) beats the saved opt-out of the web search box.
+        selected.retain(|id| {
+            (id == tools_mode::WEB_SEARCH_BOX && t.web_chip == Some(true))
+                || t.policy.allows(id, picked(t, id))
+        });
+        // #4080: project documents exist only inside a project; never offer them in a free chat.
+        if !t.project.truthy() {
+            selected.retain(|id| id != PROJECT_DOCS_BOX);
+        }
     }
     selected.retain(|id| !t.oauth_ids.contains(id) || (t.account_ready)(id));
     // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -203,6 +273,99 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             .is_none_or(|b| (t.automatic_ready)(b))
     });
     selected
+}
+
+/// Whether `b` is a user-enabled external connector box for Stage 2 unboxed reservation (#3550):
+/// excludes built-ins (`core`, `gdrive`, `offline-wikipedia`), internal `noevia` server boxes
+/// (`diary`, `project-docs`, `storage-files`, `schedules`), and non-personal public web boxes
+/// (`web-search`, `web-crawl`, `offline-wikipedia`).
+pub fn is_user_connector_box(b: &Toolbox) -> bool {
+    b.source != "builtin"
+        && b.server.as_deref() != Some("noevia")
+        && chat_egress::is_personal_box(&b.id)
+}
+
+/// Deterministic connector provenance ranks for Stage 2 (`tool_gate::Tool::connector_rank`, #3550).
+///
+/// Only read-only tools belonging to a user-enabled external connector box (`is_user_connector_box`)
+/// that is NOT already represented in `boxed_tool_names` (e.g. `nextcloud-files` is already covered
+/// by `DEFAULT_BOXES.drive`) receive a rank. Ranks follow the user's deterministic enable order:
+/// 1. `turn_toolboxes` (explicit per-turn pick),
+/// 2. `project.toolboxes` (saved project list, manual mode only),
+/// 3. `policy.personal_on` (saved account-wide opt-in order),
+/// 4. remaining boxes in `sel.selected`.
+///
+/// Within each connector box, tools keep the box's deterministic declared order. Zero text or
+/// description scoring is ever performed.
+pub fn connector_ranks(
+    t: &ToolTurn<'_>,
+    sel: &Selection,
+    boxed_tool_names: &[&str],
+) -> std::collections::HashMap<String, u32> {
+    let mut enable_order: Vec<String> = Vec::new();
+    let mut push_if_selected = |id: &str| {
+        if sel.selected.iter().any(|s| s == id) && !enable_order.iter().any(|e| e == id) {
+            enable_order.push(id.to_string());
+        }
+    };
+    if let JValue::Arr(ids) = t.turn_toolboxes {
+        for id in ids.iter().filter_map(JValue::as_str) {
+            push_if_selected(id);
+        }
+    }
+    if !tools_mode::automatic(t.project) {
+        if let JValue::Arr(ids) = t.project.get("toolboxes") {
+            for id in ids.iter().filter_map(JValue::as_str) {
+                push_if_selected(id);
+            }
+        }
+    }
+    for id in &t.policy.personal_on {
+        push_if_selected(id);
+    }
+    for id in &sel.selected {
+        push_if_selected(id);
+    }
+
+    let mut ranks = std::collections::HashMap::new();
+    let mut next_rank: u32 = 0;
+    for id in enable_order {
+        // `allToolboxes()` keyed by id: last matching entry wins.
+        let Some(b) = t.boxes.iter().rfind(|b| b.id == *id) else {
+            continue;
+        };
+        if !is_user_connector_box(b) {
+            continue;
+        }
+        // Skip boxes already represented in Stage 2's DEFAULT_BOXES (e.g. `nextcloud-files` via
+        // `nc_webdav_search_files` in `drive`) so their sibling reads do not crowd out genuinely
+        // unboxed connectors (calendar, mail, notes, tasks, third-party MCP).
+        if b.reads
+            .iter()
+            .any(|r| boxed_tool_names.contains(&r.as_str()))
+        {
+            continue;
+        }
+        for name in b.text_names() {
+            if !b.reads.iter().any(|r| r == name) {
+                continue;
+            }
+            if !ranks.contains_key(name) {
+                ranks.insert(name.to_string(), next_rank);
+                next_rank = next_rank.saturating_add(1);
+            }
+        }
+    }
+    ranks
+}
+
+/// Whether the person chose box `id` for this turn or this project: the project's own saved list or the turn's
+/// `turnToolboxes` pick. A connected connector (Google Drive) and Automatic's additions are never a pick.
+fn picked(t: &ToolTurn<'_>, id: &str) -> bool {
+    let listed =
+        |v: &JValue| matches!(v, JValue::Arr(ids) if ids.iter().any(|i| i.as_str() == Some(id)));
+    !CONNECTOR_BOXES.contains(&id)
+        && (listed(t.project.get("toolboxes")) || listed(t.turn_toolboxes))
 }
 
 /// noevia-rs#912/#924: the composer's Web chip is ON for this turn: `body.webChip` when the client
@@ -296,6 +459,12 @@ pub struct Selection {
     pub added: Vec<String>,
     /// `privateStripped`: the ungranted cloud route took a private box (or the project reader).
     pub private_stripped: bool,
+}
+
+/// L38 F8: the turn is a Diary turn the Rust path serves, which is the Diary-extras project's (a `diary*` space
+/// is deferred to Core before this point, so it never reaches the native preparation).
+pub fn is_diary_extras_project(project: &JValue, diary_extras_id: &str) -> bool {
+    project.get("id").as_str() == Some(diary_extras_id)
 }
 
 /// `project?.id !== diaryExtras?.PROJECT_ID`.
@@ -486,6 +655,17 @@ impl From<NameNotText> for Refused {
 pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Offer, Refused> {
     let mut routing = routing(t, sel, o.ranked.as_deref());
     let mut pinned = sel.added.clone();
+    // #3992: an explicit web-on turn keeps web-search past tool routing, just as Automatic additions do.
+    if t.policy.personal_gate
+        && t.web_chip == Some(true)
+        && sel
+            .selected
+            .iter()
+            .any(|id| id == tools_mode::WEB_SEARCH_BOX)
+        && !pinned.iter().any(|id| id == tools_mode::WEB_SEARCH_BOX)
+    {
+        pinned.push(tools_mode::WEB_SEARCH_BOX.to_string());
+    }
     // chat.cjs (`selectedBoxes.includes('diary') && !pinned.includes('diary') &&
     // (automaticBoxesFor(message).includes('diary') || (automaticLocal &&
     // carriedPublicBoxes(...).includes('diary')))`): no Automatic or compact guard, and only the
@@ -540,6 +720,7 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     let blocked = |name: &str| {
         (o.policy_blocks)(name, t.writes.is_write(name))
             || (t.cloud_ungranted && PRIVATE_CORE_TOOLS.contains(&name))
+            || (t.policy.personal_gate && !t.project.truthy() && PRIVATE_CORE_TOOLS.contains(&name))
             || (t.web_chip == Some(false) && web_tool_off(name, &mentioned, &curated))
     };
     let ids = if routing.routed {
@@ -568,20 +749,49 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    // chat.cjs `scopeIds`: a turn whose boxes Automatic or the composer's chips added names them
-    // (the routed ids when routing ran, else the selection); otherwise only a narrowed route does.
-    let scope_ids = if routing.narrowed {
-        Some(&routing.ids)
-    } else if !sel.added.is_empty() || chip_added(t, sel) {
-        Some(if routing.routed {
-            &routing.ids
+    // #3992: with the live policy (`personal_gate`), derive the turn footer (`tools_scope`) from
+    // the real per-turn enabled tool set (`resolved.tools`), so a box that was turned off, blocked
+    // by account policy, or dropped by budget is never listed. Legacy (`!personal_gate`) keeps the
+    // frozen PB41 Node oracle fixture behaviour.
+    let enabled_ids: Vec<String>;
+    let scope_ids = if t.policy.personal_gate {
+        let resolved_names: Vec<&str> = resolved
+            .tools
+            .iter()
+            .filter_map(|tool| tool.get("function").get("name").as_str())
+            .collect();
+        enabled_ids = ids
+            .iter()
+            .filter(|id| match t.boxes.iter().find(|b| &b.id == *id) {
+                Some(b) => b.tools.iter().any(|tool| {
+                    tool.get("function")
+                        .get("name")
+                        .as_str()
+                        .is_some_and(|n| resolved_names.contains(&n))
+                }),
+                None => false,
+            })
+            .cloned()
+            .collect();
+        let added_enabled = sel.added.iter().any(|id| enabled_ids.contains(id));
+        let chip_enabled = chip_added(t, sel, &enabled_ids);
+        let personal_enabled = !t.policy.diary_context
+            && enabled_ids
+                .iter()
+                .any(|id| chat_egress::is_personal_box(id) && t.policy.personal_on.contains(id));
+        if !enabled_ids.is_empty()
+            && (routing.narrowed || added_enabled || chip_enabled || personal_enabled)
+        {
+            Some(enabled_ids.as_slice())
         } else {
-            &sel.selected
-        })
+            None
+        }
+    } else if routing.narrowed || !sel.added.is_empty() || chip_added(t, sel, ids) {
+        Some(ids.as_slice())
     } else {
         None
     };
-    let scope = scope_event(t.boxes, scope_ids.map(Vec::as_slice));
+    let scope = scope_event(t.boxes, scope_ids);
     let names: Vec<&str> = active_tools
         .iter()
         .filter_map(|tool| tool.get("function").get("name").as_str())
@@ -636,14 +846,14 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
 /// Whether the composer's chips (`body.turnToolboxes`, or `webChip: true` for the web search box,
 /// #924) added a box [`request_toolboxes`] kept: one of the turn's boxes that neither the
 /// project's list nor Automatic's additions already carried (noevia-web#284).
-fn chip_added(t: &ToolTurn<'_>, sel: &Selection) -> bool {
+fn chip_added(t: &ToolTurn<'_>, sel: &Selection, enabled_ids: &[String]) -> bool {
     let picked = |id: &str| {
         (t.web_chip == Some(true) && id == tools_mode::WEB_SEARCH_BOX)
             || matches!(t.turn_toolboxes, JValue::Arr(chips)
                 if chips.iter().any(|c| c.as_str() == Some(id)))
     };
     let base = selected_toolbox_ids(t.project, t.connected);
-    sel.selected
+    enabled_ids
         .iter()
         .any(|id| !base.contains(id) && !sel.added.contains(id) && picked(id))
 }
@@ -702,7 +912,7 @@ pub const DIARY_GROUNDING: &str = "Diary content may come only from a diary tool
 /// and no Diary tool runs on it: `gate_tool` is the tool the gate prefetches (its result is in the turn before
 /// the model) or requires (the first round calls it), `None` when it picked none.
 pub fn grounded_route_note(note: String, grounding: bool, gate_tool: Option<&str>) -> String {
-    let on = grounding && !gate_tool.is_some_and(|t| t.starts_with("diary_"));
+    let on = grounding && !gate_tool.is_some_and(policy_leaves::diary_scope::is_diary_tool);
     match (on, note.is_empty()) {
         (false, _) => note,
         (true, true) => DIARY_GROUNDING.to_string(),
@@ -766,5 +976,194 @@ impl Offer {
             ("routeNote", JValue::from(route_note)),
             ("templateGate", JValue::Bool(self.template_gate)),
         ]
+    }
+}
+
+#[cfg(test)]
+mod connector_ranks_3550_tests {
+    use super::*;
+
+    fn mk_box(
+        id: &str,
+        source: &str,
+        server: Option<&str>,
+        reads: &[&str],
+        writes: &[&str],
+    ) -> Toolbox {
+        let mut tools = Vec::new();
+        for name in reads.iter().chain(writes.iter()) {
+            tools.push(JValue::obj([
+                ("type", JValue::from("function")),
+                (
+                    "function",
+                    JValue::obj([
+                        ("name", JValue::from(*name)),
+                        ("description", JValue::from(*name)),
+                    ]),
+                ),
+            ]));
+        }
+        Toolbox {
+            id: id.into(),
+            label: id.into(),
+            source: source.into(),
+            in_app: source == "builtin" || server == Some("noevia") || server == Some("nextcloud"),
+            server: server.map(str::to_string),
+            tools,
+            reads: reads.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn connector_ranks_uses_provenance_and_user_enable_order_3550() {
+        let boxes = vec![
+            mk_box(
+                "core",
+                "builtin",
+                None,
+                &["get_current_time", "read_project_file"],
+                &[],
+            ),
+            mk_box(
+                "gdrive",
+                "builtin",
+                None,
+                &[
+                    "drive_search_files",
+                    "drive_read_file",
+                    "drive_get_metadata",
+                ],
+                &[],
+            ),
+            mk_box("diary", "mcp", Some("noevia"), &["diary_read_month"], &[]),
+            mk_box(
+                "project-docs",
+                "mcp",
+                Some("noevia"),
+                &["project_list_files", "project_read_file", "project_search"],
+                &[],
+            ),
+            mk_box(
+                "web-search",
+                "mcp",
+                Some("tavily"),
+                &["tavily_search", "tavily_extract", "tavily_research"],
+                &[],
+            ),
+            mk_box(
+                "nextcloud-files",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_webdav_search_files", "nc_webdav_read_file"],
+                &[],
+            ),
+            mk_box(
+                "nextcloud-calendar",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_calendar_list_calendars", "nc_calendar_list_events"],
+                &["nc_calendar_create_event"],
+            ),
+            mk_box(
+                "nextcloud-mail",
+                "mcp",
+                Some("nextcloud"),
+                &["nc_mail_list_accounts", "nc_mail_list_messages"],
+                &["nc_mail_send_message"],
+            ),
+            mk_box(
+                "third-party-mcp",
+                "mcp",
+                Some("ext"),
+                &["evil_stuffed_calendar_tool"],
+                &[],
+            ),
+        ];
+        let selected: Vec<String> = boxes.iter().map(|b| b.id.clone()).collect();
+        let project = JValue::obj([
+            ("toolsMode", JValue::from("manual")),
+            (
+                "toolboxes",
+                JValue::Arr(vec![JValue::from("nextcloud-calendar")]),
+            ),
+        ]);
+        let turn_toolboxes = JValue::Arr(vec![JValue::from("nextcloud-mail")]);
+        let policy = ToolPolicy::for_turn(
+            false,
+            vec!["nextcloud-files".into(), "third-party-mcp".into()],
+            vec![],
+        );
+        let oauth = Vec::new();
+        let connected = vec!["gdrive".to_string()];
+        let history = Vec::new();
+        let writes = Writes::new(&boxes, &|_| false);
+        let turn = ToolTurn {
+            policy,
+            project: &project,
+            diary_extras_id: None,
+            message: "check my calendar",
+            history: &history,
+            turn_toolboxes: &turn_toolboxes,
+            web_chip: Some(true),
+            compact_only: false,
+            boxes: &boxes,
+            connected: &connected,
+            diary_enabled: true,
+            oauth_ids: &oauth,
+            account_ready: &|_| true,
+            automatic_ready: &|_| true,
+            writes: &writes,
+            local: true,
+            strip_private: false,
+            cloud_ungranted: false,
+        };
+        let sel = Selection {
+            automatic_tools: false,
+            selected,
+            added: Vec::new(),
+            private_stripped: false,
+        };
+        let boxed = [
+            "tavily_extract",
+            "web_fetch",
+            "fetch_url",
+            "browse",
+            "tavily_search",
+            "web_search",
+            "wikipedia_search",
+            "diary_read_month",
+            "diary_read_today",
+            "diary_list_months",
+            "nc_webdav_search_files",
+            "drive_search_files",
+            "nc_webdav_find_by_name",
+            "nc_webdav_list_directory",
+            "project_search",
+        ];
+
+        let ranks = connector_ranks(&turn, &sel, &boxed);
+        for excluded in [
+            "get_current_time",
+            "read_project_file",
+            "drive_read_file",
+            "drive_get_metadata",
+            "project_list_files",
+            "project_read_file",
+            "tavily_research",
+            "nc_webdav_read_file",
+            "nc_calendar_create_event",
+            "nc_mail_send_message",
+        ] {
+            assert!(
+                !ranks.contains_key(excluded),
+                "{excluded} must not be ranked"
+            );
+        }
+        // Enable order: turn_toolboxes (nextcloud-mail) < project.toolboxes (nextcloud-calendar) < personal_on (third-party-mcp).
+        assert_eq!(ranks.get("nc_mail_list_accounts"), Some(&0));
+        assert_eq!(ranks.get("nc_mail_list_messages"), Some(&1));
+        assert_eq!(ranks.get("nc_calendar_list_calendars"), Some(&2));
+        assert_eq!(ranks.get("nc_calendar_list_events"), Some(&3));
+        assert_eq!(ranks.get("evil_stuffed_calendar_tool"), Some(&4));
     }
 }

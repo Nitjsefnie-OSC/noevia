@@ -21,7 +21,7 @@
 // hold back at shutdown (bounded), so a restarted process can take it at once.
 //
 // hold() returns the release function, or (with a remote) a promise of it: callers await it.
-function createMaintenanceGate({ remote = null, log = (line) => console.log(line), setTimer = setInterval, clearTimer = clearInterval, now = () => Date.now(), reprobeMs = 5 * 60 * 1000, retakeWaitMs = 10000, observeMs = 0, coverageMarginMs = 15000, recoveryRetryMs = 5000, recoveryMaxDelayMs = 60000 } = {}) {
+function createMaintenanceGate({ remote = null, log = (line) => console.log(line), setTimer = setInterval, clearTimer = clearInterval, now = () => Date.now(), reprobeMs = 5 * 60 * 1000, retakeWaitMs = 10000, observeMs = 0, coverageMarginMs = 15000, recoveryRetryMs = 5000, recoveryMaxDelayMs = 60000, pendingMs = 15000 } = {}) {
   let active=0,maintenance=false,reason='',holdToken=null,holdHeader=true,shuttingDown=false;
   // Row J review P1 (restart): with the Rust front's lease authority, this process starts closed to chat
   // until its start is registered there and no lease the front holds (backed by the previous start's
@@ -57,12 +57,34 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   const absent=()=>!remote||(absentAt!==null&&now()-absentAt<reprobeMs);
   const waiting=new Set();
   const wake=()=>{for(const notify of waiting)notify();};
+  // noevia#4179: background model work asks whether maintenance is waiting for it. Pending is true while a
+  // holdWhenIdle waits for idle, or while a hold/holdLocal that was turned away because requests are in flight is
+  // recent (pendingMs). Nothing here changes enter(), hold() or holdWhenIdle() for a caller that does not ask.
+  let idleWaiters=0,demandAt=null;
+  const pendingListeners=new Set();
+  // A turned-away hold is a demand for pendingMs. A clock that went backwards ends it (never sticks it), and a hold
+  // that is granted ends it at once: the maintenance it asked for is running, so it is no longer waiting.
+  const demandActive=()=>{
+    if(demandAt===null)return false;
+    const age=now()-demandAt;
+    if(age>=0&&age<pendingMs)return true;
+    demandAt=null;return false;
+  };
+  const pending=()=>idleWaiters>0||demandActive();
+  const notifyPending=()=>{
+    if(!pendingListeners.size)return;
+    for(const fn of [...pendingListeners]){
+      if(!pendingListeners.has(fn))continue; // unsubscribed by an earlier listener of this same call
+      try{fn();}catch{/* a listener must not break maintenance */}
+    }
+  };
+  const turnedAway=()=>{const was=pending();demandAt=now();if(!was)notifyPending();};
   const closed=()=>maintenance||bootFenced||barriers>0||recoveries.size>0;
   const coverageError=why=>Object.assign(Error(`The maintenance lease ${why}, so this work stopped before changing anything else.`),{status:503,code:'maintenanceCoverageLost',coverageLost:true});
   const busy=()=>Object.assign(Error('Inference is busy. Wait for requests to finish before changing native presets.'),{status:409});
   // A refusal of the gate's hold: work is running, or another client holds it. Anything else (the
   // gate not answering, a wrong admin token) is passed on as it is.
-  const remoteBusy=e=>e?.status===409||e?.code==='engine_busy'||e?.code==='maintenance_held';
+  const remoteBusy=e=>(e?.status===409&&e?.code!=='automated_load_denied')||e?.code==='engine_busy'||e?.code==='maintenance_held';
   // Row J review P1: a lease of the Rust front's authority (granted.native) has its own fail-closed
   // lifecycle. It is renewed on the authority's cadence; it is lost when the authority answers that it
   // ended, when no renewal has been confirmed within its TTL (less coverageMarginMs), or at its hard cap
@@ -70,7 +92,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   // step (assertCovered, the release's signal), while this process keeps its local exclusion until the work
   // releases, so nothing of this process runs beside a step still in flight.
   function nativeHolding(message, granted) {
-    maintenance=true;reason=message||'';holdToken=granted.token;holdHeader=false;
+    maintenance=true;reason=message||'';holdToken=granted.token;holdHeader=false;demandAt=null;
     foreignHeld=false;generation++;
     const state={lost:false,why:'',confirmedAt:granted.askedAt,hardAt:granted.askedAt+granted.hardMs,ttl:granted.ttlMs,controller:new AbortController()};
     coverage=state;
@@ -123,7 +145,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   const grantedHold=(message,granted)=>(granted?.native?nativeHolding(message,granted):holding(message,granted));
   // The release of a hold that is now this process's (the gate's token, when there is one).
   function holding(message, granted) {
-    maintenance=true;reason=message||'';holdToken=granted?.token||null;holdHeader=granted?.header!==false;
+    maintenance=true;reason=message||'';holdToken=granted?.token||null;holdHeader=granted?.header!==false;demandAt=null;
     // The hold at the gate (if any) is ours now, and an answer asked before this is about someone else's.
     foreignHeld=false;generation++;
     let released=false,timer=null,renewing=false;
@@ -176,7 +198,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   function hold(message,{recovery=false}={}) {
     if(maintenance||((recoveries.size||recoveryBarriers)&&!recovery))throw busy();
     // chatActive: only this process's own requests are running (they end on their own).
-    if(active)throw Object.assign(busy(),{chatActive:true});
+    if(active){turnedAway();throw Object.assign(busy(),{chatActive:true});}
     if(absent())return holding(message,null);
     // Reserved here at once, so nothing of this process starts while the gate is asked.
     maintenance=true;reason=message||'';
@@ -190,11 +212,23 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   // takes: that lease is already the authority's, so it is not asked again). Same 409s as hold().
   function holdLocal(message,{recovery=false}={}) {
     if(maintenance||recoveries.size||(recoveryBarriers&&!recovery))throw busy();
-    if(active)throw Object.assign(busy(),{chatActive:true});
+    if(active){turnedAway();throw Object.assign(busy(),{chatActive:true});}
     return holding(message,null);
   }
-  async function holdWhenIdle(message,{timeoutMs=300000,signal}={}) {
+  async function holdWhenIdle(message,options) {
+    // Validated first: an invalid or already-cancelled call tells nobody to step aside.
+    const {timeoutMs=300000,signal}=options||{};
     if(!Number.isFinite(timeoutMs)||timeoutMs<0)throw Error('Invalid idle wait timeout.');
+    if(signal?.aborted)throw Object.assign(Error('Cancelled'),{cancelled:true});
+    // Idle already, with nothing to ask: granted at once, so nobody is told to step aside for it.
+    if(!maintenance&&!active&&!recoveries.size&&!recoveryBarriers&&absent())return holding(message,null);
+    const was=pending();idleWaiters++;
+    try{
+      if(!was)notifyPending();
+      return await holdWhenIdleLoop(message,{timeoutMs,signal});
+    }finally{idleWaiters--;}
+  }
+  async function holdWhenIdleLoop(message,{timeoutMs,signal}) {
     const deadline=Date.now()+timeoutMs;
     for(;;) {
       if(signal?.aborted)throw Object.assign(Error('Cancelled'),{cancelled:true});
@@ -299,6 +333,35 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
     hold,
     holdLocal,
     holdWhenIdle,
+    // noevia#4179: whether maintenance is waiting for inference to end (see `pending` above).
+    holdPending: () => pending(),
+    // Calls `fn` once each time maintenance starts waiting (a rising edge). Returns the unsubscribe.
+    onHoldPending(fn) {
+      if(typeof fn!=='function')throw new TypeError('onHoldPending needs a function.');
+      pendingListeners.add(fn);
+      return ()=>{pendingListeners.delete(fn);};
+    },
+    // noevia#4179: like enter() for work that must give way to maintenance (a background consumer). Refuses while
+    // maintenance is waiting (503, code maintenancePending, retryable). Returns { signal, leave }: `signal` aborts when
+    // maintenance starts waiting or the caller's own signal aborts; the caller then closes its model request and calls
+    // leave(), which is idempotent. A caller that does not leave keeps the gate counted as busy.
+    enterBackground({ signal } = {}) {
+      if(signal!==undefined&&signal!==null&&typeof signal.addEventListener!=='function')throw new TypeError('enterBackground: signal must be an AbortSignal.');
+      if(signal?.aborted)throw Object.assign(new Error('Cancelled'),{cancelled:true});
+      // A closed gate answers with its own message and code first; pending only matters to an open one.
+      if(!closed()&&pending())throw Object.assign(new Error('Maintenance is waiting for inference to end; background work steps aside.'),{status:503,code:'maintenancePending',retryable:true});
+      let leaveGate;
+      try{leaveGate=gate.enter();}catch(e){throw Object.assign(e,{code:e.code||'inferenceMaintenance',retryable:true});}
+      const controller=new AbortController();
+      const stop=()=>controller.abort(Object.assign(new Error('Maintenance is waiting; background work stopped.'),{code:'maintenancePending',retryable:true}));
+      const onAbort=()=>controller.abort(signal.reason);
+      try{
+        signal?.addEventListener('abort',onAbort,{once:true});
+      }catch(e){leaveGate();throw e;}
+      pendingListeners.add(stop);
+      let left=false;
+      return {signal:controller.signal,leave(){if(left)return;left=true;pendingListeners.delete(stop);signal?.removeEventListener('abort',onAbort);leaveGate();}};
+    },
     // Read-only: whether a calibration, auto-tune model or preset write holds the gate (#872).
     held: () => closed()||(foreignHeld&&!holdToken),
     // Row J review P1: throws (503 maintenanceCoverageLost) when this process's lease of the front's

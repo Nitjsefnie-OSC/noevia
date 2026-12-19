@@ -26,6 +26,14 @@ browser ──https──▶ Noevia web (Rust front)  ──http, private networ
   `web` joins. Webhook URLs are under `/app/n8n/` and need the owner's session too, so no n8n endpoint is
   reachable from the public internet.
 - n8n keeps its own login on top (its owner account, created the first time the owner opens `/app/n8n/`).
+- Optional automatic owner sign-in: set `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` to an absolute path of a `0600` regular
+  JSON file (`{"email":"...","password":"..."}`, password 16–512 printable characters; startup is refused
+  otherwise, and without `NOEVIA_WORKSPACE_N8N_UPSTREAM`). For authenticated administrator sessions only (never
+  for members, logged-out requests, cross-site requests, or workflow/form pages), the front signs in to n8n
+  server-side (`POST /rest/login`), caches n8n's `n8n-auth` session cookie in memory, injects it toward n8n,
+  and strips `n8n-auth` from both browser cookies and `Set-Cookie` responses so neither the n8n password nor
+  `n8n-auth` reaches the browser. Explicit `POST /app/n8n/rest/login` and `/app/n8n/healthz` pass through
+  without injection.
 
 Health, for the Noevia | Hermes | n8n switcher: `GET /app/n8n/healthz` with the owner's session (`200` and
 `{"status":"ok"}` when n8n is up; `502` when the container is down; `404` when the overlay is not enabled).
@@ -102,7 +110,17 @@ a workflow. Roll back by restoring the old pin.
 
 - A workflow that needs an inbound call from the internet (a public webhook): none is exposed on purpose.
 - Hermes (`/app/hermes/`) is proxied by the same module under the same rules (administrator cookie session,
-  credentials stripped, cookies pinned to the subpath, this front's security headers, no WebSocket upgrade),
+  credentials stripped, cookies pinned to the subpath, this front's security headers),
   with its own upstream variable `NOEVIA_WORKSPACE_HERMES_UPSTREAM` (`http://<service name or loopback IP>:<port>`,
   the Hermes web UI). Blank or unset: the subpath answers 404 as before and the switcher shows no Hermes tab.
+  Three things differ from n8n, because the Hermes dashboard needs them:
+  - Its chat runs over WebSocket (`/api/pty`, `/api/ws`, `/api/events`), so `/app/hermes/` (and only it) relays a
+    WebSocket handshake after the same owner gate. The handshake must be a complete RFC 6455 GET and its `Origin` must
+    be this site; a socket lives at most one hour, re-checks its owner session every 60 s (`NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS`, tests only) and closes when it is no longer valid, and at most eight are open at once. n8n still refuses upgrades (501).
+  - It is told its subpath with `X-Forwarded-Prefix: /app/hermes` (a header from the browser is dropped), so it serves
+    its assets and base path under it.
+  - Optional `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE` (absolute path to a 0600 file holding the dashboard's session token,
+    32 to 512 printable characters; startup is refused otherwise, and without `NOEVIA_WORKSPACE_HERMES_UPSTREAM`) is
+    sent to Hermes only, as `Authorization: Bearer`. The token never reaches the browser. Rotate it by replacing the file
+    and recreating the web container.
 - The old `n8n-spike` container is untouched.

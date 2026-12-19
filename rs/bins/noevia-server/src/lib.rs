@@ -4,8 +4,14 @@
 
 pub mod account_routes;
 pub mod admin_user_routes;
+pub mod agent_schedules;
+pub mod agents_attention;
+pub mod agents_decide;
+pub mod agents_memory;
 pub mod agents_routes;
 pub mod agents_runner;
+pub mod agents_tick;
+pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
 pub mod approval_registry;
@@ -30,6 +36,10 @@ pub mod chat_activity;
 pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;
+pub mod loop_window;
+pub mod npu_tool_gate;
+pub mod owner_loop;
+pub mod store_token;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
@@ -75,6 +85,8 @@ pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
 pub mod agent_status_routes;
+pub mod code_harness_routes;
+pub mod code_policy_routes;
 pub mod current_time_tool;
 pub mod decision_settings_routes;
 pub mod decision_state;
@@ -92,9 +104,13 @@ pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
 pub mod feature_context_native;
+pub mod flows;
+pub mod flows_routes;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
+#[cfg(feature = "harness-client")]
+pub mod harness_bridge;
 pub mod health;
 pub mod health_routes;
 pub mod identity;
@@ -111,6 +127,7 @@ pub mod legacy_proxy;
 pub mod legacy_webdav;
 pub mod load_model;
 pub mod load_wait;
+pub mod local_search;
 pub mod loop_adapter;
 pub mod machine_probes_native;
 pub mod machine_service;
@@ -138,6 +155,7 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
+pub mod missions_routes;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;
@@ -147,6 +165,7 @@ pub mod model_facts_native;
 pub(crate) mod model_files_fit;
 pub mod model_library;
 pub mod workspace_proxy;
+mod workspace_token;
 /// Seams for the integration tests of noevia#3551 only.
 #[doc(hidden)]
 pub mod model_files_fit_testing {
@@ -250,6 +269,8 @@ pub mod storage_metadata_worker;
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
 pub mod constitution_routes;
+pub mod egress;
+pub mod hermes_diary_bridge;
 pub mod node_presence;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -270,6 +291,7 @@ pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
+pub mod web_search_routes;
 pub mod workflows_routes;
 pub mod write_fence;
 
@@ -623,6 +645,10 @@ pub const FEATURES: &[&str] = &[
     "rust-feature-owner",
     "legacy-root-claim",
     "project-store",
+    // sbstndalton/noevia#4174: front reads NOEVIA_PROJECT_STORE_TOKEN_FD (and closes it at boot).
+    "store-token-fd",
+    // Owner-account loop Slice 1: front reads NOEVIA_OWNER_LOOP_SECRET_FD (and closes it at boot).
+    "owner-loop-secret-fd",
     "rust-research",
     // Rust port track R4: POST /v1/retrieval/search on the store listener (native_retrieval.rs).
     "rust-retrieval-v1",
@@ -789,6 +815,9 @@ pub struct App {
     pub specialist_runs: Arc<specialist_runs::RunRegistry>,
     /// The inbound gateway's rate windows and running-request counts (gateway.rs).
     pub gateway: gateway::State,
+    /// Server-side n8n owner auto-login session cache (workspace_proxy.rs); `None` when
+    /// `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` is unset.
+    pub workspace_n8n_auth: Option<Arc<workspace_proxy::N8nAuthBridge>>,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -828,6 +857,8 @@ pub struct App {
     pub code_service: std::sync::OnceLock<Arc<code_harness::service::Service>>,
     /// Browser tasks, when the front runs them (browser_routes.rs, NOEVIA_RUST_BROWSER=1).
     pub browser_service: std::sync::OnceLock<Arc<browser_task::service::Service>>,
+    /// Shared local search sidecar provider (local_search.rs, NOEVIA_FEATURE_LOCAL_SEARCH, default off).
+    pub local_search: std::sync::OnceLock<Option<Arc<local_search::LocalSearchProvider>>>,
     /// GET /api/providers/{id}/models: the per-account list cache (sbstndalton/noevia#2190 round 5).
     #[cfg(feature = "rust-storage-reads")]
     pub provider_models: provider_models_routes::Lists,
@@ -856,6 +887,12 @@ pub struct App {
     pub statics: static_files::StaticFiles,
     pub version: Option<String>,
     pub code_net: Arc<code_net::CodeNetGuard>,
+    /// `/app/hermes/` token counters (workspace_token.rs).
+    pub(crate) hermes_limits: workspace_token::Limits,
+    /// Owner-explicit local-only read-only Hermes Diary bridge state (hermes_diary_bridge.rs).
+    pub hermes_diary_bridge: Arc<hermes_diary_bridge::BridgeState>,
+    /// Structural outbound egress taint source (egress.rs).
+    pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
     pub identity: Arc<identity::IdentityLayer>,
     /// The cowork.db writer (M3).
@@ -882,6 +919,8 @@ pub struct App {
     pub activity: Arc<chat_activity::Activity>,
     /// Agents S1 (agents_runner.rs, agents_routes.rs): only with `NOEVIA_AGENTS_FEED=1`; `None` otherwise.
     pub agents: Option<Arc<agents_runner::Service>>,
+    /// Native workflows (flows.rs): only with `NOEVIA_FEATURE_NATIVE_WORKFLOWS`; `None` otherwise.
+    pub flows: Option<Arc<flows::Service>>,
     pub reasoning_settings: Arc<tokio::sync::Semaphore>,
     pub sampling_settings: Arc<tokio::sync::Semaphore>,
     pub routing_mode: Arc<tokio::sync::Semaphore>,
@@ -891,6 +930,9 @@ pub struct App {
     /// GET /api/engine/devices: its shared one-second answer (Engine Live).
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness state (default OFF via NOEVIA_BRAIN_HANDOVER_V1).
     pub brain_harness: Arc<brain_harness::BrainHarnessState>,
+    /// Abort-on-drop JoinHandle for the Wave 4 zero-LLM rhythm tick scheduler when enabled (R6-4).
+    #[cfg(unix)]
+    pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
@@ -1024,13 +1066,51 @@ impl App {
                 owner
             })
         });
-        Arc::new(App {
+        let agents = agents_runner::Service::from_config(&config);
+        let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
+        let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new());
+        let mut allowed_local_hosts: Vec<String> = Vec::new();
+        let def_id = config.default_provider_row.0.as_str();
+        if let Some(u) = config.default_provider_row.1.get("baseUrl").as_str() {
+            if let Some(h) = egress::extract_local_host_from_url(u, def_id) {
+                allowed_local_hosts.push(h);
+            }
+        }
+        if let Some(gate) = config.maint.gate.as_ref() {
+            if let Some(h) = egress::extract_local_host_from_url(gate.base(), def_id) {
+                allowed_local_hosts.push(h);
+            }
+        }
+        if let Some(h) = egress::extract_local_host_from_url(&config.diary.base, def_id) {
+            allowed_local_hosts.push(h);
+        }
+        if let Some(h) = std::env::var("CODE_ENGINE_RELAY_HOST")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
+            if let Some(host) = egress::extract_local_host_from_url(&format!("http://{h}/"), def_id)
+            {
+                allowed_local_hosts.push(host);
+            }
+        }
+        let egress_source = egress::TaintSource::from_bridge(
+            Arc::clone(&hermes_diary_bridge),
+            config.data_dir.clone(),
+            config.default_provider_row.0.clone(),
+            config.maint.gate.as_ref().map(|g| g.base().to_owned()),
+            allowed_local_hosts,
+        );
+        let app = Arc::new(App {
             approvals,
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
             gateway: gateway::State::default(),
+            workspace_n8n_auth: config
+                .workspace_n8n_login
+                .clone()
+                .map(|login| Arc::new(workspace_proxy::N8nAuthBridge::new(login))),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
@@ -1045,6 +1125,7 @@ impl App {
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
             browser_service: std::sync::OnceLock::new(),
+            local_search: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
@@ -1081,7 +1162,8 @@ impl App {
                 identity::now_ms(),
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
-            agents: agents_runner::Service::from_config(&config),
+            flows,
+            agents,
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -1090,6 +1172,8 @@ impl App {
             brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
                 config.brain_handover_v1,
             )),
+            #[cfg(unix)]
+            rhythm_tick_task: std::sync::Mutex::new(None),
             engine_live: engine_devices_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
@@ -1119,8 +1203,86 @@ impl App {
                 .with_v2_default(config.ui_v2_default),
             version,
             code_net,
+            hermes_limits: workspace_token::Limits::new(identity::now_ms()),
+            hermes_diary_bridge,
+            egress_source,
             config,
-        })
+        });
+        if let Some(flows) = app.flows.as_ref() {
+            flows.set_egress_source(Arc::clone(&app.egress_source));
+        }
+        if let Some(agents) = app.agents.as_ref() {
+            agents.set_egress_source(Arc::clone(&app.egress_source));
+            agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
+            agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
+            agents.set_tick_harness(Arc::clone(&app.brain_harness));
+            if app.config.decide_speak_v1 {
+                agents.set_decide_speak_v1(true);
+            }
+            if app.config.attention_waiting_room_v1 {
+                agents.set_attention_waiting_room_v1(true);
+            }
+            if app.config.npu_attention_hook_v1 {
+                agents.set_npu_attention_hook_v1(true);
+            }
+            if app.config.memory_identity_v1 {
+                agents.set_memory_identity_v1(true);
+            }
+            agents.set_owner_tz(app.config.owner_tz);
+            // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
+            // resume_waiting so restart-resumed and scheduled runs are re-capped too).
+            let cap_app = Arc::downgrade(&app);
+            agents.set_effort_cap(Arc::new(move |user_id: &str| {
+                // Fail closed if App is shutting down or already dropped (#4202).
+                let Some(app) = cap_app.upgrade() else {
+                    return Some("low".to_owned());
+                };
+                let is_admin = app
+                    .identity
+                    .store_blocking()
+                    .ok()
+                    .and_then(|st| {
+                        st.read(|r| {
+                            r.row(
+                                "SELECT role FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                                [user_id],
+                                |row| row.get::<_, String>(0),
+                            )
+                        })
+                        .ok()
+                    })
+                    .flatten()
+                    .is_some_and(|role| role == "admin");
+                if is_admin {
+                    None
+                } else {
+                    Some(crate::reasoning_settings_routes::read_member_max_effort(&app))
+                }
+            }));
+            // Start schedules and resume waiting runs only after loader + tool host + cap lookup are wired.
+            if let Some(dir) = app.config.data_dir.clone() {
+                agents.start_schedules(dir);
+            }
+            if tokio::runtime::Handle::try_current().is_ok() {
+                agents.resume_waiting();
+                #[cfg(unix)]
+                if let Some(rt) = app.config.rhythm_tick.clone() {
+                    if let Ok(handle) = agents_tick::start_rhythm_tick_scheduler(
+                        Arc::downgrade(agents),
+                        Arc::downgrade(&app.brain_harness),
+                        rt.runner,
+                        rt.user,
+                        rt.tz,
+                        rt.interval,
+                    ) {
+                        if let Ok(mut slot) = app.rhythm_tick_task.lock() {
+                            *slot = Some(handle);
+                        }
+                    }
+                }
+            }
+        }
+        app
     }
 }
 
@@ -1224,6 +1386,64 @@ async fn handle(
 async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let egress_ctx = egress::EgressContext::for_app(&app);
+    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant on line 1 (members and
+    // untainted owners stay unaffected; legacy / anonymous stay None -> fail closed if any tenant
+    // is tainted).
+    let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
+        || req
+            .headers()
+            .contains_key(axum::http::header::AUTHORIZATION);
+    if has_auth_hdr {
+        let peek_creds = server_auth::Creds {
+            cookie: req
+                .headers()
+                .get(axum::http::header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            authorization: req
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            csrf: None,
+            origin: None,
+            method: req.method().as_str().to_owned(),
+            sec_fetch_site: None,
+        };
+        let layer = Arc::clone(&app.identity);
+        let now = identity::now_ms();
+        if let Ok(Some(uid)) = tokio::task::spawn_blocking(move || {
+            let auth = layer.authenticator()?;
+            let store = layer.store_blocking().ok()?;
+            let who = auth.authenticate(&store, &peek_creds, now).ok()??;
+            if matches!(who.credential, server_auth::Credential::Legacy) {
+                None
+            } else {
+                Some(who.user.id)
+            }
+        })
+        .await
+        {
+            egress_ctx.set_tenant(&uid);
+        }
+    }
+    let ctx_check = egress_ctx.clone();
+    egress::scope_context(egress_ctx, async move {
+        let res = handle_request_inner(app, conn, req).await;
+        if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
+            return hermes_diary_bridge::diary_tainted_refused_response();
+        }
+        res
+    })
+    .await
+}
+
+async fn handle_request_inner(
+    app: Arc<App>,
+    conn: serve::Conn,
     mut req: Request<Body>,
 ) -> Response<Body> {
     // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
@@ -1231,7 +1451,10 @@ async fn handle_request(
     // (The request's body is not `Sync`: only owned parts of it cross the await.)
     // The inbound gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, in `answer` after the code-network
     // guard, so the service-scope gate (which would 403 a token outside its three operations) skips it.
-    if !gateway::owns(&app, req.uri().path()) {
+    // `/app/hermes/`, when served, checks its own bearer too: only it accepts `workspace:hermes`.
+    let hermes =
+        app.config.workspace_hermes.is_some() && workspace_proxy::owns_hermes(req.uri().path());
+    if !hermes && !gateway::owns(&app, req.uri().path()) {
         match identity::service_scope_pre(&req) {
             identity::Pre::Pass => {}
             identity::Pre::Deny => return identity::forbidden(),
@@ -1244,7 +1467,12 @@ async fn handle_request(
             }
         }
     }
+    let is_diary_bridge = hermes_diary_bridge::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(hermes_diary_bridge::owns);
     if req.method() == Method::HEAD
+        && !is_diary_bridge
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
             .as_deref()
@@ -1256,6 +1484,26 @@ async fn handle_request(
 }
 
 async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
+    // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
+    // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
+    // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical
+    // paths on `TAINTED_LOCAL_ONLY_ALLOWLIST` or Rust-owned per-request-gated routes
+    // (`TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`: OpenAI gateway + Rust `/api/providers/test`)
+    // may proceed. Runs right after `service_scope_check` so SQLite auth-store 500 fail-closed
+    // semantics stay intact, and BEFORE every route dispatch.
+    let top_raw_path = req.uri().path();
+    let allow_conditional_rust = gateway::owns(&app, top_raw_path)
+        || (top_raw_path == "/api/providers/test"
+            && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
+                == Some(routes::Native::ProviderTest))
+        || (top_raw_path.starts_with("/api/diary/")
+            && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
+                == Some(routes::Native::Diary));
+    if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
+        && egress::check_external_egress_allowed_async().await.is_err()
+    {
+        return hermes_diary_bridge::diary_tainted_refused_response();
+    }
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {
@@ -1266,6 +1514,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         if refused {
             return app.code_net.deny();
         }
+    }
+    // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
+    // through the public listener (regardless of Host header or headers sent by the caller).
+    if owner_loop::is_internal_path(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(owner_loop::is_internal_path)
+    {
+        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     }
     // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
     // owned parts only: the body is not `Sync` and must not cross an await.
@@ -1290,6 +1547,24 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             bytes::Bytes::new()
         };
         return gateway::serve(&app, &info, method, path, body).await;
+    }
+    // Scoped read-only web search & fetch for isolated assistants (`/api/web/search`, `/api/web/fetch`):
+    // requires a live `web_search` service token, honours account web policy and Diary egress gate.
+    if web_search_routes::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(web_search_routes::owns)
+    {
+        return web_search_routes::serve(&app, req).await;
+    }
+    // Owner-explicit local-only read-only Hermes Diary bridge (`/api/diary/hermes-bridge/*` and
+    // `/api/internal/hermes-diary/v1/*`, default OFF behind held switch NOEVIA_HERMES_DIARY_BRIDGE).
+    if hermes_diary_bridge::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(hermes_diary_bridge::owns)
+    {
+        return hermes_diary_bridge::serve_public(&app, conn.peer.ip(), req).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only; `/app/hermes/` below): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
@@ -1349,6 +1624,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::WebAddress
                     | routes::Native::Usage
                     | routes::Native::Workflows
+                    | routes::Native::Flows
                     | routes::Native::Constitution
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
@@ -1361,6 +1637,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Brain
                     | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
+                    | routes::Native::CodePolicy
+                    | routes::Native::CodeHarnesses
+                    | routes::Native::CodeEgressStatus
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1487,6 +1766,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     {
         return secrets_rotate_routes::serve(&app, req).await;
     }
+    // Agent missions (missions_routes.rs, no routes-file row): Node has no such route.
+    if native.is_none() {
+        let asked = whatwg.as_deref().unwrap_or(&path);
+        if missions_routes::owns(asked) {
+            let asked = asked.to_owned();
+            return missions_routes::serve(&app, req, asked).await;
+        }
+    }
     let served_bundle = match native {
         Some(routes::Native::Ready) => true,
         Some(routes::Native::Static) => static_files::canonical(&path),
@@ -1496,6 +1783,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::WebAddress
             | routes::Native::Usage
             | routes::Native::Workflows
+            | routes::Native::Flows
             | routes::Native::SamplingSettings
             | routes::Native::ReasoningSettings
             | routes::Native::StorageMetadata
@@ -1507,6 +1795,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::Brain
             | routes::Native::BrainHarness
             | routes::Native::EngineDevices
+            | routes::Native::CodePolicy
+            | routes::Native::CodeHarnesses
+            | routes::Native::CodeEgressStatus
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1574,6 +1865,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             }
         })
         .await;
+    }
+    // Owner-account loop Slice 1: admin-session enable/disable/clear-off/status routes.
+    // Dispatched before agents_routes so /api/admin/agents/owner-loop/* works regardless of
+    // NOEVIA_AGENTS_FEED and is never swallowed by agents_routes::serve.
+    if whatwg.as_deref().is_some_and(owner_loop::owns) {
+        let p = whatwg.unwrap_or_default();
+        return owner_loop::serve(&app, req, p).await;
     }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
@@ -1691,6 +1989,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             };
             workflows_routes::serve(&app, conn, req, p).await
         }
+        Some(routes::Native::Flows) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            flows_routes::serve(&app, conn, req, p).await
+        }
         Some(routes::Native::Constitution) => {
             let Some(p) = whatwg else {
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
@@ -1732,6 +2036,24 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             engine_devices_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodePolicy) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_policy_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodeHarnesses) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_harness_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodeEgressStatus) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_egress::serve_status(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {

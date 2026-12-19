@@ -67,6 +67,7 @@ pub enum Native {
     Projects,
     Usage,
     Workflows,
+    Flows,
     Constitution,
     SamplingSettings,
     ReasoningSettings,
@@ -91,6 +92,12 @@ pub enum Native {
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness read-only admin views (brain_harness.rs).
     BrainHarness,
     EngineDevices,
+    /// GET and PUT /api/code/policy (#4089): the per-user Always / Ask / Never profile of the Code harness (code_policy_routes.rs).
+    CodePolicy,
+    /// GET /api/code/harnesses (#4204): the harness registry and the account's own sign-in state (code_harness_routes.rs).
+    CodeHarnesses,
+    /// GET /api/code/egress (#3902): admin-only code-egress proxy status signal (code_egress.rs).
+    CodeEgressStatus,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
     /// exchange): crates/server-diary. The others stay Node's (contracts/http/README.md).
     Diary,
@@ -533,6 +540,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         "/api/sampling-settings" if auth => return Some(Native::SamplingSettings),
         "/api/usage" | "/api/usage/aggregate" if auth => return Some(Native::Usage),
         p if auth && crate::workflows_routes::owns(p) => return Some(Native::Workflows),
+        p if auth && crate::flows_routes::owns(p) => return Some(Native::Flows),
         p if auth && crate::constitution_routes::owns(p) => return Some(Native::Constitution),
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
@@ -545,6 +553,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         p if auth && crate::brain_harness::PATHS.contains(&p) => return Some(Native::BrainHarness),
         p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
+        p if auth && p == crate::code_policy_routes::PATH => return Some(Native::CodePolicy),
+        p if auth && p == crate::code_harness_routes::PATH => return Some(Native::CodeHarnesses),
+        p if auth && p == crate::code_egress::STATUS_PATH => return Some(Native::CodeEgressStatus),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
         p if auth
@@ -762,6 +773,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == crate::reranker_routes::PATH
         || route.path == crate::quota_hub_routes::PATH
         || route.path == crate::engine_devices_routes::PATH
+        || route.path == crate::code_policy_routes::PATH
         || route.path == crate::tool_approval_routes::LIST)
         && path != route.path
     {
@@ -987,6 +999,9 @@ mod tests {
                         || r.path == crate::brain_routes::PAGES_ROUTE => {}
                 Some(Native::BrainHarness) if crate::brain_harness::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
+                Some(Native::CodePolicy) if r.path == crate::code_policy_routes::PATH => {}
+                Some(Native::CodeHarnesses) if r.path == crate::code_harness_routes::PATH => {}
+                Some(Native::CodeEgressStatus) if r.path == crate::code_egress::STATUS_PATH => {}
                 Some(Native::Constitution) if crate::constitution_routes::owns(r.path) => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
@@ -2156,6 +2171,8 @@ mod tests {
             ("GET", "/api/admin/quota-hub", Native::QuotaHub),
             ("GET", "/api/brain/status", Native::Brain),
             ("GET", "/api/brain/activity", Native::Brain),
+            ("GET", "/api/brain/views", Native::Brain),
+            ("POST", "/api/brain/views/change", Native::Brain),
             ("GET", "/api/brain/pages/Garden", Native::Brain),
             (
                 "GET",
@@ -2165,6 +2182,18 @@ mod tests {
             ("GET", "/api/brain/harness/now", Native::BrainHarness),
             ("GET", "/api/brain/harness/who", Native::BrainHarness),
             ("GET", "/api/engine/devices", Native::EngineDevices),
+            ("GET", "/api/code/policy", Native::CodePolicy),
+            ("PUT", "/api/code/policy", Native::CodePolicy),
+            ("GET", "/api/code/harnesses", Native::CodeHarnesses),
+            ("POST", "/api/code/harnesses", Native::CodeHarnesses),
+            ("PUT", "/api/code/harnesses", Native::CodeHarnesses),
+            ("DELETE", "/api/code/harnesses", Native::CodeHarnesses),
+            ("PATCH", "/api/code/harnesses", Native::CodeHarnesses),
+            ("GET", "/api/code/egress", Native::CodeEgressStatus),
+            ("POST", "/api/code/egress", Native::CodeEgressStatus),
+            ("PUT", "/api/code/egress", Native::CodeEgressStatus),
+            ("DELETE", "/api/code/egress", Native::CodeEgressStatus),
+            ("PATCH", "/api/code/egress", Native::CodeEgressStatus),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),
             ("POST", "/api/providers/test", Native::ProviderTest),

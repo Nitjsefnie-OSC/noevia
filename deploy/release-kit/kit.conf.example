@@ -7,6 +7,10 @@ FLIPS_DIR=/mnt/docker/appdata/cowork/release-prep/flips
 # The live release (switch.sh binds forward flips to it).
 WEB_VERSION=0123456789abcdef0123456789abcdef01234567
 WEB_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000
+# Expected non-root runtime UID for web (#4317; default 10001).
+NOEVIA_WEB_UID=10001
+# Explicit web hardening mode (#4317): unprivileged (default, 10001:10001) or reduced-root (Code mode).
+WEB_HARDENING_MODE=unprivileged
 # Its rollback (rollback-web.sh).
 RELEASE_ID=0123456
 RELEASE_VERSION=0123456789abcdef0123456789abcdef01234567

@@ -126,6 +126,9 @@ impl Workers {
     pub fn assigned(&self, kind: Kind) -> Option<String> {
         let a = registry::assignment(&self.state, kind.service());
         let m = registry::machine(&self.state, &registry::text(&a["machine"]))?;
+        if !registry::enabled(m) {
+            return None;
+        }
         Some(format!("{}:{}", registry::text(&m["address"]), a["port"]))
     }
 

@@ -35,8 +35,8 @@ function handlerFor({ harnesses = HARNESSES, flag = true, harnessStatus = 200, c
 async function mountPane(d) {
   // Feature switches and the harness list are cached per module; each case starts from a fresh read.
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  const { ProvidersPane } = await d.ssr('/src/v2/shell/ProvidersPane.tsx');
-  await d.mount(d.React.createElement(ProvidersPane));
+  const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
+  await d.mount(d.React.createElement(AccountsAiPane, { targetSection: 'agent-providers' }));
   return d.waitFor(() => d.q('[data-agent-providers]'), { what: 'coding agents section' });
 }
 
@@ -72,7 +72,7 @@ test('coding agents: each inventory state reads in plain words, with no invented
 
     assert.match(row('h-odd').textContent, /cannot be used on this server right now/, 'an unknown reason gets a generic sentence');
     assert.doesNotMatch(d.text(), /some_new_code|cannot_pin|weird_mode|cli_login|api_key/, 'no raw codes');
-    assert.doesNotMatch(d.text(), /quota|plan|subscription|token file|\.json/i, 'nothing the inventory does not report');
+    assert.doesNotMatch(d.q('[data-agent-providers]').textContent, /quota|plan|subscription|token file|\.json/i, 'nothing the inventory does not report');
 
     assert.equal(d.requests.filter((r) => r.method && r.method !== 'GET').length, 0, 'read only: nothing is sent');
 
@@ -114,5 +114,69 @@ test('coding agents: written in the account language', async () => {
     await d.waitFor(() => d.qa('[data-agent-provider]').length === 5, { what: 'rows' });
     await d.waitFor(() => /Coding-Agenten/.test(d.text()), { what: 'German section title' });
     assert.match(d.q('[data-agent-provider="h-off"]').textContent, /Nicht verfügbar/);
+  });
+});
+
+// #4089: the Always / Ask / Never panel sits under the coding agents, wherever Code mode is on, and its choices are the ones the server stores.
+const POLICY_DEFAULT = { read_workspace: 'always', edit_workspace: 'ask', shell: 'ask', network: 'ask', read_outside_workspace: 'ask', mcp_tools: 'ask', os_actions: 'ask' };
+
+function withPolicy(base, { policy = POLICY_DEFAULT, put } = {}) {
+  return (rel, method, body) => {
+    if (rel === '/api/code/policy' && method === 'PUT') return put ? put(body) : { policy: { ...POLICY_DEFAULT, ...body.policy } };
+    if (rel === '/api/code/policy') return { policy };
+    return base(rel, method, body);
+  };
+}
+
+test('coding agents: "What agents may do" sits under the list, reads nothing until opened, and a choice is saved whole', async () => {
+  await withDom(server, { role: 'member', handler: withPolicy(handlerFor()) }, async (d) => {
+    await mountPane(d);
+    await d.waitFor(() => d.qa('[data-agent-provider]').length === 5, { what: 'five harness rows' });
+    const panel = await d.waitFor(() => d.q('[data-agent-policy] [data-harness-policy]'), { what: 'the permission panel' });
+    assert.match(panel.textContent, /What agents may do/);
+    assert.equal(d.requests.filter((r) => r.url === '/api/code/policy').length, 0, 'nothing is read until it is opened');
+    await d.click(panel.querySelector('button'));
+    await d.waitFor(() => d.qa('[data-policy-row]').length === 7, { what: 'seven rows' });
+    const mode = (c, m) => d.q(`[data-policy-row="${c}"] [data-policy-mode="${m}"]`);
+    // What the server says is what the panel shows: reading is Always until the person chooses otherwise.
+    assert.equal(mode('read_workspace', 'always').getAttribute('aria-checked'), 'true');
+    assert.equal(mode('edit_workspace', 'ask').getAttribute('aria-checked'), 'true');
+    assert.equal(mode('edit_workspace', 'always').disabled, true, 'a write is never Always');
+    await d.click(mode('network', 'never'));
+    await d.waitFor(() => d.requests.some((r) => r.method === 'PUT'), { what: 'the save' });
+    const puts = d.requests.filter((r) => r.method === 'PUT');
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].url, '/api/code/policy');
+    assert.deepEqual(puts[0].body, { policy: { ...POLICY_DEFAULT, network: 'never' } });
+    await d.waitFor(() => d.q('[data-policy-note="saved"]'), { what: 'Saved' });
+  });
+});
+
+test('coding agents: no permission panel when Code mode is off, and a server without the route says so', async () => {
+  await withDom(server, { handler: withPolicy(handlerFor({ flag: false })) }, async (d) => {
+    await mountPane(d);
+    await d.waitFor(() => d.q('[data-agent-providers-missing]'), { what: 'missing note' });
+    assert.equal(d.q('[data-agent-policy]'), null, 'the panel is not offered');
+    assert.equal(d.requests.filter((r) => r.url === '/api/code/policy').length, 0);
+  });
+  await withDom(server, { handler: withPolicy(handlerFor(), { put: () => json({ error: 'not found' }, 404) }) }, async (d) => {
+    await mountPane(d);
+    await d.waitFor(() => d.qa('[data-agent-provider]').length === 5, { what: 'rows' });
+    const panel = await d.waitFor(() => d.q('[data-agent-policy] [data-harness-policy]'), { what: 'panel' });
+    await d.click(panel.querySelector('button'));
+    await d.waitFor(() => d.qa('[data-policy-row]').length === 7, { what: 'rows' });
+    await d.click(d.q('[data-policy-row="network"] [data-policy-mode="never"]'));
+    await d.waitFor(() => d.q('[data-policy-note="failed"]'), { what: 'a refused save says so' });
+    assert.equal(d.q('[data-policy-row="network"] [data-policy-mode="ask"]').getAttribute('aria-checked'), 'true', 'the old choice is back');
+  });
+});
+
+test('settings search: "permissions" and "always ask never" lead to the page that holds the coding agents\' panel', async () => {
+  await withDom(server, { handler: handlerFor() }, async (d) => {
+    const m = await d.ssr('/src/v2/lib/settings-search.ts');
+    for (const word of ['permissions', 'always ask never', 'coding agents']) {
+      const hits = m.searchSettings(['General', 'Providers', 'Models'], word);
+      assert.ok(hits.some((h) => h.id === 'Providers'), `"${word}" finds Providers`);
+    }
   });
 });

@@ -274,8 +274,16 @@ impl model_pull::Host for FrontPull {
         let raw = self
             .rt
             .block_on(async move {
+                let extra = router.gate_admin_extra();
                 router
-                    .send_text(reqwest::Method::POST, "/models", body, None, &[], timeout)
+                    .send_text(
+                        reqwest::Method::POST,
+                        "/models",
+                        body,
+                        None,
+                        &extra,
+                        timeout,
+                    )
                     .await
             })
             .map_err(|_| failed())?;
@@ -437,6 +445,10 @@ pub async fn serve(
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // R8-1: Defense-in-depth Diary taint gate (in addition to top-level lib.rs::handle_request).
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &id.user.id).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     let admin = id.user.role == server_auth::Role::Admin;
     // readBody's limit, one byte over to tell "too large" apart. A member's body is never read:
     // core's prelude answers 403 before `readBody` (the flow below gives the same 403 with its

@@ -10,14 +10,15 @@
 #   web-qualification.sh files  <dest>               every test file, in the Dockerfile's glob order
 #   web-qualification.sh shard  <dest> <i> <n>       the files of shard i of n (1-based), balanced by weights
 #   web-qualification.sh check  <dest> <n>           shards 1..n are an exact partition of `files`
-#   web-qualification.sh run    <dest> <i> <n>       run shard i of n here (node on PATH); shard 1 also runs the isolated
+#   web-qualification.sh run    <dest> <i> <n>       run shard i of n here (node on PATH; first checks the pinned dav-parse.wasm
+#                                                    with tests/server/dav-parse-preflight.cjs); shard 1 also runs the isolated
 #                                                    code-actions performance qualification, like the Dockerfile
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 weights="$here/web-qualification-weights.txt"
 perf=tests/server/code-actions-performance.qualification.cjs
 
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 
 cmd="${1:-}"; [ -n "$cmd" ] || usage
 shift
@@ -75,6 +76,8 @@ run() {
   echo "web-qualification: shard $i/$n, $(wc -l <<<"$list") files"
   # Same environment and flags as the Dockerfile's test step.
   export DAV_PARSE_WASM_REQUIRED=1
+  # One line that names the cause if the pinned dav-parse.wasm is missing, instead of dozens of scattered failures.
+  node tests/server/dav-parse-preflight.cjs || return 1
   # shellcheck disable=SC2086
   node --test --test-concurrency=1 --test-timeout=120000 $list || rc=$?
   if [ "$rc" = 0 ] && [ "$i" = 1 ]; then

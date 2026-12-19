@@ -3046,7 +3046,7 @@ fn gate_require_tool_choice_4xx_surfaces_without_retry() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let reqs = script.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1, "no retry on 4xx naming tool_choice");
     let events = sent(&script);
@@ -3086,7 +3086,7 @@ fn proxied_gate_refusal_on_round_request_carries_code_and_retryable() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let errs: Vec<&JValue> = events
         .iter()
@@ -3142,7 +3142,7 @@ fn proxied_gate_refusal_on_empty_stream_fallback_carries_code_and_retryable() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let errs: Vec<&JValue> = events
         .iter()
@@ -3198,7 +3198,7 @@ fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
         ),
     ]);
     let (script, ended) = replay(&f, &case);
-    assert!(matches!(ended, Ended::Done));
+    assert!(matches!(ended, Ended::Error));
     let events = sent(&script);
     let err = events
         .iter()
@@ -3209,7 +3209,7 @@ fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
 
     let plain_case = case_named(&f, "engine_http_500");
     let (plain_script, plain_ended) = replay(&f, &plain_case);
-    assert!(matches!(plain_ended, Ended::Done));
+    assert!(matches!(plain_ended, Ended::Error));
     let plain_events = sent(&plain_script);
     let plain_err = plain_events
         .iter()
@@ -4158,4 +4158,377 @@ fn a_row_that_is_not_the_local_engine_is_never_asked_for_a_loop() {
             r.body
         );
     }
+}
+
+/// #3627 (HIGH #2): every round/stream/fallback error path returns `Ended::Error` and skips
+/// post-step compaction, `telemetry(complete)`/`done`, and any LLM title call — even when partial
+/// content already streamed on a first-reply chat whose title generation is enabled.
+#[test]
+fn emitted_error_skips_close_and_title_and_returns_error_3627() {
+    let f = fixture();
+    for name in [
+        "engine_http_500",
+        "engine_unreachable",
+        "engine_stalls",
+        "fallback_fails_then_final_pass",
+        "thinking_cut_forced_fails",
+    ] {
+        let mut case = case_named(&f, name);
+        // Enable title generation on a first reply so a regression calling `self.close(&s)` after
+        // an error with partial content (e.g. `engine_stalls`) would visibly attempt a title call.
+        if let JValue::Obj(_) = case.get("handoff").get("prepared").get("title") {
+            let title = field_mut(
+                field_mut(field_mut(&mut case, "handoff"), "prepared"),
+                "title",
+            );
+            js::set(title, "enabled", JValue::Bool(true));
+            js::set(title, "firstReply", JValue::Bool(true));
+            js::set(title, "chatId", js::s("qa-title-3627"));
+        }
+        let (script, ended) = replay(&f, &case);
+        assert_eq!(
+            ended,
+            Ended::Error,
+            "{name}: emitted error must return Ended::Error, not {ended:?}"
+        );
+        let evs = sent(&script);
+        let types: Vec<&str> = evs.iter().filter_map(|e| e.get("type").as_str()).collect();
+        assert_eq!(
+            types.last().copied(),
+            Some("error"),
+            "{name}: no telemetry/done/title event may follow error, got {types:?}"
+        );
+        assert!(
+            !types.contains(&"done") && !types.contains(&"title"),
+            "{name}: close()/title() must not run after emitted error: {types:?}"
+        );
+        let title_reqs: Vec<_> = script
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.body.contains("Generate a short title") || r.body.contains("chat title"))
+            .cloned()
+            .collect();
+        assert!(
+            title_reqs.is_empty(),
+            "{name}: 0 title LLM calls may run after emitted error, got {}",
+            title_reqs.len()
+        );
+    }
+}
+
+// ── #3567: prompt-echo detection & recovery after decision-model timeout ─────
+
+const ISSUE_3567_PROMPT: &str = "QA keyboard test line one about the weather today.\n\
+Line two: please list three facts about the moon.\n\
+Line three keeps going so the composer grows taller than usual.\n\
+Line four is here.\n\
+Line five checks the send button stays reachable.\n\
+Line six for extra height.";
+
+fn sse_text_chunks(content: &str) -> JValue {
+    let delta_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            ("delta", js::obj([("content", js::s(content))])),
+            ("finish_reason", JValue::Null),
+        ])]),
+    )]);
+    let finish_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            ("delta", JValue::Obj(Vec::new())),
+            ("finish_reason", js::s("stop")),
+        ])]),
+    )]);
+    JValue::Arr(vec![
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&delta_frame))),
+        )]),
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&finish_frame))),
+        )]),
+        js::obj([("text", js::s("data: [DONE]\n\n"))]),
+    ])
+}
+
+fn timeout_echo_case(f: &JValue, replies: Vec<JValue>) -> JValue {
+    let mut case = case_named(f, "plain");
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    let turn = field_mut(prepared, "turn");
+    js::set(turn, "message", js::s(ISSUE_3567_PROMPT));
+    if let JValue::Obj(_) = prepared.get("route") {
+        let route = field_mut(prepared, "route");
+        js::set(route, "source", js::s("decision_model_timeout"));
+        js::set(route, "role", js::s("fast"));
+    }
+    if let JValue::Arr(msgs) = field_mut(prepared, "messages") {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").as_str() == Some("user"))
+        {
+            js::set(last_user, "content", js::s(ISSUE_3567_PROMPT));
+        }
+    }
+    let n = replies.len();
+    let input = field_mut(&mut case, "input");
+    if let JValue::Arr(rounds) = field_mut(input, "rounds") {
+        let first = rounds[0].clone();
+        while rounds.len() < n {
+            rounds.push(first.clone());
+        }
+    }
+    js::set(input, "chunks", JValue::Arr(replies));
+    if let JValue::Arr(bridge) = field_mut(&mut case, "bridge") {
+        if let Some(first) = bridge.first().cloned() {
+            while bridge.len() < n {
+                bridge.push(first.clone());
+            }
+        }
+    }
+    case
+}
+
+fn saved_assistant_content(script: &Script) -> String {
+    let mut record = TurnRecord::at(FIXED_NOW as i64);
+    for (e, _) in script.observed.lock().unwrap().iter() {
+        record.observe(e);
+    }
+    record
+        .assistant_entry()
+        .map(|e| e.get("content").as_str().unwrap_or("").to_string())
+        .unwrap_or_default()
+}
+
+fn check_valid_stream(case: &JValue, script: &Script) {
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// #3567: after a decision-model timeout, a reply that repeats the user's message word for word is
+/// cleared via `preamble`, retried once with a direct-answer instruction (without consecutive user
+/// messages), and the regenerated answer is what is saved and shown.
+#[test]
+fn echo_after_decision_model_timeout_retries_and_returns_answer_3567() {
+    let f = fixture();
+    let answer = "Three facts about the moon: it orbits Earth, drives ocean tides, and shows phases. Share your city for today's weather.";
+    let case = timeout_echo_case(
+        &f,
+        vec![sse_text_chunks(ISSUE_3567_PROMPT), sse_text_chunks(answer)],
+    );
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "one retry after echoed user prompt");
+    let retry_body = wtf16::parse(&reqs[1].body).unwrap();
+    let JValue::Arr(msgs) = retry_body.get("messages") else {
+        panic!("messages array expected");
+    };
+    let roles: Vec<&str> = msgs.iter().filter_map(|m| m.get("role").as_str()).collect();
+    for pair in roles.windows(2) {
+        assert!(
+            !(pair[0] == "user" && pair[1] == "user"),
+            "retry must not emit consecutive user roles: {roles:?}"
+        );
+    }
+    assert!(
+        msgs.iter().any(|m| {
+            m.get("role").as_str() == Some("user")
+                && m.get("content")
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(chat_turn::echo::ECHO_RETRY_NOTE)
+        }),
+        "retry request must carry ECHO_RETRY_NOTE"
+    );
+
+    let evs = sent(&script);
+    assert!(evs.iter().any(|e| {
+        e.get("type").as_str() == Some("preamble")
+            && e.get("text").as_str() == Some(ISSUE_3567_PROMPT)
+    }));
+    assert_eq!(saved_assistant_content(&script), answer);
+    check_valid_stream(&case, &script);
+}
+
+/// #3567: if the retry also echoes the user's message word for word, the turn stops after one retry
+/// and delivers `ECHO_FALLBACK_NOTE` rather than echoing the user's message as the answer.
+#[test]
+fn persistent_echo_after_timeout_returns_fallback_never_user_message_3567() {
+    let f = fixture();
+    let case = timeout_echo_case(
+        &f,
+        vec![
+            sse_text_chunks(ISSUE_3567_PROMPT),
+            sse_text_chunks(ISSUE_3567_PROMPT),
+        ],
+    );
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "bounded to one echo retry");
+    let saved = saved_assistant_content(&script);
+    assert_eq!(saved, chat_turn::echo::ECHO_FALLBACK_NOTE);
+    assert_ne!(saved, ISSUE_3567_PROMPT);
+    check_valid_stream(&case, &script);
+}
+
+/// #3567: shared Node/Rust parity fixture locking exact normalization and echo verdicts across
+/// reformat, uppercase/Title Case, quote/backtick wrap, two-fenced-blocks, Greek final sigma,
+/// U+0085 (NEL), and U+FEFF (BOM).
+#[test]
+fn prompt_echo_shared_parity_fixture_3567() {
+    let raw = include_str!("../../../../core/tests/fixtures/prompt-echo-3567.v1.json");
+    let doc: serde_json::Value = serde_json::from_str(raw).expect("valid parity fixture JSON");
+    let cases = doc["cases"].as_array().expect("cases array");
+    assert!(cases.len() >= 20, "expected full parity matrix");
+    for c in cases {
+        let name = c["name"].as_str().expect("case name");
+        let user = c["user"].as_str().expect("user string");
+        let reply = c["reply"].as_str().expect("reply string");
+        let expected = c["echo"].as_bool().expect("echo bool");
+        assert_eq!(
+            chat_turn::echo::is_user_message_echo(reply, user),
+            expected,
+            "case {name}: expected echo={expected}"
+        );
+        if let Some(norm_u) = c.get("expectedNormalizedUser").and_then(|v| v.as_str()) {
+            assert_eq!(
+                chat_turn::echo::normalize(user),
+                norm_u,
+                "case {name}: normalized user"
+            );
+        }
+        if let Some(norm_r) = c.get("expectedNormalizedReply").and_then(|v| v.as_str()) {
+            assert_eq!(
+                chat_turn::echo::normalize(reply),
+                norm_r,
+                "case {name}: normalized reply"
+            );
+        }
+    }
+}
+
+/// #3567 negative: reformatting a one-line SQL prompt into a fenced multi-line SQL block is a
+/// legitimate transformation and must never be dropped or retried as an echo.
+#[test]
+fn legitimate_reformat_not_dropped_as_echo_3567() {
+    let f = fixture();
+    let sql_prompt = "SELECT id, name, email FROM users WHERE active = 1;";
+    let sql_reply = "```sql\nSELECT id, name, email\nFROM users\nWHERE active = 1;\n```";
+    let mut case = case_named(&f, "plain");
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    let turn = field_mut(prepared, "turn");
+    js::set(turn, "message", js::s(sql_prompt));
+    if let JValue::Arr(msgs) = field_mut(prepared, "messages") {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").as_str() == Some("user"))
+        {
+            js::set(last_user, "content", js::s(sql_prompt));
+        }
+    }
+    let input = field_mut(&mut case, "input");
+    js::set(
+        input,
+        "chunks",
+        JValue::Arr(vec![sse_text_chunks(sql_reply)]),
+    );
+
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no echo retry");
+    assert!(
+        !sent(&script)
+            .iter()
+            .any(|e| e.get("type").as_str() == Some("preamble")),
+        "no preamble emitted for legitimate reformat"
+    );
+    assert_eq!(saved_assistant_content(&script), sql_reply);
+    check_valid_stream(&case, &script);
+}
+
+/// #3567: multimodal user message (parts array) preserves strict user/assistant alternation when
+/// attaching ECHO_RETRY_NOTE on retry.
+#[test]
+fn multimodal_echo_retry_appends_text_part_without_consecutive_user_3567() {
+    let f = fixture();
+    let answer = "Three facts about the moon: orbits Earth, drives tides, shows phases.";
+    let mut case = timeout_echo_case(
+        &f,
+        vec![sse_text_chunks(ISSUE_3567_PROMPT), sse_text_chunks(answer)],
+    );
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    if let JValue::Arr(msgs) = field_mut(prepared, "messages") {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").as_str() == Some("user"))
+        {
+            js::set(
+                last_user,
+                "content",
+                JValue::Arr(vec![
+                    js::obj([("type", js::s("text")), ("text", js::s(ISSUE_3567_PROMPT))]),
+                    js::obj([
+                        ("type", js::s("image_url")),
+                        (
+                            "image_url",
+                            js::obj([("url", js::s("data:image/png;base64,AA=="))]),
+                        ),
+                    ]),
+                ]),
+            );
+        }
+    }
+    let (script, ended) = replay(&f, &case);
+    assert_eq!(ended, Ended::Done);
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    let retry_body = wtf16::parse(&reqs[1].body).unwrap();
+    let JValue::Arr(msgs) = retry_body.get("messages") else {
+        panic!("messages array expected");
+    };
+    let roles: Vec<&str> = msgs.iter().filter_map(|m| m.get("role").as_str()).collect();
+    for pair in roles.windows(2) {
+        assert!(!(pair[0] == "user" && pair[1] == "user"), "{roles:?}");
+    }
+    let last_user = msgs
+        .iter()
+        .rev()
+        .find(|m| m.get("role").as_str() == Some("user"))
+        .expect("user message");
+    let JValue::Arr(parts) = last_user.get("content") else {
+        panic!("expected multimodal parts array");
+    };
+    assert!(parts.iter().any(|p| {
+        p.get("type").as_str() == Some("text")
+            && p.get("text").as_str() == Some(chat_turn::echo::ECHO_RETRY_NOTE)
+    }));
+    assert_eq!(saved_assistant_content(&script), answer);
+    check_valid_stream(&case, &script);
 }

@@ -1,4 +1,5 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { scrollPaneTo } from '../lib/scroll-pane';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { createProvider, deleteProvider, fetchProviders, testProvider, updateProvider } from '../../shared/api';
 import type { Provider } from '../../shared/types';
@@ -15,8 +16,10 @@ import { providerPresets } from '../lib/setup-model';
 import { providerFailure, isNvidiaHost, parseContextInput, providerProblem } from '../lib/connections-model';
 import '../i18n/common';
 import '../i18n/account';
+import '../i18n/settings';
 import { useT } from '../i18n';
-import { Row, Section } from './settings-ui';
+import { Row, Section, SettingCard, SettingRow } from './settings-ui';
+import { isSignInRow } from '../../shared/slots-api';
 
 // G12 AI services (providers): the OpenAI-compatible services this server can send chats to. Same requests as classic's
 // ProviderForm.tsx and the providers card (POST /api/providers/test, then POST /api/providers; PUT /api/providers/:id to change one;
@@ -29,7 +32,35 @@ const Field = ({ label, hint, children }: { label: string; hint?: string; childr
   <label className="flex min-w-0 flex-col gap-1.5 text-sm"><span className="text-xs text-fg-muted">{label}</span>{children}{hint && <span className={note}>{hint}</span>}</label>
 );
 
-export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void }) {
+/**
+ * Keep the service, then prove the connection by the saved row's own id, and take the row away again if the proof fails. The server tests
+ * a typed public address for nobody (400) and any address with no row for a member (403), but it tests a saved row's own address, so the
+ * test has to come second. A row that could not be saved is refused before anything is tested (a member's address must be approved).
+ * Shared by the add form and the Add provider steps.
+ */
+export async function connectProvider({ label, baseUrl, apiKey, model, context, shared }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<Provider> {
+  const ctx = parseContextInput(context);
+  const url = baseUrl.trim();
+  const key = apiKey.trim();
+  const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
+  try {
+    await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
+  } catch (e) {
+    // A service that does not answer is not left in the list. If it cannot be taken away either, it stays saved: say so, and the caller
+    // reloads the list so the row shows (to remove by hand) and a second try cannot quietly make a duplicate.
+    let gone = true;
+    await deleteProvider(created.id).catch(() => { gone = false; });
+    throw gone ? e : new ProviderKept(created);
+  }
+  return created;
+}
+
+/** A service was saved, its test failed, and taking it out again failed too: it is still in the list. */
+export class ProviderKept extends Error {
+  constructor(readonly provider: Provider) { super(providerFailure('kept')); this.name = 'ProviderKept'; }
+}
+
+export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftBehind }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void; /** A new service was saved, failed its test and could not be taken out again: reload the list so it shows. */ onLeftBehind?: () => void }) {
   const t = useT();
   const presets = providerPresets();
   const editing = !!provider;
@@ -64,13 +95,14 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
         setApiKey('');
         onSaved(saved);
       } else {
-        // Same order as classic: prove the connection first, then keep it.
-        await testProvider({ baseUrl: url, apiKey: key || undefined });
-        const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared: allowShared && shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
+        const created = await connectProvider({ label, baseUrl, apiKey, model, context, shared: allowShared && shared });
         setApiKey('');
         onSaved(created);
       }
-    } catch (e) { setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect'))); }
+    } catch (e) {
+      if (e instanceof ProviderKept) { setError(providerFailure('kept')); onLeftBehind?.(); }
+      else setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect')));
+    }
     finally { setBusy(false); }
   };
   return (
@@ -104,28 +136,48 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
 }
 
 /** Settings > Integrations > AI services: list, add, change and remove. */
-export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0 }: {
+export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external, addRequest = 0 }: {
   onChanged?: () => void;
   /** Models & connections shows this list under its own heading, without the providers its account cards already show. */
   title?: string; hint?: string; addLabel?: string; only?: (rows: Provider[]) => Provider[]; reloadKey?: number;
+  /** When the parent already fetched /api/providers (Connections), reuse that snapshot instead of issuing a second read. */
+  external?: { providers: Provider[] | null; error: string; onRetry: () => void };
+  /** Counts up each time a control elsewhere on the page asks for the add form: it opens and is brought into view. */
+  addRequest?: number;
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const [providers, setProviders] = useState<Provider[] | null>(null);
-  const [error, setError] = useState('');
+  const [ownProviders, setOwnProviders] = useState<Provider[] | null>(null);
+  const [ownError, setOwnError] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [status, setStatus] = useState('');
   const [tick, setTick] = useState(0);
+  const addBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!addRequest) return;
+    setAdding(true);
+    // After the form is drawn: show it from the top and put the cursor in its first field.
+    const frame = requestAnimationFrame(() => {
+      if (addBox.current) scrollPaneTo(addBox.current);
+      addBox.current?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [addRequest]);
+  const managedExternally = external !== undefined;
+  useEffect(() => {
+    if (managedExternally) return;
     let live = true;
-    fetchProviders().then((v) => { if (live) { setProviders(v.providers); setError(''); } }).catch(() => { if (live) setError(providerFailure('load')); });
+    fetchProviders().then((v) => { if (live) { setOwnProviders(v.providers); setOwnError(''); } }).catch(() => { if (live) setOwnError(providerFailure('load')); });
     return () => { live = false; };
-  }, [tick, reloadKey]);
-  const refresh = () => setTick((n) => n + 1);
-  // A ChatGPT connection is its own card; the server is the authority on who may change a shared row, this only hides the button.
-  const all = (providers ?? []).filter((p) => p.kind !== 'chatgpt-oauth');
+  }, [tick, reloadKey, managedExternally]);
+  const providers = managedExternally ? external.providers : ownProviders;
+  const error = managedExternally ? external.error : ownError;
+  const refresh = () => { if (managedExternally) external.onRetry(); else setTick((n) => n + 1); };
+  // A subscription sign-in (ChatGPT, Claude, Codex) is its own card and never a saved provider; the server is the authority on who may
+  // change a shared row, this only hides the button.
+  const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;
   const canEdit = (p: Provider) => !p.isDefault && !p.managed && (!p.shared || isAdmin);
   const remove = async (p: Provider) => {
@@ -149,7 +201,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         </div>
       ))}
       {adding
-        ? <ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} />
+        ? <div ref={addBox} className="scroll-mt-4"><ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} onLeftBehind={() => { onChanged?.(); refresh(); }} /></div>
         : <Button variant="secondary" className="self-start" onClick={() => setAdding(true)}><Plus /> {addLabel ?? t('account.prov.add')}</Button>}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
       <AlertDialog open={!!removing} onOpenChange={(o) => { if (!o) setRemoving(null); }}>
@@ -165,5 +217,57 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         </AlertDialogContent>
       </AlertDialog>
     </Section>
+  );
+}
+
+/** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
+ *  authority as the list above (PUT / DELETE /api/providers/:id). The on/off switch is on the list row and, when this person may use it, also passed in as `useInChat`. */
+export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat }: { provider: Provider; onChanged: () => void; onRemoved: () => void; /** The on/off switch, when this person may switch the service. */ useInChat?: React.ReactNode }) {
+  const t = useT();
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [status, setStatus] = useState('');
+  const canEdit = !provider.isDefault && !provider.managed && (!provider.shared || isAdmin);
+  const address = isAdmin ? provider.baseUrl : undefined;
+  const remove = async () => {
+    setStatus('');
+    try { await deleteProvider(provider.id); onRemoved(); }
+    catch { setStatus(providerFailure('remove')); }
+  };
+  return (
+    <div data-api-provider-detail={provider.id} className="flex min-w-0 flex-col gap-4">
+      <SettingCard>
+        <SettingRow label={t('settings.prov.status')}>
+          <span className="text-sm text-fg-muted">{provider.enabled === false ? t('common.off') : t('settings.pm.connected')}</span>
+        </SettingRow>
+        <SettingRow label={t('settings.pm.name')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.label}</span></SettingRow>
+        {address && <SettingRow label={t('settings.pm.address')}><span className="min-w-0 break-all text-right text-sm text-fg-muted">{address}</span></SettingRow>}
+        {provider.apiKeyMasked && <SettingRow label={t('settings.pm.key')}><span className="text-sm text-fg-muted">{provider.apiKeyMasked}</span></SettingRow>}
+        {provider.defaultModel && <SettingRow label={t('settings.pm.model')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.defaultModel}</span></SettingRow>}
+        {provider.shared && <SettingRow label={t('settings.pm.sharing')}><span className="text-sm text-fg-muted">{t('account.prov.sharedWith')}</span></SettingRow>}
+        {useInChat && <SettingRow label={t('settings.pm.useInChat')} hint={t('settings.pm.useInChatServiceHint')}>{useInChat}</SettingRow>}
+      </SettingCard>
+      {canEdit && !editing && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" data-api-provider-edit="" className="max-md:min-h-touch" aria-label={t('account.prov.change', { name: provider.label })} onClick={() => setEditing(true)}><Pencil /> {t('common.edit')}</Button>
+          <Button size="sm" variant="ghost" data-api-provider-remove="" className="max-md:min-h-touch" aria-label={t('account.prov.removeLabel', { name: provider.label })} onClick={() => setRemoving(true)}><Trash2 /> {t('common.remove')}</Button>
+        </div>
+      )}
+      {editing && <ProviderForm key={provider.id} provider={provider} allowShared={false} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); setStatus(t('account.prov.saved', { name: provider.label })); onChanged(); }} />}
+      {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
+      <AlertDialog open={removing} onOpenChange={(o) => { if (!o) setRemoving(false); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('account.admin.removeTitle', { name: provider.label })}</AlertDialogTitle>
+            <AlertDialogDescription>{provider.shared ? t('account.prov.removeBodyShared') : t('account.prov.removeBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('account.prov.keepIt')}</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={() => { setRemoving(false); void remove(); }}>{t('common.remove')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   );
 }

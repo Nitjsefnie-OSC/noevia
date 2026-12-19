@@ -14,9 +14,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const FILE = path.join(ROOT, 'src', 'v2', 'surfaces', 'Agents.tsx');
 
 /** Text that may stay as written, with why. Everything else a person can see or hear goes through t(). */
-const ALLOW = {
-  'write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284': 'a sample tool call shown as code (tool name, argument names, a path); code is not translated',
-};
+const ALLOW = {};
 
 const TEXT_ATTRS = new Set(['placeholder', 'aria-label', 'title', 'alt', 'label', 'inspectorTitle', 'preview']);
 const hasWords = (s) => /[A-Za-z]{2,}/.test(s);
@@ -63,7 +61,7 @@ function scan(source, fileName = 'Agents.tsx') {
 
 // ── (a) Source guard ─────────────────────────────────────────────────────────────────────────
 
-test('#328 (a) Agents.tsx holds no English in JSX text, text attributes, rendered strings or label fields; only the allow-listed sample address', () => {
+test('#328 (a) Agents.tsx holds no English in JSX text, text attributes, rendered strings or label fields; nothing is allow-listed', () => {
   const src = fs.readFileSync(FILE, 'utf8');
   assert.deepEqual(scan(src), [], 'route these through t() with a key in all nine locales');
   for (const text of Object.keys(ALLOW)) assert.ok(src.includes(text.replace(/\n/g, '\\n')), `"${text}" is allow-listed but no longer in Agents.tsx; drop it from ALLOW`);
@@ -94,7 +92,7 @@ test('#328 (a) every agents.* key Agents.tsx asks for is in all nine catalogues,
   }
   const value = (text, key) => { const m = new RegExp(`"${key.replace(/\./g, '\\.')}": ("(?:[^"\\\\]|\\\\.)*")`).exec(text); return m && JSON.parse(m[1]); };
   const en = cat('en-GB'); const de = cat('de-DE');
-  for (const key of ['agents.run.newTask', 'agents.tasks.addPlaceholder', 'agents.appr.title', 'agents.appr.desc', 'agents.composer.ask', 'agents.sample.banner', 'agents.access.note']) {
+  for (const key of ['agents.draft.placeholder', 'agents.draft.ask', 'agents.draft.askHint', 'agents.draft.send', 'agents.draft.started']) {
     assert.ok(value(en, key), `en-GB ${key}`);
     assert.notEqual(value(de, key), value(en, key), `de-DE ${key} is translated`);
   }
@@ -116,15 +114,20 @@ function word(area, loc, key) {
 const de = (key) => word(key.split('.')[0], 'de-DE', key);
 const en = (key) => word(key.split('.')[0], 'en-GB', key);
 
-const HARNESS = { id: 'h-a', label: 'Harness A', available: true, reason: null, authModes: ['local'], signedIn: false, localEndpoint: true, version: '1.0.0' };
-const handler = (rel) => {
-  if (rel === '/api/features') return { flags: { codeHarness: true } };
-  if (rel === '/api/code/harnesses') return { harnesses: [HARNESS] };
+const SUMMARY = { needsYou: 0, unread: 0, running: 0, since: Date.now(), away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } };
+const handler = (rel, method) => {
+  if (rel === '/api/features') return { flags: { agents: true, codeHarness: true } };
+  if (rel === '/api/code/harnesses') return { harnesses: [] };
   if (rel.startsWith('/api/code/active')) return { tasks: [] };
+  if (rel.startsWith('/api/agents/summary')) return SUMMARY;
+  if (rel.startsWith('/api/agents/runs') && method === 'POST') return new Response(JSON.stringify({ runId: 'run-1' }), { status: 202, headers: { 'content-type': 'application/json' } });
+  if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+  if (rel.startsWith('/api/agents/feed')) return { items: [] };
+  if (rel.startsWith('/api/agents/settings')) return { paused: false, fullAuto: false, dailyTokenCap: 1, usedToday: 0, runTokenCap: 1, maxRunSecs: 1 };
   return undefined;
 };
 
-/** The Agents screen as an administrator with "Show unfinished features" on, at phone width (the approvals list is a drawer there). */
+/** The Agents screen as an administrator with the backend on, at phone width. */
 async function mountAgents(d, hash) {
   d.w.localStorage.setItem('noevia.v2.showUnfinished', 'true');
   d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
@@ -142,56 +145,22 @@ async function mountAgents(d, hash) {
   await d.settle(100);
 }
 
-// Every wait below is for a sign that does not depend on the language (a node appearing); the words are then asserted, so English fails as an assertion.
-const ready = (d) => d.waitFor(() => d.qa('[role="tab"]').some((x) => x.textContent === de('agents.tab.tasks')), { what: 'the German catalogue (the Tasks tab, already translated on main)' });
-
-test('#328 (b) in German the composer, the approvals drawer and the new-task run read in German', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents/feed', language: 'de-DE', handler }, async (d) => {
-    await mountAgents(d, '#/agents/feed');
-    await ready(d);
-    const composer = await d.waitFor(() => d.q('textarea'), { what: 'the composer' });
-    assert.equal(composer.getAttribute('placeholder'), de('agents.composer.ask'), 'the composer placeholder is German');
-
-    // The approvals drawer (phone width): its title and description.
-    const chip = d.byText('button', de('agents.appr.chipManual'));
-    assert.ok(chip, 'the approval chip reads German');
-    await d.click(chip);
-    const drawer = await d.waitFor(() => d.q('[data-slot="drawer-content"]'), { what: 'the approvals drawer to open' });
-    const heading = drawer.querySelector('h2');
-    assert.ok(heading, 'the drawer has a title');
-    assert.equal(heading.textContent, de('agents.appr.title'), 'the approvals drawer title is German');
-    assert.ok(drawer.textContent.includes(de('agents.appr.desc')), 'the drawer description is German');
-    assert.ok(drawer.textContent.includes(de('agents.appr.manual')) && drawer.textContent.includes(de('agents.appr.skipHint')), 'the choices are German');
-    assert.ok(!drawer.textContent.includes(en('agents.appr.desc')), 'no English description');
-    await d.click(d.byText('[data-slot="drawer-content"] button', de('agents.appr.manual')));
-    await d.waitFor(() => d.qa('[data-slot="drawer-content"]').length === 0, { what: 'the drawer to close after a choice' });
-
-    // A new task: describe it, pick the harness, start; the run reads "Neue Aufgabe" with a German Close.
+test('#328 (b) in German the task composer, its approval label and the started note read in German', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
+    await mountAgents(d, '#/agents');
+    await d.waitFor(() => d.q('textarea')?.getAttribute('placeholder') === de('agents.feed.composerPlaceholder'), { what: 'the German composer placeholder' });
+    const composer = d.q('textarea');
+    await d.click(d.q('[data-bare-plus]'));
+    const chip = await d.waitFor(() => d.q('[data-draft-approval]'), { what: 'the approval label inside + menu' });
+    assert.equal(chip.textContent.trim(), de('agents.draft.ask'), 'the approval label reads German');
+    assert.ok(!d.text().includes(en('agents.draft.ask')), 'no English approval label');
+    await d.click(d.q('[data-bare-plus]'));
     await d.setValue(composer, 'Notizen aufräumen');
-    const send = d.q(`button[aria-label="${de('common.send')}"]`);
-    assert.ok(send, 'the send button');
+    const send = d.q(`button[aria-label="${de('agents.draft.send')}"]`);
+    assert.ok(send, 'the send button reads German');
     await d.click(send);
-    await d.waitFor(() => d.qa('[data-harness]').length > 0 && !d.qa('button').find((b) => b.textContent === de('agents.harness.start'))?.disabled, { what: 'the harness list and an enabled Start' });
-    await d.click(d.qa('button').find((b) => b.textContent === de('agents.harness.start')));
-    await d.waitFor(() => d.qa('ol.list-decimal li').length === 3, { what: 'the run plan to show' });
-    assert.ok(d.text().includes(de('agents.run.newTask')), 'New task is German');
-    assert.ok(!d.text().includes(en('agents.run.newTask')), 'no English New task');
-    assert.equal(d.qa('button').filter((b) => b.textContent === de('common.close')).length, 1, 'Close is German');
-    assert.equal(d.qa('button').filter((b) => b.textContent === 'Close').length, 0, 'no English Close');
-    assert.equal(d.q('textarea').getAttribute('placeholder'), de('agents.composer.message'), 'the follow-up placeholder is German');
-    assert.deepEqual(d.qa('ol.list-decimal li').map((li) => li.textContent), [de('agents.run.step1'), de('agents.run.step2'), de('agents.run.step3')], 'the sample plan is German');
-  });
-});
-
-test('#328 (b) in German the sample task composer has a German placeholder, label and Add button', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents/tasks', language: 'de-DE', handler }, async (d) => {
-    await mountAgents(d, '#/agents/tasks');
-    await ready(d);
-    const input = await d.waitFor(() => d.q('form input'), { what: 'the sample task composer' });
-    assert.equal(input.getAttribute('placeholder'), de('agents.tasks.addPlaceholder'), 'the task composer placeholder is German');
-    assert.equal(input.getAttribute('aria-label'), de('agents.tasks.addAria'));
-    assert.ok(d.byText('form button', de('agents.add')), 'the Add button is German');
-    assert.ok(d.text().includes(de('agents.tasks.sample')), 'the sample heading is German');
-    assert.ok(!d.text().includes(en('agents.tasks.sample')), 'no English sample heading');
+    await d.waitFor(() => d.text().includes(de('agents.feed.routedStarted')), { what: 'the started note' });
+    assert.ok(d.text().includes(de('agents.draft.openTask')), 'the Open task link is German');
+    assert.ok(!d.text().includes(en('agents.feed.routedStarted')), 'no English started note');
   });
 });

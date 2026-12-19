@@ -67,6 +67,7 @@ fn request(project: &JValue, turn_toolboxes: &JValue, nextcloud_usable: bool) ->
     // The production closure's rule for these boxes (chat_prepare_native.rs `toolbox_ready`).
     let ready = |b: &Toolbox| b.server.as_deref() != Some("nextcloud") || nextcloud_usable;
     let turn = ToolTurn {
+        policy: Default::default(),
         project,
         diary_extras_id: None,
         message: "List my files.",

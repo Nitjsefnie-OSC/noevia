@@ -5,7 +5,14 @@ use serde_json::value::RawValue;
 pub enum Error {
     Json,
     Default,
+    MaxEffort,
     Null,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update {
+    pub default: Option<Effort>,
+    pub max_effort: Option<Effort>,
 }
 fn raw(s: &str) -> Result<(&str, usize), Error> {
     let mut stream = serde_json::Deserializer::from_str(s).into_iter::<&RawValue>();
@@ -67,7 +74,7 @@ fn lossy(mut bytes: &[u8]) -> Result<String, Error> {
     }
     Ok(out)
 }
-pub fn parse(bytes: &[u8]) -> Result<Effort, Error> {
+pub fn parse_update(bytes: &[u8]) -> Result<Update, Error> {
     if bytes.len() > BODY_LIMIT {
         return Err(Error::Json);
     }
@@ -106,6 +113,9 @@ pub fn parse(bytes: &[u8]) -> Result<Effort, Error> {
         return Err(Error::Default);
     };
     let mut effort = None;
+    let mut saw_default = false;
+    let mut max_effort = None;
+    let mut saw_max = false;
     rest = ws(rest);
     while !rest.is_empty() {
         let (key, used) = raw(rest)?;
@@ -116,7 +126,14 @@ pub fn parse(bytes: &[u8]) -> Result<Effort, Error> {
         rest = ws(rest.strip_prefix(':').ok_or(Error::Json)?);
         let (value, used) = raw(rest)?;
         if matches_string(key, "default") {
+            saw_default = true;
             effort = ["default", "low", "high"]
+                .into_iter()
+                .find(|s| matches_string(value, s))
+                .and_then(Effort::from_value);
+        } else if matches_string(key, "maxEffort") {
+            saw_max = true;
+            max_effort = ["default", "low", "high"]
                 .into_iter()
                 .find(|s| matches_string(value, s))
                 .and_then(Effort::from_value);
@@ -127,5 +144,21 @@ pub fn parse(bytes: &[u8]) -> Result<Effort, Error> {
         }
         rest = ws(rest.strip_prefix(',').ok_or(Error::Json)?);
     }
-    effort.ok_or(Error::Default)
+    if saw_default && effort.is_none() {
+        return Err(Error::Default);
+    }
+    if saw_max && max_effort.is_none() {
+        return Err(Error::MaxEffort);
+    }
+    if effort.is_none() && max_effort.is_none() {
+        return Err(Error::Default);
+    }
+    Ok(Update {
+        default: effort,
+        max_effort,
+    })
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Effort, Error> {
+    parse_update(bytes)?.default.ok_or(Error::Default)
 }

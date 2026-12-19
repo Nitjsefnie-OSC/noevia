@@ -194,7 +194,7 @@ function healthShaped(s) {
 // the scan; only the path segment form is blanked (the chat id grammar, then "/"), so prose is untouched.
 // The chat id is exactly what core and web mint: c-<Date.now()>-<Math.random().toString(36).slice(2, 8)> (the suffix
 // is at most six characters and can be shorter). Anything else after the prefix is scanned like any text.
-const CHAT_CONTEXT_SEGMENT_RE = /\bcowork-chat-context-c-\d{10,16}-[a-z0-9]{1,8}\//g;
+const CHAT_CONTEXT_SEGMENT_RE = /\bcowork-chat-context-(?:c-)?\d{10,16}-[a-z0-9]{1,8}\//g;
 // Only the image types noevia stores; a data URI of any other type (application/json, text/plain) is scanned.
 const DATA_URI_RE = /\bdata:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}/gi;
 function withoutNoeviaData(s) {
@@ -210,11 +210,6 @@ function preRule(text, { health = true } = {}) {
   }
   if (health && healthShaped(s)) return 'health';
   return null;
-}
-
-/** Diary content in what would be sent: a Diary tool's result in the history. */
-function hasDiaryContent(history) {
-  return (Array.isArray(history) ? history : []).some((h) => h && (h.role === 'tool' || h.role === 'function') && /^diary[_-]/i.test(String(h.name || '')));
 }
 
 // ── What the router role reads ──────────────────────────────────────────────
@@ -516,5 +511,5 @@ function decisionCodes(entry) {
 }
 
 module.exports = { MODES, WHEN_SENSITIVE, OPTIONS, FILE, ALLOWED_KEY, normalize, read, allowedModes,
-  effectiveMode, projectOverride, withProjectOverride, preRule, hasDiaryContent, routerChunks, routerInput, splitSystemByAuthor, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
+  effectiveMode, projectOverride, withProjectOverride, preRule, routerChunks, routerInput, splitSystemByAuthor, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
   SENSITIVITY_DEADLINE_MS, decisionCodes };

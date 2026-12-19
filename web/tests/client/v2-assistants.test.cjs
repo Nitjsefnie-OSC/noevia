@@ -47,7 +47,8 @@ test('the list shows each assistant with what it may do; an empty list and a fai
   await withDom(server, opts(failing, { hash: '#/chat' }), async (d) => {
     await mountShell(d);
     failing.failList = 'specialists';
-    await d.click(d.byText('section[aria-label="Surfaces"] button', 'Assistants'));
+    // Assistants has no sidebar row any more (L38 PR 3); it opens from a link, the search palette or the phone More sheet.
+    await d.act(async () => { d.w.location.hash = '#/assistants'; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); });
     await d.settle(150);
     assert.match(d.q('main [role=alert]').textContent, /Your assistants could not be loaded/);
     assert.doesNotMatch(d.text(), /boom|\/api\/|500/);
@@ -71,7 +72,7 @@ test('create: a name is needed, Spaces and a default can be chosen, and the new 
     await d.click(d.q('[role=dialog] button[aria-label="Use ◆"]'));
     await d.click(dialogButton(d, 'Green'));
     await d.setValue(d.q('[role=dialog] textarea'), 'Plan my week.');
-    assert.ok(!toggle(d, 'Web search'), 'tools are not offered on create (the server makes the record first)');
+    assert.equal(toggle(d, 'Web search').getAttribute('aria-checked'), 'false', '#4079: tools are offered on create, none chosen');
     await d.click(toggle(d, 'Notes'));
     await d.click(toggle(d, 'Recipes'));
     assert.match(d.q('[role=dialog]').textContent, /Default Space/, 'a default appears once a Space is allowed');
@@ -79,7 +80,7 @@ test('create: a name is needed, Spaces and a default can be chosen, and the new 
     await d.click(dialogButton(d, 'Create assistant'));
     await d.settle(250);
     const post = cwCalls(world).find((c) => c.method === 'POST');
-    assert.deepEqual(post.body, { name: 'Planner', glyph: '◆', tint: 'success', brief: 'Plan my week.', spaces: ['sp1', 'sp2'], defaultSpace: 'sp2' }, 'trimmed, and no tools on create');
+    assert.deepEqual(post.body, { name: 'Planner', glyph: '◆', tint: 'success', brief: 'Plan my week.', spaces: ['sp1', 'sp2'], defaultSpace: 'sp2' }, 'trimmed, and no tools key when none is chosen');
     assert.match(d.w.location.hash, /^#\/assistants\/cw10\d$/);
     assert.match(d.q('h1').textContent, /Planner/);
     assert.match(d.text(), /Can write to 2 Spaces · Default: Recipes/);
@@ -213,7 +214,7 @@ test('an assistant deleted somewhere else: saving returns to the list instead of
   });
 });
 
-test('a message to an assistant whose project is not hidden starts a chat in its project; its ongoing conversation and its Spaces open', async () => {
+test('a message to an assistant whose project is not hidden starts a chat in its project; its conversation is shown and its Spaces open', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);
@@ -229,11 +230,6 @@ test('a message to an assistant whose project is not hidden starts a chat in its
     const sent = d.requests.find((r) => r.url === '/api/chat' && r.method === 'POST');
     assert.ok(sent, 'the first message was sent');
     assert.deepEqual([sent.body.projectId, sent.body.message], ['pj1', 'Please tidy my notes.'], 'filed in the assistant\'s project from the first message');
-  });
-  await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
-    await mountShell(d);
-    await d.click(d.byText('main button', 'Open the ongoing conversation'));
-    assert.equal(d.w.location.hash, '#/chat/ch1');
   });
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);

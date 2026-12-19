@@ -1,7 +1,7 @@
 //! The private protocol between `noevia-server` (web) and the CLI runner (`bins/cli-runner`),
 //! subscription sign-in slice 1 (plan 2026-12-04 §D; contract `2026-12-04-cli-runner-contract.md`).
 //!
-//! - [`Cli`]: the three official programs the runner may start (`claude`, `agy`, `freebuff`).
+//! - [`Cli`]: the official programs the runner may start (`claude`, `agy`, `freebuff`, `codex`).
 //! - [`Capability`]: what web signs for every request, `{userId, op, cli, exp}` under an HMAC-SHA256
 //!   key the runner makes at each start ([`sign`], [`verify`]). The runner takes the account only from
 //!   a capability that verifies, never from anything else in a request.
@@ -21,8 +21,11 @@ use sha2::Sha256;
 pub const KEY_LEN: usize = 32;
 /// The longest a capability may live (web signs 30 s; the runner refuses anything longer).
 pub const MAX_CAP_MS: i64 = 5 * 60 * 1000;
-/// The largest request line the runner reads (an `input` of 4 KiB, JSON-escaped, fits).
-pub const MAX_REQUEST_LINE: usize = 64 * 1024;
+/// The largest request line the runner reads: a `turn` whose prompt is [`MAX_TURN_PROMPT`] bytes still fits when every
+/// byte is JSON-escaped (`\u00XX`, 6 bytes), so the prompt cap is measured on the prompt itself, never on its encoding.
+pub const MAX_REQUEST_LINE: usize = 6 * MAX_TURN_PROMPT + 16 * 1024;
+/// The longest prompt a `turn` carries (the sidecar takes 200 KiB; the request line must still fit after JSON escaping).
+pub const MAX_TURN_PROMPT: usize = 160 * 1024;
 /// An `input` body over this many bytes is refused (contract §5.2: 413 `too_large`).
 pub const MAX_INPUT_BYTES: usize = 4 * 1024;
 /// The replay buffer of one login's PTY output (contract §5.1).
@@ -37,10 +40,12 @@ pub enum Cli {
     Claude,
     Agy,
     Freebuff,
+    /// OpenAI's `codex`, signed in with the person's own ChatGPT account (device code). Sign-in only, no turns yet.
+    Codex,
 }
 
 impl Cli {
-    pub const ALL: [Cli; 3] = [Cli::Claude, Cli::Agy, Cli::Freebuff];
+    pub const ALL: [Cli; 4] = [Cli::Claude, Cli::Agy, Cli::Freebuff, Cli::Codex];
 
     /// The path segment (lower case, exact).
     pub fn parse(segment: &str) -> Option<Cli> {
@@ -48,6 +53,7 @@ impl Cli {
             "claude" => Some(Cli::Claude),
             "agy" => Some(Cli::Agy),
             "freebuff" => Some(Cli::Freebuff),
+            "codex" => Some(Cli::Codex),
             _ => None,
         }
     }
@@ -57,6 +63,7 @@ impl Cli {
             Cli::Claude => "claude",
             Cli::Agy => "agy",
             Cli::Freebuff => "freebuff",
+            Cli::Codex => "codex",
         }
     }
 }
@@ -80,6 +87,11 @@ pub enum Op {
     Logout,
     /// Account deletion: every login cancelled, every home deleted, the uid retired.
     Wipe,
+    /// Slice 3a: one owner-started turn through the account's sidecar (claude only). The answer line is followed by
+    /// [`TurnLine`]s until `End`.
+    Turn,
+    /// Cancels the account's running turn (no-op when none runs).
+    TurnCancel,
 }
 
 /// What web signs. `user_id` is the Noevia account id; the runner never takes it from anywhere else.
@@ -166,6 +178,54 @@ pub struct Request {
     pub cols: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
+    /// `turn`: what the owner asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnRequest>,
+    /// `turn_cancel`: cancel only this turn (the id the `turn` answer carried); a cancel for a turn that already ended
+    /// does nothing, so it can never stop the next one. Without it, whatever turn the account runs now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
+}
+
+/// One owner-started turn. `prompt` is what the owner sent (at most [`MAX_TURN_PROMPT`] bytes); `model` and `effort`
+/// are the CLI's own names, checked again by the sidecar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRequest {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl TurnRequest {
+    /// The runner's own checks (the sidecar repeats them).
+    pub fn is_valid(&self) -> bool {
+        // A model name starts with a letter or digit (never `-`: it reaches the CLI's options).
+        let name = |s: &str, max: usize| {
+            s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+                && s.len() <= max
+                && s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'_' | b':' | b'-' | b'[' | b']')
+                })
+        };
+        !self.prompt.is_empty()
+            && self.prompt.len() <= MAX_TURN_PROMPT
+            && self.model.as_deref().is_none_or(|m| name(m, 80))
+            && self
+                .effort
+                .as_deref()
+                .is_none_or(|e| matches!(e, "low" | "medium" | "high" | "xhigh" | "max"))
+    }
+}
+
+/// One line after a `turn` answer: a relayed sidecar event (`{"t":"turn","ev":{"type":…}}`), then `End`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum TurnLine {
+    Turn { ev: serde_json::Value },
+    End,
 }
 
 /// What the runner reports about one cli for one account. `email` is the cli's own status output,
@@ -182,6 +242,10 @@ pub struct Facts {
     pub email: Option<String>,
     pub checked_at: Option<i64>,
     pub login_id: Option<String>,
+    /// Whether this runner can run owner-started turns for this CLI. A runner from before the field says no, so a web
+    /// front newer than the runner image never offers a turn the runner would refuse.
+    #[serde(default)]
+    pub turns: bool,
 }
 
 /// The runner's refusals (web maps each to the contract's status and code).
@@ -198,9 +262,26 @@ pub enum Refusal {
     TerminalOnly,
     LoginEnded,
     TooLarge,
-    /// Admission refused (memory or process caps).
+    /// Admission refused (memory or process caps), or a turn already runs for this account.
     Busy,
     Internal,
+    /// Slice 3a: the turn cannot reach its provider (no egress configured).
+    Unavailable,
+    /// The runner has just started and is still reading its CLIs' versions.
+    Starting,
+}
+
+/// Why a CLI's own logout did not confirm revoking the sign-in at the provider (#4110).
+/// Never carries CLI stdout/stderr, HTTP bodies, or any token text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevokeFailure {
+    /// The CLI's logout exited non-zero, was killed by signal, or returned an ACP error/EOF.
+    Failed,
+    /// The CLI's logout did not finish within the runner's logout timeout.
+    TimedOut,
+    /// The CLI binary was missing/not executable or could not be spawned (or has no automated logout).
+    Unavailable,
 }
 
 /// The first line the runner writes for every request.
@@ -216,6 +297,18 @@ pub struct Answer {
     pub login_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// `turn`: this turn's id, for a `turn_cancel` that must stop this turn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
+    /// `logout` / `wipe` (#4110): whether every local CLI sign-in had its remote revoke confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_confirmed: Option<bool>,
+    /// `logout` (#4110): why remote revoke was not confirmed when `revoke_confirmed == Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_failure: Option<RevokeFailure>,
+    /// `wipe` (#4110): which CLIs had local homes whose remote revoke was not confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_revokes: Option<Vec<Cli>>,
 }
 
 impl Answer {
@@ -300,11 +393,13 @@ impl Event {
 }
 
 /// Contract §6: the only hosts a sign-in URL may have.
-pub const SIGN_IN_HOSTS: [&str; 4] = [
+pub const SIGN_IN_HOSTS: [&str; 5] = [
     "claude.ai",
     "platform.claude.com",
     "console.anthropic.com",
     "accounts.google.com",
+    // codex `login --device-auth`: https://auth.openai.com/codex/device (codex-rs login/src/device_code_auth.rs).
+    "auth.openai.com",
 ];
 
 /// Every allowlisted `https` sign-in URL in `text`, as `(href, host)`, in order. A URL is a run of
@@ -392,6 +487,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_is_a_cli_segment() {
+        assert_eq!(Cli::parse("codex"), Some(Cli::Codex));
+        assert_eq!(Cli::Codex.as_str(), "codex");
+        assert_eq!(Cli::parse("Codex"), None);
+        assert!(Cli::ALL.contains(&Cli::Codex));
+    }
+
+    #[test]
     fn only_allowlisted_https_hosts_are_sign_in_urls() {
         let text = "Open https://claude.ai/oauth/authorize?code=true&state=x then\r\n\
                     http://claude.ai/x https://evil.example.com/p https://claude.ai.evil.com/ \
@@ -414,6 +517,8 @@ mod tests {
             assert!(allowed_host(&format!("https://{h}/a")).is_some(), "{h}");
         }
         assert!(allowed_host("https://anthropic.com/").is_none());
+        assert!(allowed_host("https://openai.com/").is_none());
+        assert!(allowed_host("https://auth.openai.com.evil.example/").is_none());
     }
 
     #[test]

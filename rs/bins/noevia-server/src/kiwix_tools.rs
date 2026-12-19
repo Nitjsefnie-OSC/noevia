@@ -86,7 +86,7 @@ pub fn capped_text(bytes: &[u8], capped: bool) -> String {
 }
 
 /// core's `get`: the body text, or the message its fetch would throw.
-async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String> {
+async fn fetch(client: &crate::egress::Client, url: &str) -> Result<String, String> {
     let run = async {
         let mut res = client
             .get(url)
@@ -156,8 +156,8 @@ pub async fn run(base: &kiwix_tools::Base, raw: &[u8]) -> (u16, String) {
         _ => return (400, error_text("invalid cap")),
     };
     let args = body.get("arguments").clone();
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let Ok(client) = crate::egress::Client::builder()
+        .no_redirects()
         // Node's fetch ignores HTTP_PROXY and friends; so does this client.
         .no_proxy()
         .build()

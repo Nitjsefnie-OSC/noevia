@@ -1,6 +1,6 @@
 'use strict';
-// Agent mode's rail (redesign 1G slice 09): the agent's places first (New task, Tasks, Workflows and Hermes only while they answer,
-// Activity), then the unchanged Classic list under "More in Classic", so no route is lost. Classic mode keeps the classic rail.
+// The Agents list of the one rail (L38 PR 3, after redesign 1G slice 09): the primary New task entry, then Workflows while n8n answers, Recent and Stop.
+// New task is followed by its own Tasks row (the task list page); there is no Hermes or Models row and no More fold; Chat mode keeps the Chat list. The rail's shared parts are in v2-one-rail-l38.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -29,37 +29,43 @@ async function mountRail(d, props) {
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const h = d.React.createElement;
   await d.mount(h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
-    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, ...props }))))));
+    h(Rail, { surface: 'agents', mode: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, ...props }))))));
   await d.settle();
 }
 
-const rowText = (d) => d.qa('[data-agent-rail] > section:first-child button').map((b) => b.textContent.trim());
+const rowText = (d) => [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > div > .nav-i, nav[data-rail-mode] [data-rail-list] > .nav-i')].map((b) => b.textContent.trim()).filter((t) => t && !/^Search chats/.test(t));
 
-test('agent rail: the agent places come first, apps show only while they answer, and every entry goes to an existing route', async () => {
+test('agents list: exact 3 top items (Everything, Tasks, Make); Hermes and Models are not rows', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
-    const picked = [];
-    await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick: (id) => picked.push(id) } });
-    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Models'], 'Hermes is absent while it does not answer');
-    const tasks = d.byText('[data-agent-rail] button', 'Tasks');
-    assert.equal(tasks.getAttribute('aria-current'), 'page', 'Tasks is current on the Agents home');
+    await mountRail(d, { agentNav: { health: { noevia: true, hermes: true, n8n: true } } });
+    await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'exact 3 top items: Everything, Tasks, Make');
+    const tasks = d.byText('nav[data-rail-mode] button', 'Tasks');
+    assert.equal(d.byText('nav[data-rail-mode] button', 'Everything').getAttribute('aria-current'), 'page', 'Everything is current on the Agents home');
+    assert.notEqual(tasks.getAttribute('aria-current'), 'page', 'Tasks is not the home page, so it is not current there');
+    await d.click(tasks);
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks opens the task list, a different page from Everything');
+    assert.equal(d.byText('nav[data-rail-mode] button', 'Tasks').getAttribute('aria-current'), 'page', 'Tasks is current on the task list');
 
+    await d.click(d.byText('nav button', 'Make'));
+    assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
 
-
-    await d.click(d.byText('[data-agent-rail] button', 'Workflows'));
-    assert.deepEqual(picked, ['n8n'], 'Workflows opens n8n the same way the workspace strip does');
-
-    await d.click(d.byText('[data-agent-rail] button', 'New task'));
+    await d.click(d.byText('nav button', 'Everything'));
     assert.equal(d.w.location.hash, '#/agents');
   });
-});
-
-
-test('classic mode keeps the classic rail', async () => {
-  await withDom(server, { hash: '#/chat', handler }, async (d) => {
-    await mountRail(d, { surface: 'chat' });
-    assert.equal(d.q('[data-agent-rail]'), null);
-    assert.ok(d.q('nav section'), 'classic sections render');
+  await withDom(server, { hash: '#/agents', handler }, async (d) => {
+    await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: false } } });
+    await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'same 3 top items regardless of n8n');
   });
 });
 
+test('chat mode keeps the chat list', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await mountRail(d, { surface: 'chat', mode: 'chat' });
+    assert.equal(d.q('[data-rail-list="agents"]'), null);
+    assert.ok(d.q('[data-rail-list="chat"]'), 'the chat list renders');
+    assert.ok(d.byText('nav button', 'New chat'), 'with New chat as the primary entry');
+  });
+});

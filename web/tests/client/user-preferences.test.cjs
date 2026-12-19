@@ -22,7 +22,11 @@ test('hints name the platform key',()=>{
  assert.equal(ex.sendHint('mod-enter',true),'⌘Enter to send · Enter for a new line');
 });
 test('preference precedence: saved record over defaults, unknown values fall back, events default on',()=>{
- assert.deepEqual(JSON.parse(JSON.stringify(ex.normalisePreferences(null))),{notifications:{replyFinished:true,approvalNeeded:true},sendKey:'enter',locale:'system'});
+ assert.deepEqual(JSON.parse(JSON.stringify(ex.DEFAULT_PREFERENCES.tools)),{personal:[],off:[]},'no tool is switched on or off by default (personal tools are off unless the person turns one on)');
+ assert.deepEqual(JSON.parse(JSON.stringify(ex.normalisePreferences(null))),{notifications:{replyFinished:true,approvalNeeded:true},sendKey:'enter',locale:'system',tools:{personal:[],off:[]}});
+ const t=ex.normalisePreferences({tools:{personal:['diary','diary',7,''],off:['web-search','core']}});
+ assert.deepEqual(JSON.parse(JSON.stringify(t.tools)),{personal:['diary'],off:['web-search']},'tool ids are strings, once each, and core cannot be off');
+ assert.deepEqual(JSON.parse(JSON.stringify(ex.normalisePreferences({tools:'x'}).tools)),{personal:[],off:[]});
  const p=ex.normalisePreferences({notifications:{replyFinished:false},sendKey:'mod-enter',locale:'nb-NO'});
  assert.equal(p.notifications.replyFinished,false);assert.equal(p.notifications.approvalNeeded,true);assert.equal(p.sendKey,'mod-enter');assert.equal(p.locale,'nb-NO');
  const bad=ex.normalisePreferences({notifications:{replyFinished:'no'},sendKey:'space',locale:'xx'});

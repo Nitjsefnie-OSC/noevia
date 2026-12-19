@@ -60,13 +60,13 @@ const VALIDATION_KEYS: Record<ServiceTokenValidationError, V2Key> = {
   days: 'account.serviceTokens.errDays',
 };
 
-export function ServiceTokensPane() {
+export function ServiceTokensPane({ onChanged }: { onChanged?: () => void } = {}) {
   const { user } = useSession();
   if (user.role !== 'admin') return null;
-  return <ServiceTokens />;
+  return <ServiceTokens onChanged={onChanged} />;
 }
 
-function ServiceTokens() {
+function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
   const t = useT();
   const [tokens, setTokens] = useState<ServiceToken[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -153,7 +153,9 @@ function ServiceTokens() {
         const list = await listServiceTokens();
         setTokens(list);
         setLoadError('');
+        onChanged?.();
       } catch {
+        onChanged?.();
         setStatus({ ok: true, text: `${t('account.serviceTokens.createdStatus', { label: made.label })} ${t('account.serviceTokens.refreshFailed')}` });
       }
     } catch (err) {
@@ -178,7 +180,9 @@ function ServiceTokens() {
         const list = await listServiceTokens();
         setTokens(list);
         setLoadError('');
+        onChanged?.();
       } catch {
+        onChanged?.();
         setStatus({ ok: true, text: `${t('account.serviceTokens.revokedStatus', { label: tok.label })} ${t('account.serviceTokens.refreshFailed')}` });
       }
     } catch (err) {

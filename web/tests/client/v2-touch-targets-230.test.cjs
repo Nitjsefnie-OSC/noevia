@@ -58,7 +58,8 @@ test('Button: every size carries the phone enlargement and its desktop classes a
   const desktop = { default: 'h-control px-4', sm: 'h-8 px-3', lg: 'h-11 px-6', icon: 'size-control', 'icon-sm': 'size-8', round: 'size-8 rounded-full', chip: 'size-6 rounded-full' };
   assert.deepEqual(Object.keys(map).sort(), Object.keys(desktop).sort());
   for (const [name, cls] of Object.entries(map)) {
-    assert.equal(stripPhone(cls).replace(/\s*phone:\S+/g, ''), desktop[name], `Button size ${name}: desktop classes unchanged`);
+    // max-md: (under 768 px, L31's phone capsule shape) is not the desktop layout either.
+    assert.equal(stripPhone(cls).replace(/\s*(phone|max-md):\S+/g, ''), desktop[name], `Button size ${name}: desktop classes unchanged`);
     if (name === 'chip') assert.ok(tokens(cls).includes('phone:tap'), 'the chip remove button grows its hit area with ::after');
     else if (name === 'lg') assert.ok(tokens(cls).includes('phone:min-w-touch'));
     else assert.ok(tokens(cls).includes('phone:min-h-touch') && tokens(cls).includes('phone:min-w-touch'), `Button size ${name} is 44 x 44 on the phone`);
@@ -98,11 +99,10 @@ test('the specific offenders go through the primitives or carry their own phone 
   assert.match(read('shell/SignIn.tsx'), /<Button type="button" variant="link" size="sm"[^\n]*\{t\('auth\.usePasswordInstead'\)\}/);
   // Composer: attach, add, send and stop are Buttons; the web search toggle is a plain button that grows itself.
   const composer = read('components/Composer.tsx');
-  // (prototype port: attach and add are .icon-btn, send is .send, the web toggle is a .chip-btn; prototype.css gives them all 44 px under 768 px)
+  // (prototype port: attach and add are .icon-btn, send is .send, the Tools button is a .chip-btn; prototype.css gives them all 44 px under 768 px)
   assert.match(composer, /className="icon-btn" aria-label=\{t\('chat\.composer\.attach'\)\}/);
-  assert.match(composer, /className="icon-btn" aria-label=\{t\('chat\.composer\.add'\)\}/);
   assert.match(composer, /className="send" aria-label=\{t\('common\.send'\)\}/);
-  assert.match(composer, /cn\('chip-btn', on && 'on'\)/);
+  assert.match(read('components/ToolsSheet.tsx'), /data-control="tools"[^\n]*className=\{cn\('chip-btn', tools\.customised && 'on'\)\}/);
   const proto = read('prototype.css');
   assert.match(proto, /\.btn, \.chip-btn \{ min-height: var\(--tap\) \} \.icon-btn \{ width: var\(--tap\); height: var\(--tap\) \} \.send \{ width: var\(--tap\); height: var\(--tap\) \}/);
   // Message actions in the chat are Buttons too (copy, regenerate, edit).

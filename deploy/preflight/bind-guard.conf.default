@@ -1,0 +1,20 @@
+# Default bind-guard.conf, installed by install.sh as bind-guard.conf when none exists (an existing one is never touched).
+# Read by up.sh; see README.md "Bind-source guard". One directive per line.
+#
+# REQUIRED binds, named by where they are mounted in the container (the host paths differ per install). Their host
+# directory must hold a .noevia-bind-id file AND something besides it, or up.sh refuses to start the service
+# (exit 3, bind_sentinel_missing). Docker creates a missing/emptied bind source as an empty directory, and a stray
+# `rm -rf dir/*` leaves the dotfile behind, so existence alone proves nothing (incident 2026-12-11).
+#   web state (compose.yaml: ${COWORK_WEB_STORAGE:-${COWORK_STATE_DIR:-./state}/web})
+sentinel-target /app/server/ui-data
+#   Diary data (compose.yaml: ${COWORK_DIARY_STORAGE:-${COWORK_STATE_DIR:-./state}/diary})
+sentinel-target /app/data
+#
+# Place the sentinel yourself, once, on the REAL data after you have looked at it (nothing here creates it):
+#   touch "$COWORK_STATE_DIR/web/.noevia-bind-id" "$COWORK_STATE_DIR/diary/.noevia-bind-id"
+# On a brand-new install the directories are empty on purpose: start once with BIND_SOURCE_GUARD=off (it is logged),
+# let the apps write their first data, then place the sentinels.
+#
+# OPTIONAL mounts (the model archive) are added by deploy/release-kit/archive-step.sh as
+#   optional-var NOEVIA_ARCHIVE_SOURCE=<abs path>
+# and may never point at a required path (up.sh refuses that, exit 2).

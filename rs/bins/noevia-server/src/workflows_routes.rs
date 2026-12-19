@@ -93,10 +93,20 @@ async fn call_n8n(
             "Workflows integration is not configured.",
         ));
     };
+    if app.config.n8n_api_key.is_none() {
+        return Err(Box::new(json_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({
+                "error": "n8n API key is not configured.",
+                "code": "N8N_KEY_MISSING",
+                "editorUrl": EDITOR_URL,
+            }),
+        )));
+    }
     let url = format!("http://{}:{}{}", target.host, target.port, upstream_path);
-    let client = reqwest::Client::builder()
+    let client = crate::egress::Client::builder()
         .timeout(UPSTREAM_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .build()
         .map_err(|_| berr(StatusCode::BAD_GATEWAY, "n8n is unreachable"))?;
 
@@ -234,6 +244,11 @@ pub async fn serve(
         Ok(Err(rej)) => return rej.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    if parts.method == Method::POST {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
     if !matches!(id.user.role, server_auth::Role::Admin) {
         return err(StatusCode::FORBIDDEN, "Administrator access required.");
     }
@@ -371,7 +386,8 @@ pub async fn serve(
                         }),
                     );
                 }
-                let hook_upstream = format!("/app/n8n/webhook/{wh_path}");
+                // n8n serves webhooks at its own root (N8N_PATH only shapes the URLs it generates; see workspace_proxy.rs).
+                let hook_upstream = format!("/webhook/{wh_path}");
                 eprintln!(
                     "[audit] workflows.run user_id={} workflow_id={}",
                     id.user.id, wf_id

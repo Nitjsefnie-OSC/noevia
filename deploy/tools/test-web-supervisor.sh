@@ -21,7 +21,7 @@ check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$(
 
 # The features build/web-supervisor.sh requires (FRONT_ROUTE_FEATURES), and a front that has them.
 ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
-BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES"
+BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES store-token-fd"
 RETIRED="NOEVIA_RUST_AUTH NOEVIA_RUST_USAGE NOEVIA_RUST_SAMPLING_SETTINGS NOEVIA_RUST_REASONING_SETTINGS NOEVIA_RUST_ROUTING_MODE NOEVIA_RUST_ROUTING_DEFAULT NOEVIA_RUST_STATS NOEVIA_RUST_EXPORT NOEVIA_RUST_CHATGPT_STATUS NOEVIA_RUST_STORAGE_READS NOEVIA_RUST_STORAGE_BROWSE NOEVIA_RUST_PROJECT_WRITES NOEVIA_RUST_PROJECTS NOEVIA_RUST_PROJECT_CHATS NOEVIA_RUST_FREE_CHATS NOEVIA_RUST_PROJECT_STORE"
 
 real_node="$(command -v node)"
@@ -34,16 +34,25 @@ name=$2
 if [ "\${1:-}" = -e ]; then exec "$real_node" "\$@"; fi
 if [ "\${1:-}" = --features ]; then printf '%s\\n' \${STUB_FEATURES-$BASE_FEATURES}; exit 0; fi
 [ "\$name" = node ] && [ -n "\${STUB_NODE_DELAY:-}" ] && sleep "\$STUB_NODE_DELAY"
+if [ "\$name" = node ] && [ "\${STUB_NODE_REAL:-}" = 1 ]; then echo "node REAL PID=\$\$ ARGS=\$*" >> "$work/log"; exec "$real_node" "\${@:1:\$#-1}" -e 'setInterval(() => {}, 1000)'; fi
 echo "\$name UI_HOST=\${UI_HOST:-} UI_PORT=\${UI_PORT:-} UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} ARGS=\$* CCONF=\${NOEVIA_RUST_PROJECT_CHATS_CONFIRMED:-} FCONF=\${NOEVIA_RUST_FREE_CHATS_CONFIRMED:-} PCONF=\${NOEVIA_RUST_PROJECTS_CONFIRMED:-} CONF=\${NOEVIA_RUST_AUTH_CONFIRMED:-}" >> "$work/log"
 retired=""
 for v in $RETIRED; do c="\${v}_CONFIRMED"; [ -n "\${!c:-}" ] && retired="\$retired \$c"; done
 echo "\$name RETIRED=\$retired" >> "$work/log"
 echo "\$name PROJECTS=\${NOEVIA_RUST_PROJECTS-unset}" >> "$work/log"
 echo "\$name WCONF=\${NOEVIA_RUST_PROJECT_WRITES_CONFIRMED:-} WRITES=\${NOEVIA_RUST_PROJECT_WRITES-unset}" >> "$work/log"
-echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#NOEVIA_PROJECT_STORE_TOKEN}" >> "$work/log"
+stok=""
+if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
+  IFS= read -r -u "\$NOEVIA_PROJECT_STORE_TOKEN_FD" stok || true
+  exec {NOEVIA_PROJECT_STORE_TOKEN_FD}<&- 2>/dev/null || true
+fi
+echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
+echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
+echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset}" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
+echo "\$name ULIMIT_C=\$(ulimit -c)" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
 echo "\$name TFENCE=\${NOEVIA_RUST_TURN_FENCE-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
@@ -944,6 +953,277 @@ touch "$work/die-node"
 for _ in $(seq 1 100); do [ -s "$work/rc" ] && break; sleep 0.05; done
 check "turn fence: the switch reaches both processes" 'grep -q "^node TFENCE=1$" "$work/log" && grep -q "^front TFENCE=1$" "$work/log"'
 check "turn fence: one Node per pair, and Node's exit stops the front (no overlapping Node)" '[ "$(grep -c "^node PID=" "$work/log")" = 1 ] && [ "$(grep -c "^front PID=" "$work/log")" = 1 ] && grep -q "^front TERM" "$work/log" && [ "$(cat "$work/rc")" = 3 ]'
+
+
+# sbstndalton/noevia#4174: a front lacking store-token-fd in --features is refused before either process starts.
+reset
+run STUB_FEATURES="$(without store-token-fd)" >/dev/null 2>"$work/err"; rc=$?
+check "front lacking store-token-fd refuses with update the paired image (#4174)" '[ $rc -eq 2 ] && grep -q "store-token-fd" "$work/err" && grep -q "update the paired image" "$work/err" && [ ! -s "$work/log" ]'
+
+# sbstndalton/noevia#4174: store secret arrives via fd (never env) and Code spawn mode is refused without opt-in.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_TOKEN_FD=99 NOEVIA_PROJECT_STORE_TOKEN_FILE=/tmp/inherited >/dev/null 2>"$work/err"; rc=$?
+check "store secret arrives via fd with NOEVIA_PROJECT_STORE_TOKEN unset in child env (#4174)" '[ $rc -eq 3 ] && grep -Eq "^node STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && grep -Eq "^front STOKENV=unset STOKFD=[0-9]+ STOKVAL=[0-9a-f]{64}$" "$work/log" && [ "$(sed -n "s/^node STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" = "$(sed -n "s/^front STOKENV=unset STOKFD=[0-9]* STOKVAL=//p" "$work/log")" ]'
+
+# Slice 3a nit: an inherited owner-loop secret (any spelling) never reaches Core or the front under the shell supervisor.
+reset; touch "$work/die-front"
+run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 >/dev/null 2>"$work/err"; rc=$?
+check "inherited NOEVIA_OWNER_LOOP_SECRET, _FILE and _FD are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && ! grep -q "inherited-0123" "$work/log"'
+
+reset
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode >/dev/null 2>"$work/err"; rc=$?
+check "CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT is refused (#4174)" '[ $rc -eq 2 ] && grep -q "CODE_HARNESS_ENDPOINT" "$work/err" && [ ! -s "$work/log" ]'
+
+reset; touch "$work/die-front"
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode CODE_HARNESS_ENDPOINT=code-sandbox:8030 >/dev/null 2>"$work/err"; rc=$?
+check "CODE_HARNESS_ENDPOINT (socket mode) starts cleanly even when CODE_HARNESS_COMMAND is set (#4174)" '[ $rc -eq 3 ] && ! grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN" "$work/err" && grep -q "^front SSTORE=" "$work/log"'
+
+reset; touch "$work/die-front"
+run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 >/dev/null 2>"$work/err"; rc=$?
+check "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows spawn mode with a warning (#4174)" '[ $rc -eq 3 ] && grep -q "WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1" "$work/err" && grep -q "^front SSTORE=" "$work/log"'
+
+reset
+run UI_PORT=8021 NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=yes >/dev/null 2>"$work/err"; rc=$?
+check "invalid NOEVIA_ALLOW_UNSAFE_CODE_SPAWN is refused (#4174)" '[ $rc -eq 2 ] && grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be" "$work/err" && [ ! -s "$work/log" ]'
+
+
+# sbstndalton/noevia#4174 (r2): production-path test — real bash web-supervisor.sh driving real Node
+# (running core/server/project-store-client.cjs takeTokenFromEnv) + a front stub that inspects
+# /proc before reading its own fd 7:
+#   - /proc/<sup_pid>/environ and /proc/<node_pid>/environ are genuinely readable (contain sentinel)
+#     and hold ZERO bytes of the store secret;
+#   - supervisor's own fd 7 is closed after spawning both children;
+#   - front cannot see Node's pipe in /proc/<node_pid>/fd (and gets its own distinct pipe inode);
+#   - real Node's spawned child cannot read the secret from env, /proc/$PPID/environ, or /proc/*/fd.
+if [ -r /proc/self/environ ]; then
+  p4174="$(mktemp -d "${TMPDIR:-/tmp}/web-sup-prod-4174.XXXXXX")"
+  mkdir -p "$p4174/server/ui-data" "$p4174/bin"
+  cat > "$p4174/server/index.cjs" <<'NODEJS'
+'use strict';
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const path = require('node:path');
+const psc = require(path.join(process.env.PROD_HERE, '../../core/server/project-store-client.cjs'));
+const origFd = process.env.NOEVIA_PROJECT_STORE_TOKEN_FD;
+const secret = psc.takeTokenFromEnv(process.env);
+let fdClosed = false;
+try { fs.fstatSync(Number(origFd)); } catch (e) { fdClosed = e && e.code === 'EBADF'; }
+const childEnv = cp.execFileSync('/usr/bin/env', ['bash', '-c', [
+  'tr "\\0" "\\n" < "/proc/$PPID/environ"',
+  'if [ -e "/proc/self/fd/$1" ]; then echo "CHILD_FD=OPEN"; else echo "CHILD_FD=CLOSED"; fi',
+].join('\n'), '_', String(origFd)], { encoding: 'utf8' });
+fs.writeFileSync(path.join(process.env.PROD_DIR, 'node-report.json'), JSON.stringify({
+  pid: process.pid,
+  secret,
+  fdClosed,
+  envFdAfter: process.env.NOEVIA_PROJECT_STORE_TOKEN_FD ?? null,
+  childEnv,
+}));
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 1000);
+NODEJS
+  cat > "$p4174/front" <<'FRONT'
+#!/usr/bin/env bash
+set -u
+if [ "${1:-}" = --features ]; then printf '%s\n' $PROD_FEATURES; exit 0; fi
+# Wait for real Node to finish takeTokenFromEnv and write its report, BEFORE front reads its own fd 7.
+for _ in $(seq 1 200); do [ -s "$PROD_DIR/node-report.json" ] && break; sleep 0.05; done
+node_pid="$(sed -nE 's/.*"pid":([0-9]+).*/\1/p' "$PROD_DIR/node-report.json")"
+sup_pid="$PPID"
+{
+  echo "SUP_FD7=$([ -e "/proc/$sup_pid/fd/7" ] && readlink "/proc/$sup_pid/fd/7" || echo CLOSED)"
+  echo "FRONT_FD7_BEFORE=$(readlink "/proc/$$/fd/7" 2>/dev/null || echo MISSING)"
+  echo "NODE_FD7=$([ -e "/proc/$node_pid/fd/7" ] && readlink "/proc/$node_pid/fd/7" || echo CLOSED)"
+  echo "NODE_FDS=$(ls -l "/proc/$node_pid/fd" 2>/dev/null | tr '\n' ' ')"
+  echo "=== SUP_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$sup_pid/environ"
+  echo "=== NODE_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$node_pid/environ"
+  echo "=== END_PROC ==="
+} > "$PROD_DIR/front-report.txt"
+# Now read front's own fd 7 and verify it still works after Node closed its own pipe.
+IFS= read -r -u 7 ftok || true
+exec 7<&-
+printf '%s' "$ftok" > "$PROD_DIR/front-token.txt"
+exit 3
+FRONT
+  chmod +x "$p4174/front"
+  real_path="${PATH#"$work/bin:"}"
+  (cd "$p4174" && env PATH="$real_path" PROD_HERE="$here" PROD_DIR="$p4174" PROD_FEATURES="$BASE_FEATURES" NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$p4174/front" UI_PORT=8021 NOEVIA_TEST_SENTINEL=prod-sentinel-4174 bash "$sup") >/dev/null 2>"$p4174/err"; rc=$?
+  check "production path (#4174): bash supervisor + real Node + front isolate store secret, close supervisor fd 7, and separate pipes" '
+    [ $rc -eq 3 ] &&
+    [ -s "$p4174/node-report.json" ] &&
+    [ -s "$p4174/front-report.txt" ] &&
+    [ -s "$p4174/front-token.txt" ] &&
+    PATH="$real_path" node -e "
+      const fs = require(\"node:fs\");
+      const nr = JSON.parse(fs.readFileSync(process.argv[1], \"utf8\"));
+      const fr = fs.readFileSync(process.argv[2], \"utf8\");
+      const ft = fs.readFileSync(process.argv[3], \"utf8\");
+      if (!/^[0-9a-f]{64}$/.test(nr.secret)) process.exit(11);
+      if (nr.secret !== ft) process.exit(12);
+      if (!nr.fdClosed || nr.envFdAfter !== null) process.exit(13);
+      if (!nr.childEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(14);
+      if (nr.childEnv.includes(nr.secret) || nr.childEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\")) process.exit(15);
+      if (!nr.childEnv.includes(\"CHILD_FD=CLOSED\")) process.exit(16);
+      if (!fr.includes(\"SUP_FD7=CLOSED\")) process.exit(17);
+      const m = fr.match(/^FRONT_FD7_BEFORE=(pipe:\\[[0-9]+\\])$/m);
+      if (!m) process.exit(18);
+      if (fr.includes(\"NODE_FD7=\" + m[1])) process.exit(19);
+      const nodeFds = (fr.match(/^NODE_FDS=(.*)$/m) || [\"\", \"\"])[1];
+      if (nodeFds.includes(m[1])) process.exit(24);
+      const supEnv = fr.split(\"=== SUP_ENVIRON ===\")[1].split(\"=== NODE_ENVIRON ===\")[0];
+      const nodeEnv = fr.split(\"=== NODE_ENVIRON ===\")[1].split(\"=== END_PROC ===\")[0];
+      if (!supEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(20);
+      if (!nodeEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(21);
+      if (supEnv.includes(nr.secret) || nodeEnv.includes(nr.secret)) process.exit(22);
+      if (supEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\") || nodeEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\")) process.exit(23);
+    " "$p4174/node-report.json" "$p4174/front-report.txt" "$p4174/front-token.txt"
+  '
+  rm -rf "$p4174"
+else
+  if [ -n "${CI:-}" ]; then
+    fails=$((fails+1))
+    echo "FAIL - production path (#4174): /proc/self/environ must be readable under CI"
+  else
+    echo "skip - production path (#4174): no readable /proc/self/environ"
+  fi
+fi
+
+
+# --- sbstndalton/noevia#4204 (F1/F2): Core's way in, core files, and how long the secret lives ------------
+# F2: Core is started with --disable-sigusr1, and a way into its memory cannot come in through NODE_OPTIONS.
+reset; touch "$work/die-front"
+run >/dev/null 2>"$work/err"
+check "Core is started with --disable-sigusr1 and its script last" 'grep -q "^node UI_HOST=.* ARGS=--disable-sigusr1 server/index.cjs " "$work/log"'
+reset; touch "$work/die-front"
+run NODE_OPTIONS="--max-old-space-size=4096" >/dev/null 2>"$work/err"; rc=$?
+check "a harmless NODE_OPTIONS still starts" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+for opt in "--inspect" "--inspect=0.0.0.0:9229" "--inspect-brk" "--inspect-port=9230" "--debug-port=9230" "--debug_port=9230" "--heapsnapshot-signal=SIGUSR2" "--heapsnapshot-near-heap-limit=3" "--report-on-signal" "--report-uncaught-exception" "--report_on_fatalerror" "--diagnostic-dir=/data" "--max-old-space-size=4096 --inspect" "'--report-signal=SIGUSR2'" "--require=./p.cjs" "--require ./p.cjs" "-r ./p.cjs" "--import=./p.mjs" "--loader=./l.mjs" "--experimental-loader ./l.mjs" "--experimental_loader=./l.mjs" "--snapshot-blob=./s.blob" "--snapshot-blob ./s.blob" "--build-snapshot" "--build-snapshot-config=./c.json" "--openssl-config=./o.cnf" "--openssl-config ./o.cnf" "--openssl-shared-config=x"; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries -[a-z-]*: the inspector, heap snapshots, diagnostic reports, preloaded code, startup snapshots and OpenSSL configs open a way into Core.s memory; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+# An OpenSSL config can load a native library into Core: a set OPENSSL_CONF is refused, an empty one is not.
+reset
+run OPENSSL_CONF=/etc/ssl/evil.cnf >/dev/null 2>"$work/err"; rc=$?
+check "a set OPENSSL_CONF is refused, nothing started, its value not printed" '[ $rc -eq 2 ] && grep -q "web-supervisor: OPENSSL_CONF is set: an OpenSSL config can load a native library into Core; refusing to start" "$work/err" && ! grep -q "evil.cnf" "$work/err" && [ ! -s "$work/log" ]'
+reset; touch "$work/die-front"
+run OPENSSL_CONF= >/dev/null 2>"$work/err"; rc=$?
+check "an empty OPENSSL_CONF is not a config: the start goes on" '[ $rc -eq 3 ] && grep -q "^node UI_HOST=" "$work/log"'
+# Node drops every " inside a flag and reads \x as x, so --ins"pect" is the inspector and "--report"-on-signal turns
+# reports on: any " or \ in NODE_OPTIONS is refused whole (the same text as the native supervisor).
+for opt in '--ins"pect"' '"--report"-on-signal' '--"heapsnapshot-signal"=SIGUSR2' '"--inspect"' '"--max-old-space-size=1 --inspect"' '--insp\ect'; do
+  reset
+  run NODE_OPTIONS="$opt" >/dev/null 2>"$work/err"; rc=$?
+  check "NODE_OPTIONS='$opt' (a quote or a backslash) is refused, nothing started" '[ $rc -eq 2 ] && grep -q "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+done
+# The flag list is the native supervisor's (rs/bins/web-supervisor plan.rs): the text and the names agree.
+reset
+run NODE_OPTIONS="--debug_port=1" >/dev/null 2>"$work/err"; rc=$?
+check "the refusal names the flag as Node reads it (_ is -)" '[ $rc -eq 2 ] && grep -q "NODE_OPTIONS carries --debug-port:" "$work/err"'
+
+# F2: SIGUSR1 opens no inspector in the Core the supervisor starts (a real node runs as Core; the control run
+# shows the check can see an inspector at all). Needs node >= 22.14; skips without it (fails under CI).
+port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+if ! "$real_node" --disable-sigusr1 -e '' 2>/dev/null; then
+  if [ -n "${CI:-}" ]; then fails=$((fails+1)); echo "FAIL - SIGUSR1 (#4204): needs node >= 22.14 under CI"; else echo "skip - SIGUSR1 (#4204): node has no --disable-sigusr1"; fi
+elif port_open 9229; then
+  if [ -n "${CI:-}" ]; then fails=$((fails+1)); echo "FAIL - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229 under CI"; else echo "skip - SIGUSR1 (#4204): something already listens on 127.0.0.1:9229"; fi
+else
+  "$real_node" -e 'setInterval(() => {}, 1000)' & ctl=$!
+  sleep 0.7; kill -USR1 "$ctl"
+  for _ in $(seq 1 60); do port_open 9229 && break; sleep 0.1; done
+  check "control: SIGUSR1 opens the inspector on a Node started without the flag" 'port_open 9229'
+  kill "$ctl" 2>/dev/null; wait "$ctl" 2>/dev/null
+  for _ in $(seq 1 60); do port_open 9229 || break; sleep 0.1; done
+  reset
+  (run STUB_NODE_REAL=1 >/dev/null 2>&1; echo $? > "$work/rc") &
+  wait_log "^node REAL PID="
+  core_pid="$(sed -n 's/^node REAL PID=\([0-9]*\) .*/\1/p' "$work/log" | head -1)"
+  check "Core ran under the supervisor as a real node with the flag" '[ -n "$core_pid" ] && grep -q "^node REAL PID=[0-9]* ARGS=--disable-sigusr1 server/index.cjs$" "$work/log"'
+  sleep 1; kill -USR1 "$core_pid" 2>/dev/null
+  opened=0; for _ in $(seq 1 20); do port_open 9229 && opened=1; sleep 0.1; done
+  check "SIGUSR1 to the Core the supervisor starts opens no inspector" '[ "$opened" = 0 ]'
+  check "Core is still alive after SIGUSR1 (ignored, not fatal), and the supervisor has not ended" 'kill -0 "$core_pid" 2>/dev/null && [ ! -f "$work/rc" ]'
+  touch "$work/die-front"
+  for _ in $(seq 1 100); do [ -f "$work/rc" ] && break; sleep 0.1; done
+  kill "$core_pid" 2>/dev/null
+  wait 2>/dev/null
+fi
+
+# F1: no core files. The limit is set before the secret is made and is inherited by both children.
+reset; touch "$work/die-front"
+(cd "$work" && ulimit -c unlimited 2>/dev/null; env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" bash "$sup") >/dev/null 2>"$work/err"
+check "Core and the front see RLIMIT_CORE 0 even when it started unlimited" 'grep -q "^node ULIMIT_C=0$" "$work/log" && grep -q "^front ULIMIT_C=0$" "$work/log"'
+
+# F1: the secret lives in a variable only between its making and the two pipes being written, and is never
+# exported. A trace of a real start shows the order: the secret is made, both pipes are opened from it, it is
+# unset, and only then is either child started; nothing after the unset expands it.
+reset; touch "$work/die-front"
+(cd "$work" && env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" bash -x "$sup") >/dev/null 2>"$work/xtrace"
+secret_value="$(sed -n 's/^front STOKENV=.* STOKFD=.* STOKVAL=//p' "$work/log" | head -1)"
+unset_line="$(grep -n '^+* unset store_token$' "$work/xtrace" | tail -1 | cut -d: -f1)"
+node_line="$(grep -n 'node --disable-sigusr1 server/index.cjs' "$work/xtrace" | head -1 | cut -d: -f1)"
+check "the secret reached the front (64 chars) so the trace below is about a real secret" '[ "${#secret_value}" -eq 64 ]'
+check "store_token is unset before Core and the front are started" '[ -n "$unset_line" ] && [ -n "$node_line" ] && [ "$unset_line" -lt "$node_line" ]'
+check "nothing after the unset expands the secret" '[ -n "$unset_line" ] && ! tail -n +"$((unset_line+1))" "$work/xtrace" | grep -qF -- "$secret_value"'
+check "the secret is never exported" '! grep -Eq "^\+* (export|declare -x|typeset -x) .*store_token" "$work/xtrace" && ! grep -Eq "(export|declare -x|typeset -x)[^#]*store_token" "$sup"'
+
+
+# sbstndalton/noevia#4205: NOEVIA_WEB_SUPERVISOR_RUST cutover switch (default OFF, strict, distinct from NOEVIA_RUST_SUPERVISOR).
+cat > "$work/stub-rust-sup" <<'RUSTSUP'
+#!/usr/bin/env bash
+printf 'RUST_SUP_EXEC pid=%s args=%s rust_sw=%s\n' "$$" "$*" "${NOEVIA_WEB_SUPERVISOR_RUST-unset}"
+exit 0
+RUSTSUP
+chmod +x "$work/stub-rust-sup"
+
+# Default OFF (unset, "", 0) runs the shell supervisor, never execs the Rust binary.
+for off_val in "" "0"; do
+  reset; touch "$work/die-front"
+  out="$(run NOEVIA_WEB_SUPERVISOR_RUST="$off_val" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" 2>"$work/err")"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$off_val' stays on shell supervisor (default OFF)" '[ $rc -eq 3 ] && ! grep -q "RUST_SUP_EXEC" <<<"$out" && grep -q "^front " "$work/log"'
+done
+
+# Invalid values refuse (exit 2) without starting anything and without echoing the value.
+for bad in 2 yes true on " 1" "1 " SECRETVALUE4205; do
+  reset
+  run NOEVIA_WEB_SUPERVISOR_RUST="$bad" NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+  check "#4205: NOEVIA_WEB_SUPERVISOR_RUST='$bad' refuses (2), nothing started" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" "$work/err" && [ ! -s "$work/log" ]'
+  if [ "$bad" = SECRETVALUE4205 ]; then
+    check "#4205: invalid NOEVIA_WEB_SUPERVISOR_RUST value is never echoed" '! grep -q SECRETVALUE4205 "$work/err"'
+  fi
+done
+
+# Combining NOEVIA_WEB_SUPERVISOR_RUST=1 with NOEVIA_RUST_SUPERVISOR=1 (or invalid NOEVIA_RUST_SUPERVISOR) refuses (2).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + NOEVIA_RUST_SUPERVISOR=1 refuses (2)" '[ $rc -eq 2 ] && grep -q "cannot be combined with NOEVIA_RUST_SUPERVISOR=1" "$work/err" && [ ! -s "$work/log" ]'
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_RUST_SUPERVISOR=bogus NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 + invalid NOEVIA_RUST_SUPERVISOR refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1" "$work/err" && [ ! -s "$work/log" ]'
+
+# #4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without the test-only override marker refuses (2), never echoing the value.
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" >/dev/null 2>"$work/err"; rc=$?
+check "#4250 L2: NOEVIA_WEB_SUPERVISOR_BIN without test marker refuses (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err" && [ ! -s "$work/log" ]'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/SECRETBIN4250" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L2: --health also refuses NOEVIA_WEB_SUPERVISOR_BIN without test marker (2)" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_BIN override is not allowed" "$work/err" && ! grep -q "SECRETBIN4250" "$work/err"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=SECRETVAL4250 bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4250 L1: --health refuses malformed NOEVIA_WEB_SUPERVISOR_RUST (2) without echoing value" '[ $rc -eq 2 ] && grep -q "NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1" "$work/err" && ! grep -q "SECRETVAL4250" "$work/err"'
+
+# Missing binary refuses (2) clearly (with explicit test-only marker).
+reset
+run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err" && [ ! -s "$work/log" ]'
+
+# NOEVIA_WEB_SUPERVISOR_RUST=1 execs the binary (replacing bash, forwarding --check and --health).
+reset
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --check 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 execs noevia-web-supervisor and forwards --check" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--check rust_sw=1$" <<<"$out"'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/stub-rust-sup" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 --health execs noevia-web-supervisor --health" '[ $rc -eq 0 ] && grep -q "^RUST_SUP_EXEC pid=[0-9]* args=--health rust_sw=1$" <<<"$out"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

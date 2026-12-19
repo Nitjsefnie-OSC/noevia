@@ -208,6 +208,18 @@ class Journal:
         return bool(row and row[0])
 
     @synchronized
+    def is_quarantined(self, jid: str) -> bool:
+        """Retired by quarantine(): ``applied`` so replay skips it, but its content was never written."""
+        row = self._conn.execute("SELECT applied, last_error FROM journal WHERE id=?", (jid,)).fetchone()
+        return bool(row and row[0] and (row[1] or "").startswith("quarantined:"))
+
+    @synchronized
+    def is_saved(self, jid: str) -> bool:
+        """Applied for real: is_applied() and not quarantined (noevia#2377, #3561)."""
+        row = self._conn.execute("SELECT applied, last_error FROM journal WHERE id=?", (jid,)).fetchone()
+        return bool(row and row[0] and not (row[1] or "").startswith("quarantined:"))
+
+    @synchronized
     def pending_count(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM journal WHERE applied = 0").fetchone()[0])
 

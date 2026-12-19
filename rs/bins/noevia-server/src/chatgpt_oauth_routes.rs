@@ -560,7 +560,7 @@ impl Drop for Flying<'_> {
 /// The broker: the front's one owner of Sign in with ChatGPT state.
 pub struct Broker {
     settings: Settings,
-    client: Option<reqwest::Client>,
+    client: Option<crate::egress::Client>,
     mem: Mutex<Mem>,
     /// Per-account refresh lock (single flight: one refresh per account at a time).
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -804,9 +804,9 @@ impl Broker {
             settings.user_agent =
                 format!("noevia/{v} (chatgpt-oauth; +https://github.com/sbstndalton/noevia)");
         }
-        let client = reqwest::Client::builder()
+        let client = crate::egress::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent(settings.user_agent.clone())
             .build()
             .ok();
@@ -869,7 +869,7 @@ impl Broker {
         );
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder, cap: usize) -> Result<Reply, ()> {
+    async fn send(&self, request: crate::egress::RequestBuilder, cap: usize) -> Result<Reply, ()> {
         let exchange = async {
             let mut response = request.send().await.map_err(|_| ())?;
             let status = response.status().as_u16();
@@ -1282,7 +1282,7 @@ impl Broker {
             user.to_owned(),
             login_id.to_owned(),
         );
-        tokio::spawn(async move { b.poll_task(&a, &u, &l).await })
+        crate::egress::spawn_for_tenant(app, user, async move { b.poll_task(&a, &u, &l).await })
             .await
             .unwrap_or_else(|_| Err(fail("ChatGPT sign-in failed.", 502)))
     }
@@ -1575,9 +1575,13 @@ impl Broker {
         start: Row,
     ) -> Result<(Tokens, String), Fail> {
         let (b, a, u) = (Arc::clone(self), Arc::clone(app), user.to_owned());
-        tokio::spawn(async move { b.refresh_task(&a, &u, start).await })
-            .await
-            .unwrap_or_else(|_| Err(auth_error("transient")))
+        crate::egress::spawn_for_tenant(
+            app,
+            user,
+            async move { b.refresh_task(&a, &u, start).await },
+        )
+        .await
+        .unwrap_or_else(|_| Err(auth_error("transient")))
     }
 
     async fn refresh_task(
@@ -1912,9 +1916,11 @@ impl Broker {
         // The fetch (and the `flying` mark) runs as its own task: a caller that goes away must not
         // strand the mark or throw away the list the account's one request fetched.
         let (b, a, u) = (Arc::clone(self), Arc::clone(app), user.to_owned());
-        tokio::spawn(async move { b.fetch_shared(&a, &u, epoch, seen).await })
-            .await
-            .unwrap_or_else(|_| Err(fail("ChatGPT sign-in failed.", 502)))
+        crate::egress::spawn_for_tenant(app, user, async move {
+            b.fetch_shared(&a, &u, epoch, seen).await
+        })
+        .await
+        .unwrap_or_else(|_| Err(fail("ChatGPT sign-in failed.", 502)))
     }
 
     async fn fetch_shared(
@@ -2473,5 +2479,132 @@ mod tests {
             s.user_agent,
             "noevia/0 (chatgpt-oauth; +https://github.com/sbstndalton/noevia)"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used)]
+    async fn r7_untainted_member_refresh_succeeds_while_owner_a_tainted() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_r = Arc::clone(&hits);
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let h = Arc::clone(&hits_r);
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "access_token": "fresh-access-member-r7",
+                        "refresh_token": "fresh-refresh-member-r7",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [0x42u8; 32]).unwrap();
+        let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS chatgpt_oauth_tokens(user_id TEXT PRIMARY KEY, data_enc TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'connected', updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for uid in ["owner-a-tainted", "member-untainted"] {
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic','member','x',?1,1,1)",
+                [uid],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let env = std::collections::HashMap::from([
+            ("UI_DATA_DIR".to_owned(), dir.path().display().to_string()),
+            (
+                "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+                "http://127.0.0.1:9".to_owned(),
+            ),
+            (
+                "PUBLIC_ORIGIN".to_owned(),
+                "http://127.0.0.1:8021".to_owned(),
+            ),
+            ("NOEVIA_HERMES_DIARY_BRIDGE".to_owned(), "1".to_owned()),
+            (
+                "NOEVIA_HERMES_DIARY_ALLOWED_IPS".to_owned(),
+                "127.0.0.1/32,::1/128".to_owned(),
+            ),
+            (
+                "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK".to_owned(),
+                "1".to_owned(),
+            ),
+            ("NOEVIA_RUST_CHATGPT_OAUTH".to_owned(), "1".to_owned()),
+        ]);
+        let cfg = crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        let app = crate::App::new(cfg);
+
+        let now = now_ms();
+        app.hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(
+                dir.path(),
+                "owner-a-tainted",
+                now,
+                now + 3_600_000,
+            );
+
+        let mut broker = Broker::new(&app.config, None).expect("chatgpt broker enabled");
+        // ip6-localhost resolves to ::1 via /etc/hosts and is classified external by egress::url_is_local.
+        broker.settings.issuer = format!("http://ip6-localhost:{port}");
+        let broker = Arc::new(broker);
+
+        let expired_tokens = Tokens {
+            access: Zeroizing::new("old-access".to_owned()),
+            refresh: Some(Zeroizing::new("old-refresh".to_owned())),
+            account_id: "acct-qa".to_owned(),
+            fed_ramp: false,
+            expires_at: Some((now - 60_000) as f64),
+            email: None,
+            plan: None,
+            connected_at: Some(now as f64),
+        };
+        broker
+            .save(&app, "owner-a-tainted", &expired_tokens)
+            .unwrap();
+        broker
+            .save(&app, "member-untainted", &expired_tokens)
+            .unwrap();
+
+        let row_a = broker.row(&app, "owner-a-tainted").await.unwrap().unwrap();
+        let row_m = broker.row(&app, "member-untainted").await.unwrap().unwrap();
+
+        // Tainted owner-a refresh MUST fail closed (0 hits).
+        let res_a = broker.refresh(&app, "owner-a-tainted", row_a).await;
+        assert!(
+            res_a.is_err(),
+            "tainted owner-a ChatGPT refresh must be refused"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "tainted owner-a must not hit external ChatGPT issuer"
+        );
+
+        // Untainted member refresh MUST succeed via spawn_for_tenant even without outer EGRESS_CTX!
+        let res_m = broker.refresh(&app, "member-untainted", row_m).await;
+        let (toks, _) =
+            res_m.expect("untainted member ChatGPT refresh must succeed while owner-a is tainted");
+        assert_eq!(&*toks.access, "fresh-access-member-r7");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        srv.abort();
     }
 }

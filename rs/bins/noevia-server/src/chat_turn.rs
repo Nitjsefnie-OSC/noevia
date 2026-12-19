@@ -37,6 +37,7 @@ use axum::{
     http::{header, HeaderValue, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use js_json::JValue;
 use std::sync::Arc;
 
 pub const PATH: &str = "/api/chat";
@@ -99,6 +100,23 @@ fn service_chat_refused(bytes: &[u8]) -> bool {
     })
 }
 
+/// An API client's `webChip: false` with no `webMode` is Off. From the older web client that pair is a default and not a
+/// choice (`web_need::web_choice`), but no browser holds a service token: an n8n workflow sends it to mean no web.
+/// `Some`: the body with `webMode: "off"` added, its other bytes as sent.
+fn service_web_off(bytes: &[u8]) -> Option<Vec<u8>> {
+    let body = js_json::wtf16::parse(&String::from_utf8_lossy(bytes))
+        .ok()
+        .filter(JValue::is_object)?;
+    let chosen = matches!(body.get("webMode").as_str(), Some("on" | "off" | "auto"));
+    if chosen || body.get("webChip").as_bool() != Some(false) {
+        return None;
+    }
+    // The object's closing brace: only whitespace may follow it in a body that parsed. A repeated key's last value wins.
+    let end = bytes.iter().rposition(|b| *b == b'}')?;
+    let (head, brace) = bytes.split_at_checked(end)?;
+    Some([head, br#","webMode":"off""#, brace].concat())
+}
+
 /// Core rust-chat-turn.cjs `SERVICE_HEADER`: set by this front, and only on a relayed turn of a service token.
 /// Core then offers that turn no Diary tool whatever the account's own Diary setting says (the identity this
 /// front authenticated has the Diary off; core reads the account's row). A client's copy is always removed.
@@ -108,13 +126,13 @@ pub const SERVICE_HEADER: &str = "x-noevia-chat-service";
 const SERVICE_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
-/// body, which must not ask for the Diary. The body is handed on unchanged.
+/// body, which must not ask for the Diary. The body is handed on unchanged but for [`service_web_off`].
 async fn service_precheck(
     app: &Arc<App>,
     req: Request<Body>,
     path: &str,
 ) -> Result<Request<Body>, Box<Response<Body>>> {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     if server_auth::request::service_bearer_token(&creds).is_none() {
         return Ok(Request::from_parts(parts, body));
@@ -158,7 +176,14 @@ async fn service_precheck(
     if service_chat_refused(&bytes) {
         return Err(Box::new(identity::forbidden()));
     }
-    Ok(Request::from_parts(parts, Body::from(bytes)))
+    let Some(off) = service_web_off(&bytes) else {
+        return Ok(Request::from_parts(parts, Body::from(bytes)));
+    };
+    parts.headers.remove(header::TRANSFER_ENCODING);
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(off.len()));
+    Ok(Request::from_parts(parts, Body::from(off)))
 }
 
 /// One POST to exactly [`PATH`] (WHATWG pathname `path`).
@@ -184,6 +209,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // R3-1: Refuse external-capable /api/chat dispatch across EVERY credential of a Diary-tainted
+    // tenant (browser sessions, `nva_` device tokens, legacy tokens; `nvs_` already blocked upfront).
+    if crate::hermes_diary_bridge::diary_egress_tainted(app, &authn.user.id).await {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
     // noevia-rs#1034: a native turn whose client named it runs on a task of its own from here, so a client that
     // leaves before the answer (a reload while the turn is admitted and prepared) does not drop it. Its Stop is
     // a request of its own (chat_detach.rs).
@@ -355,6 +385,10 @@ async fn turn(
             "{}",
             crate::chat_prepare_native::deferred_line(crate::chat_prepare_native::NOT_EXECUTOR)
         );
+        log_chat_path(
+            app,
+            &path_entry(Some(crate::chat_prepare_native::NOT_EXECUTOR)),
+        );
     }
     if native && app.config.chat_prepare_native {
         let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes, detach.clone());
@@ -367,24 +401,35 @@ async fn turn(
         };
         // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
         eprintln!("{}", outcome.log_line());
+        // L38 F8: the same fact in the decision log, so the share of turns still served by Core can be counted.
+        log_chat_path(
+            app,
+            &path_entry(match &outcome {
+                crate::chat_prepare_native::Outcome::Response(_) => None,
+                crate::chat_prepare_native::Outcome::Defer(reason) => Some(*reason),
+            }),
+        );
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
                 let res = not_kept(res, asked, detach.as_ref());
-                let Some((stream, completed)) =
-                    chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res))
-                        .await
+                let Some((stream, signals)) = chat_admission::until_lost(
+                    &lease,
+                    chat_wire::stream_with_signals(res, detach.is_none()),
+                )
+                .await
                 else {
                     return chat_admission::lost_answer(chat_admission::Gate::Chat);
                 };
-                let done = Arc::clone(&completed);
+                let done = Arc::clone(&signals.completed);
                 detached(
                     chat_admission::hold_until_end(
                         stream,
                         lease,
-                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
                     ),
                     detach,
                     done,
+                    signals.errored,
                 )
             } else {
                 chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
@@ -431,8 +476,31 @@ async fn turn(
     // refused until the turn's answer is done (web_chip_turns.rs).
     // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
     let relayed = crate::web_chip_turns::begin(&authn.user.id);
+    // The account's saved Web search opt-out and its Diary add-on, which the mark's web rule reads (L38 F8).
+    let web_blocked = {
+        let web_tools = crate::web_chip_turns::web_search_tools();
+        !web_tools.is_empty()
+            && web_tools.iter().all(|tool| {
+                crate::connector_routes::mode_of(app, &authn.user.id, tool, false) == "block"
+            })
+    };
+    let facts = crate::web_chip_turns::Facts {
+        user_off: app
+            .config
+            .data_dir
+            .as_deref()
+            .and_then(|d| server_projects::store::user_dir(d, &authn.user.id).ok())
+            .is_some_and(|dir| {
+                server_account::tool_prefs(&dir)
+                    .off
+                    .iter()
+                    .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
+            }),
+        diary_enabled: authn.user.diary_enabled && !authn.is_service(),
+        web_blocked,
+    };
     let web_off = (target == TURN_PATH)
-        .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
+        .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))
         .flatten();
     // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
     // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
@@ -440,7 +508,7 @@ async fn turn(
         Some(m) if !crate::web_chip_turns::enforced(app) => {
             eprintln!(
                 "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
-                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (automatic web off)" }
             );
             if m.chip_off() {
                 m.end();
@@ -527,26 +595,31 @@ async fn turn(
     if chat_wire::is_ndjson(res.headers()) {
         let res = not_kept(res, asked, detach.as_ref());
         // The headers wait for Core's first event; a loss before it is the gate's 503.
+        // #3627: detached turns keep the upstream wire alive until persistence finishes while
+        // `chat_detach::drain_with_error` closes the client body right after the error frame.
+        let close_on_error = detach.is_none();
         let first = crate::chat_detach::unless_stopped(
             detach.as_ref(),
-            chat_wire::stream_with_completion(res),
+            chat_wire::stream_with_signals(res, close_on_error),
         );
         let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
-        let Some((stream, completed)) = first else {
+        let Some((stream, signals)) = first else {
             return stopped();
         };
-        let done = Arc::clone(&completed);
+        let done = Arc::clone(&signals.completed);
+        let errored = Arc::clone(&signals.errored);
         // #2494: a loss after the turn's `done` ends the body cleanly, with no failure event.
         detached(
             chat_admission::hold_until_end(
                 stream,
                 lease,
-                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, signals.completed),
             ),
             detach,
             done,
+            errored,
         )
     } else if chat_wire::is_event_stream(res.headers()) {
         unavailable()
@@ -566,9 +639,10 @@ fn detached(
     res: Response<Body>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
     completed: Arc<std::sync::atomic::AtomicBool>,
+    errored: Arc<std::sync::atomic::AtomicBool>,
 ) -> Response<Body> {
     match detach {
-        Some(d) => crate::chat_detach::drain(res, d, completed),
+        Some(d) => crate::chat_detach::drain_with_error(res, d, completed, errored),
         None => res,
     }
 }
@@ -600,6 +674,25 @@ fn set_choice_header(headers: &mut axum::http::HeaderMap, target: &str, per_chat
     }
 }
 
+/// L38 F8: the text-free decision-log entry for which path served a turn. `None` is a turn the front served
+/// itself (`chat-path` `{path:"rust"}`); a reason is a turn handed to Core, which then writes its own
+/// `chat-path` `{path:"node"}` when it starts the turn. No message text, ids or model names go in.
+fn path_entry(deferred: Option<&str>) -> JValue {
+    match deferred {
+        None => JValue::Obj(vec![("path".to_string(), JValue::Str("rust".to_string()))]),
+        Some(reason) => JValue::Obj(vec![
+            ("path".to_string(), JValue::Str("deferred".to_string())),
+            ("reason".to_string(), JValue::Str(reason.to_string())),
+        ]),
+    }
+}
+
+fn log_chat_path(app: &App, entry: &JValue) {
+    if let Some(dir) = app.config.data_dir.as_deref() {
+        crate::chat_framing_native::decision_log(dir, "chat-path", entry);
+    }
+}
+
 /// Whether a Cowork start may be the front's own (noevia#2675 item 2): only a start to Cowork whose
 /// harness flag was read as on. An unread flag (`None`) or an off one leaves the start to Core.
 fn front_cowork(target: &str, harness: Option<bool>) -> bool {
@@ -610,6 +703,18 @@ fn front_cowork(target: &str, harness: Option<bool>) -> bool {
 #[allow(clippy::unwrap_used)]
 mod front_cowork_tests {
     use super::*;
+
+    #[test]
+    fn the_path_entry_names_the_path_and_a_deferral_reason_and_nothing_else() {
+        assert_eq!(
+            js_json::stringify(&path_entry(None)).unwrap(),
+            r#"{"path":"rust"}"#
+        );
+        assert_eq!(
+            js_json::stringify(&path_entry(Some("write-tools"))).unwrap(),
+            r#"{"path":"deferred","reason":"write-tools"}"#
+        );
+    }
 
     #[test]
     fn only_a_cowork_start_with_the_harness_read_as_on_is_the_fronts() {
@@ -642,6 +747,41 @@ mod front_cowork_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod service_web_off_tests {
+    use super::service_web_off;
+
+    fn rewritten(body: &str) -> Option<String> {
+        service_web_off(body.as_bytes()).map(|b| String::from_utf8(b).unwrap())
+    }
+
+    #[test]
+    fn only_a_chip_false_with_no_choice_is_made_off() {
+        assert_eq!(
+            rewritten(r#"{"message":"q","webChip":false}"#).unwrap(),
+            r#"{"message":"q","webChip":false,"webMode":"off"}"#
+        );
+        // Whitespace after the object stays; a value that is no choice is overridden (the last key wins).
+        let junk = rewritten("{\"webChip\":false,\"webMode\":\"x\"}\n").unwrap();
+        assert!(junk.ends_with(",\"webMode\":\"off\"}\n"), "{junk}");
+        let read = js_json::wtf16::parse(&junk).unwrap();
+        assert_eq!(read.get("webMode").as_str(), Some("off"));
+        for kept in [
+            r#"{"webChip":false,"webMode":"auto"}"#,
+            r#"{"webChip":false,"webMode":"on"}"#,
+            r#"{"webChip":false,"webMode":"off"}"#,
+            r#"{"webChip":true}"#,
+            r#"{"message":"q"}"#,
+            r#"{"webChip":false,"webChip":true}"#,
+            r#"[{"webChip":false}]"#,
+            r#"{"webChip":false"#,
+        ] {
+            assert_eq!(rewritten(kept), None, "{kept}");
         }
     }
 }

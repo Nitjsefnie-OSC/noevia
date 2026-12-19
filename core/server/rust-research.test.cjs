@@ -61,7 +61,7 @@ async function bridge(t, overrides = {}) {
 test('the bridge answers only the front', async (t) => {
   const { post, calls } = await bridge(t);
   for (const headers of [{}, { 'x-noevia-store-token': 'no' }, { 'x-noevia-store-token': SECRET, 'x-forwarded-for': '203.0.113.1' }, { 'x-noevia-store-token': SECRET, 'x-noevia-client-ip': '203.0.113.1' }]) {
-    assert.equal((await post('tool', { user: 'u', name: 'tavily_search', args: { query: 'q' } }, headers)).status, 404);
+    assert.equal((await post('tool', { user: 'u', project: 'p1', name: 'tavily_search', args: { query: 'q' } }, headers)).status, 404);
   }
   assert.equal((await post('other', { user: 'u' })).status, 404);
   assert.deepEqual(calls, []);
@@ -69,12 +69,12 @@ test('the bridge answers only the front', async (t) => {
 
 test('only the two search tools, in research\'s own shape, as the asking user', async (t) => {
   const { post, calls } = await bridge(t);
-  let r = await post('tool', { user: 'u1', name: 'tavily_search', args: { query: 'q', max_results: 500, extra: 1 } });
+  let r = await post('tool', { user: 'u1', project: 'p1', name: 'tavily_search', args: { query: 'q', max_results: 500, extra: 1 } });
   assert.deepEqual([r.status, await r.json()], [200, { text: 'tool text' }]);
   assert.deepEqual(calls, [['as', 'u1'], ['tool', 'tavily_search', { query: 'q', max_results: 5 }, true]]);
   calls.length = 0;
   for (const [name, args] of [['execute_code', { query: 'q' }], ['tavily_search', {}], ['tavily_search', { query: 7 }], ['tavily_extract', { urls: ['a', 'b'] }], ['tavily_extract', { urls: [] }], ['tavily_search', null]]) {
-    assert.equal((await post('tool', { user: 'u1', name, args })).status, 400, name);
+    assert.equal((await post('tool', { user: 'u1', project: 'p1', name, args })).status, 400, name);
   }
   assert.deepEqual(calls, []);
   assert.deepEqual(validTool('tavily_extract', { urls: ['https://a.test/'] }), { urls: ['https://a.test/'] });
@@ -85,17 +85,38 @@ test('only the two search tools, in research\'s own shape, as the asking user', 
   assert.deepEqual(calls, [['as', 'u2'], ['retrieve', 'p', 'q', 'u2']]);
 });
 
+test('noevia#4159: the Diary\'s own project\'s research does not search or extract, and the answer is the fixed sentence', async (t) => {
+  const { post, calls } = await bridge(t);
+  const { REMOTE_TOOL_TEXT } = require('./diary-scope.cjs');
+  const diaryExtras = require('./diary-extras.cjs').PROJECT_ID;
+  for (const project of ['cowork-chat-context-diary-x', diaryExtras]) {
+    for (const [name, args] of [['tavily_search', { query: 'what did I write about my doctor' }], ['tavily_extract', { urls: ['https://a.test/'] }]]) {
+      const r = await post('tool', { user: 'u', project, name, args });
+      assert.deepEqual([r.status, await r.json()], [200, { text: REMOTE_TOOL_TEXT }], `${project} ${name}`);
+    }
+  }
+  assert.deepEqual(calls, [], 'nothing was asked of any tool');
+  // A job that names no project cannot be known to be outside the Diary: not run.
+  for (const body of [{ user: 'u', name: 'tavily_search', args: { query: 'q' } }, { user: 'u', project: '', name: 'tavily_search', args: { query: 'q' } }, { user: 'u', project: 7, name: 'tavily_search', args: { query: 'q' } }]) {
+    assert.equal((await post('tool', body)).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  // Any other project still searches.
+  const r = await post('tool', { user: 'u', project: 'p1', name: 'tavily_search', args: { query: 'q' } });
+  assert.deepEqual([r.status, await r.json()], [200, { text: 'tool text' }]);
+});
+
 test('a failing tool keeps its public words and hides the rest; a caller going away aborts the tool', async (t) => {
   const { post } = await bridge(t, { executeOperatorToolCall: async () => { throw Object.assign(Error('x'), { publicMessage: 'Web search is not configured on this server.' }); } });
-  let r = await post('tool', { user: 'u', name: 'tavily_search', args: { query: 'q' } });
+  let r = await post('tool', { user: 'u', project: 'p1', name: 'tavily_search', args: { query: 'q' } });
   assert.deepEqual([r.status, await r.json()], [502, { error: 'Web search is not configured on this server.' }]);
   const hidden = await bridge(t, { executeOperatorToolCall: async () => { throw Error('/secret/path'); } });
-  r = await hidden.post('tool', { user: 'u', name: 'tavily_search', args: { query: 'q' } });
+  r = await hidden.post('tool', { user: 'u', project: 'p1', name: 'tavily_search', args: { query: 'q' } });
   assert.deepEqual(await r.json(), { error: 'Research could not reach this tool.' });
   let aborted = false;
   const slow = await bridge(t, { executeOperatorToolCall: (_, __, signal) => new Promise((_res, rej) => { signal.addEventListener('abort', () => { aborted = true; rej(Error('aborted')); }); }) });
   const controller = new AbortController();
-  const pending = slow.post('tool', { user: 'u', name: 'tavily_search', args: { query: 'q' } }, undefined, controller.signal).catch(() => 'gone');
+  const pending = slow.post('tool', { user: 'u', project: 'p1', name: 'tavily_search', args: { query: 'q' } }, undefined, controller.signal).catch(() => 'gone');
   await new Promise((res) => setTimeout(res, 30));
   controller.abort();
   assert.equal(await pending, 'gone');
@@ -112,8 +133,8 @@ test('Kiwix keeps the page cleaner research used to lend it', () => {
 // a secret in by hand, which is how that slipped through; these read the wiring itself.
 test('index.cjs hands the lease and the bridge the secret it took before clientFromEnv deleted it', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
-  const taken = index.indexOf("const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || '');");
-  const deleted = index.indexOf('clientFromEnv(process.env)');
+  const taken = index.indexOf("const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);");
+  const deleted = index.indexOf('clientFromEnv(process.env');
   assert.ok(taken > 0 && deleted > 0 && taken < deleted, 'the secret is taken before clientFromEnv removes it from process.env');
   assert.equal(index.slice(deleted).includes('process.env.NOEVIA_PROJECT_STORE_TOKEN'), false, 'nothing reads the deleted variable afterwards');
   for (const ctor of ["require('./inference-admission-lease.cjs').createAdmissionRoutes({", "require('./rust-research-bridge.cjs').createResearchBridge({"]) {

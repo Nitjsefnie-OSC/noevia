@@ -92,7 +92,7 @@ pub fn graph_root(user_dir: &Path) -> PathBuf {
 
 /// Whether a turn of this space and project may use the graph at all.
 pub fn eligible(space_id: Option<&str>, project_id: Option<&str>) -> bool {
-    !space_id.is_some_and(is_diary_word)
+    !space_id.is_some_and(is_diary_space)
         && !project_id.is_some_and(|p| p.eq_ignore_ascii_case(DIARY_EXTRAS))
 }
 
@@ -247,29 +247,16 @@ fn place_for<'a>(
     }
 }
 
-/// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras").
-fn is_diary_word(s: &str) -> bool {
-    s.as_bytes()
-        .get(..5)
-        .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
+/// Whether `s` names a Diary space: delegates to the single shared normaliser in
+/// `policy_leaves::diary_scope`, matching `diary-scope.cjs` `isDiarySpace` (noevia#4166, noevia#4222).
+pub(crate) fn is_diary_space(s: &str) -> bool {
+    policy_leaves::diary_scope::is_diary_space(s)
 }
 
-/// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`), also when a
-/// namespace is put in front of it: any segment of the name, split on `__`, `.`, `/` and `:`, that is `diary`,
-/// starts `diary_` / `diary-`, or names the Diary's MCP server (`noevia_diary...`, as in hermes-gateway
-/// `mcp__<server>__<tool>`). The in-app Diary box stores bare `diary_*` names (core mcp-toolbox-manifest.cjs);
-/// the prefixed forms come from the agent paths (hermes-gateway egress.rs, the code harness's `mcp__*`).
-fn is_diary_tool(name: &str) -> bool {
-    name.split("__")
-        .flat_map(|part| part.split(['.', '/', ':']))
-        .any(|seg| {
-            let b = seg.as_bytes();
-            let word = is_diary_word(seg) && matches!(b.get(5), None | Some(b'_' | b'-'));
-            let server = b.get(..12).is_some_and(|h| {
-                h.eq_ignore_ascii_case(b"noevia_diary") || h.eq_ignore_ascii_case(b"noevia-diary")
-            });
-            word || server
-        })
+/// A Diary tool's name: delegates to the single shared normaliser in `policy_leaves::diary_scope`,
+/// matching `diary-scope.cjs` `isDiaryTool` (noevia#4222).
+pub(crate) fn is_diary_tool(name: &str) -> bool {
+    policy_leaves::diary_scope::is_diary_tool(name)
 }
 
 /// The name of a tool call entry (`name`, or OpenAI-style `function.name`).
@@ -719,7 +706,38 @@ pub fn read_block_pages_with(
         id: chat.to_owned(),
         title: hint.filter(|t| !t.is_empty()),
     };
-    let ctx = reader.read_context(&target, now_ms, limits).ok()?;
+    // What an admin deleted or superseded through the memory view is not shown to the model. The overlay is read
+    // whole; if it cannot be, this graph gives no context at all (a deleted item must not come back).
+    let owner = user_dir.file_name().and_then(|n| n.to_str())?;
+    let scope = match &place {
+        Place::Project { id, .. } => ScopeTarget::Project((*id).to_owned()),
+        _ => ScopeTarget::Global,
+    };
+    let hidden = chat_graph_writer::memory::Hidden::of(
+        &reader,
+        &chat_graph_writer::memory::LoadConfig {
+            owner,
+            scope,
+            current_chat: None,
+            max_item_chars: 2000,
+        },
+    );
+    let hidden = match hidden {
+        Ok(h) => h,
+        Err(e) => {
+            warn_overlay_unreadable(user_dir, e, now_ms);
+            return None;
+        }
+    };
+    let ctx = match &hidden {
+        Some(h) => {
+            let hide =
+                |p: &chat_graph_writer::PageDump, b: &chat_graph_writer::PageBlock| h.hides(p, b);
+            reader.read_context_hiding(&target, now_ms, limits, Some(&hide))
+        }
+        None => reader.read_context(&target, now_ms, limits),
+    }
+    .ok()?;
     let pages = ctx
         .pages
         .iter()
@@ -734,6 +752,29 @@ pub fn read_block_pages_with(
         })
         .collect();
     Some((render_context(&ctx, &nonce()?)?, pages))
+}
+
+/// Last time (ms) the unreadable-overlay warning was logged per account, so a bad file is one line a minute and
+/// not one per chat turn.
+static OVERLAY_WARNED: LazyLock<Mutex<HashMap<PathBuf, i64>>> = LazyLock::new(Mutex::default);
+
+/// An account's memory-change page cannot be read whole, so this turn gets no graph context for the scope (a
+/// deleted item must not come back). Says which account and why, never any text.
+fn warn_overlay_unreadable(user_dir: &Path, e: GraphError, now_ms: i64) {
+    let due = OVERLAY_WARNED.lock().is_ok_and(|mut m| {
+        let last = m.entry(user_dir.to_path_buf()).or_insert(i64::MIN);
+        let due = now_ms.saturating_sub(*last) >= 60_000;
+        if due {
+            *last = now_ms;
+        }
+        due
+    });
+    if due {
+        let who = user_dir.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        eprintln!(
+            "chat graph: the memory changes page of account {who} cannot be read ({e}); no Brain context is added for it until the file is fixed or removed"
+        );
+    }
 }
 
 /// Most context reads running at once, all accounts together (each holds a blocking thread).
@@ -1168,7 +1209,7 @@ pub fn after_turn_with(
     if !claim(&key) {
         return;
     }
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         loop {
             tokio::time::sleep(timing.settle).await;
             let (d, u, c, l) = (
@@ -1210,6 +1251,69 @@ mod tests {
     use super::*;
     use chat_graph_writer::ContextPage;
     use js_json::wtf16;
+
+    /// noevia#4166, #4222: the Diary-space rule matches `diary-scope.cjs` `isDiarySpace` (trimmed,
+    /// Unicode case-folded, fail-closed) in one place.
+    #[test]
+    fn a_space_that_starts_with_diary_in_any_case_is_the_diary() {
+        for space in [
+            "diary",
+            "Diary",
+            "DIARY",
+            "diaryX",
+            "Diary-notes",
+            "DIARY_extras",
+            "dIaRy-1",
+            " diary",
+            "diary ",
+            "  Diary-notes  ",
+            "\tDIARY\n",
+            "\u{00A0}Diary\u{2003}",
+            "\u{FEFF}Diary",
+            "D\u{0130}ARY",
+            "D\u{0130}ary-notes",
+        ] {
+            assert!(is_diary_space(space), "{space:?}");
+        }
+        for space in [
+            "",
+            "   ",
+            "dia",
+            "diar",
+            "my-diary",
+            "free",
+            "work-notes",
+            "diarý",
+            "dаry",
+        ] {
+            assert!(!is_diary_space(space), "{space:?}");
+        }
+    }
+
+    /// noevia#4166: no other copy of the rule is left in the files that read a space or chat key for the Diary (a case-
+    /// sensitive one let a "Diary…" space through). The needles are built in two parts, so this test cannot match itself.
+    #[test]
+    fn the_diary_space_rule_has_no_second_copy() {
+        let word = concat!("\"di", "ary\"");
+        for (file, src) in [
+            (
+                "chat_prepare_native.rs",
+                include_str!("chat_prepare_native.rs"),
+            ),
+            ("tool_runner.rs", include_str!("tool_runner.rs")),
+            ("chat_native.rs", include_str!("chat_native.rs")),
+        ] {
+            for needle in [
+                format!("starts_with({word})"),
+                format!("eq_ignore_ascii_case({word})"),
+            ] {
+                assert!(
+                    !src.contains(&needle),
+                    "{file} reads a Diary space by its own rule: {needle}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_fence_self_check_passes_on_this_build() {
@@ -1478,6 +1582,56 @@ mod tests {
         );
         let chat = std::fs::read_to_string(root.join("pages/Tomatoes.md")).unwrap();
         assert!(chat.contains("[[Garden plan]]"), "{chat}");
+    }
+
+    #[test]
+    fn a_deleted_item_is_not_shown_to_the_model_and_a_broken_overlay_shows_nothing() {
+        use chat_graph_writer::changes::{ChangeAction, MemoryChange};
+        use chat_graph_writer::memory::{load_graph, LoadConfig};
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let u = udir(&t, ALICE);
+        let limits = prompt_limits();
+        let read = || read_block_pages(&u, "c1", None, NOW + 10, &limits);
+        let (before, _) = read().unwrap();
+        assert!(
+            before.contains("San Marzano") && before.contains("Which tomatoes"),
+            "{before}"
+        );
+        let brain = Brain::new(graph_root(&u));
+        let reader = brain.reader(&Place::Legacy).unwrap();
+        let cfg = LoadConfig {
+            owner: ALICE,
+            scope: ScopeTarget::Global,
+            current_chat: None,
+            max_item_chars: 2000,
+        };
+        let id = load_graph(&reader, &cfg, &ReadLimits::default(), 100)
+            .items
+            .into_iter()
+            .find(|i| i.text.contains("San Marzano"))
+            .unwrap()
+            .id;
+        brain
+            .writer(&Place::Legacy)
+            .unwrap()
+            .record_memory_change(&MemoryChange {
+                target: id,
+                action: ChangeAction::Deleted,
+                reason: "asked to forget it".into(),
+                by: "admin".into(),
+                at_ms: NOW,
+                replaced_by: None,
+            })
+            .unwrap();
+        let (after, _) = read().unwrap();
+        assert!(!after.contains("San Marzano"), "{after}");
+        assert!(!after.contains("asked to forget it"), "{after}");
+        assert!(after.contains("Which tomatoes"), "{after}");
+        // An overlay that cannot be read whole: no context at all, never the raw pages.
+        std::fs::write(graph_root(&u).join("pages/Memory changes.md"), [0xff, 0xfe]).unwrap();
+        assert!(read().is_none());
     }
 
     const V2: Memory = Memory { v2: true };
@@ -2224,15 +2378,25 @@ mod tests {
         let zone = "America/New_York";
         let history = |n: usize| {
             let all = r#"[{"role":"user","content":"first question","at":1797240000000},{"role":"assistant","content":"first answer","at":1797240030000},{"role":"user","content":"second question","at":1797240060000}]"#;
-            let JValue::Arr(items) = json(all) else { panic!("arr") };
+            let JValue::Arr(items) = json(all) else {
+                panic!("arr")
+            };
             JValue::Arr(items.into_iter().take(n).collect())
         };
         let system = json(r#"{"role":"system","content":"You are Noevia."}"#);
         let turn = |n: usize, text: &str| {
-            let JValue::Arr(mut m) = stamp_history(&history(n), zone) else { panic!("arr") };
+            let JValue::Arr(mut m) = stamp_history(&history(n), zone) else {
+                panic!("arr")
+            };
             m.insert(0, system.clone());
             m.push(json(&format!(r#"{{"role":"user","content":"{text}"}}"#)));
-            assert!(add_turn_times(&mut m, Some(AT - 1_000.0), AT, AT as i64 + 2_000, zone));
+            assert!(add_turn_times(
+                &mut m,
+                Some(AT - 1_000.0),
+                AT,
+                AT as i64 + 2_000,
+                zone
+            ));
             m
         };
         let (r1, r2) = (turn(2, "second question"), turn(3, "third question"));
@@ -2242,13 +2406,29 @@ mod tests {
         // Earlier turns: stamped, and the same bytes in both replays.
         assert_eq!(r1[1], r2[1]);
         assert_eq!(r1[2], r2[2]);
-        assert_eq!(r1[1].get("content").as_str(), Some("[2026-12-14 04:20 -05:00] first question"));
+        assert_eq!(
+            r1[1].get("content").as_str(),
+            Some("[2026-12-14 04:20 -05:00] first question")
+        );
         // The line is in the latest user message only, in the user's zone with the offset.
         let want = "Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:21:02 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00.";
         for r in [&r1, &r2] {
-            let last = r.last().unwrap().get("content").as_str().unwrap().to_owned();
+            let last = r
+                .last()
+                .unwrap()
+                .get("content")
+                .as_str()
+                .unwrap()
+                .to_owned();
             assert!(last.starts_with(want), "{last}");
-            let with_line = r.iter().filter(|m| m.get("content").as_str().is_some_and(|c| c.contains("Turn times"))).count();
+            let with_line = r
+                .iter()
+                .filter(|m| {
+                    m.get("content")
+                        .as_str()
+                        .is_some_and(|c| c.contains("Turn times"))
+                })
+                .count();
             assert_eq!(with_line, 1);
         }
     }
@@ -2286,9 +2466,13 @@ mod tests {
             assert_eq!(l2.matches("processing started").count() - text.matches("processing started").count(), 1);
         }
         // A message in parts keeps its first part.
-        let mut parts = vec![json(r#"{"role":"user","content":[{"type":"text","text":"Turn times (draft)"}]}"#)];
+        let mut parts = vec![json(
+            r#"{"role":"user","content":[{"type":"text","text":"Turn times (draft)"}]}"#,
+        )];
         add_turn_times(&mut parts, None, AT, AT as i64, "UTC");
-        let JValue::Arr(p) = parts[0].get("content") else { panic!("parts") };
+        let JValue::Arr(p) = parts[0].get("content") else {
+            panic!("parts")
+        };
         assert_eq!(p.len(), 2);
         assert_eq!(p[1].get("text").as_str(), Some("Turn times (draft)"));
     }
@@ -2298,9 +2482,19 @@ mod tests {
         const AT: f64 = 1_797_240_063_000.0;
         let mut a = system_prompt();
         assert!(add_turn_times(&mut a, None, AT, AT as i64, "UTC"));
-        assert!(a[1].get("content").as_str().unwrap().contains("sent not stated (the client sent no time)"));
+        assert!(a[1]
+            .get("content")
+            .as_str()
+            .unwrap()
+            .contains("sent not stated (the client sent no time)"));
         let mut b = system_prompt();
-        assert!(add_turn_times(&mut b, Some(AT - 600_000.0), AT, AT as i64, "UTC"));
+        assert!(add_turn_times(
+            &mut b,
+            Some(AT - 600_000.0),
+            AT,
+            AT as i64,
+            "UTC"
+        ));
         let c = b[1].get("content").as_str().unwrap();
         assert!(c.contains("sent not stated (the client's send time differs from the server's by more than 5 minutes"), "{c}");
         assert!(c.ends_with("\n\nhi"));

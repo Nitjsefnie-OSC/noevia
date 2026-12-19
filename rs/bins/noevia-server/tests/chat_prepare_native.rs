@@ -160,6 +160,8 @@ struct MockEngine {
     /// noevia-rs#1034: while set to a path, a request for it waits; `held` counts those that did.
     hold: tokio::sync::watch::Sender<Option<&'static str>>,
     held: std::sync::atomic::AtomicUsize,
+    /// Optional custom SSE body for streaming `/v1/chat/completions` replies (e.g. looping/CSV fake model).
+    stream_override: Mutex<Option<String>>,
 }
 
 async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
@@ -179,6 +181,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         loop_adapter: Mutex::new(None),
         hold: tokio::sync::watch::Sender::new(None),
         held: std::sync::atomic::AtomicUsize::new(0),
+        stream_override: Mutex::new(None),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -293,9 +296,14 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                     .to_string(),
                                 ));
                             }
-                            let sse = format!(
-                                "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello from native prepare.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
-                            );
+                            let sse = e
+                                .stream_override
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_else(|| format!(
+                                    "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello from native prepare.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
+                                ));
                             return Ok(Response::builder()
                                 .status(200)
                                 .header("content-type", "text/event-stream")
@@ -3029,10 +3037,18 @@ async fn a_chat_model_that_cannot_be_checked_against_the_list_is_never_relayed()
         for fields in ["{}", r#"{"routing":"auto"}"#, r#"{"model":null}"#] {
             assert_relayed(fields, handed_over(&on, Some("prm"), fields).await);
         }
-        assert_relayed(
-            "diary",
-            handed_over(&on, None, r#"{"model":"alt","spaceId":"diary-x"}"#).await,
-        );
+        // (The Diary's space is read in any case, as core's `isDiaryScope` does.)
+        for space in ["diary-x", "Diary-notes", "DIARY", "diaryX"] {
+            assert_relayed(
+                space,
+                handed_over(
+                    &on,
+                    None,
+                    &format!(r#"{{"model":"alt","spaceId":"{space}"}}"#),
+                )
+                .await,
+            );
+        }
         // The list back: a served pick is relayed again, a gone one is still refused.
         on.engine.list_down.store(false, Ordering::SeqCst);
         assert_relayed(
@@ -3774,14 +3790,28 @@ async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_say
 
 /// The one streamed request the engine got for the turn just made.
 fn streamed_request(f: &TestFront) -> serde_json::Value {
-    f.engine
+    let mut request = f
+        .engine
         .chat_requests
         .lock()
         .unwrap()
         .iter()
         .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
         .cloned()
-        .expect("the engine streamed the turn")
+        .expect("the engine streamed the turn");
+    // #3867: the latest user message starts with the turn-times line, which states the time to the second, so two
+    // otherwise equal turns can differ by it. It is required and taken off.
+    let content = request["messages"]
+        .as_array_mut()
+        .and_then(|m| m.iter_mut().rev().find(|m| m["role"] == "user"))
+        .map(|m| &mut m["content"])
+        .expect("a user message");
+    let rest = match content.as_str().and_then(|c| c.split_once("\n\n")) {
+        Some((times, rest)) if times.starts_with("Turn times (") => rest.to_owned(),
+        _ => panic!("no turn-times line: {content}"),
+    };
+    *content = rest.into();
+    request
 }
 
 /// `request` without Looped Depth's two keys.
@@ -4484,4 +4514,1203 @@ async fn per_request_sampling_precedence_and_project_unchanged() {
     assert_eq!(sent2["temperature"].as_f64(), Some(0.7));
     assert_eq!(sent2["top_p"].as_f64(), Some(0.9));
     assert!(sent2.get("seed").is_none());
+}
+
+/// noevia#4074: a chat's subscription or provider pick (`source` + `model`) is core's turn, which runs it under the project
+/// provider's rules or refuses it. It is never answered here by another model, and no routing mode holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_pick_goes_to_node_and_never_falls_back_to_auto() {
+    const PICKS: [&str; 3] = [
+        r#"{"source":"provider:remote","model":"vendor/m-1"}"#,
+        r#"{"routing":"manual","source":"cli:claude-cli","model":"claude-cli","effort":"high"}"#,
+        r#"{"source":"provider:gone","model":"good"}"#,
+    ];
+    let on = per_chat_front(true).await;
+    for project in [None, Some("pb")] {
+        for fields in PICKS {
+            let r = deferred_turn(&on, project, "{}", fields).await;
+            assert_eq!(
+                r.choice_header.as_deref(),
+                Some("1"),
+                "{project:?} {fields}"
+            );
+            let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
+            assert_eq!(r.body["model"], sent["model"], "{project:?} {fields}");
+            assert_eq!(r.body["source"], sent["source"], "{project:?} {fields}");
+            assert!(
+                on.engine.chat_requests.lock().unwrap().is_empty(),
+                "{project:?} {fields}: the engine here answered"
+            );
+        }
+    }
+    // Under a mode that may route to the cloud a gone local model is refused (noevia#3556); a provider pick is not
+    // a local model, so it is relayed.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        for fields in PICKS {
+            on.node.hits.lock().unwrap().clear();
+            let (st, body) = per_chat_turn(&on, Some("prm"), fields).await;
+            assert_eq!(st, 503, "{mode} {fields}: {body}");
+            assert!(!on.node.hits.lock().unwrap().is_empty(), "{mode} {fields}");
+        }
+    }
+    // Switch off: the field is not read, and the turn is answered here as it always was.
+    let off = per_chat_front(false).await;
+    off.node.hits.lock().unwrap().clear();
+    let (st, sse) = per_chat_turn(&off, None, PICKS[0]).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(off.node.hits.lock().unwrap().is_empty());
+    assert_eq!(streamed_model(&off), "good");
+}
+
+/// #4104 / #4118 end-to-end native hysteresis & manual-precedence integration test:
+/// - Warm Smart absorbs Auto Fast precheck (kills removing the native hysteresis call).
+/// - Explicit manual pick always wins over the warm opposite model.
+/// - System One `decision_scores` reach `apply_warm_hysteresis` natively: borderline scores
+///   (`smart: 0.58, fast: 0.42`) stay on warm Fast, while strong scores (`smart: 0.90, fast: 0.10`)
+///   swap to Smart (kills passing `None` for `decision_scores`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_routing_warm_hysteresis_and_manual_precedence_4104() {
+    // Mock Laya System One service returning configurable `(selected, scores)` over the offered ids.
+    let next_scores: Arc<Mutex<(String, f64, f64)>> =
+        Arc::new(Mutex::new(("smart".to_owned(), 0.42, 0.58)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decision_addr = listener.local_addr().unwrap();
+    let scores_ref = Arc::clone(&next_scores);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let scores_ref = Arc::clone(&scores_ref);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let scores_ref = Arc::clone(&scores_ref);
+                    async move {
+                        let raw = req.collect().await.unwrap().to_bytes();
+                        let v: serde_json::Value =
+                            serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+                        let (sel, fast_s, smart_s) = scores_ref.lock().unwrap().clone();
+                        let mut score_map = serde_json::Map::new();
+                        if let Some(opts) = v.get("options").and_then(|o| o.as_array()) {
+                            for opt in opts {
+                                if let Some(id) = opt.get("id").and_then(|i| i.as_str()) {
+                                    let val = match id {
+                                        "fast" => fast_s,
+                                        "smart" => smart_s,
+                                        _ => 0.0,
+                                    };
+                                    score_map.insert(id.to_owned(), serde_json::json!(val));
+                                }
+                            }
+                        }
+                        let reply = serde_json::json!({
+                            "selected": sel,
+                            "scores": score_map,
+                        })
+                        .to_string();
+                        Ok::<_, std::io::Error>(json_res(200, reply))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let decision_url = format!("http://{decision_addr}");
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("COWORK_DECISION_URL", decision_url.as_str()),
+        ],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen-smart".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-fast".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast","smart":"qwen-smart"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"qa-hyst-auto","name":"QA Hyst Auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]},
+          {"id":"qa-hyst-manual","name":"QA Hyst Manual","routing":"manual","model":"qwen-fast","toolsMode":"manual","toolboxes":[],"files":[]}
+        ]}"#,
+    )
+    .unwrap();
+
+    // 1. Warm Smart + Auto simple precheck ("tell me a joke") -> stays on warm qwen-smart.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-1","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "Auto turn must stay native");
+    let absorbed_req = streamed_request(&f);
+    assert_eq!(
+        absorbed_req["model"].as_str(),
+        Some("qwen-smart"),
+        "warm Smart must absorb Auto Fast precheck instead of cold-swapping"
+    );
+    // #4118 M4: trivial Fast turn absorbed onto warm Smart keeps thinking off.
+    assert!(
+        !body.contains("thinkingCap"),
+        "absorbed trivial Fast turn on warm Smart must keep thinking off: {body}"
+    );
+
+    // 2. Explicit manual pick (qwen-fast) ALWAYS wins even while qwen-smart is warm.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-manual","chatId":"qa-hyst-2","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-fast"),
+        "explicit manual model pick must never be overridden by warm hysteresis"
+    );
+
+    // 3. Warm Fast + System One borderline score (smart 0.58 vs fast 0.42) -> stays on warm Fast.
+    *f.engine.served.lock().unwrap() = "qwen-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-smart".to_owned()];
+    f.engine.load_requests.lock().unwrap().clear();
+    *next_scores.lock().unwrap() = ("smart".to_owned(), 0.42, 0.58);
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-3","message":"QA synthetic: compare two short historical timelines cleanly","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-fast"),
+        "borderline System One margin (0.16 < 0.35) must stay on warm Fast"
+    );
+
+    // 4. Warm Fast + System One strong score (smart 0.90 vs fast 0.10) -> swaps to Smart.
+    *next_scores.lock().unwrap() = ("smart".to_owned(), 0.10, 0.90);
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-hyst-auto","chatId":"qa-hyst-4","message":"QA synthetic: compare two short historical timelines cleanly","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-smart"),
+        "strong System One margin (0.80 >= 0.35) must reach hysteresis and swap to Smart"
+    );
+}
+
+/// A chat role on a machine an administrator switched off answers on the local engine, and the turn's meta frame says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
+        [r#"{"version":1,"machines":[{"id":"m1","name":"Rock","address":"http://machine-a","enabled":false}],"assignments":{"chatSmart":{"machine":"m1","port":8080,"model":"synthetic-27b"}}}"#],
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","code":"good"}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-smart","message":"QA synthetic: explain step by step why the sky is blue","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""machineOff":{"role":"smart","machine":"Rock"}"#),
+        "{sse}"
+    );
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "answered here, not on Node or the machine"
+    );
+    // A role that is not on the machine says nothing.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-fast","message":"QA synthetic: hello there","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"fast""#), "{sse}");
+    assert!(!sse.contains("machineOff"), "{sse}");
+}
+
+/// #4160: a looping fake model in a web chat turn (detached/kept) cuts the loop, emits the trimmed
+/// text on the terminal `repetition_loop` error event so live view switches to it, and stores <= 2
+/// copies of the repeated unit plus the "stopped repeating" note so a reload matches live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_repetition_cut_trims_stored_message_and_reload_matches_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let sentence = "The quick brown fox jumps over the lazy dog.";
+    let unit = format!("{sentence} ");
+    let mut sse_chunks = String::new();
+    let chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&chunk("Summary:\n"));
+    for _ in 0..200 {
+        sse_chunks.push_str(&chunk(&unit));
+    }
+    sse_chunks.push_str("data: [DONE]\n\n");
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: summarize the harbour status.";
+    let history = f.user_dir.join("history-qa-4160-loop.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-loop",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    assert!(
+        !evs.iter().any(|e| e["type"] == "done"),
+        "repetition cut must not emit done: {sse}"
+    );
+    let err = evs
+        .iter()
+        .find(|e| e["type"] == "error" && e["code"] == "repetition_loop")
+        .unwrap_or_else(|| panic!("expected repetition_loop error event: {sse}"));
+    assert_eq!(
+        err["text"].as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING),
+        "{err}"
+    );
+    let live_trimmed = err["trimmedContent"]
+        .as_str()
+        .unwrap_or_else(|| panic!("repetition_loop error must carry trimmedContent: {err}"));
+    assert!(
+        live_trimmed.starts_with("Summary:\n"),
+        "clean prefix must stay: {live_trimmed:?}"
+    );
+    let live_copies = live_trimmed.matches(sentence).count();
+    assert!(
+        (1..=2).contains(&live_copies),
+        "live trimmed content must have 1..=2 copies of the unit, got {live_copies}: {live_trimmed:?}"
+    );
+
+    // Wait for the server-recorded reply to land in the stored transcript.
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        entries.len(),
+        2,
+        "stored transcript must hold user + assistant reply"
+    );
+    let stored = &entries[1];
+    let stored_content = stored["content"].as_str().unwrap_or("");
+    let stored_copies = stored_content.matches(sentence).count();
+    assert!(
+        (1..=2).contains(&stored_copies),
+        "stored message must have <= 2 copies of the repeated unit, got {stored_copies}"
+    );
+    assert_eq!(
+        stored_content, live_trimmed,
+        "stored content must match live trimmed content"
+    );
+    assert_eq!(stored["error"], true, "{stored}");
+    assert_eq!(
+        stored["failure"].as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING),
+        "{stored}"
+    );
+    assert!(stored.get("interrupted").is_none(), "{stored}");
+
+    // Reload via GET /api/chats/:id/history and confirm it matches live.
+    let (get_st, reloaded) = http_json(&f, "GET", "/api/chats/qa-4160-loop/history", None).await;
+    assert_eq!(get_st, 200, "{reloaded}");
+    let reloaded_reply = &reloaded["history"][1];
+    assert_eq!(
+        reloaded_reply["content"].as_str(),
+        Some(live_trimmed),
+        "reload must match live trimmed view"
+    );
+    assert_eq!(
+        reloaded_reply["failure"].as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING),
+        "reload must keep the stopped-repeating note"
+    );
+    assert!(
+        reloaded_reply["content"]
+            .as_str()
+            .unwrap()
+            .matches(sentence)
+            .count()
+            <= 2
+    );
+}
+
+/// #4160 acceptance: a 300-row CSV reply is legitimate structured data and must still save in full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_300_row_csv_saves_in_full_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let header = "date,item,qty,price,status,warehouse\n";
+    let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+    let expected_csv = format!("{header}{}", row.repeat(300));
+    let mut sse_chunks = String::new();
+    let chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-csv",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&chunk(header));
+    for _ in 0..300 {
+        sse_chunks.push_str(&chunk(row));
+    }
+    sse_chunks.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "qa-4160-csv",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "good",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 900, "total_tokens": 910 }
+        })
+    ));
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: output a 300-row CSV fixture.";
+    let history = f.user_dir.join("history-qa-4160-csv.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-csv",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    assert!(
+        evs.iter().any(|e| e["type"] == "done"),
+        "300-row CSV must complete cleanly without repetition cut: {sse}"
+    );
+    assert!(
+        !evs.iter().any(|e| e["type"] == "error"),
+        "300-row CSV must not emit error: {sse}"
+    );
+
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2);
+    let stored = entries[1]["content"].as_str().unwrap_or("");
+    assert_eq!(
+        stored.matches(row).count(),
+        300,
+        "all 300 CSV rows must save in full"
+    );
+    assert_eq!(stored, expected_csv);
+
+    let (get_st, reloaded) = http_json(&f, "GET", "/api/chats/qa-4160-csv/history", None).await;
+    assert_eq!(get_st, 200, "{reloaded}");
+    assert_eq!(
+        reloaded["history"][1]["content"].as_str(),
+        Some(expected_csv.as_str()),
+        "reloaded 300-row CSV must match full saved text"
+    );
+}
+
+/// #4160 (HIGH #1a): a 300-row CSV in answer content followed by a reasoning-channel loop cuts
+/// on the reasoning guard (`repetitionSource: "reasoning"`, no `trimmedContent`) and preserves
+/// all 300 CSV rows both in the streamed/saved transcript and on reload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_300_row_csv_plus_reasoning_loop_keeps_all_300_rows_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let header = "date,item,qty,price,status,warehouse\n";
+    let row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+    let expected_csv = format!("{header}{}", row.repeat(300));
+    let loop_thought = "Wait, let me double check the row checksum again. ";
+    let mut sse_chunks = String::new();
+    let content_chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-csv-r",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    let reasoning_chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-csv-r",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "reasoning_content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&content_chunk(header));
+    for _ in 0..300 {
+        sse_chunks.push_str(&content_chunk(row));
+    }
+    // 30 copies (~1,500 chars > 768-char reasoning bar) trip ONLY the reasoning guard.
+    for _ in 0..30 {
+        sse_chunks.push_str(&reasoning_chunk(loop_thought));
+    }
+    sse_chunks.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "qa-4160-csv-r",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "good",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+        })
+    ));
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: output a 300-row CSV fixture.";
+    let history = f.user_dir.join("history-qa-4160-csv-r.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-csv-r",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    let err = evs
+        .iter()
+        .find(|e| e["type"] == "error" && e["code"] == "repetition_loop")
+        .expect("reasoning loop must trigger repetition_loop cut");
+    assert_eq!(
+        err["repetitionSource"].as_str(),
+        Some("reasoning"),
+        "must identify reasoning guard: {err}"
+    );
+    assert!(
+        err.get("trimmedContent").is_none(),
+        "reasoning-loop cut must NOT emit trimmedContent: {err}"
+    );
+
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2);
+    let stored = entries[1]["content"].as_str().unwrap_or("");
+    assert_eq!(
+        stored.matches(row).count(),
+        300,
+        "reasoning-loop cut must keep all 300 CSV rows stored"
+    );
+    assert_eq!(stored, expected_csv);
+    assert_eq!(entries[1]["error"].as_bool(), Some(true));
+    assert_eq!(
+        entries[1]["failure"].as_str(),
+        Some(chat_turn::native::text::REPETITION_STOP_WARNING)
+    );
+
+    let (get_st, reloaded) = http_json(&f, "GET", "/api/chats/qa-4160-csv-r/history", None).await;
+    assert_eq!(get_st, 200, "{reloaded}");
+    assert_eq!(
+        reloaded["history"][1]["content"].as_str(),
+        Some(expected_csv.as_str()),
+        "reloaded message must keep all 300 CSV rows"
+    );
+}
+
+/// #4160 (HIGH #1b): a compound loop — 1,200-char unit x4 whose tail has 20x a 40-char line —
+/// must trim to 1-2 copies of the LONG unit (never under-trim only the 40-char tail).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_chat_compound_1200_char_loop_trims_to_single_long_unit_4160() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let short_line = "Status check ok for sector alpha-0001.\n";
+    let head = format!(
+        "Section report: {} ",
+        "detailed narrative sentence describing the full harbour dispatch summary. ".repeat(5)
+    );
+    let long_unit = format!("{head}\n{}", short_line.repeat(20));
+    assert!(
+        long_unit.len() >= 1150 && long_unit.len() <= 1300,
+        "long_unit len={}",
+        long_unit.len()
+    );
+
+    let mut sse_chunks = String::new();
+    let chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "qa-4160-compound",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "good",
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": text }, "finish_reason": null }]
+            })
+        )
+    };
+    sse_chunks.push_str(&chunk("Intro:\n"));
+    for _ in 0..5 {
+        sse_chunks.push_str(&chunk(&format!("{head}\n")));
+        for _ in 0..20 {
+            sse_chunks.push_str(&chunk(short_line));
+        }
+    }
+    sse_chunks.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "qa-4160-compound",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "good",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+        })
+    ));
+    *f.engine.stream_override.lock().unwrap() = Some(sse_chunks);
+
+    let prompt = "QA synthetic: summarize the sector report.";
+    let history = f.user_dir.join("history-qa-4160-compound.json");
+    std::fs::write(
+        &history,
+        serde_json::json!({ "history": [{ "role": "user", "content": prompt }] }).to_string(),
+    )
+    .unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-4160-compound",
+        "message": prompt,
+        "history": []
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let evs = events(&sse);
+    let err = evs
+        .iter()
+        .find(|e| e["type"] == "error" && e["code"] == "repetition_loop")
+        .expect("compound 1200-char loop must trigger repetition_loop cut");
+    assert_eq!(err["repetitionSource"].as_str(), Some("content"));
+    let trimmed = err["trimmedContent"]
+        .as_str()
+        .expect("content loop must emit trimmedContent");
+    let live_copies = trimmed.matches(head.as_str()).count();
+    assert!(
+        (1..=2).contains(&live_copies),
+        "trimmedContent must keep 1..=2 copies of the 1,200-char unit, got {live_copies}"
+    );
+
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2);
+    let stored = entries[1]["content"].as_str().unwrap_or("");
+    let stored_copies = stored.matches(head.as_str()).count();
+    assert!(
+        (1..=2).contains(&stored_copies),
+        "stored message must keep 1..=2 copies of the 1,200-char unit, got {stored_copies}"
+    );
+    assert_eq!(stored, trimmed);
+}
+
+/// #3627 acceptance: a 600,000-character message receives the `message_too_long` refusal and the
+/// HTTP response closes promptly (within a few seconds, with zero keep-alive heartbeats), while
+/// still saving the refusal on the kept path, skipping any pre-compaction checkpoint, and keeping
+/// the chat usable for the next short message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_600k_message_refuses_and_closes_stream_promptly_3627() {
+    const TOO_LONG: &str = "This message is too long for the loaded model";
+    let f = spawn_front(true, true, true, &[]).await;
+    let huge = "lorem ipsum ".repeat(50_000);
+    assert_eq!(huge.len(), 600_000);
+    let history = f.user_dir.join("history-qa-3627.json");
+    let saved = serde_json::json!({ "history": [{ "role": "user", "content": huge }] });
+    std::fs::write(&history, saved.to_string()).unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body = serde_json::json!({
+        "chatId": "qa-3627",
+        "message": huge,
+        "history": []
+    })
+    .to_string();
+
+    let started = std::time::Instant::now();
+    let (st, sse) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body),
+    )
+    .await
+    .expect("POST /api/chat for a 600k message must close within 5 seconds");
+    let elapsed = started.elapsed();
+
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "600k refusal stream took {elapsed:?}, expected < 5s"
+    );
+    assert!(
+        !sse.contains(": keep-alive"),
+        "terminal refusal must close before any heartbeat: {sse}"
+    );
+    let evs = events(&sse);
+    let error = evs
+        .iter()
+        .find(|e| e["type"] == "error")
+        .unwrap_or_else(|| panic!("no refusal event in {sse}"));
+    assert_eq!(error["code"], "message_too_long", "{error}");
+    assert!(
+        error["text"].as_str().unwrap_or("").starts_with(TOO_LONG),
+        "{error}"
+    );
+    assert!(
+        f.engine.chat_requests.lock().unwrap().is_empty(),
+        "no inference call may be made for a 600k refused message"
+    );
+
+    // No compaction checkpoint should have been written for a message that never fits.
+    for file in std::fs::read_dir(&f.user_dir).unwrap().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with("compaction-checkpoint-"),
+            "unexpected compaction checkpoint written for refused 600k message: {name}"
+        );
+    }
+
+    // #3627 HIGH #1: calling chat_detach::idle() (graceful shutdown) right after the client
+    // receives EOF must wait until drive_prepared finishes persisting the refusal.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        noevia_server::chat_detach::idle(),
+    )
+    .await
+    .expect("chat_detach::idle() must resolve promptly once persistence completes");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+    let entries = file["history"].as_array().unwrap().clone();
+    assert_eq!(
+        entries.len(),
+        2,
+        "kept refusal must ALREADY be stored by the time chat_detach::idle() returns"
+    );
+    assert_eq!(entries[1]["error"], true, "{:?}", entries[1]);
+    assert!(
+        entries[1]["failure"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with(TOO_LONG),
+        "{:?}",
+        entries[1]
+    );
+
+    // Follow-up short message succeeds without re-sending the 600k message.
+    let next_body = serde_json::json!({
+        "chatId": "qa-3627",
+        "message": "QA synthetic: short follow-up",
+        "history": [{ "role": "user", "content": huge }]
+    })
+    .to_string();
+    let (next_st, next_sse) =
+        post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &next_body).await;
+    assert_eq!(next_st, 200, "{next_sse}");
+    assert!(
+        events(&next_sse).iter().any(|e| e["type"] == "done"),
+        "{next_sse}"
+    );
+}
+
+/// #3635: explicit think/reason prompts in Auto override Auto->Fast thinking-off, while plain short
+/// prompts keep unchanged Fast behaviour, and admin reasoning_effort_default caps still apply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_fast_explicit_think_overrides_thinking_off_3635() {
+    // Mock System One always returning `fast` so we exercise the override even when the decision
+    // model judges a short prompt as Fast.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decision_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                    let _ = req.collect().await;
+                    let reply = serde_json::json!({
+                        "selected": "fast",
+                        "scores": { "fast": 0.92, "smart": 0.08 },
+                    })
+                    .to_string();
+                    Ok::<_, std::io::Error>(json_res(200, reply))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let decision_url = format!("http://{decision_addr}");
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("COWORK_DECISION_URL", decision_url.as_str()),
+        ],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-smart".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast","smart":"qwen-smart"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-3635-auto","name":"QA 3635 Auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]}]}"#,
+    )
+    .unwrap();
+
+    // 1. Explicit think prompt -> promoted to Smart with thinking ON (no enable_thinking:false)
+    // and server thinkingCap applied.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-3635-auto","chatId":"qa-3635-1","message":"12+7, think it through","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    assert_eq!(req["model"].as_str(), Some("qwen-smart"), "{req}");
+    assert_ne!(
+        req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+        Some(false),
+        "explicit think must keep thinking enabled: {req}"
+    );
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "thinking cap must still apply: {sse}"
+    );
+
+    // 2. Admin reasoning_effort_default=low still caps explicit think turns at low effort.
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('reasoning_effort_default','low')",
+        [],
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-3635-auto","chatId":"qa-3635-2","message":"12+7, think it through","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    assert_eq!(req["model"].as_str(), Some("qwen-smart"), "{req}");
+    assert_ne!(
+        req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+        Some(false),
+        "{req}"
+    );
+    assert!(
+        sse.contains(r#""reasoningEffort":"low""#),
+        "admin default cap applies: {sse}"
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":512"#),
+        "low thinking cap applies: {sse}"
+    );
+
+    // 3. Plain short prompt and casual "What do you think?" -> unchanged Fast thinking-off.
+    for (chat_id, msg) in [
+        ("qa-3635-3", "Say hello"),
+        ("qa-3635-4", "What do you think?"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-auto",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(req["model"].as_str(), Some("qwen-fast"), "{msg}: {req}");
+        assert_eq!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: Fast must keep enable_thinking:false: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            !sse.contains(r#""thinkingCap":"#),
+            "{msg}: no thinkingCap when thinking off: {sse}"
+        );
+    }
+}
+
+/// #3635 follow-up: Fast-only workspace (no Smart role configured) keeps thinking ON for explicit
+/// think requests even on a nativeThinking Qwen3.5 model, while negations (straight and curly
+/// apostrophes) and brainstorming "let's think of a name" stay Fast with enable_thinking:false.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_fast_only_workspace_explicit_think_and_negations_3635() {
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    *f.engine.served.lock().unwrap() = "qwen3.5-9b-fast".to_owned();
+    *f.engine.extra.lock().unwrap() = Vec::new();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen3.5-9b-fast"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-3635-fast-only","name":"QA 3635 Fast Only","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]}]}"#,
+    )
+    .unwrap();
+
+    // 1. Explicit think (and curly apostrophe "Let’s think about this") keeps thinking ON on Fast.
+    for (chat_id, msg) in [
+        ("qa-3635-fo-1", "12+7, think it through"),
+        ("qa-3635-fo-2", "Let\u{2019}s think about this: 12+7"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-fast-only",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(
+            req["model"].as_str(),
+            Some("qwen3.5-9b-fast"),
+            "{msg}: {req}"
+        );
+        assert_ne!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: Fast-only explicit think must keep thinking enabled: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            sse.contains(r#""thinkingCap":"#),
+            "{msg}: thinkingCap must apply when thinking stays enabled: {sse}"
+        );
+    }
+
+    // 2. Negations (straight & curly apostrophes), "without thinking", and "let's think of a name"
+    // stay Fast with enable_thinking:false.
+    for (chat_id, msg) in [
+        ("qa-3635-fo-3", "don't think it through, just say 19"),
+        ("qa-3635-fo-4", "don\u{2019}t think it through, just say 19"),
+        ("qa-3635-fo-5", "no need to think hard: 12+7"),
+        ("qa-3635-fo-6", "12+7 without thinking"),
+        ("qa-3635-fo-7", "let\u{2019}s think of a name for a cat"),
+    ] {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let body_json = serde_json::json!({
+            "projectId": "qa-3635-fast-only",
+            "chatId": chat_id,
+            "message": msg,
+            "history": [],
+        })
+        .to_string();
+        let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body_json).await;
+        assert_eq!(st, 200, "{msg}: {sse}");
+        let req = streamed_request(&f);
+        assert_eq!(
+            req["model"].as_str(),
+            Some("qwen3.5-9b-fast"),
+            "{msg}: {req}"
+        );
+        assert_eq!(
+            req["chat_template_kwargs"]["enable_thinking"].as_bool(),
+            Some(false),
+            "{msg}: negated/brainstorming prompt must stay Fast thinking-off: {req}"
+        );
+        assert!(sse.contains(r#""route":"fast""#), "{msg}: {sse}");
+        assert!(
+            !sse.contains(r#""thinkingCap":"#),
+            "{msg}: no thinkingCap when thinking off: {sse}"
+        );
+    }
+}
+
+/// #4031: regular chat system prompt derives its tool manifest from the actual bound tools and
+/// states plainly when no code-execution tool is bound; a short coding reply keeps full thinkingCap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regular_chat_grounding_manifest_derived_from_bound_tools_4031() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-4031-regular","message":"Write a 10-line Python function parse_semver(s) returning (major, minor, patch) or raising ValueError, plus 3 assert tests. Can you execute Python right now to run those asserts, or only write code?","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let req = streamed_request(&f);
+    let sys = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"].as_str() == Some("system"))
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        sys.contains("Tools bound for this turn:"),
+        "system prompt must list exact bound tools: {sys}"
+    );
+    assert!(
+        sys.contains("get_current_time"),
+        "regular chat core tool must appear in manifest: {sys}"
+    );
+    assert!(
+        sys.contains(chat_prepare::identity::NO_CODE_EXEC_LINE),
+        "must state plainly no code-execution tool is bound: {sys}"
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":2048"#),
+        "short coding prompt at default effort must get full 2048 thinkingCap: {sse}"
+    );
+    assert!(
+        !sse.contains("Thinking reached its budget"),
+        "short reply must not trigger thinking-budget exhaustion: {sse}"
+    );
+}
+
+/// #3546: native QA chat title saves (both server-created project chats with "New task" and
+/// free chats with derived titles) must land on disk BEFORE the `POST /api/chat` stream ends,
+/// with zero post-stream polling required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qa_chat_titles_persist_before_stream_close_3546() {
+    let f = spawn_front(true, true, true, &[("NOEVIA_RUST_CHAT_SAVES", "1")]).await;
+    // Warm-up so the loaded model is adopted.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"message":"QA warm up","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+
+    // 1. Server-created project chat (starts as "New task") — title must be on disk at stream EOF.
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        r#"{"projects":[{"id":"p-3546","name":"QA 3546","instructions":"","chats":[{"id":"qa-pre","title":"New task","updatedAt":1,"preview":""}]}]}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"p-3546","message":"QA 3546 new project chat prompt","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let projects_now =
+        js_json::wtf16::parse(&std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap())
+            .unwrap();
+    let js_json::JValue::Arr(projs) = projects_now.get("projects") else {
+        panic!("projects");
+    };
+    let js_json::JValue::Arr(p_chats) = projs[0].get("chats") else {
+        panic!("chats");
+    };
+    assert_eq!(
+        p_chats[0].get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "server-created project chat must already be titled at stream EOF without polling"
+    );
+
+    // 2. Pre-created project chat carrying "New task" placeholder — replaced by stream EOF.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"p-3546","chatId":"qa-pre","message":"QA 3546 pre-created project chat","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let projects_now =
+        js_json::wtf16::parse(&std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap())
+            .unwrap();
+    let js_json::JValue::Arr(projs) = projects_now.get("projects") else {
+        panic!("projects");
+    };
+    let js_json::JValue::Arr(p_chats) = projs[0].get("chats") else {
+        panic!("chats");
+    };
+    let pre = p_chats
+        .iter()
+        .find(|c| c.get("id").as_str() == Some("qa-pre"))
+        .expect("qa-pre present");
+    assert_eq!(
+        pre.get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "pre-created New task project chat must be titled at stream EOF without polling"
+    );
+
+    // 3. Free chat starting with its derived title — replaced by stream EOF.
+    let free_prompt = "QA 3546 free chat prompt";
+    std::fs::write(
+        f.user_dir.join(server_projects::chats::FREE_CHATS_FILE),
+        format!(r#"[{{"id":"qa-free-3546","title":"{free_prompt}","updatedAt":1}}]"#),
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        &format!(r#"{{"chatId":"qa-free-3546","message":"{free_prompt}","history":[]}}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let free_now = js_json::wtf16::parse(
+        &std::fs::read_to_string(f.user_dir.join(server_projects::chats::FREE_CHATS_FILE)).unwrap(),
+    )
+    .unwrap();
+    let js_json::JValue::Arr(free_list) = free_now else {
+        panic!("free list");
+    };
+    assert_eq!(
+        free_list[0].get("title").as_str(),
+        Some("QA Synthetic Title"),
+        "free chat must already be titled at stream EOF without polling"
+    );
 }

@@ -38,9 +38,12 @@ use js_json::JValue;
 use crate::cap::remaining_cap;
 use crate::effort::Rejected;
 use crate::egress::Egress;
-use crate::gate::{Call, RecentWrites, Tools};
+use crate::gate::{
+    Call, Outcome, ParallelPreflight, PreparedParallel, RecentWrites, RefusedParallel, Tools,
+};
 use crate::host::Host;
 use crate::js;
+use crate::parallel::{self, ParallelConfig, ParallelOutcome, Segment};
 use crate::prepared::Prepared;
 use crate::round::{Exchange, Round, Slot};
 use crate::skills::Skills;
@@ -49,7 +52,7 @@ use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
-use stream::StreamEnd;
+use stream::{RepetitionSource, StreamEnd};
 pub use text::*;
 
 /// State the executor keeps per process, as Node keeps it per module (see rust-chat-native.cjs).
@@ -62,6 +65,8 @@ pub struct Process {
     preparing: Mutex<HashSet<String>>,
     /// Title requests per chat (#1785).
     titles: Mutex<AttemptCounter>,
+    /// Bounded concurrency and per-call timeout configuration for read-only tool batches.
+    parallel: ParallelConfig,
 }
 
 impl Default for Process {
@@ -72,11 +77,24 @@ impl Default for Process {
             loads: Mutex::default(),
             preparing: Mutex::default(),
             titles: Mutex::new(AttemptCounter::new(title::MAX_ATTEMPTS, title::MAX_CHATS)),
+            parallel: ParallelConfig::default(),
         }
     }
 }
 
 impl Process {
+    /// Override the parallel tool-call execution settings for this process.
+    #[must_use]
+    pub fn with_parallel(mut self, parallel: ParallelConfig) -> Self {
+        self.parallel = parallel;
+        self
+    }
+
+    /// Current parallel tool-call execution settings.
+    #[must_use]
+    pub fn parallel_config(&self) -> ParallelConfig {
+        self.parallel
+    }
     /// chat-context.cjs `expectedLoadSeconds`: the median of the last five loads, at least 1 s.
     fn expected_load_seconds(&self, model: &str) -> Option<f64> {
         let loads = self.loads.lock().ok()?;
@@ -317,6 +335,8 @@ struct Rounds {
     tools_off: bool,
     final_pass: bool,
     announced_retried: bool,
+    /// #3567: one retry per reply when the model echoes the user's message word for word.
+    echo_retried: bool,
     paused: bool,
     applied: Vec<(String, Option<String>)>,
     gathered: Vec<String>,
@@ -611,6 +631,7 @@ impl<H: Host> Turn<'_, H> {
         let tool = self.p.gate_tool.as_deref()?;
         (!s.prefetched
             && !s.tools_off
+            && !s.echo_retried
             && round == 0
             && s.tools
                 .iter()
@@ -626,6 +647,7 @@ impl<H: Host> Turn<'_, H> {
                 narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -658,6 +680,7 @@ impl<H: Host> Turn<'_, H> {
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -703,6 +726,7 @@ impl<H: Host> Turn<'_, H> {
             tools_off: false,
             final_pass: false,
             announced_retried: false,
+            echo_retried: false,
             paused: false,
             applied: Vec::new(),
             gathered: Vec::new(),
@@ -806,7 +830,17 @@ impl<H: Host> Turn<'_, H> {
         let mut round: i32 = 0;
         loop {
             // #844: a held tool result never goes on to the cloud model (chat.cjs's loop condition `!cloudHold`).
-            if round >= if s.final_pass { 4 } else { 3 } || host.left() || gate.held().is_some() {
+            // #4108: allow the single #948 markup_cut retry on round 4 when round 3's final_pass emitted raw tool markup.
+            let round_limit = if s.final_pass {
+                if s.markup_retried {
+                    5
+                } else {
+                    4
+                }
+            } else {
+                3
+            };
+            if round >= round_limit || host.left() || gate.held().is_some() {
                 break;
             }
             // chat.cjs: `new Map([...toolRoutes, ...nextToolRoutes])` (the widened list's routes win from here).
@@ -873,8 +907,9 @@ impl<H: Host> Turn<'_, H> {
                 Err(e) => {
                     if !host.left() {
                         host.emit(&unreachable(&e));
+                        return Ended::Error;
                     }
-                    break;
+                    return Ended::Left;
                 }
             };
             // #1002: the engine refused the tools for the model's template: once more without them.
@@ -902,8 +937,9 @@ impl<H: Host> Turn<'_, H> {
                     Err(e) => {
                         if !host.left() {
                             host.emit(&unreachable(&e));
+                            return Ended::Error;
                         }
-                        break;
+                        return Ended::Left;
                     }
                 };
                 // #1015: remembered only when dropping the tools is what fixed it.
@@ -914,7 +950,9 @@ impl<H: Host> Turn<'_, H> {
             // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
             // or a call, a call the model writes anyway comes back as text and goes through the check.
             self.markup = None;
-            if !offers_any(&body) && (!p.tools.is_empty() || holds_calls(&s.messages)) {
+            if !offers_any(&body)
+                && (!p.tools.is_empty() || holds_calls(&s.messages) || s.markup_retried)
+            {
                 if s.markers.is_none() {
                     s.markers = Some(host.tool_call_markers(&p.model).await);
                 }
@@ -933,17 +971,27 @@ impl<H: Host> Turn<'_, H> {
                     continue;
                 }
                 if is_overflow && s.overflow_resumes >= MAX_OVERFLOW_RESUMES {
-                    host.emit(&event("error", vec![("text", js::s(OVERFLOW_EXHAUSTED_TEXT))]));
+                    host.emit(&event(
+                        "error",
+                        vec![("text", js::s(OVERFLOW_EXHAUSTED_TEXT))],
+                    ));
                 } else {
                     host.emit(
-                        &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
+                        &provider_failure(answer.status, &answer.headers, &detail, false)
+                            .into_event(),
                     );
                 }
-                break;
+                return Ended::Error;
             };
             let mut current = Round::new(started);
             match self
-                .read_stream(stream_body, &answer.built, &mut current)
+                .read_stream(
+                    stream_body,
+                    &answer.built,
+                    &mut current,
+                    &mut s.markers,
+                    s.markup_retried,
+                )
                 .await
             {
                 StreamEnd::Done => {}
@@ -964,6 +1012,48 @@ impl<H: Host> Turn<'_, H> {
                     }
                     s.last = current;
                     break;
+                }
+                // Cut off by the repetition guard (#4031): trim repeated tail, settle markup, mark any
+                // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
+                // error (so detached/Diary turns are not saved as complete and no title is generated),
+                // and return Ended::Error without running retries/needs_final or close().
+                StreamEnd::Repetition(source) => {
+                    self.settle_markup(&mut current);
+                    let source_tag = match source {
+                        RepetitionSource::Content => {
+                            current.content =
+                                crate::repetition::trim_repeated_content_tail(&current.content);
+                            current.has_content = js::has_text(&current.content);
+                            "content"
+                        }
+                        RepetitionSource::Reasoning => "reasoning",
+                    };
+                    for (i, slot) in &current.tool_calls {
+                        host.emit(&event(
+                            "tool_result",
+                            vec![
+                                ("index", js::n(self.exchange.tool_offset + i)),
+                                ("name", js::s(slot.name.clone())),
+                                (
+                                    "text",
+                                    js::s(
+                                        "Not run: the reply stopped because it started repeating.",
+                                    ),
+                                ),
+                                ("notRun", JValue::Bool(true)),
+                            ],
+                        ));
+                    }
+                    let mut fields = vec![
+                        ("text", js::s(REPETITION_STOP_WARNING)),
+                        ("code", js::s("repetition_loop")),
+                        ("repetitionSource", js::s(source_tag)),
+                    ];
+                    if source == RepetitionSource::Content {
+                        fields.push(("trimmedContent", js::s(current.content.clone())));
+                    }
+                    host.emit(&event("error", fields));
+                    return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
@@ -990,26 +1080,29 @@ impl<H: Host> Turn<'_, H> {
                         text
                     };
                     host.emit(&event("error", vec![("text", js::s(notice))]));
-                    s.last = current;
-                    break;
+                    return Ended::Error;
                 }
             }
-            if !current.saw_anything {
-                // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
-                // on the final pass too, as there).
-                let forced = self.forced(&s, round);
-                self.fallback(
-                    &body,
-                    cap,
-                    self.offers_tools(&s).then_some(s.tools.as_slice()),
-                    forced.as_deref(),
-                    &mut current,
-                )
-                .await;
+            if !current.saw_anything && !current.finish_reason_length {
+                // #4031 r3: match chat.cjs:2686 — never re-attach tools on a final_pass fallback.
+                // #4108: if an empty forced answer armed self.markup on a round whose fallback
+                // re-offers tools, disarm it so fallback is not guarded while tools are active.
+                let fallback_tools =
+                    (!s.final_pass && self.offers_tools(&s)).then_some(s.tools.as_slice());
+                if fallback_tools.is_some() {
+                    self.markup = None;
+                }
+                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
+                if self
+                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await
+                {
+                    return Ended::Error;
+                }
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
-            s.spent_chars += js::len(&current.reasoning) as u64;
+            s.spent_chars = s.spent_chars.saturating_add(current.budget_reasoning_chars);
             if let Some(first) = current.first_token_ms {
                 self.stages.add(&format!("round{round}.first"), first);
             }
@@ -1025,7 +1118,26 @@ impl<H: Host> Turn<'_, H> {
                         vec![("text", js::s(current.content.clone()))],
                     ));
                 }
-                with_user_note(&mut s.messages, self.helpers.final_answer_note);
+                // #4146: only mention tool results / citations when a tool exchange or prefetch
+                // actually ran; on a round-0 forced answer (thinking cap or reasoning repetition)
+                // before any tool ran, ask for a direct plain-text answer instead.
+                let had_tool_exchange = s.prefetched
+                    || holds_calls(&s.messages)
+                    || s.messages
+                        .iter()
+                        .any(|m| m.get("role").as_str() == Some("tool"));
+                // #4108: remove prior assistant(tool_calls) + role:tool messages before retrying
+                // the no-tools final pass so the model's chat template does not re-render
+                // <tool_call> markup right above the prompt and invite another raw call.
+                fold_tool_exchanges(&mut s.messages);
+                let retry_note = if had_tool_exchange {
+                    self.helpers.final_answer_note
+                } else {
+                    PLAIN_FINAL_ANSWER_NOTE
+                };
+                if !ends_with_user_note(&s.messages, retry_note) {
+                    with_user_note(&mut s.messages, retry_note);
+                }
                 s.final_pass = true;
                 s.changed = true;
                 let mut kept = Round::new(host.now_ms());
@@ -1124,6 +1236,32 @@ impl<H: Host> Turn<'_, H> {
                 }
                 self.exchange.tool_offset += next_offset(&current.tool_calls);
                 current.tool_calls.clear();
+            }
+            // #3567: never return a reply that repeats the user's message word for word (seen on
+            // Auto after a decision-model timeout). Move the echoed stream into narration, ask once
+            // for a direct answer, and if the retry still echoes, replace it with a plain retry notice.
+            if current.tool_calls.is_empty()
+                && current.saw_anything
+                && !host.left()
+                && crate::echo::is_user_message_echo(&current.content, &p.message)
+            {
+                host.emit(&event(
+                    "preamble",
+                    vec![("text", js::s(current.content.clone()))],
+                ));
+                if !s.echo_retried {
+                    s.echo_retried = true;
+                    with_user_note(&mut s.messages, crate::echo::ECHO_RETRY_NOTE);
+                    s.changed = true;
+                    s.last = Round::new(host.now_ms());
+                    continue;
+                }
+                let note = crate::echo::ECHO_FALLBACK_NOTE.to_string();
+                host.emit(&event("delta", vec![("text", js::s(note.clone()))]));
+                current.content = note;
+                current.has_content = true;
+                s.last = current;
+                break;
             }
             let calls = current.tool_calls.len();
             if calls > 0 {
@@ -1314,13 +1452,16 @@ impl<H: Host> Turn<'_, H> {
 
     /// A round's calls: their arguments and ids settled, the narration kept, then each through the gate.
     async fn run_calls(&mut self, gate: &mut Tools<'_>, round: &mut Round, s: &mut Rounds) {
-        let p = self.p;
         let host = self.host;
         for (_, slot) in round.tool_calls.iter_mut() {
             slot.args = if slot.too_large {
                 "{}".to_string()
             } else {
-                (self.helpers.clean_search_args)(&slot.name, &slot.args)
+                crate::gate::clean_schedule_args(
+                    &slot.name,
+                    &(self.helpers.clean_search_args)(&slot.name, &slot.args),
+                )
+                .into_owned()
             };
         }
         // Every call needs a unique id: the first real one stays, missing, oversized or repeated ones are made.
@@ -1376,63 +1517,232 @@ impl<H: Host> Turn<'_, H> {
             ("tool_calls", JValue::Arr(calls)),
         ]));
         s.changed = true;
-        for (i, c) in &round.tool_calls {
-            if host.left() {
-                break;
-            }
-            // Roadmap E: the routed list's more_tools widens to the project's whole selection, once.
-            if c.name == "more_tools" && !c.too_large {
-                if let Some(widen) = &p.widen {
-                    let reply = self.more_tools(s, gate, widen);
-                    // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
-                    // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
-                    // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
-                    host.emit(&event(
-                        "tool_result",
-                        vec![
-                            ("index", js::n(self.exchange.tool_offset + i)),
-                            ("name", js::s(c.name.clone())),
-                            ("text", js::s(crate::client_result::head_units(&reply, 300))),
-                        ],
-                    ));
-                    s.messages.push(js::obj([
-                        ("role", js::s("tool")),
-                        ("tool_call_id", c.id.clone()),
-                        ("content", js::s(reply)),
-                    ]));
-                    continue;
-                }
-            }
-            let call = Call {
+        let round_calls: Vec<Call> = round
+            .tool_calls
+            .iter()
+            .map(|(i, c)| Call {
                 index: *i,
                 id: c.id.clone(),
                 name: c.name.clone(),
                 args: c.args.clone(),
                 too_large: c.too_large,
-            };
-            let tool_started = host.now_ms();
-            let outcome = gate.call(host, &call, self.exchange.tool_offset).await;
-            self.stages
-                .add(&format!("tool.{}", c.name), host.now_ms() - tool_started);
-            s.round_wrote |= outcome.wrote;
-            host.emit(&outcome.event);
-            s.messages.push(outcome.message);
-            // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
-            gate.hold(host, &call.name, &outcome.result);
-            if let Some(result) = &outcome.read {
-                self.skills.note_read(host, &call.args, result).await;
+            })
+            .collect();
+        if round_calls.len() <= 1 {
+            if let Some(call) = round_calls.first() {
+                self.run_single_call(gate, s, call, None).await;
             }
-            // A skills bridge without an answer: no later call is asked (skills.rs).
-            if self.skills.failed() {
+            return;
+        }
+        let effective_concurrency = if self.skills.has_pending_read_candidates() {
+            1
+        } else {
+            self.process.parallel.max_concurrency
+        };
+        let segments = parallel::plan_segments(round_calls.len(), effective_concurrency, |idx| {
+            let call = round_calls.get(idx)?;
+            if call.name == "more_tools" {
+                return None;
+            }
+            gate.parallel_key(host, call)
+        });
+        for segment in segments {
+            if host.left() || self.skills.failed() {
                 break;
             }
-            if let Some(a) = outcome.applied {
-                s.applied.push(a);
-            }
-            for link in outcome.links {
-                if !s.gathered.contains(&link) {
-                    s.gathered.push(link);
+            match segment {
+                Segment::Sequential(idx) => {
+                    if let Some(call) = round_calls.get(idx) {
+                        self.run_single_call(gate, s, call, None).await;
+                    }
                 }
+                Segment::Parallel(indices) => {
+                    self.run_parallel_segment(gate, s, &round_calls, &indices)
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn run_single_call(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        call: &Call,
+        prechecked_policy: Option<String>,
+    ) {
+        let host = self.host;
+        if host.left() {
+            return;
+        }
+        // Roadmap E: the routed list's more_tools widens to the project's whole selection, once.
+        if call.name == "more_tools" && !call.too_large {
+            if let Some(widen) = &self.p.widen {
+                let reply = self.more_tools(s, gate, widen);
+                // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
+                // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
+                // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
+                host.emit(&event(
+                    "tool_result",
+                    vec![
+                        ("index", js::n(self.exchange.tool_offset + call.index)),
+                        ("name", js::s(call.name.clone())),
+                        ("text", js::s(crate::client_result::head_units(&reply, 300))),
+                    ],
+                ));
+                s.messages.push(js::obj([
+                    ("role", js::s("tool")),
+                    ("tool_call_id", call.id.clone()),
+                    ("content", js::s(reply)),
+                ]));
+                return;
+            }
+        }
+        let tool_started = host.now_ms();
+        let outcome = gate
+            .call_with_policy(host, call, self.exchange.tool_offset, prechecked_policy)
+            .await;
+        self.stages
+            .add(&format!("tool.{}", call.name), host.now_ms() - tool_started);
+        self.apply_outcome(gate, s, &call.name, &call.args, outcome)
+            .await;
+    }
+
+    async fn run_parallel_segment(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        round_calls: &[Call],
+        indices: &[usize],
+    ) {
+        enum Stopper {
+            Refused(Box<RefusedParallel>),
+            Fallback(usize, Option<String>),
+        }
+
+        let host = self.host;
+        let chunk_limit = self.process.parallel.max_concurrency.max(1);
+        let mut pos = 0;
+        while pos < indices.len() {
+            if host.left() || self.skills.failed() {
+                return;
+            }
+            let mut ready: Vec<PreparedParallel> = Vec::new();
+            let mut providers: Vec<String> = Vec::new();
+            let mut stopper: Option<Stopper> = None;
+            while ready.len() < chunk_limit {
+                let Some(&call_idx) = indices.get(pos) else {
+                    break;
+                };
+                let Some(call) = round_calls.get(call_idx) else {
+                    pos += 1;
+                    continue;
+                };
+                // Calls to one web provider run one at a time, so the chunk ends before the next
+                // one: its gates are read when it is about to run, not while it waits.
+                let provider = gate.provider_key(&call.name);
+                if provider.as_ref().is_some_and(|p| providers.contains(p)) {
+                    break;
+                }
+                pos += 1;
+                match gate.preflight_parallel(host, call).await {
+                    ParallelPreflight::Ready(prep) => {
+                        providers.extend(provider);
+                        ready.push(*prep);
+                    }
+                    ParallelPreflight::Refused(refusal) => {
+                        stopper = Some(Stopper::Refused(refusal));
+                        break;
+                    }
+                    ParallelPreflight::FallbackSequential(policy) => {
+                        stopper = Some(Stopper::Fallback(call_idx, policy));
+                        break;
+                    }
+                }
+            }
+
+            let ran_batch = !ready.is_empty();
+            if ran_batch {
+                let runs = ready.iter().map(|prep| prep.run.clone()).collect();
+                let mut batch = parallel::Batch::new(host, runs, self.process.parallel);
+                let mut waiting: Vec<Option<PreparedParallel>> =
+                    ready.into_iter().map(Some).collect();
+                // Each result is committed as soon as it and the calls before it are in; a Stop
+                // commits whatever had finished.
+                while let Some((slot, parallel_outcome)) = batch.next().await {
+                    let Some(prep) = waiting.get_mut(slot).and_then(Option::take) else {
+                        continue;
+                    };
+                    let elapsed_ms = match &parallel_outcome {
+                        ParallelOutcome::Completed { elapsed_ms, .. }
+                        | ParallelOutcome::TimedOut { elapsed_ms, .. } => *elapsed_ms,
+                        ParallelOutcome::Cancelled => 0.0,
+                    };
+                    let call_name = prep.call.name.clone();
+                    let call_args = prep.call.args.clone();
+                    self.stages.add(&format!("tool.{call_name}"), elapsed_ms);
+                    let outcome = gate.commit_parallel(
+                        host,
+                        prep,
+                        parallel_outcome,
+                        self.exchange.tool_offset,
+                    );
+                    self.apply_outcome(gate, s, &call_name, &call_args, outcome)
+                        .await;
+                }
+                if batch.cancelled() {
+                    return;
+                }
+            }
+            if host.left() {
+                return;
+            }
+
+            match stopper {
+                Some(Stopper::Refused(refusal)) => {
+                    let (name, args) = (refusal.call.name.clone(), refusal.call.args.clone());
+                    self.stages.add(&format!("tool.{name}"), 0.0);
+                    let outcome = gate.commit_refusal(host, *refusal, self.exchange.tool_offset);
+                    self.apply_outcome(gate, s, &name, &args, outcome).await;
+                }
+                Some(Stopper::Fallback(call_idx, policy)) if !self.skills.failed() => {
+                    if let Some(call) = round_calls.get(call_idx) {
+                        // A policy read before a batch ran may be old by now.
+                        let policy = policy.filter(|_| !ran_batch);
+                        self.run_single_call(gate, s, call, policy).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn apply_outcome(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        call_name: &str,
+        call_args: &str,
+        outcome: Outcome,
+    ) {
+        let host = self.host;
+        s.round_wrote |= outcome.wrote;
+        host.emit(&outcome.event);
+        s.messages.push(outcome.message);
+        // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
+        gate.hold(host, call_name, &outcome.result);
+        if let Some(result) = &outcome.read {
+            self.skills.note_read(host, call_args, result).await;
+        }
+        if self.skills.failed() {
+            return;
+        }
+        if let Some(a) = outcome.applied {
+            s.applied.push(a);
+        }
+        for link in outcome.links {
+            if !s.gathered.contains(&link) {
+                s.gathered.push(link);
             }
         }
     }
@@ -1664,6 +1974,13 @@ impl<H: Host> Turn<'_, H> {
             ));
         } else if !s.paused && !s.last.has_content && js::has_text(&s.last.reasoning) {
             host.emit(&event("delta", vec![("text", js::s(REASONING_ONLY_NOTE))]));
+        } else if !s.paused && !s.last.has_content && s.last.finish_reason_length {
+            let note = if p.effort == "low" {
+                LENGTH_EMPTY_LOW_NOTE
+            } else {
+                LENGTH_EMPTY_NOTE
+            };
+            host.emit(&event("delta", vec![("text", js::s(note))]));
         }
         host.emit(&event(
             "telemetry",
@@ -1769,12 +2086,12 @@ impl<H: Host> Turn<'_, H> {
 }
 
 /// #948: whether a request body offers any tool.
-fn offers_any(body: &JValue) -> bool {
+pub(super) fn offers_any(body: &JValue) -> bool {
     matches!(body.get("tools"), JValue::Arr(t) if !t.is_empty())
 }
 
 /// #948: whether the conversation holds an assistant tool call (a template renders it in its call markup).
-fn holds_calls(messages: &[JValue]) -> bool {
+pub(super) fn holds_calls(messages: &[JValue]) -> bool {
     messages
         .iter()
         .any(|m| matches!(m.get("tool_calls"), JValue::Arr(c) if !c.is_empty()))
@@ -1831,6 +2148,149 @@ fn fold_prefetch(messages: &mut Vec<JValue>) {
     };
     messages.truncate(n - 2);
     with_user_note(messages, &text);
+}
+
+/// Extracts plain text from either a string or a structured content-parts array (`[{ type: "text", text }]`).
+fn extract_message_text(content: &JValue) -> Option<String> {
+    match content {
+        JValue::Str(s) if js::has_text(s) => Some(s.clone()),
+        JValue::Arr(parts) => {
+            let mut joined = String::new();
+            for part in parts {
+                let piece = match part {
+                    JValue::Str(s) => Some(s.as_str()),
+                    JValue::Obj(_) => part.get("text").as_str(),
+                    _ => None,
+                };
+                if let Some(t) = piece.filter(|t| js::has_text(t)) {
+                    if !joined.is_empty() {
+                        joined.push('\n');
+                    }
+                    joined.push_str(t);
+                }
+            }
+            (!joined.is_empty()).then_some(joined)
+        }
+        _ => None,
+    }
+}
+
+/// Returns true when the last message is a `user` turn whose trailing text already equals/ends with `note`.
+fn ends_with_user_note(messages: &[JValue], note: &str) -> bool {
+    let Some(last) = messages.last() else {
+        return false;
+    };
+    if last.get("role").as_str() != Some("user") {
+        return false;
+    }
+    match last.get("content") {
+        JValue::Str(s) => s.trim_end().ends_with(note),
+        JValue::Arr(parts) => parts
+            .iter()
+            .rev()
+            .find_map(|p| p.get("text").as_str())
+            .is_some_and(|t| t.trim_end().ends_with(note)),
+        _ => false,
+    }
+}
+
+/// Pushes an `assistant` text turn, coalescing with a preceding `assistant` turn if one exists so
+/// strict role-alternating templates never receive consecutive `assistant` messages.
+fn push_assistant_merged(messages: &mut Vec<JValue>, text: String) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").as_str() == Some("assistant") {
+            if let Some(prev) = last.get("content").as_str() {
+                let merged = if prev.is_empty() {
+                    text
+                } else {
+                    format!("{prev}\n\n{text}")
+                };
+                js::set(last, "content", js::s(merged));
+                return;
+            }
+        }
+    }
+    messages.push(js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s(text)),
+    ]));
+}
+
+/// Merges a `user` message with `JValue::Arr` content onto a preceding `user` message (converting
+/// a preceding `JValue::Str` into a text part if needed) so strict templates never see consecutive `user` turns.
+fn merge_user_parts(last: &mut JValue, extra_parts: Vec<JValue>) {
+    let existing = match last.get("content") {
+        JValue::Arr(parts) => parts.clone(),
+        JValue::Str(s) if !s.is_empty() => vec![js::obj([
+            ("type", js::s("text")),
+            ("text", js::s(s.clone())),
+        ])],
+        _ => Vec::new(),
+    };
+    let mut combined = existing;
+    combined.extend(extra_parts);
+    js::set(last, "content", JValue::Arr(combined));
+}
+
+/// #4108: folds every `assistant` message carrying `tool_calls` and every `role: "tool"` result
+/// message in `messages` into plain `user` context via [`with_user_note`]. Used when retrying a
+/// no-tools final pass after raw `<tool_call>` markup was caught, so the chat template has zero
+/// `tool_calls` turns left to render in tool-call XML. Preserves strict user/assistant alternation
+/// across multimodal (`JValue::Arr`) user messages, structured tool arrays, and empty tool results.
+fn fold_tool_exchanges(messages: &mut Vec<JValue>) {
+    if !holds_calls(messages)
+        && !messages
+            .iter()
+            .any(|m| m.get("role").as_str() == Some("tool"))
+    {
+        return;
+    }
+    let old = std::mem::take(messages);
+    for msg in old {
+        let role = msg.get("role").as_str();
+        if role == Some("assistant")
+            && matches!(msg.get("tool_calls"), JValue::Arr(c) if !c.is_empty())
+        {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                push_assistant_merged(messages, content);
+            }
+            continue;
+        }
+        if role == Some("assistant") {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                push_assistant_merged(messages, content);
+                continue;
+            }
+        }
+        if role == Some("tool") {
+            if let Some(content) = extract_message_text(msg.get("content")) {
+                with_user_note(messages, &content);
+            }
+            continue;
+        }
+        if role == Some("user")
+            && messages
+                .last()
+                .is_some_and(|m| m.get("role").as_str() == Some("user"))
+        {
+            match msg.get("content") {
+                JValue::Str(content) => {
+                    if js::has_text(content) {
+                        with_user_note(messages, content);
+                    }
+                    continue;
+                }
+                JValue::Arr(parts) => {
+                    if let Some(last) = messages.last_mut() {
+                        merge_user_parts(last, parts.clone());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        messages.push(msg);
+    }
 }
 
 /// Looped Depth: `loop_depth` (and `loop_cd_omega`) on an engine request, only when the turn's frame carried them and
@@ -1923,7 +2383,9 @@ pub(crate) fn append_time_note(body: &mut JValue, note: &str) {
     let Some((_, JValue::Arr(messages))) = fields.iter_mut().find(|(k, _)| k == "messages") else {
         return;
     };
-    let Some(JValue::Obj(last)) = messages.last_mut() else { return };
+    let Some(JValue::Obj(last)) = messages.last_mut() else {
+        return;
+    };
     let Some((_, content)) = last.iter_mut().find(|(k, _)| k == "content") else {
         return;
     };
@@ -1943,7 +2405,10 @@ mod time_note_tests {
     use super::*;
 
     fn body() -> JValue {
-        js_json::parse(r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result"}]}"#).unwrap()
+        js_json::parse(
+            r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result"}]}"#,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1958,8 +2423,14 @@ mod time_note_tests {
 
     #[test]
     fn note_in_a_parts_message_is_a_text_part() {
-        let mut b = js_json::parse(r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#).unwrap();
+        let mut b = js_json::parse(
+            r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#,
+        )
+        .unwrap();
         append_time_note(&mut b, "Time now: X.");
-        assert_eq!(js::stringify(&b), r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"},{"type":"text","text":"Time now: X."}]}]}"#);
+        assert_eq!(
+            js::stringify(&b),
+            r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"},{"type":"text","text":"Time now: X."}]}]}"#
+        );
     }
 }

@@ -9,7 +9,6 @@
 //  - the events handed back are counts and text only; CLI error text is never passed on (fixed sentences).
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { join } from "node:path";
 
 /** The only variables the CLI gets (plus the ones built from the account's own directories below). */
 export const FIXED_ENV = Object.freeze({
@@ -58,7 +57,9 @@ export function checkedToolList(list) {
 }
 
 export function turnEnv({ home, tmp, proxy, noProxy }) {
-  const env = { ...FIXED_ENV, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), TMPDIR: tmp };
+  // CLAUDE_CONFIG_DIR is the home itself: the runner's `claude auth login` signs in with CLAUDE_CONFIG_DIR=<home>
+  // (bins/cli-runner/src/spawn.rs), so a turn must read the same directory or it would look signed out.
+  const env = { ...FIXED_ENV, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp };
   if (proxy) {
     env.HTTPS_PROXY = proxy;
     env.HTTP_PROXY = proxy;

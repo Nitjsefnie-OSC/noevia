@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.noevia-harness.invalid/v1/common.schema.json",
+  "title": "Shared definitions (contracts v1)",
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+    "opaque_ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$", "not": { "pattern": "://" } },
+    "hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$" },
+    "action_class": {
+      "enum": ["read", "write_workspace", "network", "machine_action", "machine_admin", "payment", "recovery"]
+    },
+    "effect": { "enum": ["allow", "ask", "deny"] },
+    "role": { "enum": ["operator", "monitor"] },
+    "run_state": {
+      "enum": [
+        "INTAKE", "EXECUTE", "VERIFY", "COMMIT", "PIVOT", "ESCALATE", "WAITING_APPROVAL",
+        "PAUSED", "CANCELLING", "DONE", "FAILED", "ABORTED"
+      ]
+    },
+    "failure_kind": { "enum": ["model_error", "tool_error", "timeout", "crash", "policy_block"] },
+    "decision": { "enum": ["allow_once", "deny"] },
+    "approval_state": { "enum": ["pending", "granted", "consumed", "expired", "denied"] },
+    "amount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minor_units", "currency"],
+      "properties": {
+        "minor_units": { "type": "integer", "minimum": 0 },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_steps", "max_tokens", "max_wall_secs", "max_rounds", "max_pivots", "max_escalations"],
+      "properties": {
+        "max_steps": { "type": "integer", "minimum": 1 },
+        "max_tokens": { "type": "integer", "minimum": 1 },
+        "max_wall_secs": { "type": "integer", "minimum": 1 },
+        "max_rounds": { "type": "integer", "minimum": 1 },
+        "max_pivots": { "type": "integer", "minimum": 0 },
+        "max_escalations": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "driver_event": {
+      "description": "Events a runtime emits. Model text may appear only inside JSON string fields, never as structure.",
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["type"],
+          "properties": { "type": { "const": "started" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "steps", "tokens"],
+          "properties": {
+            "type": { "const": "progress" },
+            "steps": { "type": "integer", "minimum": 0 },
+            "tokens": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "name", "args_digest"],
+          "properties": {
+            "type": { "const": "tool_call" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "args_digest": { "$ref": "#/$defs/hash" },
+            "args": { "description": "Only present when the profile stores content (off in v1)." }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "name", "digest", "size"],
+          "properties": {
+            "type": { "const": "tool_result" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "digest": { "$ref": "#/$defs/hash" },
+            "size": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["type", "prompt_id", "action_class", "target_id", "args_digest"],
+          "properties": {
+            "type": { "const": "approval_requested" },
+            "prompt_id": { "$ref": "#/$defs/id" },
+            "action_class": { "$ref": "#/$defs/action_class" },
+            "target_id": { "$ref": "#/$defs/id" },
+            "amount": { "oneOf": [{ "$ref": "#/$defs/amount" }, { "type": "null" }] },
+            "args_digest": { "$ref": "#/$defs/hash" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "result_ref"],
+          "properties": { "type": { "const": "finished" }, "result_ref": { "$ref": "#/$defs/opaque_ref" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "kind"],
+          "properties": { "type": { "const": "failed" }, "kind": { "$ref": "#/$defs/failure_kind" } }
+        }
+      ]
+    }
+  }
+}

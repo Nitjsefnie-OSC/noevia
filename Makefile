@@ -23,12 +23,15 @@ rs-metadata:
 test-deploy:
 	python3 -m unittest discover -s deploy/tests -p 'test_*.py'
 	python3 deploy/preflight/test_wrapper.py
+	python3 tools/delete-guard/test_delete_guard.py
+	python3 tools/archive-integrity/test_archive_integrity.py
 	python3 deploy/nextcloud/test_repair_push.py
 	bash deploy/tools/test-build-web-release.sh
 	bash deploy/tools/test-check-services-rs-pins.sh
 	bash deploy/tools/test-assemble-release.sh
 	bash deploy/tools/test-web-supervisor.sh
 	bash deploy/release-kit/tests/test-cli-homes.sh
+	bash deploy/release-kit/tests/test-archive-step.sh
 	bash deploy/tools/test-sidecar-restart-alert.sh
 	bash deploy/tools/test-flags.sh
 	@if command -v php >/dev/null 2>&1; then php deploy/preflight/test_check.php; else echo "php not installed; skipping deploy/preflight/test_check.php"; fi
@@ -74,3 +77,6 @@ compose-check:
 	# #2115: on a separate inference machine the gate takes over the router's published port (synthetic machine stub).
 	MODEL_MANAGER_VERSION=stub INFERENCE_GATE_PUBLISH=192.0.2.10:18000 docker compose $(COMPOSE_ENV) -f deploy/tests/fixtures/inference-machine.stub.yml -f deploy/examples/inference-gate.override.yml config --format json \
 		| jq -e '(.services.llama.ports // []) == [] and .services["inference-gate"].ports[0].published == "18000" and .services["inference-gate"].command == ["noevia-inference-gate"] and (.services["inference-gate"].environment | has("INFERENCE_GATE_AGENT_TOKEN"))' >/dev/null
+	# L46: self-hosted local search sidecar stays profile-gated, default-off, hardened, CPU-only and network-isolated.
+	env $(COMPOSE_STUBS) SEARCH_EGRESS_IMAGE=noevia-egress-rs@sha256:0000000000000000000000000000000000000000000000000000000000000000 SEARXNG_SECRET_KEY=stub-not-a-secret-key-32-chars-min SEARXNG_EGRESS_TOKEN=stub-searxng-token-16chars CRAWL4AI_EGRESS_TOKEN=stub-crawl4ai-token-16chars CRAWL_INGRESS_TOKEN=stub-ingress-token-16chars CRAWL4AI_API_TOKEN=stub-crawl4ai-api-16chars docker compose $(COMPOSE_ENV) --profile local-search -f compose.yaml -f compose.local-search.yaml config --format json \
+		| jq -e '.services.web.environment.NOEVIA_FEATURE_LOCAL_SEARCH == "false" and .networks["local-search-searxng"].internal == true and .networks["local-search-crawl"].internal == true and .networks["local-search-crawl-api"].internal == true and .networks["local-search-rerank"].internal == true and (.services.crawl4ai.networks | keys == ["local-search-crawl"]) and (.services.web.networks | has("local-search-crawl") | not) and (.services.searxng.read_only == true) and (.services.crawl4ai.read_only == true) and (.services["search-rerank"].read_only == true) and (.services["search-egress"].read_only == true) and (.services["crawl-egress"].read_only == true) and (.services.searxng.ports == null) and (.services.crawl4ai.ports == null) and (.services["search-rerank"].ports == null) and (.services["search-egress"].ports == null) and (.services["crawl-egress"].ports == null) and (.services["search-rerank"].devices == null) and (.services.crawl4ai.user == "999:999") and (.services.crawl4ai.environment | has("PLAYWRIGHT_BROWSERS_PATH")) and (.services["crawl-egress"].environment.CODE_EGRESS_DNS_PORT == "53") and (.services.crawl4ai.environment.CRAWL4AI_API_TOKEN != "") and (.services["crawl-egress"].environment.CODE_EGRESS_INGRESS_TOKEN != "") and (.services["crawl-egress"].environment.CODE_EGRESS_INGRESS_UPSTREAM_TOKEN != "") and (.services.web.environment.LOCAL_SEARCH_CRAWL_JS_ENABLED == "false") and ((.services.crawl4ai.environment | to_entries | map(select((.key | ascii_downcase) == "no_proxy"))) | length == 0) and ((.services.crawl4ai.environment | to_entries | map(select((.key | ascii_downcase) == "http_proxy")) | length) > 0) and ((.services.crawl4ai.environment | to_entries | map(select((.key | ascii_downcase) == "http_proxy")) | all(.value | contains("@crawl-egress-internal:8043")))) and ((.services.crawl4ai.environment | to_entries | map(select((.key | ascii_downcase) == "https_proxy")) | length) > 0) and ((.services.crawl4ai.environment | to_entries | map(select((.key | ascii_downcase) == "https_proxy")) | all(.value | contains("@crawl-egress-internal:8043")))) and (.services.searxng.tmpfs | any(startswith("/var/cache/searxng:") and contains("noexec") and contains("nosuid") and contains("uid=977") and contains("gid=977")))' >/dev/null

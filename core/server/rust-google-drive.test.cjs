@@ -64,8 +64,9 @@ test('index.cjs mounts both refusers before authentication, and names the marker
   const src = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   for (const marker of ["require('./rust-google-drive.cjs')", "require('./rust-offsite-backup.cjs')"]) assert.ok(src.includes(marker), marker);
   const at = (needle) => src.indexOf(needle);
-  assert.ok(at("require('./rust-google-drive.cjs').refuseOwned") > 0 && at("require('./rust-google-drive.cjs').refuseOwned") < at('const preAuth = requestAuth.authenticate(req);'));
-  assert.ok(at("require('./rust-offsite-backup.cjs').refuseOwned") < at('const preAuth = requestAuth.authenticate(req);'));
+  const preAuthAt = at('const preAuth = requestAuth.authenticate(req)');
+  assert.ok(preAuthAt > 0 && at("require('./rust-google-drive.cjs').refuseOwned") > 0 && at("require('./rust-google-drive.cjs').refuseOwned") < preAuthAt);
+  assert.ok(at("require('./rust-offsite-backup.cjs').refuseOwned") > 0 && at("require('./rust-offsite-backup.cjs').refuseOwned") < preAuthAt);
 });
 
 // ── no secret, no writer left in Node ────────────────────────────────────────────────────────

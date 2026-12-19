@@ -388,11 +388,15 @@ impl RustRoutingMode {
 /// `provider-model-prefs.json` (noevia-rs#958) holds the account's per-model choices (hidden,
 /// favourite) on its private provider rows, kept apart from `providers.json` because that file
 /// holds the sealed keys; its only writer is the Rust front, under the file's lock.
+///
+/// `cli-provider-prefs.json` (S4a) names the subscription sign-ins the account has switched off. It never
+/// holds a credential, and switching never touches the sign-in itself.
 pub const SHARED_PROJECT_FILES: &[&str] = &[
     "projects.json",
     "free-chats.json",
     "providers.json",
     "provider-model-prefs.json",
+    "cli-provider-prefs.json",
 ];
 
 /// The shared provider rows (`UI_DATA_DIR/shared-providers.json`, administrators'), which the Rust
@@ -1240,6 +1244,20 @@ impl WriteTx<'_> {
         let _close = SettingsWindow(self.settings_open);
         Ok(self.conn.execute(
             "INSERT OR REPLACE INTO settings(key,value) VALUES('reasoning_effort_default',?1)",
+            [value],
+        )?)
+    }
+
+    /// Sets only the member reasoning maximum key under the same native capability (#4202).
+    pub fn set_reasoning_max(
+        &self,
+        _reasoning: RustReasoningSettings,
+        value: &str,
+    ) -> Result<usize, StoreError> {
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        Ok(self.conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('reasoning_effort_max',?1)",
             [value],
         )?)
     }

@@ -34,7 +34,7 @@ async function mountRail(d) {
         E(WorkspaceProvider, null,
           E(ActiveTasksProvider, null,
             E(AgentsAvailabilityProvider, null,
-              E(Rail, { surface: 'chat', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {} })))))),
+              E(Rail, { surface: 'chat', mode: 'chat', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false } } })))))),
   );
   await d.waitFor(() => d.q('a[href="#/chat/chat-282a"]') || [...d.qa('button')].find((b) => /Touch & a11y chat/.test(b.textContent)), { what: 'sidebar chat row' });
 }
@@ -126,36 +126,37 @@ test('item 4: the Settings page has an h1 heading that names it, and focus moves
     const nav = page.querySelector('nav[aria-label="Settings pages"]');
     assert.ok(nav, 'a labelled list of pages');
     const buttons = [...nav.querySelectorAll('button')];
-    assert.ok(buttons.length >= 10);
+    assert.equal(buttons.length, nav.querySelectorAll('[data-settings-page-btn]').length, 'every button is a page');
+    assert.ok(buttons.length >= 15, `one button per page (${buttons.length})`);
     for (const b of buttons) { assert.equal(b.type, 'button', b.textContent); assert.notEqual(b.getAttribute('tabindex'), '-1', `${b.textContent} stays in the tab order`); }
     assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1, 'one open page is marked');
-    buttons.find((b) => b.textContent.trim() === 'Memory').focus();
+    nav.querySelector('[data-settings-page-btn="general"]').focus();
     await d.click(d.w.document.activeElement);
     await d.settle(60);
     const h1After = page.querySelector('h1');
-    assert.equal(h1After.textContent.trim(), 'Memory');
+    assert.equal(h1After.textContent.trim(), 'General');
     assert.equal(d.w.document.activeElement, h1After, 'focus moves to the heading of the page that opened');
-    assert.equal(d.w.location.hash, '#/settings/memory');
+    assert.equal(d.w.location.hash, '#/settings/general');
   });
 });
 
-test('item 2: Web chip has accessible name, aria-pressed state, and container-query visible label', async () => {
+test('item 2: the Tools button has an accessible name, aria-expanded state, and a container-query visible label', async () => {
   await withDom(server, { role: 'member', hash: '#/chat', handler: () => undefined }, async (d) => {
     const { Composer } = await d.ssr('/src/v2/components/Composer.tsx');
     const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
     const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
     const E = d.React.createElement;
-    await d.mount(E(TooltipProvider, null, E(UnfinishedProvider, null, E(Composer, { onSend() {}, webChat: { chatId: 'a11y-chat', home: null } }))));
+    await d.mount(E(TooltipProvider, null, E(UnfinishedProvider, null, E(Composer, { onSend() {}, toolsChat: { chatId: 'a11y-chat', home: null } }))));
     await d.settle();
-    const webBtn = d.q('button[aria-pressed][aria-label^="Web search"]');
-    assert.ok(webBtn, 'Web chip has aria-pressed and accessible name');
-    assert.equal(webBtn.getAttribute('aria-pressed'), 'false');
-    const labelSpan = webBtn.querySelector('span');
-    assert.ok(labelSpan, 'Web chip has a label span');
-    assert.equal(labelSpan.textContent.trim(), 'Web');
-    assert.ok(labelSpan.className.split(/\s+/).includes('@xs:inline'), 'Web chip label uses @container (@xs:inline) rather than sm:inline');
-    await d.click(webBtn);
-    assert.equal(webBtn.getAttribute('aria-pressed'), 'true');
-    assert.equal(webBtn.getAttribute('aria-label'), 'Web search on');
+    const btn = d.q('button[data-control="tools"]');
+    assert.ok(btn, 'the Tools button');
+    assert.equal(btn.getAttribute('aria-label'), 'Tools');
+    assert.equal(btn.getAttribute('aria-expanded'), 'false');
+    const labelSpan = btn.querySelector('span');
+    assert.ok(labelSpan, 'the Tools button has a label span');
+    assert.equal(labelSpan.textContent.trim(), 'Tools');
+    assert.ok(labelSpan.className.split(/\s+/).includes('@xs:inline'), 'the label uses @container (@xs:inline) rather than sm:inline');
+    await d.click(btn);
+    assert.equal(btn.getAttribute('aria-expanded'), 'true');
   });
 });

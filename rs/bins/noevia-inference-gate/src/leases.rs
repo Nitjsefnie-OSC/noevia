@@ -58,6 +58,12 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, "/gate/v1/queue") => {
             crate::queue::queue_endpoint(&gate, request.headers(), request.uri().query())
         }
+        (Method::GET, crate::queue::USER_WAITING_PATH) => {
+            crate::queue::user_waiting_endpoint(&gate, request.headers())
+        }
+        (Method::GET, crate::queue::USER_ACTIVE_PATH) => {
+            crate::queue::user_active_endpoint(&gate, request.headers())
+        }
         (Method::GET, crate::agent_status::PATH) => {
             crate::agent_status::serve(&gate, request.headers()).await
         }
@@ -115,6 +121,10 @@ fn release(gate: &Arc<Gate>, token: &str) -> Response {
 /// queued leaves the queue.
 async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let headers = request.headers().clone();
+    if gate.cfg.require_token && !gate.has_valid_token(&headers) {
+        gate.count_refusal(Refusal::TokenRequired);
+        return respond::refusal(Refusal::TokenRequired);
+    }
     let body = match tokio::time::timeout(
         gate.cfg.body_timeout,
         http_body_util::Limited::new(request.into_body(), LEASE_BODY_LIMIT).collect(),
@@ -161,7 +171,44 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
         Ok(by_hold) => by_hold,
         Err(refusal) => return respond::refusal(refusal),
     };
+    let lane = crate::queue::lane_of_request(&gate, &headers);
+    let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
+    let automated_no_load = gate.cfg.automated_no_load
+        && by_hold.is_none()
+        && crate::queue::is_automated_no_load_caller(lane, explicit_class, None);
+    if automated_no_load {
+        // R2-H2: Atomic single-lock check + admission (never queues behind owner_hold, waiting
+        // users, switches, or maintenance holds; never enters lease_after_hold).
+        let arrival = gate.with(|inner, now| {
+            inner
+                .sched
+                .arrive_lease_no_load(now, &model, by_hold, meta.clone())
+        });
+        if let Arrival::Refused(refusal) = arrival {
+            gate.emit_log(
+                "gate.automated_load_denied",
+                &[
+                    ("requested", model.as_str().into()),
+                    ("lane", lane.label().into()),
+                    ("class", meta.class.as_str().into()),
+                    ("kind", "lease".into()),
+                    ("code", refusal.code().into()),
+                ],
+            );
+            gate.count_refusal(refusal);
+            if refusal == Refusal::AutomatedLoadDenied {
+                return respond::refusal_with(
+                    refusal,
+                    "Automated callers cannot lease an unloaded GPU model or evict the active GPU model.",
+                    true,
+                    Some(30),
+                );
+            }
+            return respond::refusal(refusal);
+        }
+        return answer_lease(gate, arrival, None, model, holder, meta.class, max_wait);
+    }
     let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone());
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a

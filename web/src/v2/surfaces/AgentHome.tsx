@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, X } from 'lucide-react';
+import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
+import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,6 +15,8 @@ import {
 import { buttonVariants } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { go } from '../shell/routes';
+import { useAgentStop } from '../shell/AgentStop';
+import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { useActiveTasks } from '../data/active-tasks';
@@ -21,13 +24,15 @@ import { shortAge } from '../data/workspace';
 import { cancelTask } from '../../shared/code/api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import type { AgentsBackendState, AgentsSummary, ApprovalState } from '../data/agents-api';
-import type { AgentTask, TaskState } from '../data/mock';
+import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import { useT } from '../i18n';
-import { formatCount } from '../i18n/format';
+import { surfaceLabel } from '../i18n/labels';
 import '../i18n/agents';
 import '../i18n/common';
+import '../i18n/shell';
 import './agent-home.css';
 import { AgentDraft } from './AgentDraft';
+import { BriefingScheduleLine } from './BriefingScheduleLine';
 
 const DOT_TONE: Record<string, string> = { needs: 'warn', running: 'acc', failed: 'err', done: '', error: 'err', ok: '' };
 /** The prototype's .lead: a 7px dot aligned to the first line of the row. The data-agent-dot hook stays on the dot. */
@@ -55,8 +60,11 @@ export interface AgentHomeFeedItem {
   agent?: string;
   action?: string;
   detail?: string;
+  arguments?: string;
   diff?: AgentHomeDiff;
   approval?: { id: string; state: ApprovalState };
+  /** The runs a result links to (shown in full on the run's own page). */
+  links?: TaskLink[];
 }
 
 export interface AgentHomeProps {
@@ -68,6 +76,10 @@ export interface AgentHomeProps {
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
   renderCodeApproval: (task: { id: string; projectId: string }, onDone: () => void) => ReactNode;
+  /** Personas (the Assistants page) is offered to this account. */
+  personasAvailable?: boolean;
+  /** The n8n workspace is switched on for this account, so Workflows has something behind it. */
+  workflowsAvailable?: boolean;
 }
 
 const STATE_KEY = {
@@ -116,8 +128,9 @@ function ApprovalHomeRow({
     }
   };
 
+  const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <li data-agent-row="" className="needs-row">
+    <li data-agent-row="" className="needs-row needs-row-approval">
       <Lead tone="needs" />
       <div data-agent-row-main="" className="grow">
         <h3 data-agent-row-title="" className="t">{item.title}</h3>
@@ -126,8 +139,9 @@ function ApprovalHomeRow({
             agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
             action: <code>{item.action || item.title}</code>,
           })}
-          {item.detail ? ` · ${item.detail}` : ''}
+          {parsed.reason ? ` · ${parsed.reason}` : ''}
         </p>
+        <AgentApprovalArgs args={parsed.args} />
         {item.diff && <div className="mt-2">{renderDiff(item.diff)}</div>}
         {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
       </div>
@@ -161,6 +175,22 @@ function ApprovalHomeRow({
   );
 }
 
+/**
+ * Phone only (L38 PR 4): "Stop all agents" is not in the More sheet, so it sits in the Running section header, where the person sees the activity.
+ * The same confirmed control as the rail's (useAgentStop); it is a child so the settings read happens only on a phone.
+ */
+function RunningStop() {
+  const t = useT();
+  const stop = useAgentStop();
+  if (!stop.shown || stop.paused) return null;
+  return (
+    <>
+      <button type="button" data-running-stop="" className="btn sm danger" style={{ marginLeft: 'auto' }} disabled={stop.busy} onClick={stop.askStop}>{t('rail.agent.stop')}</button>
+      {stop.dialog}
+    </>
+  );
+}
+
 export function AgentHome({
   live,
   backend,
@@ -170,8 +200,11 @@ export function AgentHome({
   onTask,
   renderDiff,
   renderCodeApproval,
+  personasAvailable = false,
+  workflowsAvailable = false,
 }: AgentHomeProps) {
   const t = useT();
+  const isMobile = useIsMobile();
   const liveCode = useActiveTasks();
   const [ctlBusy, setCtlBusy] = useState<'brief' | 'pause' | 'stop' | null>(null);
   const [ctlNote, setCtlNote] = useState<{ tone: 'ok' | 'error'; text: string; runId?: string } | null>(null);
@@ -405,17 +438,14 @@ export function AgentHome({
         <NoeviaMark data-agent-mark="" className="logo" />
         <h1 className="display">{isEmpty ? t('agents.home.titleEmpty') : t('agents.home.title')}</h1>
         {live && summary && (
-          <p className="under">
+          <p className="under" data-agent-status="">
             {summary.agent.name}
             {summary.agent.last !== null ? ` · ${t(/^\d/.test(shortAge(summary.agent.last)) ? 'agents.head.lastRunAgo' : 'agents.head.lastRun', { age: shortAge(summary.agent.last) })}` : ''}
-            {backend.settings && backend.settings.dailyTokenCap > 0
-              ? ` · ${t('agents.ctl.tokens', { used: formatCount(backend.settings.usedToday), cap: formatCount(backend.settings.dailyTokenCap) })}`
-              : ''}
           </p>
         )}
       </header>
 
-      <AgentDraft />
+      {live && <AgentDraft fullAuto={backend.settings?.fullAuto === true} />}
 
       {(live || !errorText) && (
       <div data-agent-note="" className="under">
@@ -451,6 +481,8 @@ export function AgentHome({
         )}
       </div>
       )}
+
+      {live && <BriefingScheduleLine />}
 
       {ctlNote && (
         <p role={ctlNote.tone === 'error' ? 'alert' : 'status'} data-agent-note="" className={cn('under', ctlNote.tone === 'error' && 'text-danger')}>
@@ -564,17 +596,18 @@ export function AgentHome({
           <header data-agent-section-head="" className="sec-label">
             <h2>{t('agents.state.running')}</h2>
             <span data-agent-count="">· {runningCount}</span>
+            {isMobile && <RunningStop />}
           </header>
           <ul data-agent-list="" className="list">
             {runningRuns.map((run) => {
               const feedMatch = feedByRunId.get(run.id);
-              const queuedWhy = run.state === 'queued' && (run.reason === 'busy' || run.reason === 'no-model') ? describeQueuedReason(run.reason) : null;
+              const queuedWhy = run.state === 'queued' && (run.reason === 'busy' || run.reason === 'no-model' || run.reason === 'loading') ? describeQueuedReason(run.reason) : null;
               const isRunning = run.state === 'running';
               const meta = queuedWhy
                 ? `${t('agents.state.queued')} · ${queuedWhy}`
                 : feedMatch?.body
                   ? feedMatch.body
-                  : `${t(STATE_KEY[run.state])} · #${run.channel}`;
+                  : t(STATE_KEY[run.state]);
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
                   <Lead tone={isRunning ? 'running' : ''} />
@@ -597,10 +630,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: feedMatch?.title ?? run.title })}
                       disabled={rowBusy === run.id}
                       onClick={() => void handleCancelRun(run.id)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>
@@ -626,10 +660,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: task.title || t('agents.code.untitled') })}
                       disabled={rowBusy === task.id}
                       onClick={() => void handleCancelCodeTask(task)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>
@@ -642,7 +677,7 @@ export function AgentHome({
       {earlierCount > 0 && (
         <section data-agent-section="earlier" aria-label={t('agents.home.sectionEarlier')}>
           <header data-agent-section-head="" className="sec-label">
-            <h2>{t('agents.home.sectionEarlier')}</h2>
+            <h2>{t('agents.home.sectionRecent')}</h2>
           </header>
           <ul data-agent-list="" className="list">
             {finishedRuns.map((run) => {
@@ -654,7 +689,7 @@ export function AgentHome({
                 : t(STATE_KEY[run.state]);
               const detailText = feedMatch?.kind === 'approval' && feedMatch.action
                 ? feedMatch.action
-                : feedMatch?.body || feedMatch?.points?.[0] || `#${run.channel}`;
+                : feedMatch?.body || feedMatch?.points?.[0] || '';
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
                   <Lead tone={dotTone ?? ''} />
@@ -667,7 +702,7 @@ export function AgentHome({
                   >
                     <span data-agent-row-title="" className="t">{feedMatch?.title ?? run.title}</span>
                     <span data-agent-row-meta="" className="m">
-                      {`${stateText} · ${detailText}`}
+                      {detailText ? `${stateText} · ${detailText}` : stateText}
                       {reconcile && (
                         <>
                           {' · '}
@@ -695,14 +730,20 @@ export function AgentHome({
             {standaloneEarlierFeed.map((item) => {
               const summaryText = item.kind === 'approval' && item.approval
                 ? `${approvalOutcome(item.approval.state)}${item.action ? ` · ${item.action}` : ''}`
-                : item.body || item.points?.[0] || `#${item.channel}`;
+                : item.body || item.points?.[0] || '';
               return (
                 <li key={item.id} data-agent-row="" className="run-row">
                   <Lead tone={item.kind === 'alert' ? 'needs' : ''} />
-                  <div data-agent-row-main="">
-                    <h3 data-agent-row-title="" className="t">{item.title}</h3>
-                    <p data-agent-row-meta="" className="m">{summaryText}</p>
-                  </div>
+                  <button
+                    type="button"
+                    data-agent-row-open=""
+                    data-agent-row-main=""
+                    className="grow needs-open"
+                    onClick={() => onTask(item.id)}
+                  >
+                    <span data-agent-row-title="" className="t">{item.title}</span>
+                    {summaryText && <span data-agent-row-meta="" className="m">{summaryText}</span>}
+                  </button>
                   <span data-agent-row-end="" className="end">{item.when}</span>
                   <div data-agent-actions="" className="acts">
                     <button
@@ -771,17 +812,35 @@ export function AgentHome({
         </Collapsible>
       )}
 
+      {(personasAvailable || workflowsAvailable) && (
+        <section data-agent-cards="" aria-label={t('agents.home.navAria')} className="mt-6 grid gap-3 sm:grid-cols-2">
+          {personasAvailable && (
+            <button type="button" data-agent-card="personas" onClick={() => go('assistants')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
+              <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{surfaceLabel(t, 'assistants')}</span>
+                <span className="block text-xs text-fg-subtle">{t('agents.home.personasBody')}</span>
+              </span>
+            </button>
+          )}
+          {workflowsAvailable && (
+            <button type="button" data-agent-card="workflows" onClick={() => go('agents', 'workflows')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
+              <Workflow className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{t('agents.workflows.title')}</span>
+                <span className="block text-xs text-fg-subtle">{t('agents.home.workflowsBody')}</span>
+              </span>
+            </button>
+          )}
+        </section>
+      )}
+
       <nav aria-label={t('agents.home.navAria')} data-agent-note="" className="under mt-6">
-        {live && (
-          <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'feed')}>
-            {t('agents.tab.feed')}
-          </button>
-        )}
         <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'tasks')}>
-          {t('agents.tab.tasks')}
+          {t('agents.home.allTasks')}
         </button>
         <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'access')}>
-          {t('agents.tab.access')}
+          {t('agents.home.whatAgentsUse')}
         </button>
       </nav>
 

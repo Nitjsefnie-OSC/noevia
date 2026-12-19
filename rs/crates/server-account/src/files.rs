@@ -380,7 +380,116 @@ fn memory_write(acct: &Account, dir: &Path, input: &JValue, now: i64) -> Result<
     Ok(record)
 }
 
+/// L38 F8: the person's saved tool choices (`tools` in `account-preferences.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolPrefs {
+    /// Personal toolbox ids switched on for every chat (they are off outside the Diary by default).
+    pub personal: Vec<String>,
+    /// Toolbox ids switched off (`web-search` turns the automatic web search off). `core` cannot be.
+    pub off: Vec<String>,
+}
+
+/// The most ids one list holds, and the longest id.
+const TOOL_IDS_MAX: usize = 64;
+const TOOL_ID_CHARS: usize = 64;
+
+fn tool_id_ok(id: &str) -> bool {
+    let mut chars = id.chars();
+    !id.is_empty()
+        && id.len() <= TOOL_ID_CHARS
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// A saved id list as read: only well-formed ids, each once, at most [`TOOL_IDS_MAX`].
+fn tool_ids_read(v: &JValue) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let JValue::Arr(items) = v {
+        for id in items.iter().filter_map(JValue::as_str) {
+            if tool_id_ok(id) && !out.iter().any(|o| o == id) && out.len() < TOOL_IDS_MAX {
+                out.push(id.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A list the person sends: every item must be a well-formed id (a 400 otherwise); duplicates fold.
+fn tool_ids_write(v: &JValue, what: &str) -> Result<Vec<String>, Fault> {
+    let JValue::Arr(items) = v else {
+        return Err(readable(format!("Send {what} as a list of tool ids.")));
+    };
+    if items.len() > TOOL_IDS_MAX {
+        return Err(readable(format!(
+            "Send at most {TOOL_IDS_MAX} tool ids in {what}."
+        )));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        match item.as_str() {
+            Some(id) if tool_id_ok(id) => {
+                if !out.iter().any(|o| o == id) {
+                    out.push(id.to_string());
+                }
+            }
+            _ => return Err(readable(format!("Send {what} as a list of tool ids."))),
+        }
+    }
+    Ok(out)
+}
+
+impl ToolPrefs {
+    fn is_default(&self) -> bool {
+        self.personal.is_empty() && self.off.is_empty()
+    }
+    fn json(&self) -> JValue {
+        let list = |v: &[String]| JValue::Arr(v.iter().map(|s| JValue::from(s.as_str())).collect());
+        JValue::obj([("personal", list(&self.personal)), ("off", list(&self.off))])
+    }
+}
+
+/// The saved tool choices of the account whose directory is `dir` (the defaults when there are none).
+pub fn tool_prefs(dir: &Path) -> ToolPrefs {
+    prefs_read(dir).tools
+}
+
+/// Fail-closed variant of [`tool_prefs`] for callers that must distinguish "no preferences saved
+/// yet" (`Some(ToolPrefs::default())`) from an unreadable or corrupt `account-preferences.json` (`None`).
+pub fn try_tool_prefs(dir: &Path) -> Option<ToolPrefs> {
+    let text = match std::fs::read_to_string(dir.join(PREFERENCES)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(ToolPrefs::default()),
+        Err(_) => return None,
+    };
+    let d = js_json::parse(&text).ok()?;
+    if !matches!(d, JValue::Obj(_)) {
+        return None;
+    }
+    let t = d.get("tools");
+    if t.is_nullish() {
+        return Some(ToolPrefs::default());
+    }
+    if !matches!(t, JValue::Obj(_)) {
+        return None;
+    }
+    let personal_val = t.get("personal");
+    let off_val = t.get("off");
+    if (!personal_val.is_nullish() && !matches!(personal_val, JValue::Arr(_)))
+        || (!off_val.is_nullish() && !matches!(off_val, JValue::Arr(_)))
+    {
+        return None;
+    }
+    Some(ToolPrefs {
+        personal: tool_ids_read(personal_val),
+        off: tool_ids_read(off_val),
+    })
+}
+
 struct Prefs {
+    /// L38 F8: the saved tool choices; written to the file only when not the default.
+    tools: ToolPrefs,
     notifications: Vec<(String, bool)>,
     send_key: String,
     locale: String,
@@ -392,6 +501,7 @@ struct Prefs {
 impl Prefs {
     fn defaults() -> Self {
         Prefs {
+            tools: ToolPrefs::default(),
             notifications: NOTIFICATION_EVENTS
                 .iter()
                 .map(|e| ((*e).to_string(), true))
@@ -417,6 +527,9 @@ impl Prefs {
         ];
         if !self.setup_done.is_empty() {
             items.push(("setupDone".to_string(), strs(&self.setup_done)));
+        }
+        if !self.tools.is_default() {
+            items.push(("tools".to_string(), self.tools.json()));
         }
         items.push(("updatedAt".to_string(), self.updated_at.clone()));
         JValue::Obj(items)
@@ -450,6 +563,13 @@ fn prefs_read(dir: &Path) -> Prefs {
     }
     if let JValue::Arr(items) = d.get("setupDone") {
         out.setup_done = setup_steps(items.iter().filter_map(JValue::as_str));
+    }
+    let t = d.get("tools");
+    if t.truthy() && is_object_like(t) {
+        out.tools = ToolPrefs {
+            personal: tool_ids_read(t.get("personal")),
+            off: tool_ids_read(t.get("off")),
+        };
     }
     out.updated_at = finite(d.get("updatedAt"));
     out
@@ -516,6 +636,28 @@ fn prefs_write(acct: &Account, dir: &Path, patch: &JValue, now: i64) -> Result<J
             }
         }
         next.setup_done = setup_steps(items.iter().filter_map(JValue::as_str));
+    }
+    // L38 F8: `tools: { personal?: [ids], off?: [ids] }`; a list replaces the saved one, a missing one keeps it.
+    let t = patch.get("tools");
+    if !matches!(t, JValue::Undefined) {
+        if !t.truthy() || !is_object_like(t) || matches!(t, JValue::Arr(_)) {
+            return Err(readable("Send tool choices as an object."));
+        }
+        for (key, _) in entries(t) {
+            if key != "personal" && key != "off" {
+                return Err(readable(format!("Unknown tool choice: {key}.")));
+            }
+        }
+        if !matches!(t.get("personal"), JValue::Undefined) {
+            next.tools.personal = tool_ids_write(t.get("personal"), "personal")?;
+        }
+        if !matches!(t.get("off"), JValue::Undefined) {
+            let off = tool_ids_write(t.get("off"), "off")?;
+            if off.iter().any(|id| id == "core") {
+                return Err(readable("The core tools cannot be turned off."));
+            }
+            next.tools.off = off;
+        }
     }
     next.updated_at = JValue::from(now);
     let record = next.json();
@@ -713,4 +855,38 @@ pub(crate) fn chat_parts(
         ));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod try_tool_prefs_tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_is_default_while_corrupt_or_unreadable_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), Some(ToolPrefs::default()));
+
+        std::fs::write(
+            dir.path().join(PREFERENCES),
+            r#"{"tools":{"personal":["storage-files"],"off":["web-search"]}}"#,
+        )
+        .unwrap();
+        let parsed = try_tool_prefs(dir.path()).unwrap();
+        assert_eq!(parsed.personal, vec!["storage-files"]);
+        assert_eq!(parsed.off, vec!["web-search"]);
+
+        // Corrupt JSON -> None (fail closed).
+        std::fs::write(dir.path().join(PREFERENCES), "{not valid json").unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+
+        // Non-object JSON -> None.
+        std::fs::write(dir.path().join(PREFERENCES), "[]").unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+
+        // Unreadable (directory at preferences path) -> None.
+        std::fs::remove_file(dir.path().join(PREFERENCES)).unwrap();
+        std::fs::create_dir(dir.path().join(PREFERENCES)).unwrap();
+        assert_eq!(try_tool_prefs(dir.path()), None);
+    }
 }

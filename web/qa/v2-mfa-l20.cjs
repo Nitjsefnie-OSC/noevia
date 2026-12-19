@@ -82,9 +82,11 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
       if (await later.count()) { await later.click(); await p.waitForTimeout(800); }
 
       // Account settings.
-      const settings = p.getByRole('button', { name: 'Settings' }).first();
-      if (!(await settings.count()) || !(await settings.isVisible())) { const more = p.getByRole('button', { name: 'More' }); if (await more.count()) await more.click(); }
-      await p.getByRole('button', { name: 'Settings' }).first().click();
+      // L38 PR 3: Settings is the profile button's menu (in the rail; on a phone, in the More sheet).
+      let profile = p.locator('[data-profile-button]').first();
+      if (!(await profile.count()) || !(await profile.isVisible())) { const more = p.getByRole('button', { name: 'More' }); if (await more.count()) await more.click(); profile = p.locator('[data-profile-button]').first(); }
+      await profile.click();
+      await p.getByRole('menuitem', { name: 'Settings' }).click();
       await p.waitForTimeout(600);
       const account = p.getByRole('button', { name: 'Account', exact: true }).or(p.getByRole('tab', { name: 'Account', exact: true })).or(p.getByRole('link', { name: 'Account', exact: true }));
       if (await account.count()) await account.first().click();

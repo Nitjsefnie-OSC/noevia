@@ -116,6 +116,7 @@ pub struct State {
     tokens: Mutex<Windows>,
     accounts: Mutex<Windows>,
     pub live: Arc<crate::gateway_chat::Live>,
+    pub effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
 }
 
 /// `Ok` when `token` may make a request at `now_ms`; `Err(seconds)` to wait otherwise (its rate is spent, or the
@@ -216,22 +217,28 @@ fn row_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Reads the catalogue for `info`'s account. No network call is made: a `provider` entry comes only from the status
-/// cache, for a full `inference` token and only when the providers flag is on; the front's own engine row is never one.
+/// Reads the catalogue for `info`'s account. Local chat models come from `auto_roles_routes::read_published`
+/// (native engine listing when `NOEVIA_RUST_AUTO_ROLES_NATIVE=1`, or demand-refreshed snapshot otherwise);
+/// a `provider` entry comes only from the status cache, for a full `inference` token and only when the
+/// providers flag is on; the front's own engine row is never one.
 pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
+    catalog_inner(app, info, true).await
+}
+
+async fn catalog_inner(app: &Arc<App>, info: &ServiceTokenInfo, need_local: bool) -> Catalog {
     let mut out = Catalog::default();
     let Some(data) = app.config.data_dir.clone() else {
         return out;
     };
     out.embed = crate::chat_framing_suggest_native::embedding_ready(app).await;
-    let dir = data.clone();
-    let local = tokio::task::spawn_blocking(move || {
-        crate::auto_roles_routes::published(&dir, identity::now_ms()).catalogue
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_default();
+    let local = if need_local {
+        crate::auto_roles_routes::read_published(app, &data)
+            .await
+            .catalogue
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     out.served = local
         .into_iter()
         .filter(|n| public_name_ok(n))
@@ -321,7 +328,7 @@ async fn cached_provider_models(
         let mut out = Vec::new();
         for row in crate::provider_routes::view(&data, &user, None, &dep) {
             let id = row.raw.get("id").as_str().unwrap_or("").to_owned();
-            if id == dep.id || !row_id_ok(&id) || crate::provider_routes::is_chatgpt(&row.raw) {
+            if id == dep.id || !row_id_ok(&id) || crate::provider_routes::is_sign_in_row(&row.raw) {
                 continue;
             }
             if !server_reasoning_settings::read::is_provider_enabled(
@@ -581,6 +588,15 @@ pub(crate) fn lane_of(info: &ServiceTokenInfo) -> crate::inference_queue::Lane {
     }
 }
 
+pub(crate) fn diary_tainted_refused() -> Response<Body> {
+    error(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        "diary_tainted_external_refused",
+        "This credential is Diary-tainted and may only reach verified local upstreams.",
+    )
+}
+
 /// Answers a checked request under `/v1/`. `info` is the token `admit` let in; `body` is empty except for chat.
 pub async fn serve(
     app: &Arc<App>,
@@ -590,21 +606,61 @@ pub async fn serve(
     body: bytes::Bytes,
 ) -> Response<Body> {
     let path = path.trim_end_matches('/').to_owned();
+    // R3-1: Tenant-wide Diary taint check (shared `diary_egress_tainted(user_id)` across EVERY
+    // credential of `info.user_id`, zero reliance on voluntary client headers).
+    crate::egress::set_current_tenant(&info.user_id);
+    let diary_tainted = crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await;
+    let default_upstream_local =
+        crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_ok();
     match (method, path.as_str()) {
         (Method::GET, "/v1/models") => match roles_of(app, info).await {
             Some(roles) => {
-                let catalog = catalog(app, info).await;
+                let mut catalog = catalog(app, info).await;
+                if diary_tainted {
+                    catalog.providers_allowed = false;
+                    catalog.providers.clear();
+                    if !default_upstream_local {
+                        catalog.served.clear();
+                        catalog.embed = false;
+                        return reply::json(
+                            StatusCode::OK,
+                            &serde_json::json!({ "object": "list", "data": [] }),
+                            true,
+                        );
+                    }
+                }
                 reply::json(StatusCode::OK, &models_body(&roles, &catalog), true)
             }
             None => unavailable(),
         },
         (_, "/v1/models") => method_not_allowed("GET"),
+        // What the presented token may do, and nothing else about it. A caller that must be
+        // limited to local models (the sandbox model proxy) checks this before it forwards anything.
+        (Method::GET, "/v1/token") => {
+            let mut scopes: Vec<&str> = info.scopes.iter().map(|s| s.as_str()).collect();
+            scopes.sort_unstable();
+            let body = serde_json::json!({ "object": "token", "scopes": scopes });
+            reply::json(StatusCode::OK, &body, true)
+        }
+        (_, "/v1/token") => method_not_allowed("GET"),
         (Method::GET, p) if p.starts_with("/v1/models/") => {
             let id = p.strip_prefix("/v1/models/").unwrap_or("");
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            let catalog = catalog(app, info).await;
+            let mut catalog = catalog_inner(app, info, id.starts_with("local:")).await;
+            if diary_tainted {
+                catalog.providers_allowed = false;
+                catalog.providers.clear();
+                if !default_upstream_local {
+                    return error(
+                        StatusCode::NOT_FOUND,
+                        "invalid_request_error",
+                        "model_not_found",
+                        "No such model.",
+                    );
+                }
+            }
             let body = models_body(&roles, &catalog);
             let found = body
                 .get("data")
@@ -641,10 +697,42 @@ pub async fn serve(
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            let catalog = catalog(app, info).await;
+            let requested_model = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("model")?.as_str().map(str::to_owned));
+            if diary_tainted {
+                if let Some(req_m) = requested_model.as_deref() {
+                    let resolves_external = is_provider_ref(req_m)
+                        || crate::gateway_chat::resolve(&roles, req_m)
+                            .is_some_and(|m| is_provider_ref(&m));
+                    if resolves_external {
+                        return diary_tainted_refused();
+                    }
+                }
+            }
+            let need_local = requested_model
+                .as_deref()
+                .is_some_and(|m| m.starts_with("local:"));
+            let mut catalog = catalog_inner(app, info, need_local).await;
+            if diary_tainted {
+                catalog.providers_allowed = false;
+                catalog.providers.clear();
+            }
             let swap = info.scopes.contains(&Scope::InferenceSwap);
+            let allow_above_high = info.scopes.contains(&Scope::InferenceOwner);
             let lane = lane_of(info);
-            crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, lane, &body).await
+            crate::gateway_chat::chat(
+                app,
+                &info.user_id,
+                &roles,
+                &catalog,
+                swap,
+                allow_above_high,
+                lane,
+                diary_tainted,
+                &body,
+            )
+            .await
         }
         (Method::POST, "/v1/embeddings") => {
             let verdict = match app.gateway.accounts.lock() {
@@ -660,9 +748,12 @@ pub async fn serve(
                 return too_many(wait);
             }
             let lane = lane_of(info);
-            crate::gateway_embed::embed(app, &info.user_id, lane, &body).await
+            crate::gateway_embed::embed(app, &info.user_id, lane, diary_tainted, &body).await
         }
         (_, "/v1/chat/completions" | "/v1/embeddings") => method_not_allowed("POST"),
+        // Any other model-reaching gateway route (e.g. /v1/completions, /v1/responses) fails closed
+        // with 403 for a tainted credential rather than ever risking unguarded forwarding.
+        (_, "/v1/completions" | "/v1/responses") if diary_tainted => diary_tainted_refused(),
         _ => not_found("This path"),
     }
 }

@@ -1,3 +1,9 @@
+// sbstndalton/noevia#2210, #2218, #4174: read and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE/env)
+// on line 1 before any other module loads so no child spawned during require() can inherit the fd.
+const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
+// Owner-loop Slice 1 (Spec §1.4): read and close dedicated NOEVIA_OWNER_LOOP_SECRET_FD on boot
+// before any other module loads; never falls back to an environment-variable secret.
+const OWNER_LOOP_SECRET = require('./owner-loop.cjs').takeLoopSecretFromEnv(process.env);
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
@@ -99,16 +105,14 @@ const rustAuth = require('./rust-auth.cjs').createRustAuthGuard();
 require('./rust-projects.cjs').warnRetired(process.env);
 // sbstndalton/noevia#1264: both files are written through the Rust front's internal store, never by
 // Node itself, so without the store (its port and secret, from the web supervisor) nothing starts.
-if (!require('./project-store-client.cjs').enabledFrom(process.env)) {
-  console.error('FATAL: the Rust project store is required (NOEVIA_PROJECT_STORE_PORT and NOEVIA_PROJECT_STORE_TOKEN, set by the web supervisor): Node writes projects.json and free-chats.json only through it (sbstndalton/noevia#1071).');
+if (!require('./project-store-client.cjs').enabledFrom(process.env, undefined, FRONT_SECRET)) {
+  console.error('FATAL: the Rust project store is required (NOEVIA_PROJECT_STORE_PORT and NOEVIA_PROJECT_STORE_TOKEN_FD / _FILE / NOEVIA_PROJECT_STORE_TOKEN, set by the web supervisor): Node writes projects.json and free-chats.json only through it (sbstndalton/noevia#1071).');
   process.exit(2);
 }
-// sbstndalton/noevia#2210, #2218: kept in this closure only: the front proves itself with it (trusted-front.cjs) when it asks for a
-// maintenance lease, an admission lease or the research bridge. Taken here, before clientFromEnv deletes it from process.env.
-const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || '');
 require('./native-machines-client.cjs').configure({port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET});
+require('./cli-turn-client.cjs').configure({port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET});
 const FRONT_PORT = Number(process.env.NOEVIA_PROJECT_STORE_PORT);
-const PROJECT_STORE = require('./project-store-client.cjs').clientFromEnv(process.env); // #1916: the secret leaves process.env here
+const PROJECT_STORE = require('./project-store-client.cjs').clientFromEnv(process.env, { token: FRONT_SECRET }); // #1916/#4174: secret read once and never left in process.env
 const authService = createAuth({
   rustAuth,
   dataDir: DATA_DIR,
@@ -130,6 +134,14 @@ const authService = createAuth({
 });
 // #1638: Settings → Inference machines: which machine each service runs on (default: all on this one). The decision
 // service and the reranker read their address from it; embeddings move only through the #1636 re-index.
+const ownerLoopRoute = require('./owner-loop.cjs').createOwnerLoopRoute({
+  secret: OWNER_LOOP_SECRET,
+  env: process.env,
+  dataDir: DATA_DIR,
+  authService,
+  json,
+  log: (entry) => console.log('[owner-loop]', JSON.stringify(entry)),
+});
 const featureSourceStore = require('./feature-setting-source.cjs').createStore(authService.db);
 const inferenceMachines = require('./inference-machines.cjs').createInferenceMachines({
   onChange: (service) => { if (service === 'reranker') rag.reloadRerank(); } });
@@ -483,6 +495,7 @@ const {
   getProject: (id) => getProject(id),
   documentSources,
   workspace: () => currentWorkspace(),
+  serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):
@@ -553,7 +566,10 @@ afterNativeReady(() => {
 // tests/mcp-discovery-oracle.cjs) and the tests read; nothing in this process binds boxes from it any more.
 // noevia#2858: the in-app storage file tools, answered by the Rust front only (off unless both are 1).
 const STORAGE_TOOLS = process.env.NOEVIA_RUST_STORAGE_TOOLS === '1' && process.env.NOEVIA_RUST_MCP_CALLS === '1';
-const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS });
+// L38 PR 6: the agent schedule tools (schedule_preview, schedule_create), answered through the Rust server's private
+// schedules route. Off unless NOEVIA_AGENT_SCHEDULE_TOOLS=1.
+const SCHEDULE_TOOLS = process.env.NOEVIA_AGENT_SCHEDULE_TOOLS === '1';
+const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS, scheduleTools: SCHEDULE_TOOLS });
 
 // MCP server list and curated-box filter: parsed in mcp-servers.cjs.
 const { parseMcpServers, parseEnabledToolboxes, createToolboxOffered } = require('./mcp-servers.cjs');
@@ -939,6 +955,7 @@ const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ sec
   // noevia-core#443: what the bridge's egress rules read (chat.cjs egressToolRefusal) and the audit a refusal writes.
   egressStorage: (userId) => authService.getStorage(userId), audit: (...args) => authService.audit(...args),
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
+    saveAsync: (projectId, chatId, title, firstMessage) => projectStore.setChatTitleAsync(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   chatBodyCap: STORED_HISTORY_BYTES });
 // #682: a decision experiment switched on that cannot run (no service, or one without `choice`)
@@ -1006,9 +1023,10 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
   },
   // #1785: a generated title is saved in the signed-in user's own lists, over the derived title only.
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
+    saveAsync: (projectId, chatId, title, firstMessage) => projectStore.setChatTitleAsync(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool, executeToolCall,
-  oauthServerIds, accountReady, chatWideApproved, redeemChatGrant, openApproval, awaitApproval, revokeChatGrant, recordUsage, recordToolUse, automaticToolsReady,
+  oauthServerIds, accountReady, chatWideApproved, redeemChatGrant, openApproval, awaitApproval, revokeChatGrant, recordUsage, recordToolUse, automaticToolsReady, recordChatPath: (entry) => recordDecision('chat-path', entry),
   // #917: which of the signed-in workspace's lists holds a chat id ('free', a project id, or null).
   chatListHolder,
   chatgptOAuth, chatgptEnabled: () => features.enabled('chatgptOAuth'), skillHistory: chatSkillLedger,
@@ -1216,6 +1234,8 @@ async function handleRequestInner(req, res) {
   if (require('./rust-autotune-resume.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-clear.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-untuned.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
+  // Owner-loop Slice 1 (Spec §1.2): dedicated front-only entry, NOT in chatTurnBridge.accept.
+  if (await ownerLoopRoute(req, res)) return;
   // The Rust front's maintenance lease on this process's gate (#2210): before everything, and only the front's.
   if (await maintenanceLeases.handle(req, res)) return;
   // ... and the load decision its calibration asks before each load (#2303).
@@ -1542,6 +1562,11 @@ if (require.main === module) {
       writeTextFile: writeProjectTextFile,
       // noevia#2858: list the storage file tools (the Rust front answers them).
       storageTools: STORAGE_TOOLS,
+      // L38 PR 6: the agent schedule tools; the account is the token's, never an argument.
+      ...(SCHEDULE_TOOLS ? { schedules: (() => {
+        const ask = require('./agent-schedules-client.cjs').createScheduleClient({ port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET });
+        return (args) => ask({ userId: requestScope.getStore()?.workspace?.userId, ...args });
+      })() } : {}),
       // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });

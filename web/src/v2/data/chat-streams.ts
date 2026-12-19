@@ -1,7 +1,6 @@
-import { decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
-import { turnBoxesFor, type PermittedBox } from '../../shared/tool-catalogue';
+import { decideToolApproval, fetchChatHistoryRevision, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
 import { safeSession } from '../../shared/safe-storage';
-import { chosenWebChip, webSaved, WEB_BOX } from './web-chip';
+import { webModeRequest } from './chat-tools';
 import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
 import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
@@ -42,6 +41,69 @@ import type { ChatRow } from './workspace';
 export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const TOOL_RESULT_LIMIT = 4000;
 
+
+// Per-browser-session memory only: on another device a turn-1 edit keeps the old generated title (server replaceable_title is the long-term fix).
+const AUTO_TITLES_KEY = 'noevia:auto-titles';
+const AUTO_TITLES_CAP = 200;
+const autoTitles = new Map<string, string>();
+
+function readStoredAutoTitles(): Record<string, string> {
+  try {
+    const raw = safeSession.get(AUTO_TITLES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredAutoTitles(map: Record<string, string>): void {
+  try {
+    const keys = Object.keys(map);
+    if (keys.length > AUTO_TITLES_CAP) {
+      for (const k of keys.slice(0, keys.length - AUTO_TITLES_CAP)) delete map[k];
+    }
+    safeSession.set(AUTO_TITLES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** #4105: records a server-generated title for `chatId` so editing turn 1 knows the title was automatic, not manual. */
+export function rememberGeneratedTitle(chatId: string, title: string): void {
+  if (!chatId || !title) return;
+  autoTitles.set(chatId, title);
+  const stored = readStoredAutoTitles();
+  stored[chatId] = title;
+  writeStoredAutoTitles(stored);
+}
+
+/** #4105: returns the last server-generated title recorded for `chatId`, if any. */
+export function getGeneratedTitle(chatId: string): string | null {
+  if (!chatId) return null;
+  const cached = autoTitles.get(chatId);
+  if (cached) return cached;
+  const stored = readStoredAutoTitles();
+  const val = stored[chatId];
+  if (typeof val === 'string' && val) {
+    autoTitles.set(chatId, val);
+    return val;
+  }
+  return null;
+}
+
+/** #4105: forgets any recorded automatic title (e.g. after a manual rename or turn-1 title reset). */
+export function clearGeneratedTitle(chatId: string): void {
+  if (!chatId) return;
+  autoTitles.delete(chatId);
+  const stored = readStoredAutoTitles();
+  if (chatId in stored) {
+    delete stored[chatId];
+    writeStoredAutoTitles(stored);
+  }
+}
+
 /** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
 export interface Turn { resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer }
 
@@ -59,7 +121,7 @@ export interface ChatStreamSnapshot {
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
  *  its end and saves its reply itself, so this page never saves that reply. `stopping` is a kept turn's Stop on its way:
  *  the fetch is aborted only after it. */
-interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean }
+interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean; /** #3546: true while the SSE loop is still reading post-done events (such as `title`). */ readingStream: boolean }
 
 interface ChatStreamEntry {
   chatId: string;
@@ -236,7 +298,7 @@ function emitEntry(entry: ChatStreamEntry): void {
 function maybeDropEntry(chatId: string, expected?: ChatStreamEntry): void {
   const entry = entries.get(chatId);
   if (!entry || (expected && entry !== expected)) return;
-  if (entry.streaming || entry.pendingSaves > 0 || entry.saveError !== null) return;
+  if (entry.streaming || entry.run?.readingStream || entry.pendingSaves > 0 || entry.saveError !== null) return;
   if ((viewers.get(chatId) ?? 0) > 0) return;
   entries.delete(chatId);
   snapshots.delete(chatId);
@@ -463,7 +525,8 @@ export async function startChatStream(opts: {
   // #311: a chat the server will not save more of takes no more messages.
   if (isChatStreaming(chatId) || tooLong.has(chatId)) return { started: false };
   const existingEntry = entries.get(chatId);
-  const before = opts.base ?? existingEntry?.messages ?? opts.fallbackMessages;
+  const prior = existingEntry?.messages ?? opts.fallbackMessages;
+  const before = opts.base ?? prior;
   const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
     : turn.variantOf?.kind === 'branch' ? branchesBeforeEdit(turn.variantOf.user, turn.variantOf.tail) : {};
   const sentImages = turnImageIdsToSend(turn.turnImageIds);
@@ -474,7 +537,7 @@ export async function startChatStream(opts: {
   const replyId = uid();
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
-  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false };
+  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false };
   const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
   const entry = acquireEntry(chatId, initialMessages, controller, runToken, run, replyId, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
@@ -497,7 +560,6 @@ export async function startChatStream(opts: {
   let refused: StreamOutcome['refused'];
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   const sentAt = Date.now();
-  const prior = entry.messages;
   // #223: the chat's own model choice, read now so a pick made while an earlier turn streams applies from this turn.
   const modelPick = opts.modelChoice;
   const startedAt = Date.now();
@@ -527,23 +589,20 @@ export async function startChatStream(opts: {
   };
   try {
     await opts.upsertChat(home, chatId, (meta) => meta
-      ? { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: titleAfterSend(meta.title, prior, opts.base, text), preview: text.slice(0, 200), updatedAt: sentAt }
+      ? (() => {
+        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId), home !== null);
+        if (nextTitle !== meta.title) clearGeneratedTitle(chatId);
+        return { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: nextTitle, preview: text.slice(0, 200), updatedAt: sentAt };
+      })()
       : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
     if (!isCurrentRun()) return { started: true };
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
-    // noevia-rs#924: the composer's Web chip, sent on every turn. It starts as the saved setting (web search in the project's or home's
-    // saved tools list) unless the person changed it in this chat. ON also adds the web-search toolbox for this turn, when the server
-    // offers it to this account; OFF tells the server to leave web search out even where it is saved. A list that cannot be read counts as OFF.
-    let boxes: PermittedBox[] = [];
-    try { const r = await fetchPermittedTools(home, 'chat'); if (Array.isArray(r?.boxes)) boxes = r.boxes; } catch { /* the reply still goes out, without web search */ }
-    if (!isCurrentRun()) return { started: true };
-    if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-    const webChip = chosenWebChip(chatId) ?? webSaved(boxes);
-    const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
+    // L38 PR 7b: no tool list rides on the turn. The server decides which tools to offer (web search for each message, the saved tools preferences),
+    // and the chat only says when the person pinned web search on or off for it (`webMode`; 'auto' otherwise).
     run.sent = true;
-    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip, ...clientTimeFields(userMsg.at),
-      ...(turnToolboxes.length ? { turnToolboxes } : {}),
+    run.readingStream = true;
+    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, ...webModeRequest(chatId), ...clientTimeFields(userMsg.at),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),
@@ -646,20 +705,34 @@ export async function startChatStream(opts: {
         if (!isCurrentRun()) continue;
         const first = before.find((m) => m.role === 'user')?.content ?? text;
         const generated = ev.title;
+        const isProjectChat = home !== null;
         const row = opts.getChat();
         if (row) {
-          const title = adoptGeneratedTitle(row.title, first, generated);
-          if (title) void opts.patchChat(row, { title }).catch(() => undefined);
+          const title = adoptGeneratedTitle(row.title, first, generated, isProjectChat);
+          if (title) {
+            rememberGeneratedTitle(chatId, title);
+            void opts.patchChat(row, { title }).catch(() => undefined);
+          }
         } else {
           void opts.upsertChat(home, chatId, (meta) => {
-            const title = meta ? adoptGeneratedTitle(meta.title, first, generated) : null;
+            const title = adoptGeneratedTitle(meta?.title, first, generated, isProjectChat);
+            if (title) rememberGeneratedTitle(chatId, title);
             return { ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...(title ? { title } : {}) };
           }).catch(() => undefined);
         }
       } else if (ev.type === 'error') {
+        // #4160: when the server cuts a repetition loop, switch the live streamed reply to the
+        // trimmed text so live view and saved/reloaded history match.
+        if (ev.code === 'repetition_loop' && ev.repetitionSource !== 'reasoning' && typeof ev.trimmedContent === 'string') {
+          acc = ev.trimmedContent;
+          patchEntryReply(entry, replyId, { content: acc });
+        }
+        // #3627: a too-long refusal is terminal before any model call; clear the kept wait immediately
+        // so Stop clears on that event instead of staying visible while polling history.
+        if (ev.code === 'message_too_long') clearKeptTurn(chatId);
         // web#301 review: the server ended a kept turn and said so while this tab was still connected. It may save nothing (no
         // text yet), so the short wait applies, not the long one for a turn still running elsewhere.
-        if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
+        else if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
         throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code } : {});
       } else if (ev.type === 'done') {
         if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince, true);
@@ -709,7 +782,9 @@ export async function startChatStream(opts: {
       }
     }
   } finally {
+    run.readingStream = false;
     settle();
+    maybeDropEntry(chatId, entry);
   }
   return { started: true, ...(refused ? { refused } : {}) };
 }
@@ -739,7 +814,9 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     return Promise.resolve(true);
   }
   const replyId = entry.streamingReplyId;
-  const declined = replyId ? declineOnStop(entry.messages.find((m) => m.id === replyId), (id) => decideToolApproval(id, 'deny')) : [];
+  const replyMsg = replyId ? entry.messages.find((m) => m.id === replyId) : undefined;
+  const wasRoutePending = Boolean(replyMsg?.routePending);
+  const declined = replyId ? declineOnStop(replyMsg, (id) => decideToolApproval(id, 'deny')) : [];
   if (replyId && declined.length) {
     patchEntryReply(entry, replyId, (m) => ({ ...m, toolCalls: m.toolCalls?.map((c) => (c.approvalId && declined.includes(c.approvalId) ? { ...c, status: 'denied' as const } : c)) }));
   }
@@ -765,15 +842,18 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     // web#301: aborting no longer ends a kept turn. Stop is asked for first, and the server saves the reply so far.
     // Once the server has answered the Stop, the turn has ended: the short wait applies (it may have saved nothing). A Stop that
     // failed (network, an expired CSRF token, a 5xx) has not ended it: the long wait stays, so nothing is sent over a turn still running.
+    // #4044: when stopped during the sensitive-routing prompt, no model reply was started or saved on the server, so clear the kept wait immediately.
     const since = run.keptSince;
+    if (wasRoutePending) clearKeptTurn(chatId);
     const settled = stopChatTurn(chatId, run.turnId)
-      .then(() => { if (since !== null) markKeptEnded(chatId, since); return true; }, () => false)
+      .then(() => { if (!wasRoutePending && since !== null) markKeptEnded(chatId, since); return true; }, () => false)
       .finally(() => { ctrl?.abort(); });
     run.stopping = settled.then(() => undefined);
     return settled;
   }
-  if (run && !run.answered) {
-    // noevia-rs#1034: before any answer the server cannot tell an abort from a reload, so Stop is asked for first.
+  if (run && (!run.answered || wasRoutePending)) {
+    // noevia-rs#1034 / #4044: before any answer — or during an early `route_pending` before the server settles `detach` —
+    // an aborted fetch alone does not end a named turn on the front (`chat_detach.rs`), so Stop is asked for explicitly first.
     dropUnanswered(chatId, run.turnId);
     persistEntry(entry, entry.messages);
     const settled = stopChatTurn(chatId, run.turnId)
@@ -914,6 +994,8 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  autoTitles.clear();
+  safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();
   for (const [chatId, entry] of active) {
     entry.runToken = null;

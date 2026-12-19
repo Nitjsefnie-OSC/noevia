@@ -373,6 +373,7 @@ fn run(f: &JValue, c: &JValue, ctx: &Ctx<'_>, out: &mut Out, log: &mut LongProfi
         other => other.clone(),
     };
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: facts.get("DIARY_EXTRAS_ID").as_str(),
         message,

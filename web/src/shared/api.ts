@@ -172,10 +172,11 @@ export const fetchUsers = () => getJson<unknown>('/api/admin/users').then(parseU
 export const createInvitation = (role: 'admin' | 'member' = 'member') => postJson<{ token: string; expiresAt: number }>('/api/admin/invitations', { role });
 export const setUserDisabled = (id: string, disabled: boolean) => putJson<{ ok: true }>(`/api/admin/users/${encodeURIComponent(id)}/disabled`, { disabled });
 export const createRecovery = (id: string) => postJson<{ token: string; expiresAt: number }>(`/api/admin/users/${encodeURIComponent(id)}/recovery`, {});
-export const deleteUser = (id: string, username: string) => apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) }).then(async r => {
+export interface DeleteUserResult { ok: boolean; revokeConfirmed?: boolean; unconfirmedRevokes?: string[]; revokeWarning?: string }
+export const deleteUser = (id: string, username: string): Promise<DeleteUserResult> => apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) }).then(async r => {
   const result = await r.json();
   if (!r.ok) throw new Error(result.error || `Delete failed: ${r.status}`);
-  return result;
+  return result as DeleteUserResult;
 });
 export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
@@ -633,6 +634,8 @@ export interface HealthStatus {
   diaryUp?: boolean | null;
   ragAvailable?: boolean;
   retrieval?: 'available' | 'degraded' | 'off' | 'unavailable';
+  /** Present only when the Code egress gate is configured; false means the gate is not answering. */
+  egressUp?: boolean;
 }
 
 /** Read /api/health (rs/bins/noevia-server/src/health_routes.rs). */
@@ -682,7 +685,7 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
 }
 
 /** #1509: the effort settings for the deployment (no project) or one project, shared in flight. */
-export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; effort: string; mode: string; admin: boolean }> {
+export function fetchReasoningSettings(projectId?: string | null): Promise<{ default: string; maxEffort?: 'default' | 'low' | 'high'; effort: string; mode: string; admin: boolean }> {
   return cached(REASONING_KEY_PREFIX + (projectId || ''), () => getJson('/api/reasoning-settings' + (projectId ? '?projectId=' + encodeURIComponent(projectId) : '')), REASONING_TTL_MS);
 }
 
@@ -820,8 +823,11 @@ export async function* streamChat(
     exchangeId?: string; recoveryId?: string; preparationId?: string; files?: Record<string,string>; entryTime?: string; entryDay?: string; sessionId?: string; /** #3867: when this message was sent (ms, the client's clock) and the user's IANA zone; the server checks the time and tells the model. */ clientSentAt?: number; clientTimeZone?: string; message: string; history: ModelHistoryEntry[]; projectId?: string | null; chatId?: string | null;
     /** #236/#237: the session's harness, and boxes added for this turn only. */
     mode?: 'chat'; turnToolboxes?: string[];
-    /** noevia-rs#924: the composer's Web chip for this turn. Chat turns always send it; `false` makes the server leave web search out
-     *  even when the chat's saved tools list holds it. Compaction-only requests leave it out. */
+    /** L38 PR 8: whether web search is pinned for this chat: 'on' or 'off' is the person's choice, 'auto' (the default) lets the server decide for each message.
+     *  Chat turns always send it; compaction-only requests leave it out. */
+    webMode?: 'auto' | 'on' | 'off';
+    /** #3992 compatibility bridge for servers whose relay path still reads the legacy boolean (`web_chip_turns.rs`):
+     *  sent alongside `webMode` when explicitly pinned (`on` -> true, `off` -> false), omitted for `auto`. */
     webChip?: boolean;
     /** Looped Depth (shared/loop-adapter.ts): how many times the model loops its middle layers this turn, 1 = off. Sent only for a chat whose composer shows the Deep Loop switch. */
     loop_depth?: number;
@@ -832,6 +838,10 @@ export async function* streamChat(
     skill?: SkillPin;
     /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */
     routing?: 'auto' | 'manual'; model?: string;
+    /** #4074: per-chat source ('local' | 'cli:<rowId>' | 'provider:<rowId>'), omitted or 'local' for the built-in engine. */
+    source?: string;
+    /** #4074: per-chat thinking effort override. */
+    effort?: 'default' | 'low' | 'high';
     /** The role row (Fast, Smart…) the model was picked through; sent only for such a pick, never for Auto or a plain model. The server turns thinking off only for a role it lists, and only when `model` is the one that role holds. */
     role?: string;
     /** #682: this turn re-runs the last one (text-free outcome record). */
@@ -918,6 +928,9 @@ export async function* streamChat(
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;
+  /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
+  trimmedContent?: string;
+  repetitionSource?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */
@@ -991,6 +1004,8 @@ export async function* streamChat(
         const event = JSON.parse(dataLine.slice(6));
         if (event.type === 'done' || event.type === 'error') completed = true;
         yield event;
+        // #3627: nothing follows a terminal error event; return immediately so `finally` cancels the reader.
+        if (event.type === 'error') return;
       }
     }
   }

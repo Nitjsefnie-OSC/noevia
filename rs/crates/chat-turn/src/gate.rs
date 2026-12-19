@@ -44,17 +44,125 @@
 //! it. The card, its answer and the run are the same; core's per-account handle cap no longer fills with
 //! handles nothing redeems.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use js_json::JValue;
+use js_json::{wtf16, JValue};
 
 use crate::client_result::ClientResults;
 use crate::egress::Egress;
 use crate::host::{EditTarget, GrantRun, Host, Ran, Target, ToolRun};
 use crate::js;
+use crate::parallel::{self, ParallelOutcome};
 use crate::skills::Skills;
 use crate::taint::{self, Taint};
+
+/// Characters that make schedule text show as something other than what is stored: controls
+/// (other than newline and tab), zero-width and direction marks, bidi overrides and isolates,
+/// line/paragraph separators, BOM and Unicode tag characters (U+E0000..=U+E007F).
+/// Mirrors `agent_schedules::strip_hidden` and core `mcp-internal-tools.cjs` `HIDDEN`.
+fn hidden_schedule_char(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+/// `text` without [`hidden_schedule_char`] characters.
+pub fn strip_hidden(text: &str) -> String {
+    text.chars().filter(|c| !hidden_schedule_char(*c)).collect()
+}
+
+fn strip_hidden_jvalue(v: &mut JValue, trim: bool) -> bool {
+    match v {
+        JValue::Str(s) => {
+            let stripped = strip_hidden(s);
+            let next = if trim {
+                js::trim(&stripped).to_owned()
+            } else {
+                stripped
+            };
+            if next != *s {
+                *s = next;
+                true
+            } else {
+                false
+            }
+        }
+        JValue::Arr(items) => {
+            let mut changed = false;
+            for item in items {
+                if strip_hidden_jvalue(item, false) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        JValue::Obj(pairs) => {
+            let mut changed = false;
+            for (k, val) in pairs {
+                let ck = strip_hidden(k);
+                if ck != *k {
+                    *k = ck;
+                    changed = true;
+                }
+                if strip_hidden_jvalue(val, false) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Strip hidden characters from `schedule_create` / `schedule_preview` tool arguments before
+/// emitting `tool` / `tool_pending` or running the tool, so the approval card text equals the
+/// stored text. Every other tool is returned unchanged.
+pub fn clean_schedule_args<'a>(name: &str, raw_args: &'a str) -> Cow<'a, str> {
+    if !matches!(name, "schedule_create" | "schedule_preview") || raw_args.is_empty() {
+        return Cow::Borrowed(raw_args);
+    }
+    let Ok(mut parsed) = wtf16::parse(raw_args) else {
+        let s = strip_hidden(raw_args);
+        return if s == raw_args {
+            Cow::Borrowed(raw_args)
+        } else {
+            Cow::Owned(s)
+        };
+    };
+    let JValue::Obj(ref mut pairs) = parsed else {
+        let s = strip_hidden(raw_args);
+        return if s == raw_args {
+            Cow::Borrowed(raw_args)
+        } else {
+            Cow::Owned(s)
+        };
+    };
+    let mut changed = false;
+    for (k, val) in pairs.iter_mut() {
+        let ck = strip_hidden(k);
+        if ck != *k {
+            *k = ck;
+            changed = true;
+        }
+        let trim = matches!(k.as_str(), "when" | "task" | "timeZone");
+        if strip_hidden_jvalue(val, trim) {
+            changed = true;
+        }
+    }
+    if !changed && !raw_args.chars().any(hidden_schedule_char) {
+        return Cow::Borrowed(raw_args);
+    }
+    Cow::Owned(js::stringify(&parsed))
+}
 
 pub const CHECK_FAULT: &str = "ERROR: the tool call could not be checked; tool was not run.";
 pub const ERROR_FAULT: &str = "ERROR: the tool failed and its error could not be read.";
@@ -286,6 +394,42 @@ fn sentence(text: &str) -> String {
     format!("{}.", text.strip_suffix('.').unwrap_or(text))
 }
 
+/// A validated read-only allowlisted call ready for concurrent execution.
+pub(crate) struct PreparedParallel {
+    pub call: Call,
+    pub key: Vec<u16>,
+    pub name_units: Vec<u16>,
+    pub run: ToolRun,
+}
+
+/// A call refused at preflight, waiting for its turn to be committed.
+pub(crate) struct RefusedParallel {
+    pub call: Call,
+    name_units: Vec<u16>,
+    result: String,
+}
+
+fn refused(call: Call, name_units: Vec<u16>, result: String) -> ParallelPreflight {
+    ParallelPreflight::Refused(Box::new(RefusedParallel {
+        call,
+        name_units,
+        result,
+    }))
+}
+
+/// Result of preflighting a call planned for a parallel segment.
+pub(crate) enum ParallelPreflight {
+    /// Call passed all read-only preflight checks and is ready to execute concurrently.
+    Ready(Box<PreparedParallel>),
+    /// Call was refused before execution (for example skill revocation or stale turn). It is made
+    /// into an outcome by [`Tools::commit_refusal`] in its turn, so the client's result budget is
+    /// charged in the model's call order.
+    Refused(Box<RefusedParallel>),
+    /// Call must fall back to sequential execution (for example policy is `"ask"`).
+    /// Carries the already-read policy when one was queried, avoiding duplicate `Host::tool_policy` calls.
+    FallbackSequential(Option<String>),
+}
+
 /// The gate's answer before the call would run.
 enum Gate {
     Result(String),
@@ -419,6 +563,30 @@ impl<'a> Tools<'a> {
 
     /// Runs one call through the exchange and the gate and gives what the turn keeps of it.
     pub async fn call<H: Host>(&mut self, host: &H, call: &Call, offset: f64) -> Outcome {
+        self.call_with_policy(host, call, offset, None).await
+    }
+
+    pub(crate) async fn call_with_policy<H: Host>(
+        &mut self,
+        host: &H,
+        call: &Call,
+        offset: f64,
+        prechecked_policy: Option<String>,
+    ) -> Outcome {
+        let cleaned;
+        let call = match clean_schedule_args(&call.name, &call.args) {
+            Cow::Borrowed(_) => call,
+            Cow::Owned(args) => {
+                cleaned = Call {
+                    index: call.index,
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    args,
+                    too_large: call.too_large,
+                };
+                &cleaned
+            }
+        };
         let mut ran_ok = false;
         let mut failed = false;
         let mut card_target = None;
@@ -440,7 +608,14 @@ impl<'a> Tools<'a> {
                 None => {
                     let write = self.is_write(&call.name);
                     let r = match self
-                        .gate(host, call, offset, &mut card_target, &mut write_print)
+                        .gate(
+                            host,
+                            call,
+                            offset,
+                            &mut card_target,
+                            &mut write_print,
+                            prechecked_policy,
+                        )
                         .await
                     {
                         Gate::Result(r) => r,
@@ -634,6 +809,248 @@ impl<'a> Tools<'a> {
         }
     }
 
+    /// Returns the per-turn cache key if `call` is statically eligible for concurrent read-only
+    /// execution: explicitly allowlisted in [`parallel::PARALLEL_SAFE_TOOLS`], not a
+    /// write/edit/once/automatic-only write, allowed in this turn, not refused by egress, valid
+    /// under `tool_exchange::check`, and not already cached. Account policy (`"allow"` vs `"ask"`
+    /// vs `"block"`) is checked once per call in [`Self::preflight_parallel`].
+    pub(crate) fn parallel_key<H: Host>(&self, host: &H, call: &Call) -> Option<Vec<u16>> {
+        if !parallel::is_parallel_safe_tool(&call.name) || call.too_large {
+            return None;
+        }
+        if self.is_write(&call.name)
+            || self.edit_tools.contains(&call.name)
+            || self.automatic_only_writes.contains(&call.name)
+            || !self.allowed.contains(&call.name)
+        {
+            return None;
+        }
+        let cleaned_args = clean_schedule_args(&call.name, &call.args);
+        if self
+            .egress
+            .and_then(|e| e.refusal(&call.name, &cleaned_args))
+            .is_some()
+        {
+            return None;
+        }
+        let name_units = js::to_units(&call.name);
+        let args_units = (!cleaned_args.is_empty()).then(|| js::to_units(&cleaned_args));
+        match tool_exchange::check(host.left(), true, &name_units, args_units.as_deref()) {
+            Ok(tool_exchange::Check::Run(key)) if !self.cache.contains_key(&key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Runs the pre-execution checks for a read-only call planned for a parallel segment
+    /// (skill revocation, account permission policy, turn confirmation) without invoking
+    /// `execute_tool`. Calls whose policy is not `"allow"` (for example `"ask"`) fall back to
+    /// sequential execution so approval gates are never bypassed or run concurrently.
+    pub(crate) async fn preflight_parallel<H: Host>(
+        &mut self,
+        host: &H,
+        call: &Call,
+    ) -> ParallelPreflight {
+        let cleaned_args = clean_schedule_args(&call.name, &call.args).into_owned();
+        let cleaned = Call {
+            index: call.index,
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: cleaned_args,
+            too_large: call.too_large,
+        };
+        let Some(key) = self.parallel_key(host, &cleaned) else {
+            return ParallelPreflight::FallbackSequential(None);
+        };
+        let name_units = js::to_units(&cleaned.name);
+        // First policy check (matches `gate()`).
+        let policy = self.policy(host, &cleaned.name, false);
+        if policy == "block" {
+            // A revoked skill outranks the block, as in `gate()`. An allowed call gets the skill
+            // check in `after_answer`.
+            if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
+                self.cache.insert(key, (r.clone(), false));
+                return refused(cleaned, name_units, r);
+            }
+            audit_denied(host, &cleaned.name, "blocked");
+            let r = blocked_text(&cleaned.name);
+            self.cache.insert(key, (r.clone(), false));
+            return refused(cleaned, name_units, r);
+        }
+        if policy != "allow" {
+            return ParallelPreflight::FallbackSequential(Some(policy));
+        }
+        let mut final_binding = None;
+        if let Some(text) = self
+            .after_answer(
+                host,
+                &cleaned,
+                &policy,
+                (None, None),
+                None,
+                None,
+                &mut final_binding,
+            )
+            .await
+        {
+            self.cache.insert(key, (text.clone(), false));
+            return refused(cleaned, name_units, text);
+        }
+        let run = ToolRun {
+            project_id: self.project_id.clone(),
+            name: cleaned.name.clone(),
+            args: cleaned.args.clone(),
+            allowed: self.allowed_order.clone(),
+            routes: self.routes.clone(),
+            chat_key: self.chat_key.clone(),
+            exchange_key: self.exchange_key.clone(),
+            edit_target: None,
+            grant: None,
+        };
+        ParallelPreflight::Ready(Box::new(PreparedParallel {
+            call: cleaned,
+            key,
+            name_units,
+            run,
+        }))
+    }
+
+    /// Makes the outcome of a call refused at preflight, when its turn in call order has come.
+    pub(crate) fn commit_refusal<H: Host>(
+        &mut self,
+        host: &H,
+        refusal: RefusedParallel,
+        offset: f64,
+    ) -> Outcome {
+        self.finalize_read_outcome(
+            host,
+            &refusal.call,
+            &refusal.name_units,
+            offset,
+            refusal.result,
+            false,
+        )
+    }
+
+    /// The rate-limited provider `name` is routed to, if it is a web search or fetch tool.
+    pub(crate) fn provider_key(&self, name: &str) -> Option<String> {
+        parallel::rate_limited_provider_key(name, &self.routes)
+    }
+
+    /// Commits one completed (or timed-out/failed) read-only call from a parallel batch in deterministic
+    /// order, updating the per-turn cache and client result budget identically to [`Tools::call`].
+    pub(crate) fn commit_parallel<H: Host>(
+        &mut self,
+        host: &H,
+        prep: PreparedParallel,
+        outcome: ParallelOutcome,
+        offset: f64,
+    ) -> Outcome {
+        let mut failed = false;
+        let mut cacheable = true;
+        let result = match outcome {
+            ParallelOutcome::Completed { ran, .. } => match ran {
+                Ran::Refused => BINDING_CHANGED.to_string(),
+                Ran::Unavailable => self.not_checked(host, &prep.call.name),
+                Ran::Aborted => {
+                    cacheable = false;
+                    CANCELLED.to_string()
+                }
+                Ran::Done {
+                    text,
+                    not_run: true,
+                    ..
+                } => {
+                    self.not_run.insert(text.clone());
+                    audit_denied(host, &prep.call.name, "unavailable");
+                    text
+                }
+                Ran::Done {
+                    text, failed: f, ..
+                } => {
+                    failed = f;
+                    text
+                }
+                Ran::Threw(message) => {
+                    match tool_exchange::call_error(&prep.name_units, &js::to_units(&message)) {
+                        Ok(t) => js::from_units(&t),
+                        Err(_) => ERROR_FAULT.to_string(),
+                    }
+                }
+            },
+            ParallelOutcome::TimedOut { timeout, .. } => {
+                cacheable = false;
+                let msg = format!("timed out after {}ms", timeout.as_millis());
+                match tool_exchange::call_error(&prep.name_units, &js::to_units(&msg)) {
+                    Ok(t) => js::from_units(&t),
+                    Err(_) => ERROR_FAULT.to_string(),
+                }
+            }
+            ParallelOutcome::Cancelled => {
+                cacheable = false;
+                CANCELLED.to_string()
+            }
+        };
+        if cacheable {
+            self.cache.insert(prep.key, (result.clone(), false));
+        }
+        self.finalize_read_outcome(host, &prep.call, &prep.name_units, offset, result, failed)
+    }
+
+    fn finalize_read_outcome<H: Host>(
+        &mut self,
+        _host: &H,
+        call: &Call,
+        name_units: &[u16],
+        offset: f64,
+        result: String,
+        failed: bool,
+    ) -> Outcome {
+        let for_model = (self.reduce)(&result, self.tool_result_cap);
+        let framed = prompt_framing::framing::frame_untrusted(
+            &js::to_units("tool result"),
+            name_units,
+            &js::to_units(&for_model),
+        );
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let mut event = vec![
+            ("type", js::s("tool_result")),
+            ("index", js::n(offset + call.index)),
+            ("name", js::s(call.name.clone())),
+            ("text", js::s(self.client.take(&result))),
+        ];
+        if self.not_approved.contains(&result) {
+            event.push(("declined", JValue::Bool(true)));
+        }
+        if self.not_run.contains(&result) {
+            event.push(("notRun", JValue::Bool(true)));
+        }
+        if self.is_public(&call.name, false) {
+            event.push(("public", JValue::Bool(true)));
+        }
+        let ok = !failed && !is_error;
+        let links = if ok {
+            (self.source_links)(&result)
+        } else {
+            Vec::new()
+        };
+        Outcome {
+            event: js::obj(event),
+            message: js::obj([
+                ("role", js::s("tool")),
+                ("tool_call_id", call.id.clone()),
+                ("content", js::s(js::from_units(&framed))),
+            ]),
+            applied: None,
+            wrote: false,
+            links,
+            read: ok.then(|| result.clone()),
+            result,
+        }
+    }
+
     /// The tool gate's prefetch (chat.cjs `prefetchTool`'s `runTool`): the read through the exchange checks and
     /// the turn's result cache, then core's execute bridge; no permission gate (core prefetches only a read the
     /// account allows, checked by the caller). The result and whether the tool said it failed.
@@ -701,6 +1118,7 @@ impl<'a> Tools<'a> {
         offset: f64,
         card_target: &mut Option<String>,
         write_print: &mut Option<String>,
+        prechecked_policy: Option<String>,
     ) -> Gate {
         let name = call.name.as_str();
         let write = self.is_write(name);
@@ -727,7 +1145,7 @@ impl<'a> Tools<'a> {
             audit_denied(host, name, audit);
             return Gate::Result(text);
         }
-        let permission = self.policy(host, name, write);
+        let permission = prechecked_policy.unwrap_or_else(|| self.policy(host, name, write));
         if permission == "block" {
             audit_denied(host, name, "blocked");
             return Gate::Result(blocked_text(name));
@@ -1068,7 +1486,12 @@ impl<'a> Tools<'a> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
 
@@ -1121,5 +1544,309 @@ mod tests {
         assert!(!r.has("u", Some("c"), "f0", 3.0));
         assert!(r.has("u", Some("c"), "f24", 3.0));
         assert!(!r.has("u", None, "f24", 3.0));
+    }
+
+    struct ScheduleTestHost {
+        events: Mutex<Vec<JValue>>,
+        executed: Mutex<Vec<ToolRun>>,
+    }
+
+    impl ScheduleTestHost {
+        fn new() -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+                executed: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Host for ScheduleTestHost {
+        type Body = ();
+
+        fn emit(&self, event: &JValue) {
+            self.events.lock().unwrap().push(event.clone());
+        }
+        fn left(&self) -> bool {
+            false
+        }
+        fn now_ms(&self) -> f64 {
+            1_794_571_200_000.0
+        }
+        async fn lease(
+            &self,
+            _model: &str,
+        ) -> Result<Option<Vec<(String, String)>>, crate::host::GateRefusal> {
+            Ok(None)
+        }
+        fn release_lease(&self) {}
+        async fn health(&self) -> Option<JValue> {
+            None
+        }
+        async fn load(&self, _model: &str) -> bool {
+            true
+        }
+        async fn template_allows_tools(&self, _model: &str) -> bool {
+            true
+        }
+        async fn request(
+            &self,
+            _request: &crate::host::EngineRequest,
+        ) -> Result<crate::host::Answer<Self::Body>, String> {
+            unreachable!()
+        }
+        async fn read(&self, _body: &mut Self::Body, _idle_ms: Option<u64>) -> crate::host::Read {
+            unreachable!()
+        }
+        async fn text(&self, _body: Self::Body, _cap: usize) -> (String, bool) {
+            unreachable!()
+        }
+        fn read_state(&self, _id: &str) -> JValue {
+            js::obj([] as [(&str, JValue); 0])
+        }
+        fn save_state(&self, _id: &str, _state: &JValue) -> Result<(), String> {
+            Ok(())
+        }
+        fn mark_tools_unsupported(&self, _model: &str) {}
+        async fn engine_busy(&self) -> bool {
+            false
+        }
+        async fn title_auto_named(
+            &self,
+            _list: Option<&str>,
+            _chat: &str,
+            _first_message: &str,
+        ) -> bool {
+            false
+        }
+        fn title_save(&self, _list: Option<&str>, _chat: &str, _title: &str, _first_message: &str) {
+        }
+        fn record_usage(&self, _model: &str, _reported: &JValue) {}
+        fn user_id(&self) -> String {
+            "u-test".into()
+        }
+        fn uuid(&self) -> String {
+            "00000000-0000-4000-8000-000000000001".into()
+        }
+        fn tool_policy(&self, _name: &str, _write: bool) -> String {
+            "allow".into()
+        }
+        async fn write_target(&self, _name: &str, _args: &str, _chat_key: Option<&str>) -> Target {
+            Target::None
+        }
+        async fn edit_target(
+            &self,
+            _project_id: Option<&str>,
+            _name: &str,
+            _args: &str,
+        ) -> EditTarget {
+            EditTarget::Failed
+        }
+        async fn permission_binding(
+            &self,
+            _chat_id: Option<&str>,
+            _scope: &str,
+            _holder: &JValue,
+        ) -> Result<JValue, ()> {
+            Ok(js::obj([("user", js::s("u-test"))]))
+        }
+        async fn chat_wide_approved(
+            &self,
+            _chat_id: Option<&str>,
+            _scope: &str,
+            _binding: &JValue,
+            _exchange_key: &str,
+        ) -> Option<String> {
+            Some("grant-1".into())
+        }
+        async fn open_approval(&self, _request: &JValue) -> bool {
+            true
+        }
+        async fn await_approval(&self, _request: &JValue) -> String {
+            "approve".into()
+        }
+        async fn revoke_grant(&self, _chat_id: Option<&str>) {}
+        fn audit(&self, _event: &str, _details: &JValue) {}
+        async fn execute_tool(&self, run: &ToolRun) -> Ran {
+            self.executed.lock().unwrap().push(run.clone());
+            Ran::Done {
+                text: "Scheduled.".into(),
+                failed: false,
+                not_run: false,
+            }
+        }
+        async fn skills_revoked(
+            &self,
+            _project_id: &str,
+            _loaded: &[crate::host::Skill],
+        ) -> Option<Vec<(String, String)>> {
+            None
+        }
+        async fn skills_read(
+            &self,
+            _project_id: &str,
+            _chat_id: Option<&str>,
+            _candidates: &[crate::host::Skill],
+            _args: &str,
+            _result: &str,
+        ) -> Option<Vec<crate::host::Skill>> {
+            None
+        }
+        async fn skills_scrub(
+            &self,
+            _project_id: &str,
+            _chat_id: Option<&str>,
+            _messages: &[JValue],
+        ) -> Option<crate::host::Scrub> {
+            None
+        }
+        fn prefill_sample(&self, _model: &str, _prompt: f64, _first_token_ms: f64) {}
+        fn mtp_evidence(&self, _model: &str, _drafted: f64, _accepted: f64) {}
+        fn gate_record(&self, _event: &str, _tool: &str) {}
+        async fn supervise(
+            &self,
+            _round: i32,
+            _outputs: &[JValue],
+            _goal: &str,
+            _wrote: bool,
+        ) -> String {
+            "continue".into()
+        }
+        async fn condense(
+            &self,
+            _kind: &str,
+            _message: &str,
+            _tool: &str,
+            _result_text: &str,
+            _model: &str,
+        ) -> Option<(String, JValue)> {
+            None
+        }
+        async fn reasoner_trace(&self, _trace: &JValue, _answer_chars: f64, _answer_ms: f64) {}
+    }
+
+    fn run_sync<F: std::future::Future>(f: F) -> F::Output {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+        let mut f = pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn schedule_create_tool_pending_strips_rlo_zwsp_and_tags_so_card_matches_saved_text() {
+        let host = ScheduleTestHost::new();
+        let recent = RecentWrites::default();
+        let reduce = |t: &str, _: usize| t.to_string();
+        let links = |_: &str| Vec::new();
+        let mut tools = Tools::new(
+            vec!["schedule_create".into(), "schedule_preview".into()],
+            HashSet::from(["schedule_create".into()]),
+            HashSet::new(),
+            HashSet::new(),
+            Vec::new(),
+            (
+                Some("chat-1".into()),
+                Some("chat-1".into()),
+                "scope-1".into(),
+                JValue::Null,
+                HashSet::new(),
+            ),
+            None,
+            "ex-1".into(),
+            false,
+            &recent,
+            &reduce,
+            &links,
+            8000,
+        );
+        tools.once_tools.insert("schedule_create".into());
+
+        let dirty = js::stringify(&js::obj([
+            ("when", js::s("every day\u{202E} at 8am\u{E0049}")),
+            (
+                "task",
+                js::s("pay \u{202E}gnp.exe\u{202C}\u{200B}\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}"),
+            ),
+            ("timeZone", js::s("UTC")),
+        ]));
+        let create_call = Call {
+            index: 0.0,
+            id: js::s("call-sched"),
+            name: "schedule_create".into(),
+            args: dirty.clone(),
+            too_large: false,
+        };
+        run_sync(tools.call(&host, &create_call, 0.0));
+
+        let events = host.events.lock().unwrap();
+        let pending = events
+            .iter()
+            .find(|e| e.get("type").as_str() == Some("tool_pending"))
+            .expect(
+                "tool_pending must be emitted for schedule_create even under allow + chat grant",
+            );
+        assert_eq!(pending.get("once"), &JValue::Bool(true));
+        let card_args = pending.get("args").as_str().unwrap();
+        for bad in [
+            '\u{202E}',
+            '\u{202C}',
+            '\u{200B}',
+            '\u{E0049}',
+            '\u{E0000}',
+            '\u{E007F}',
+        ] {
+            assert!(
+                !card_args.contains(bad),
+                "tool_pending args must not contain {bad:?}: {card_args}"
+            );
+        }
+        let executed = host.executed.lock().unwrap();
+        assert_eq!(executed.len(), 1);
+        assert_eq!(card_args, executed[0].args);
+        let parsed = wtf16::parse(card_args).unwrap();
+        assert_eq!(parsed.get("task").as_str(), Some("pay gnp.exe"));
+        assert_eq!(parsed.get("when").as_str(), Some("every day at 8am"));
+        drop(events);
+        drop(executed);
+
+        // schedule_preview (read tool) is stripped before execution too.
+        let preview_call = Call {
+            index: 1.0,
+            id: js::s("call-prev"),
+            name: "schedule_preview".into(),
+            args: dirty,
+            too_large: false,
+        };
+        run_sync(tools.call(&host, &preview_call, 0.0));
+        let executed = host.executed.lock().unwrap();
+        assert_eq!(executed.len(), 2);
+        let prev_parsed = wtf16::parse(&executed[1].args).unwrap();
+        assert_eq!(prev_parsed.get("task").as_str(), Some("pay gnp.exe"));
+        assert_eq!(prev_parsed.get("when").as_str(), Some("every day at 8am"));
+    }
+
+    #[test]
+    fn clean_schedule_args_strips_json_escaped_hidden_chars_and_leaves_other_tools_alone() {
+        let escaped = r#"{"when":"every day\u202e at 8am","task":"pay \u202egnp.exe\u202c\u200b\udb40\udc49","timeZone":"UTC"}"#;
+        assert_eq!(
+            clean_schedule_args("schedule_create", escaped),
+            r#"{"when":"every day at 8am","task":"pay gnp.exe","timeZone":"UTC"}"#
+        );
+        assert_eq!(
+            clean_schedule_args("schedule_preview", escaped),
+            r#"{"when":"every day at 8am","task":"pay gnp.exe","timeZone":"UTC"}"#
+        );
+        assert_eq!(
+            clean_schedule_args(
+                "schedule_create",
+                "{\"task\":\"pay \u{202E}gnp.exe\u{E0049}"
+            ),
+            "{\"task\":\"pay gnp.exe"
+        );
+        assert_eq!(clean_schedule_args("write_file", escaped), escaped);
     }
 }

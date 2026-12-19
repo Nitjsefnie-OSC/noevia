@@ -18,6 +18,13 @@
 //!   [`Handover`] ([`Chown`] in production), all through directory descriptors: the root is
 //!   opened without following a link, and the file is handed over before the directories made for it.
 //! - [`cwd_pin_paths`]: the pinned paths that land in the working tree and must never be committed.
+//! - [`PinOptions::denied`] (#4089): the Code categories a person set to Never, which each harness is
+//!   given as its own denial where it has one (opencode `permission`, claude-code `deny`, qwen-code
+//!   `tools.exclude`, the pi and deepseek gates). The deepseek gate answers `ask` for everything
+//!   but plain reads, so Never on commands, edits and the network is refused on the ask path, and
+//!   a Never on reading takes the reads off its no-ask list. An empty list writes exactly what Node
+//!   writes. What no harness can deny is caught by the session's backstop after the call has run
+//!   (see the coverage table in `docs/spec-agent-execution.md`).
 //!
 //! Proved against fixtures recorded from the Node module (`tools/gen-fixtures.cjs`, replayed by
 //! `tests/fixtures.rs`). Inputs are Rust strings, so the lone UTF-16 surrogates a JS string can
@@ -46,10 +53,12 @@
 #![forbid(unsafe_code)]
 
 mod gates;
+mod registry;
 #[cfg(unix)]
 mod write;
 
-pub use gates::{DSH_GATE, PI_GATE};
+pub use registry::{entry, Entry, API_KEY, CLI_LOGIN, LOCAL, REGISTRY};
+pub use gates::{dsh_gate_for, pi_gate_for, DSH_GATE, PI_GATE};
 use js_json::JValue;
 #[cfg(unix)]
 pub use write::{
@@ -112,6 +121,10 @@ pub struct PinOptions<'a> {
     pub api_key: Option<&'a str>,
     pub context_tokens: Option<f64>,
     pub output_tokens: Option<f64>,
+    /// The Code categories (`read_workspace`, `edit_workspace`, `shell`, `network`,
+    /// `read_outside_workspace`, `mcp_tools`, `os_actions`) the person set to Never: pinned as the
+    /// harness's own denials where it has them. Empty: the files are Node's, byte for byte.
+    pub denied: &'a [&'a str],
 }
 
 const REDACTED: &str = "<redacted>";
@@ -125,6 +138,7 @@ impl std::fmt::Debug for PinOptions<'_> {
             .field("api_key", &self.api_key.map(|_| REDACTED))
             .field("context_tokens", &self.context_tokens)
             .field("output_tokens", &self.output_tokens)
+            .field("denied", &self.denied)
             .finish()
     }
 }
@@ -230,6 +244,119 @@ impl std::fmt::Debug for OpencodeConfig {
 /// [`PERMISSION`] as a fresh JSON object.
 pub fn permission_json() -> JValue {
     JValue::obj(PERMISSION.iter().map(|(k, v)| (*k, JValue::from(*v))))
+}
+
+fn never(denied: &[&str], category: &str) -> bool {
+    denied.contains(&category)
+}
+
+/// The `opencode` `permission` object with the categories the person set to Never denied
+/// (`read`, `glob`, `grep`, `list`; `external_directory`; `edit`; `bash`; `webfetch`,
+/// `websearch`, `codesearch`). With nothing denied this is [`permission_json`]. The keys are the
+/// pinned OpenCode 1.18.31's own permission schema (`read`, `edit`, `glob`, `grep`, `list`, `bash`,
+/// `task`, `external_directory`, `todowrite`, `question`, `webfetch`, `websearch`, `lsp`,
+/// `doom_loop`, `skill`, and any other tool name as a key of its own); `codesearch` is not a tool
+/// of 1.18.31, and is denied only so a later version's tool of that name is refused too.
+pub fn permission_json_for(denied: &[&str]) -> JValue {
+    let mut items: Vec<(&str, &str)> = PERMISSION.to_vec();
+    let mut set = |key: &'static str| match items.iter_mut().find(|(k, _)| *k == key) {
+        Some(entry) => entry.1 = "deny",
+        None => items.push((key, "deny")),
+    };
+    if never(denied, "edit_workspace") {
+        set("edit");
+    }
+    if never(denied, "shell") {
+        set("bash");
+    }
+    if never(denied, "network") {
+        for key in ["webfetch", "websearch", "codesearch"] {
+            set(key);
+        }
+    }
+    if never(denied, "read_workspace") {
+        for key in ["read", "glob", "grep", "list"] {
+            set(key);
+        }
+    }
+    if never(denied, "read_outside_workspace") {
+        set("external_directory");
+    }
+    JValue::obj(items.into_iter().map(|(k, v)| (k, JValue::from(v))))
+}
+
+/// Whether the harness's own config (or gate) refuses a call of this category when the person
+/// set it to Never (#4089): what [`pin_files_for`] writes for `denied`. A call of such a pair that
+/// ends `failed` with no refused request is the harness's own refusal; one of any other pair that
+/// ran without asking and failed afterwards may already have had its effect.
+///
+/// The deepseek gate answers `ask` and noevia refuses on that path, so for it nothing is denied in
+/// config; claude-code has no deny of its own for reading outside the workspace, qwen-code none
+/// for that and for connected tools, opencode none for connected tools, pi none for the network
+/// or connected tools (it has no such tools).
+pub fn config_denies(harness: &str, category: &str) -> bool {
+    match harness {
+        "opencode" => matches!(
+            category,
+            "read_workspace" | "read_outside_workspace" | "edit_workspace" | "shell" | "network"
+        ),
+        "claude-code" => matches!(
+            category,
+            "read_workspace" | "edit_workspace" | "shell" | "network" | "mcp_tools"
+        ),
+        "qwen-code" => matches!(
+            category,
+            "read_workspace" | "edit_workspace" | "shell" | "network"
+        ),
+        "pi" => matches!(
+            category,
+            "read_workspace" | "read_outside_workspace" | "edit_workspace" | "shell"
+        ),
+        _ => false,
+    }
+}
+
+/// The claude-code tool names a Never category is denied as.
+fn claude_denials(denied: &[&str]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if never(denied, "read_workspace") {
+        out.extend(["Read", "Glob", "Grep"]);
+    }
+    if never(denied, "edit_workspace") {
+        out.extend(["Edit", "Write", "NotebookEdit"]);
+    }
+    if never(denied, "shell") {
+        out.push("Bash");
+    }
+    if never(denied, "network") {
+        out.extend(["WebFetch", "WebSearch"]);
+    }
+    out
+}
+
+/// The qwen-code tool names (`tools.exclude`) a Never category is excluded as, checked against the
+/// pinned Qwen Code 0.24.3 package: the names are `ToolNames` in `chunks/chunk-RSWOFJBY.js:12-50`
+/// (`read_file`, `list_directory`, `glob`, `grep_search`, `edit`, `write_file`, `notebook_edit`,
+/// `run_shell_command`, `monitor`, `web_fetch`, `web_search`). The old grep name `search_file_content` is
+/// only a legacy alias (`ToolNamesMigration`, `chunk-RSWOFJBY.js:155`), `read_many_files` and
+/// `google_web_search` are not tools of this version. `tools.exclude` is read as `permissions.deny`
+/// rules (`migrateLegacyPermissions`, `chunks/chunk-EVNJAS37.js:1248`), which match a tool by its
+/// canonical name and aliases (`chunks/chunk-LWQKWO5I.js:146962`).
+fn qwen_exclusions(denied: &[&str]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if never(denied, "read_workspace") {
+        out.extend(["read_file", "list_directory", "glob", "grep_search"]);
+    }
+    if never(denied, "edit_workspace") {
+        out.extend(["edit", "write_file", "notebook_edit"]);
+    }
+    if never(denied, "shell") {
+        out.extend(["run_shell_command", "monitor"]);
+    }
+    if never(denied, "network") {
+        out.extend(["web_fetch", "web_search"]);
+    }
+    out
 }
 
 /// JavaScript's `String.prototype.trim()`: WhiteSpace and LineTerminator code points.
@@ -344,7 +471,7 @@ pub fn config_for(o: &PinOptions<'_>) -> Result<OpencodeConfig, Refusal> {
         ("provider", JValue::obj([("local", local)])),
         ("model", JValue::from(model.as_str())),
         ("small_model", JValue::from(model)),
-        ("permission", permission_json()),
+        ("permission", permission_json_for(o.denied)),
     ]);
     Ok(OpencodeConfig {
         name: "opencode.json",
@@ -379,6 +506,14 @@ fn strings(items: &[&str]) -> JValue {
 /// off, every edit, command and fetch asks, MCP tools denied, sandboxed commands not
 /// auto-approved, hooks and hosted connectors and syncs off.
 pub fn claude_security_settings() -> JValue {
+    claude_security_settings_for(&[])
+}
+
+/// [`claude_security_settings`] with the tools of the categories the person set to Never added to
+/// `deny` (which wins over `ask`).
+pub fn claude_security_settings_for(denied: &[&str]) -> JValue {
+    let mut deny = vec!["mcp__*"];
+    deny.extend(claude_denials(denied));
     JValue::obj([
         (
             "permissions",
@@ -388,7 +523,7 @@ pub fn claude_security_settings() -> JValue {
                 ("disableAutoMode", JValue::from("disable")),
                 ("blockReadsOutsideWorkingDirectories", JValue::Bool(true)),
                 ("allow", JValue::Arr(Vec::new())),
-                ("deny", strings(&["mcp__*"])),
+                ("deny", strings(&deny)),
                 ("ask", strings(&EDIT_TOOLS)),
             ]),
         ),
@@ -403,8 +538,8 @@ pub fn claude_security_settings() -> JValue {
     ])
 }
 
-fn claude_settings(name: &str, base_url: &str, api_key: Option<&str>) -> JValue {
-    let mut items = match claude_security_settings() {
+fn claude_settings(name: &str, base_url: &str, api_key: Option<&str>, denied: &[&str]) -> JValue {
+    let mut items = match claude_security_settings_for(denied) {
         JValue::Obj(items) => items,
         _ => Vec::new(),
     };
@@ -559,7 +694,7 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
         }
         "claude-code" => {
             let (name, endpoint) = endpoint_for(o)?;
-            let settings = json_file(&claude_settings(&name, &endpoint, o.api_key))?;
+            let settings = json_file(&claude_settings(&name, &endpoint, o.api_key, o.denied))?;
             Ok(Pinned {
                 harness: "claude-code",
                 files: vec![
@@ -574,10 +709,14 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
         "qwen-code" => {
             let (name, endpoint) = endpoint_for(o)?;
             let settings = json_file(&JValue::obj([
-                (
-                    "tools",
-                    JValue::obj([("approvalMode", JValue::from("default"))]),
-                ),
+                ("tools", {
+                    let mut tools = vec![("approvalMode", JValue::from("default"))];
+                    let exclude = qwen_exclusions(o.denied);
+                    if !exclude.is_empty() {
+                        tools.push(("exclude", strings(&exclude)));
+                    }
+                    JValue::obj(tools)
+                }),
                 (
                     "security",
                     JValue::obj([(
@@ -671,7 +810,7 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
                     file(
                         Base::Home,
                         ".pi/agent/extensions/noevia-gate.js",
-                        PI_GATE.to_owned(),
+                        pi_gate_for(o.denied),
                     ),
                 ],
                 model: name,
@@ -688,7 +827,7 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
                     file(
                         Base::Home,
                         ".dsh/profiles/acp/noevia-gate.mjs",
-                        DSH_GATE.to_owned(),
+                        dsh_gate_for(o.denied),
                     ),
                 ],
                 model: name,
@@ -721,6 +860,7 @@ pub fn cwd_pin_paths(harness: Option<&str>) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic, clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -729,6 +869,452 @@ mod tests {
         assert!(PI_GATE.contains(&format!("const READ = new Set({pi});\n")));
         let dsh = js_json::stringify(&strings(&DSH_NO_ASK_TOOLS)).unwrap_or_default();
         assert!(DSH_GATE.contains(&format!("const NO_ASK = new Set({dsh});\n")));
+    }
+
+    #[allow(clippy::panic)]
+    fn pinned_with(harness: &str, denied: &[&str]) -> Pinned {
+        pin_files_for(&PinOptions {
+            harness: Some(harness),
+            model: Some("m"),
+            engine: Some("http://engine.invalid/v1"),
+            denied,
+            ..PinOptions::default()
+        })
+        .unwrap_or_else(|e| panic!("{harness}: {e}"))
+    }
+
+    #[allow(clippy::panic)]
+    fn file_text<'a>(p: &'a Pinned, path: &str) -> &'a str {
+        p.files
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.content.as_str())
+            .unwrap_or_else(|| panic!("no {path}"))
+    }
+
+    #[test]
+    fn nothing_denied_writes_exactly_what_it_always_did() {
+        for harness in ["opencode", "claude-code", "qwen-code", "pi", "deepseek"] {
+            assert_eq!(pinned_with(harness, &[]), pinned_with(harness, &[]));
+        }
+        let pi = pinned_with("pi", &[]);
+        assert_eq!(
+            file_text(&pi, ".pi/agent/extensions/noevia-gate.js"),
+            PI_GATE
+        );
+        let opencode = pinned_with("opencode", &[]);
+        assert!(file_text(&opencode, "opencode.json").contains("\"permission\": {\n    \"edit\": \"ask\",\n    \"bash\": \"ask\",\n    \"webfetch\": \"ask\"\n  }"));
+    }
+
+    #[test]
+    fn opencode_is_given_each_never_as_a_deny() {
+        let all = [
+            "read_workspace",
+            "edit_workspace",
+            "shell",
+            "network",
+            "read_outside_workspace",
+        ];
+        let p = pinned_with("opencode", &all);
+        let text = file_text(&p, "opencode.json");
+        for line in [
+            "\"edit\": \"deny\"",
+            "\"bash\": \"deny\"",
+            "\"webfetch\": \"deny\"",
+            "\"websearch\": \"deny\"",
+            "\"read\": \"deny\"",
+            "\"glob\": \"deny\"",
+            "\"grep\": \"deny\"",
+            "\"list\": \"deny\"",
+            "\"external_directory\": \"deny\"",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(
+            !text.contains("\"ask\""),
+            "nothing is left at ask once every category is Never"
+        );
+        // One category denies only its own tools.
+        let one = pinned_with("opencode", &["shell"]);
+        let text = file_text(&one, "opencode.json");
+        assert!(
+            text.contains("\"bash\": \"deny\"")
+                && text.contains("\"edit\": \"ask\"")
+                && !text.contains("\"read\"")
+        );
+    }
+
+    #[test]
+    fn claude_code_is_given_each_never_as_a_deny_rule() {
+        let p = pinned_with(
+            "claude-code",
+            &["read_workspace", "edit_workspace", "shell", "network"],
+        );
+        for path in [".claude/settings.local.json", ".claude/settings.json"] {
+            let text = file_text(&p, path);
+            for tool in [
+                "mcp__*",
+                "Read",
+                "Glob",
+                "Grep",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "Bash",
+                "WebFetch",
+                "WebSearch",
+            ] {
+                let deny = text
+                    .split("\"deny\"")
+                    .nth(1)
+                    .and_then(|s| s.split(']').next())
+                    .unwrap_or_default();
+                assert!(
+                    deny.contains(&format!("\"{tool}\"")),
+                    "{path}: {tool} in deny"
+                );
+            }
+        }
+        let one = pinned_with("claude-code", &[]);
+        let deny = file_text(&one, ".claude/settings.json")
+            .split("\"deny\"")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            deny.contains("mcp__*") && !deny.contains("Bash"),
+            "no category denied: only the MCP rule"
+        );
+    }
+
+    #[test]
+    fn qwen_code_is_given_each_never_as_an_exclusion() {
+        let p = pinned_with(
+            "qwen-code",
+            &["shell", "read_workspace", "network", "edit_workspace"],
+        );
+        for path in [".qwen/settings.json"] {
+            let text = file_text(&p, path);
+            for tool in [
+                "run_shell_command",
+                "read_file",
+                "glob",
+                "grep_search",
+                "list_directory",
+                "edit",
+                "write_file",
+                "notebook_edit",
+                "monitor",
+                "web_fetch",
+                "web_search",
+            ] {
+                assert!(text.contains(&format!("\"{tool}\"")), "{tool}");
+            }
+            // The names Qwen Code 0.24.3 does not have are not written.
+            for gone in [
+                "search_file_content",
+                "read_many_files",
+                "google_web_search",
+            ] {
+                assert!(!text.contains(gone), "{gone}");
+            }
+        }
+        assert!(
+            !file_text(&pinned_with("qwen-code", &[]), ".qwen/settings.json").contains("exclude")
+        );
+    }
+
+    #[test]
+    fn the_pi_gate_blocks_each_never_before_anything_can_ask() {
+        let p = pinned_with("pi", &["shell", "read_workspace", "read_outside_workspace"]);
+        let gate = file_text(&p, ".pi/agent/extensions/noevia-gate.js");
+        assert!(
+            gate.contains("const DENY = new Set([\"read\",\"grep\",\"find\",\"ls\",\"bash\"]);")
+        );
+        assert!(gate.contains("const DENY_OUTSIDE = true;"));
+        assert!(gate.contains("if (DENY.has(event.toolName)) return { block: true"));
+        assert!(
+            gate.find("if (DENY.has").unwrap_or(usize::MAX)
+                < gate.find("ctx.ui.confirm").unwrap_or(0),
+            "refused before it asks"
+        );
+        // The rest of the gate is untouched.
+        assert!(
+            gate.contains("export default function (pi)") && gate.contains("noevia refusal reason")
+        );
+        assert_eq!(
+            pi_gate_for(&["network", "os_actions", "mcp_tools"]),
+            PI_GATE,
+            "categories pi has no tool for leave the gate alone"
+        );
+    }
+
+    #[test]
+    fn config_denies_names_the_pairs_the_pinned_files_deny() {
+        assert!(config_denies("opencode", "shell"));
+        assert!(config_denies("claude-code", "mcp_tools"));
+        assert!(!config_denies("opencode", "mcp_tools"));
+        assert!(!config_denies("qwen-code", "read_outside_workspace"));
+        assert!(!config_denies("deepseek", "shell"));
+        assert!(!config_denies("unknown", "shell"));
+        // Every pair it says is denied really changes a pinned file.
+        for harness in ["opencode", "claude-code", "qwen-code", "pi"] {
+            for category in [
+                "read_workspace",
+                "edit_workspace",
+                "shell",
+                "network",
+                "read_outside_workspace",
+                "mcp_tools",
+            ] {
+                let changed = pinned_with(harness, &[category]) != pinned_with(harness, &[]);
+                // claude-code's `mcp__*` is denied with nothing set to Never.
+                let always = harness == "claude-code" && category == "mcp_tools";
+                assert_eq!(
+                    config_denies(harness, category),
+                    changed || always,
+                    "{harness} {category}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deepseek_gate_asks_for_a_read_outside_the_workspace() {
+        // #4220: a plain read is only plain inside the working directory.
+        assert!(DSH_GATE.contains(
+            "if (NO_ASK.has(exec.name) && (!READ.has(exec.name) || readConfined(exec))) return next();"
+        ));
+        assert!(DSH_GATE.contains("const READ = new Set([\"read\",\"read_image\",\"glob\",\"grep\"]);"));
+        // Every variant keeps the confinement, so a read the person left on Ask still asks outside.
+        for denied in [["read_workspace"], ["read_outside_workspace"]] {
+            assert!(dsh_gate_for(&denied).contains("readConfined(exec)"));
+        }
+    }
+
+    /// Runs a gate with Node against a real directory tree (a link that leads out of the workspace
+    /// included) and a driver that asks it about calls. There is no skipping: without `node` the test
+    /// fails, so a green run always means the gate was run.
+    fn run_gate_in_node(name: &str, gate: &str, driver: &str) {
+        let node = ["node", "/usr/bin/node", "/usr/local/bin/node"]
+            .into_iter()
+            .find(|n| {
+                std::process::Command::new(n)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+            .unwrap_or_else(|| panic!("the {name} gate test needs `node` on the PATH and found none"));
+        let dir = std::env::temp_dir().join(format!(
+            "noevia-{name}-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gate.mjs"), gate).unwrap();
+        std::fs::write(dir.join("driver.mjs"), driver).unwrap();
+        let out = std::process::Command::new(node)
+            .arg("driver.mjs")
+            .arg(&dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success() && said.trim() == "ok",
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The DeepSeek gate, run: every read that can leave the workspace asks, a plain read inside does
+    /// not (#4220).
+    #[test]
+    fn the_deepseek_gate_run_in_node_asks_for_every_read_that_can_leave_the_workspace() {
+        run_gate_in_node("deepseek", DSH_GATE, DSH_GATE_DRIVER);
+    }
+
+    /// The pi gate, run: every read that pi would open outside the workspace asks, spelled any way pi
+    /// accepts (a leading `@`, a `file://` URL, `~`, a link), and one inside does not (#4226).
+    #[test]
+    fn the_pi_gate_run_in_node_asks_for_every_read_that_can_leave_the_workspace() {
+        run_gate_in_node("pi", PI_GATE, PI_GATE_DRIVER);
+    }
+
+    const DSH_GATE_DRIVER: &str = r##"
+import fs from 'node:fs';
+import path from 'node:path';
+import * as g from './gate.mjs';
+const root = fs.realpathSync(process.argv[2]);
+const ws = path.join(root, 'ws');
+fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
+fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
+fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+let handler;
+g.apply({ on: (_, fn) => { handler = fn; } });
+const run = async (name, args) => handler({ name, arguments: args, agent: { session: { header: { cwd: ws } } } }, async () => 'pass');
+const cases = [
+  ['read', { file_path: 'a.txt' }, 'pass'],
+  ['read', { file_path: path.join(ws, 'src', 'x') }, 'pass'],
+  ['read', { file_path: '/etc/hosts' }, 'ask'],
+  ['read', { file_path: '../outside/secret.txt' }, 'ask'],
+  ['read', { file_path: '~/x' }, 'ask'],
+  ['read', { file_path: 'out/x' }, 'ask'],
+  // The link is followed first, then `..` goes up from where it leads: text-folding would have called this inside.
+  ['read', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['read_image', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['grep', { pattern: 'x', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: '*', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: 'out/../*' }, 'ask'],
+  ['glob', { pattern: '{/etc,src}/*' }, 'ask'],
+  ['grep', { pattern: 'x', include: '../*' }, 'ask'],
+  ['grep', { pattern: '/etc/passwd' }, 'pass'],
+  ['grep', { pattern: 'x', path: 'src' }, 'pass'],
+  ['glob', { pattern: '**/*.js' }, 'pass'],
+  ['read', { file_path: 5 }, 'ask'],
+  ['write', { file_path: 'a.txt', content: 'x' }, 'ask'],
+  ['mystery', {}, 'ask'],
+  ['todo_write', {}, 'pass'],
+  // DeepSeek's file backend does not read `@` or `file:` as anything: they are file names under the workspace.
+  ['read', { file_path: '@/etc/passwd' }, 'pass'],
+  ['read', { file_path: 'file:///etc/passwd' }, 'pass'],
+];
+let bad = 0;
+for (const [name, args, want] of cases) {
+  const r = await run(name, args);
+  const got = r === 'pass' ? 'pass' : r.kind;
+  if (got !== want) { bad += 1; console.log('BAD', name, JSON.stringify(args), 'got', got, 'wanted', want); }
+}
+console.log(bad ? 'FAILED' : 'ok');
+"##;
+
+    /// pi's own spelling of a path (`utils/paths.js` in pi 0.87.0: a leading `@` is dropped, `~` is the home
+    /// directory, a `file://` URL is the file it names, unusual spaces are spaces) is what the gate must
+    /// judge. `..` is folded as text by pi, so the gate folds it as text too.
+    const PI_GATE_DRIVER: &str = r##"
+import fs from 'node:fs';
+import path from 'node:path';
+const root = fs.realpathSync(process.argv[2]);
+const ws = path.join(root, 'ws');
+fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
+fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
+fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+// Links planted under the other names pi's read tool tries when a file is missing (path-utils.js resolveReadPath).
+for (const name of ['a\u2019b', 'shot\u202fPM.d', 'e\u0301', 'e\u0301\u2019']) {
+  fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, name));
+}
+process.chdir(ws);
+const g = await import('./gate.mjs');
+let handler;
+g.default({ on: (_, fn) => { handler = fn; } });
+const run = async (toolName, input) => {
+  let asked = false;
+  const ctx = { hasUI: true, ui: { confirm: async () => { asked = true; return false; }, input: async () => '' } };
+  const r = await handler({ toolName, toolCallId: 'c', input }, ctx);
+  return asked ? 'ask' : (r === undefined ? 'pass' : 'block');
+};
+const out = path.join(root, 'outside', 'secret.txt');
+const cases = [
+  ['read', { path: 'a.txt' }, 'pass'],
+  ['read', { path: 'src/x' }, 'pass'],
+  ['read', { path: path.join(ws, 'a.txt') }, 'pass'],
+  ['read', { path: '/etc/hosts' }, 'ask'],
+  ['read', { path: '../outside/secret.txt' }, 'ask'],
+  ['read', { path: '~/x' }, 'ask'],
+  ['read', { path: '~' }, 'ask'],
+  ['read', { path: 'out/x' }, 'ask'],
+  // pi folds a `..` as text before it opens anything, so this is the workspace's own file; the gate agrees.
+  ['read', { path: 'out/../a.txt' }, 'pass'],
+  // A leading @ is dropped by pi.
+  ['read', { path: '@/etc/passwd' }, 'ask'],
+  ['read', { path: '@' + out }, 'ask'],
+  ['read', { path: '@../outside/secret.txt' }, 'ask'],
+  ['read', { path: '@~/x' }, 'ask'],
+  ['read', { path: '@out/x' }, 'ask'],
+  ['read', { path: '@a.txt' }, 'pass'],
+  ['read', { path: '@src/x' }, 'pass'],
+  // Only one @ is dropped: the rest is a file name under the workspace.
+  ['read', { path: '@@/etc/passwd' }, 'pass'],
+  // A file:// URL is the file it names, percent-decoded.
+  ['read', { path: 'file:///etc/passwd' }, 'ask'],
+  ['read', { path: 'file://localhost/etc/passwd' }, 'ask'],
+  ['read', { path: 'file:///%65tc/passwd' }, 'ask'],
+  ['read', { path: '@file:///etc/passwd' }, 'ask'],
+  ['read', { path: 'file://' + out }, 'ask'],
+  ['read', { path: 'file://' + ws + '/%2e%2e/outside/secret.txt' }, 'ask'],
+  ['read', { path: 'file://' + ws + '/out/x' }, 'ask'],
+  ['read', { path: 'file://' + path.join(ws, 'a.txt') }, 'pass'],
+  ['read', { path: 'file://' + ws + '/src/%61.txt' }, 'pass'],
+  // A URL that cannot be turned into a path (encoded slash, a host) is not told, so it asks.
+  ['read', { path: 'file:///%2Fetc%2Fpasswd' }, 'ask'],
+  ['read', { path: 'file://example.com/etc/passwd' }, 'ask'],
+  ['read', { path: 'file://' }, 'ask'],
+  // pi's test for a URL is case-sensitive: this is a file name.
+  ['read', { path: 'FILE:///etc/passwd' }, 'pass'],
+  // Unusual spaces are spaces to pi, and a file name after that.
+  ['read', { path: '\u00a0/etc/passwd' }, 'pass'],
+  ['read', { path: '\u3000@/etc/passwd' }, 'pass'],
+  // pi opens the first of these that exists: the plain name, then ' AM.'/' PM.' with a narrow no-break space,
+  // NFD, the curly apostrophe, NFD with the curly apostrophe. A link under any of them leads out.
+  ['read', { path: "a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'file://' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: '@' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'shot PM.d/secret.txt' }, 'ask'],
+  ['read', { path: '\u00e9/secret.txt' }, 'ask'],
+  ['read', { path: "\u00e9'/secret.txt" }, 'ask'],
+  ['read', { path: "e\u0301'/secret.txt" }, 'ask'],
+  ['read', { path: "a'c/x" }, 'pass'],
+  ['read', { path: 'shot PM.dd/x' }, 'pass'],
+  ['read', { path: "src/it's.txt" }, 'pass'],
+  ['grep', { pattern: 'x', path: '@/etc' }, 'ask'],
+  ['find', { pattern: '*', path: 'file:///etc' }, 'ask'],
+  ['ls', { path: '@' + root }, 'ask'],
+  ['ls', { path: '@src' }, 'pass'],
+  ['grep', { pattern: 'x', path: 'src' }, 'pass'],
+  ['find', { pattern: '/etc/*' }, 'ask'],
+  ['find', { pattern: '../*' }, 'ask'],
+  ['read', { path: 5 }, 'ask'],
+  ['write', { path: 'a.txt', content: 'x' }, 'ask'],
+  ['bash', { command: 'ls' }, 'ask'],
+  ['mystery', {}, 'ask'],
+];
+let bad = 0;
+for (const [name, args, want] of cases) {
+  const got = await run(name, args);
+  if (got !== want) { bad += 1; console.log('BAD', name, JSON.stringify(args), 'got', got, 'wanted', want); }
+}
+console.log(bad ? 'FAILED' : 'ok');
+"##;
+
+    #[test]
+    fn deepseek_gate_is_left_alone_unless_a_read_is_never() {
+        // Commands, edits and the network already ask in its gate.
+        assert_eq!(
+            pinned_with("deepseek", &["shell", "edit_workspace", "network"]),
+            pinned_with("deepseek", &[])
+        );
+        assert_eq!(dsh_gate_for(&[]), DSH_GATE);
+        for denied in [["read_workspace"], ["read_outside_workspace"]] {
+            let gate = dsh_gate_for(&denied);
+            assert!(
+                gate.contains("const NO_ASK = new Set([\"todo_write\",\"get_goal\"]);"),
+                "{gate}"
+            );
+            // The read tools stay named in the gate (its confinement list) but no longer skip asking.
+            assert!(!gate.contains("const NO_ASK = new Set([\"read\""), "{gate}");
+            assert_ne!(
+                pinned_with("deepseek", &denied),
+                pinned_with("deepseek", &[])
+            );
+        }
     }
 
     #[test]

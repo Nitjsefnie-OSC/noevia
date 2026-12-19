@@ -4,6 +4,7 @@ const { createDecisions, CAUSE_RE } = require('./decision/index.cjs');
 const { llamaLogitBackend } = require('./decision/backends.cjs');
 const { DECISION_SERVICE_REPORTED_MODEL } = require('./decision-models.cjs');
 const { STANDARD, COMPACT, normalizeWording } = require('./decision-wording.cjs');
+const { heuristicWantsReasoning } = require('./auto-router.cjs');
 
 // Operator configuration only. No browser-supplied endpoint, model loading or downloads.
 // A dedicated private endpoint avoids silently changing the loaded answering model.
@@ -67,7 +68,7 @@ function routeSource({ wantsAuto, routeTarget, classification, effectiveRole } =
 }
 function clearlySimple(message) {
   const m = String(message || '');
-  if (!m.trim() || m.length > 160 || /\n/.test(m.trim()) || !SIMPLE_TASK_RE.test(m) || NOT_SIMPLE_RE.test(m)) return false;
+  if (!m.trim() || m.length > 160 || /\n/.test(m.trim()) || !SIMPLE_TASK_RE.test(m) || NOT_SIMPLE_RE.test(m) || heuristicWantsReasoning(m)) return false;
   const words = m.match(/\b(\d{2,5})[- ]words?\b/i);
   return !words || Number(words[1]) <= 400;
 }

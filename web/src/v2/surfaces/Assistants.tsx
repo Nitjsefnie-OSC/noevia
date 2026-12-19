@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { FileText, MessageCircle, Plus, Settings as SettingsIcon } from 'lucide-react';
+import { FileText, Plus, Settings as SettingsIcon } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Composer } from '../components/Composer';
@@ -11,6 +11,7 @@ import { queueProjectChat } from '../data/new-chat';
 import { uid } from '../data/use-chat';
 import { useFeature } from '../data/features';
 import { useSpecialistRun } from '../data/use-specialist-run';
+import { AssistantConversation } from './AssistantConversation';
 import { isHiddenBackingProject, listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../shared/specialists-api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { statusOf, validId } from '../lib/spaces-model';
@@ -61,7 +62,8 @@ function AssistantList() {
   }, [attempt]);
   const items = list?.specialists ?? [];
   const open = useCallback((id: string) => goPath('assistants', id), []);
-  const newButton = <Button variant="brand" onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
+  // L31: on a phone the page's create button is ink, as New project is; desktop keeps the brand fill.
+  const newButton = <Button variant="brand" className="max-md:bg-primary max-md:text-primary-foreground" onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -285,6 +287,8 @@ function AssistantPage({ id }: { id: string }) {
         <h2 className="text-sm font-medium text-fg">{t('spaces.asst.message', { name: c.name })}</h2>
         {projectId ? (
           <>
+            {c.chatId && <AssistantConversation chatId={c.chatId} runStatus={run.status} asked={live && run.status !== 'idle' ? run.userMessage ?? null : null} />}
+            {live && <SpecialistRunView run={run} />}
             <Composer
               placeholder={t('spaces.asst.ask', { name: c.name })}
               streaming={live ? run.isActive : false}
@@ -299,8 +303,6 @@ function AssistantPage({ id }: { id: string }) {
                 }
               }}
             />
-            {live && <SpecialistRunView run={run} />}
-            {c.chatId && <div><Button variant="outline" size="sm" onClick={() => go('chat', c.chatId!)}><MessageCircle /> {t('spaces.asst.openOngoing')}</Button></div>}
           </>
         ) : <Notice title={t('spaces.asst.notReadyTitle')}>{t('spaces.asst.notReadyBody')}</Notice>}
       </section>
