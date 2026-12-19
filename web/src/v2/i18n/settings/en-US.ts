@@ -10,4 +10,5 @@ export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.privacy.mirrorNeeds": "Needs the Diary and chat organizing.",
   "settings.mods.intro": "Declarative theme mods override color, corner radius and font tokens on this device. Every mod is validated against a strict token allowlist before it loads.",
   "settings.mods.importErrUnsafe": "Refused unsafe CSS syntax or URLs. Only hex colors and listed token names are allowed.",
+  "settings.constitution.tier2LangPlaceholder": "For example: American English",
 };

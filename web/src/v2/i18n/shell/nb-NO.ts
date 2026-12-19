@@ -229,4 +229,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.make.downloadOutput": "Last ned",
   "shell.make.saveToSpace": "Lagre i Rom",
   "shell.make.savedToSpace": "Lagret i Rom",
+  "settingsPage.constitution": "Grunnlov",
 };

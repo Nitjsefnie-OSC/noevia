@@ -544,3 +544,179 @@ async fn a_corrupt_index_is_refused_not_repaired() {
     }
     assert_eq!(std::fs::read_to_string(root_of(&tmp).join("index.json")).unwrap(), "{ not json", "not overwritten");
 }
+
+#[tokio::test]
+async fn version_read_enforces_role_cookie_and_hash_pinning() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+
+    let (st, _) = put(front, "Version one body.").await;
+    assert_eq!(st, 200);
+    let (st, _) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"content":"Version two body.","summary":"Second draft"}"#),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Anon -> 401, member -> 403, bearer-only -> 401/403, admin cookie + bearer token -> 403.
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 401);
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        Some(COOKIE_MEMBER),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 403);
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        None,
+        Some(SERVICE_BEARER),
+        None,
+    )
+    .await;
+    assert!(st == 401 || st == 403, "expected 401/403 for bearer-only, got {st}");
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        Some(COOKIE_ADMIN),
+        Some(SERVICE_BEARER),
+        None,
+    )
+    .await;
+    assert_eq!(st, 403);
+
+    // Method not allowed, bad sequences, missing version.
+    let (st, _) = send(
+        front,
+        "POST",
+        "/api/admin/constitution/versions/1",
+        Some(COOKIE_ADMIN),
+        None,
+        Some("{}"),
+    )
+    .await;
+    assert!(
+        matches!(st, 405 | 502),
+        "POST must be refused by route table or handler, got {st}"
+    );
+    for bad in [
+        "0",
+        "00",
+        "001",
+        "+1",
+        "abc",
+        "-1",
+        "18446744073709551616",
+        "..%2Findex.json",
+    ] {
+        let (st, _) = send(
+            front,
+            "GET",
+            &format!("/api/admin/constitution/versions/{bad}"),
+            Some(COOKIE_ADMIN),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, 400, "seq={bad}");
+    }
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/99",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 404);
+
+    // Valid read of inactive v1 and active v2.
+    let (st, b1) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{b1}");
+    let v1 = json_of(&b1);
+    assert_eq!(v1["seq"], 1);
+    assert_eq!(v1["content"], "Version one body.");
+    assert_eq!(v1["sha256"], hex("Version one body."));
+    assert_eq!(v1["authorId"], ADMIN_ID);
+    assert_eq!(v1["active"], false);
+    assert!(v1["createdAt"].as_i64().unwrap() > 0);
+
+    let (st, b2) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/2",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{b2}");
+    let v2 = json_of(&b2);
+    assert_eq!(v2["seq"], 2);
+    assert_eq!(v2["content"], "Version two body.");
+    assert_eq!(v2["summary"], "Second draft");
+    assert_eq!(v2["active"], true);
+
+    // Tampered snapshot fails closed with 500 HASH_MISMATCH.
+    let f = std::fs::read_dir(root_of(&tmp).join("versions"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("1-"))
+        .unwrap();
+    std::fs::write(f, "TAMPERED").unwrap();
+    let (st, b) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 500, "{b}");
+    assert!(b.contains("HASH_MISMATCH"), "{b}");
+
+    // Corrupt index refuses rather than repairing.
+    std::fs::write(root_of(&tmp).join("index.json"), "{ broken").unwrap();
+    let (st, b) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/2",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 500, "{b}");
+    assert!(b.contains("corrupt constitution index"), "{b}");
+}

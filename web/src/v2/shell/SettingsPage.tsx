@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowDown, ArrowUp, Bot, Brain, Check, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
-  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, ToggleRight, User, Users,
+  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, ToggleRight, User, Users,
   Workflow, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -38,6 +38,7 @@ const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
 const AdvancedPane = lazyNamed(() => import('./SettingsPanes'), 'AdvancedPane');
 const PrivacyPane = lazyNamed(() => import('./SettingsPanes'), 'PrivacyPane');
+const ConstitutionPane = lazyNamed(() => import('./ConstitutionPane'), 'ConstitutionPane');
 const FeaturesPane = lazyNamed(() => import('./AdminPanes'), 'FeaturesPane');
 const MembersPane = lazyNamed(() => import('./AdminPanes'), 'MembersPane');
 const BackupsPane = lazyNamed(() => import('./BackupsPane'), 'BackupsPane');
@@ -98,7 +99,7 @@ const GROUP_META: Record<SettingsGroupId, { title: V2Key; subtitle: V2Key; Icon:
 /** The desktop sidebar's icons. */
 const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
   General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Chat: MessageSquare, Keybindings: Keyboard, Account: User,
-  Assistant: PenLine, Memory: Brain, Privacy: Shield, 'Your data': Database, Providers: Sparkles, Engine: Cpu, Agent: Bot, Integrations: Plug,
+  Assistant: PenLine, Memory: Brain, Privacy: Shield, Constitution: ScrollText, 'Your data': Database, Providers: Sparkles, Engine: Cpu, Agent: Bot, Integrations: Plug,
   Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound, Features: ToggleRight,
   Backups: HardDriveDownload, Advanced: Wrench, Archive, About: Info,
 };
@@ -774,6 +775,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           : cat === 'Environments' ? <EnvironmentsPane />
           : cat === 'Agent' ? <AgentPane />
           : cat === 'Privacy' ? <PrivacyPane onOpenData={() => openTargetPage('Your data')} />
+          : cat === 'Constitution' ? <ConstitutionPane />
           : cat === 'Your data' ? <DataPane archive={isMobile} />
           : cat === 'Providers' ? <ProvidersPagePane targetSection={targetSection} targetNonce={targetNonce} />
           : cat === 'Engine' ? <EnginePagePane />

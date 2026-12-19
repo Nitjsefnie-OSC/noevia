@@ -229,4 +229,5 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.make.downloadOutput": "Ladda ner",
   "shell.make.saveToSpace": "Spara i Yta",
   "shell.make.savedToSpace": "Sparad i Yta",
+  "settingsPage.constitution": "Konstitution",
 };

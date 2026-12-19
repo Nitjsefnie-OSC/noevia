@@ -228,5 +228,6 @@ export const EN_GB_SHELL = {
   "shell.make.downloadOutput": "Download",
   "shell.make.saveToSpace": "Save to Space",
   "shell.make.savedToSpace": "Saved to Space",
+  "settingsPage.constitution": "Constitution",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

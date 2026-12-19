@@ -229,4 +229,5 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.make.downloadOutput": "Télécharger",
   "shell.make.saveToSpace": "Enregistrer dans un Espace",
   "shell.make.savedToSpace": "Enregistré dans l'Espace",
+  "settingsPage.constitution": "Constitution",
 };
