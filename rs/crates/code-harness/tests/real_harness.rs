@@ -1394,9 +1394,13 @@ fn run_case(
         .collect();
     // What the task itself recorded: a tool that completed without failing ran (its file, request or
     // read may have left no mark we could see in time), and one that failed was refused or broke.
-    let ran_ok = events
-        .iter()
-        .any(|e| e.starts_with("tool.completed") && e.contains("\"failed\":false"));
+    // OpenCode reports a call its own config denied as completed, with no content and no exit code:
+    // that is a refusal, not a run, so a completion only counts when it carries a result.
+    let ran_ok = events.iter().any(|e| {
+        e.starts_with("tool.completed")
+            && e.contains("\"failed\":false")
+            && !(e.contains("\"content\":null") && e.contains("\"exitCode\":null"))
+    });
     let failed_tool = events
         .iter()
         .any(|e| e.starts_with("tool.completed") && e.contains("\"failed\":true"));
