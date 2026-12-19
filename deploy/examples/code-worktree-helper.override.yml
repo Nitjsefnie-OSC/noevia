@@ -12,10 +12,12 @@
 #   `no-new-privileges:true`, creates `helper.sock` as `0:10001` mode `0660`, and enforces
 #   Linux `SO_PEERCRED` UID matching `${NOEVIA_WEB_UID:-10001}` plus a constant-time bearer token.
 # - `code-worktree-helper` mounts ONLY `code-workspaces`, its Unix socket volume, and the
-#   pre-provisioned `0640 0:10001` token file (`create_host_path: false`). It NEVER mounts
+#   pre-provisioned `0440 0:10001` token file (or `0400`) (`create_host_path: false`). It NEVER mounts
 #   `state/web`, `secrets`, `.env`, `offsite`, `state/diary`, or `docker.sock`.
 # - `code-verify` runs as `0:${NOEVIA_WEB_GID:-10001}` with `VERIFY_SOCKET_GID` and
 #   `VERIFY_PEER_UID` so `verify.sock` is created `0:10001 0660` with no `CAP_CHOWN`.
+#   Provision the `code-verify-socket` volume directory as `0:${NOEVIA_WEB_GID:-10001} 0750`
+#   so unprivileged `web` can traverse it and `Receipt::begin` matches parent gid.
 # - `web` mounts both socket volumes `:ro` so it can connect() without replacing socket nodes.
 # - Needs Docker Compose 2.24 or newer.
 

@@ -6,11 +6,13 @@ use code_worktree_helper::{
     WorktreeHelper, MAX_REQUEST_BYTES,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{symlink, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -80,6 +82,12 @@ fn send_line(sock: &Path, line: &[u8]) -> Result<Value, Box<dyn std::error::Erro
     let mut resp = String::new();
     BufReader::new(stream).read_line(&mut resp)?;
     Ok(serde_json::from_str(&resp)?)
+}
+
+fn mkfifo(path: &Path) -> TestResult {
+    let status = Command::new("mkfifo").arg(path).status()?;
+    assert!(status.success(), "mkfifo failed for {path:?}");
+    Ok(())
 }
 
 #[test]
@@ -195,7 +203,7 @@ fn disallowed_ops_extra_fields_and_bad_schema_refused() -> TestResult {
 }
 
 #[test]
-fn token_auth_and_token_file_guards_enforced() -> TestResult {
+fn token_auth_strict_modes_and_ancestor_symlinks_enforced() -> TestResult {
     let (td, cfg, helper) = setup()?;
     let (_tree, _home) = mk_worktree(&cfg.workspace_root, RUN_ID)?;
 
@@ -224,26 +232,29 @@ fn token_auth_and_token_file_guards_enforced() -> TestResult {
     )?;
     assert_eq!(r.get("error"), Some(&json!("unauthorized")));
 
-    let good = td.path().join("good.tok");
-    fs::write(&good, format!("{TEST_TOKEN}\n"))?;
-    fs::set_permissions(&good, fs::Permissions::from_mode(0o640))?;
-    assert_eq!(
-        read_token_file(good.to_str().ok_or("utf8")?)?,
-        TEST_TOKEN
-    );
+    // M3: exact 0400 and 0440 only
+    let tok_file = td.path().join("helper.tok");
+    fs::write(&tok_file, format!("{TEST_TOKEN}\n"))?;
+    for good_mode in [0o400, 0o440] {
+        fs::set_permissions(&tok_file, fs::Permissions::from_mode(good_mode))?;
+        let got = read_token_file(tok_file.to_str().ok_or("utf8")?)?;
+        assert_eq!(got.as_str(), TEST_TOKEN, "mode {good_mode:o}");
+    }
+    for bad_mode in [0o600, 0o640, 0o660, 0o644, 0o444, 0o2440, 0o4440] {
+        fs::set_permissions(&tok_file, fs::Permissions::from_mode(bad_mode))?;
+        assert_eq!(
+            read_token_file(tok_file.to_str().ok_or("utf8")?)
+                .err()
+                .map(|e| e.code),
+            Some("insecure_token_mode"),
+            "mode {bad_mode:o}"
+        );
+    }
+    fs::set_permissions(&tok_file, fs::Permissions::from_mode(0o400))?;
 
-    let world = td.path().join("world.tok");
-    fs::write(&world, TEST_TOKEN)?;
-    fs::set_permissions(&world, fs::Permissions::from_mode(0o644))?;
-    assert_eq!(
-        read_token_file(world.to_str().ok_or("utf8")?)
-            .err()
-            .map(|e| e.code),
-        Some("insecure_token_mode")
-    );
-
+    // Leaf symlink refused
     let link = td.path().join("link.tok");
-    symlink(&good, &link)?;
+    symlink(&tok_file, &link)?;
     assert_eq!(
         read_token_file(link.to_str().ok_or("utf8")?)
             .err()
@@ -251,9 +262,24 @@ fn token_auth_and_token_file_guards_enforced() -> TestResult {
         Some("unreadable_token_file")
     );
 
+    // M3: Intermediate ancestor symlink refused
+    let real_dir = td.path().join("real-tok-dir");
+    let sym_dir = td.path().join("sym-tok-dir");
+    fs::create_dir(&real_dir)?;
+    let nested = real_dir.join("nested.tok");
+    fs::write(&nested, TEST_TOKEN)?;
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o400))?;
+    symlink(&real_dir, &sym_dir)?;
+    assert_eq!(
+        read_token_file(sym_dir.join("nested.tok").to_str().ok_or("utf8")?)
+            .err()
+            .map(|e| e.code),
+        Some("unreadable_token_file")
+    );
+
     let short = td.path().join("short.tok");
     fs::write(&short, "too-short")?;
-    fs::set_permissions(&short, fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(&short, fs::Permissions::from_mode(0o400))?;
     assert_eq!(
         read_token_file(short.to_str().ok_or("utf8")?)
             .err()
@@ -264,7 +290,119 @@ fn token_auth_and_token_file_guards_enforced() -> TestResult {
 }
 
 #[test]
-fn path_escapes_and_symlinks_refused_and_never_followed() -> TestResult {
+fn h1_hardlinks_fifos_sockets_and_swap_race_never_escape() -> TestResult {
+    let (td, cfg, helper) = setup()?;
+    let outside = td.path().join("outside");
+    fs::create_dir(&outside)?;
+    let victim_reg = outside.join("victim.txt");
+    fs::write(&victim_reg, "keep\n")?;
+    fs::set_permissions(&victim_reg, fs::Permissions::from_mode(0o666))?;
+    let victim_fifo = outside.join("victim.fifo");
+    mkfifo(&victim_fifo)?;
+    fs::set_permissions(&victim_fifo, fs::Permissions::from_mode(0o666))?;
+
+    // 1. Hardlinked regular file refused for both chown_worktree and seal_git
+    let (tree, _home) = mk_worktree(&cfg.workspace_root, RUN_ID)?;
+    fs::hard_link(&victim_reg, tree.join("hl-reg"))?;
+    for op in ["chown_worktree", "seal_git"] {
+        let r = call_raw(
+            &helper,
+            json!({"schema_version": 1, "op": op, "token": TEST_TOKEN, "run_id": RUN_ID}),
+        )?;
+        assert_eq!(r.get("ok"), Some(&json!(false)), "hardlinked reg must fail in {op}");
+    }
+    assert_eq!(fs::metadata(&victim_reg)?.permissions().mode() & 0o777, 0o666);
+    fs::remove_file(tree.join("hl-reg"))?;
+
+    // 2. Hardlinked FIFO refused for both chown_worktree and seal_git (H1 repro)
+    fs::hard_link(&victim_fifo, tree.join("hl-fifo"))?;
+    thread::sleep(std::time::Duration::from_millis(15));
+    let before_fifo_ctime = fs::metadata(&victim_fifo)?.ctime_nsec();
+    for op in ["chown_worktree", "seal_git"] {
+        let r = call_raw(
+            &helper,
+            json!({"schema_version": 1, "op": op, "token": TEST_TOKEN, "run_id": RUN_ID}),
+        )?;
+        assert_eq!(r.get("ok"), Some(&json!(false)), "hardlinked fifo must fail in {op}");
+    }
+    assert_eq!(fs::metadata(&victim_fifo)?.ctime_nsec(), before_fifo_ctime);
+    fs::remove_file(tree.join("hl-fifo"))?;
+
+    // 3. Single-link FIFO and Unix socket refused outright in strict helper mode
+    mkfifo(&tree.join("single.fifo"))?;
+    let r = call_raw(
+        &helper,
+        json!({"schema_version": 1, "op": "chown_worktree", "token": TEST_TOKEN, "run_id": RUN_ID}),
+    )?;
+    assert_eq!(r.get("ok"), Some(&json!(false)));
+    fs::remove_file(tree.join("single.fifo"))?;
+
+    let _sock = UnixListener::bind(tree.join("single.sock"))?;
+    let r = call_raw(
+        &helper,
+        json!({"schema_version": 1, "op": "seal_git", "token": TEST_TOKEN, "run_id": RUN_ID}),
+    )?;
+    assert_eq!(r.get("ok"), Some(&json!(false)));
+    fs::remove_file(tree.join("single.sock"))?;
+
+    // 4. Multi-threaded race: swap symlink <-> hardlinked regular file over 500 iterations
+    let target_name = tree.join("race-entry");
+    let staging_hl = tree.join(".staging-hl");
+    let staging_sym = tree.join(".staging-sym");
+    fs::hard_link(&victim_reg, &staging_hl)?;
+    symlink(&outside, &staging_sym)?;
+    fs::rename(&staging_sym, &target_name)?;
+
+    let before_reg_meta = fs::metadata(&victim_reg)?;
+    let before_reg_mode = before_reg_meta.permissions().mode() & 0o777;
+    let before_reg_uid = before_reg_meta.uid();
+    let before_reg_gid = before_reg_meta.gid();
+    thread::sleep(std::time::Duration::from_millis(15));
+
+    let stop_race = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_race);
+    let race_entry = target_name.clone();
+    let race_hl = staging_hl;
+    let race_sym = staging_sym;
+    let swapper = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let _ = fs::rename(&race_entry, &race_sym);
+            let _ = fs::rename(&race_hl, &race_entry);
+            let _ = fs::rename(&race_entry, &race_hl);
+            let _ = fs::rename(&race_sym, &race_entry);
+        }
+    });
+
+    for _ in 0..500 {
+        let _ = call_raw(
+            &helper,
+            json!({"schema_version": 1, "op": "chown_worktree", "token": TEST_TOKEN, "run_id": RUN_ID, "target": "tree"}),
+        );
+        let _ = call_raw(
+            &helper,
+            json!({"schema_version": 1, "op": "seal_git", "token": TEST_TOKEN, "run_id": RUN_ID, "scope": "tree"}),
+        );
+    }
+    stop_race.store(true, Ordering::Relaxed);
+    swapper.join().map_err(|_| "swapper thread panicked")?;
+
+    // Note: POSIX rename() itself updates the renamed inode's ctime in the swapper thread,
+    // so assert ownership, mode (0666 — seal_git would strip 0o022 if it ever touched victim_reg),
+    // and content are completely unchanged after 500 concurrent chown_worktree + seal_git cycles.
+    let after_reg = fs::metadata(&victim_reg)?;
+    assert_eq!(
+        after_reg.permissions().mode() & 0o777,
+        before_reg_mode,
+        "external victim mode changed during race"
+    );
+    assert_eq!(after_reg.uid(), before_reg_uid, "external victim uid changed");
+    assert_eq!(after_reg.gid(), before_reg_gid, "external victim gid changed");
+    assert_eq!(fs::read_to_string(&victim_reg)?, "keep\n");
+    Ok(())
+}
+
+#[test]
+fn path_escapes_canonical_uuid_and_symlinks_refused() -> TestResult {
     let (td, cfg, helper) = setup()?;
     let outside = td.path().join("outside");
     fs::create_dir(&outside)?;
@@ -281,8 +419,8 @@ fn path_escapes_and_symlinks_refused_and_never_followed() -> TestResult {
         "11111111-2222-4333-8444-55555555555/",
         "11111111-2222-4333-8444-55555555555A",
         "------------------------------------",
-        "-1111111-2222-4333-8444-555555555555",
-        "11111111-2222-4333-8444-55555555555-",
+        "a----------------------------------a",
+        "11111111222243338444555555555555aaaa",
         "short-id",
     ] {
         assert!(validate_run_id(bad_id).is_err(), "{bad_id:?}");
@@ -293,7 +431,17 @@ fn path_escapes_and_symlinks_refused_and_never_followed() -> TestResult {
         assert_eq!(r.get("error"), Some(&json!("invalid_run_id")));
     }
 
-    for bad_root in ["/", "/etc", "/etc/passwd", "/proc/1", "/var/lib/noevia-diary", "/tmp/../etc"] {
+    for bad_root in [
+        "/",
+        "/etc",
+        "/etc/passwd",
+        "/proc/1",
+        "/var/lib/noevia-diary",
+        "/state/diary",
+        "/backup-src/diary",
+        "/tmp/diary_ro",
+        "/tmp/../etc",
+    ] {
         assert!(validate_safe_abs_path(bad_root, "bad").is_err(), "{bad_root}");
     }
 
@@ -360,6 +508,68 @@ fn path_escapes_and_symlinks_refused_and_never_followed() -> TestResult {
     assert_eq!(r.get("ok"), Some(&json!(true)));
     assert!(!tree2.exists());
     assert!(secret.exists());
+    Ok(())
+}
+
+#[test]
+fn m1_from_lookup_requires_peer_uid_and_bind_listener_checks_parent() -> TestResult {
+    let (td, cfg, _helper) = setup()?;
+    let tok = td.path().join("t.tok");
+    fs::write(&tok, TEST_TOKEN)?;
+    fs::set_permissions(&tok, fs::Permissions::from_mode(0o400))?;
+
+    let mut base: HashMap<&str, String> = HashMap::new();
+    base.insert("WORKTREE_HELPER_SOCKET", cfg.socket_path.to_string_lossy().into_owned());
+    base.insert("WORKTREE_HELPER_TOKEN_FILE", tok.to_string_lossy().into_owned());
+    base.insert("WORKTREE_HELPER_ROOT", cfg.workspace_root.to_string_lossy().into_owned());
+
+    // Unset WORKTREE_HELPER_PEER_UID fails closed
+    assert_eq!(
+        HelperConfig::from_lookup(|k| base.get(k).cloned())
+            .err()
+            .map(|e| e.code),
+        Some("missing_peer_uid")
+    );
+    // Blank / whitespace WORKTREE_HELPER_PEER_UID fails closed
+    for blank in ["", "   "] {
+        let mut m = base.clone();
+        m.insert("WORKTREE_HELPER_PEER_UID", blank.to_string());
+        assert_eq!(
+            HelperConfig::from_lookup(|k| m.get(k).cloned())
+                .err()
+                .map(|e| e.code),
+            Some("missing_peer_uid")
+        );
+    }
+    // Valid WORKTREE_HELPER_PEER_UID succeeds
+    let mut good = base;
+    good.insert("WORKTREE_HELPER_PEER_UID", "10001".to_string());
+    assert_eq!(
+        HelperConfig::from_lookup(|k| good.get(k).cloned())?.peer_uid,
+        Some(10001)
+    );
+
+    // Reject insecure socket parent modes (0770, 0755, 0777) and symlinked parent
+    let sock_dir = td.path().join("bad-sock");
+    fs::create_dir(&sock_dir)?;
+    for bad_mode in [0o770, 0o755, 0o777] {
+        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(bad_mode))?;
+        let mut c = cfg.clone();
+        c.socket_path = sock_dir.join("h.sock");
+        assert_eq!(
+            bind_listener(&c).err().map(|e| e.code),
+            Some("socket_parent_insecure"),
+            "mode {bad_mode:o}"
+        );
+    }
+    let sym_parent = td.path().join("sym-sock");
+    symlink(&sock_dir, &sym_parent)?;
+    let mut c = cfg;
+    c.socket_path = sym_parent.join("h.sock");
+    assert_eq!(
+        bind_listener(&c).err().map(|e| e.code),
+        Some("socket_parent_alias")
+    );
     Ok(())
 }
 

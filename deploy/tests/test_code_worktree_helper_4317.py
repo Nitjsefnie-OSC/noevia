@@ -30,6 +30,11 @@ class OverlayAndSupervisorTests(unittest.TestCase):
     def test_overlay_and_dockerfile_exist_and_harden_helper(self):
         self.assertTrue(OVERLAY.is_file())
         self.assertTrue(DOCKERFILE.is_file())
+        df_text = DOCKERFILE.read_text()
+        self.assertIn("rust:1.99-slim-bookworm@sha256:", df_text)
+        self.assertIn("debian:bookworm-slim@sha256:", df_text)
+        self.assertIn("WORKTREE_HELPER_ROOT=/workspaces/trees", df_text)
+        self.assertIn("WORKTREE_HELPER_PEER_UID=", df_text)
         text = OVERLAY.read_text()
         self.assertIn("network_mode: none", text)
         self.assertIn("read_only: true", text)

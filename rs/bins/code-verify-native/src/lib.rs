@@ -263,10 +263,20 @@ pub fn server_groups_allowed(groups_field: &str, git_gid: u32, socket_gid: Optio
     })
 }
 
-/// Validates that the verifier socket parent directory has group `0` (or `socket_gid` when set)
-/// and no world permission bits.
+/// Validates that the verifier socket parent directory has the EXACT expected group
+/// (`socket_gid`, or `0` when unset) and no world permission bits (#4325 M2).
 pub fn socket_parent_allowed(parent_gid: u32, parent_mode: u32, socket_gid: Option<u32>) -> bool {
-    (parent_gid == 0 || socket_gid == Some(parent_gid)) && (parent_mode & 0o007) == 0
+    parent_gid == socket_gid.unwrap_or(0) && (parent_mode & 0o007) == 0
+}
+
+/// Validates an accepted Unix-socket peer UID against optional `VERIFY_PEER_UID` (#4325 M5).
+pub fn verify_peer_uid(expected_peer: Option<u32>, actual_uid: u32) -> Result<(), &'static str> {
+    if let Some(expected) = expected_peer {
+        if actual_uid != expected {
+            return Err("unexpected socket peer");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -426,7 +436,14 @@ mod tests {
         assert!(socket_parent_allowed(0, 0o750, None));
         assert!(!socket_parent_allowed(10001, 0o750, None));
         assert!(socket_parent_allowed(10001, 0o750, Some(10001)));
+        assert!(!socket_parent_allowed(0, 0o770, Some(10001)));
         assert!(!socket_parent_allowed(10001, 0o755, Some(10001)));
         assert!(!socket_parent_allowed(999, 0o750, Some(10001)));
+        assert_eq!(verify_peer_uid(None, 12345), Ok(()));
+        assert_eq!(verify_peer_uid(Some(10001), 10001), Ok(()));
+        assert_eq!(
+            verify_peer_uid(Some(10001), 0),
+            Err("unexpected socket peer")
+        );
     }
 }

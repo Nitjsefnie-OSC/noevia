@@ -4,18 +4,22 @@
 //! `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`, `no-new-privileges:true`, `user: 0:10001`).
 //!
 //! Security boundary:
-//! - Listens ONLY on a configured Unix domain socket (never TCP), created under a restrictive
-//!   umask with mode `0600` or `0660`, enforcing Linux `SO_PEERCRED` UID when configured.
-//! - Requires a shared printable-ASCII bearer token (32..=256 bytes, constant-time compare).
+//! - Listens ONLY on a configured Unix domain socket (never TCP), inside a canonical directory
+//!   owned by the helper's euid with mode rejecting group-write and world bits (`mode & 0o027 == 0`),
+//!   created under a restrictive umask with mode `0600` or `0660`, and ALWAYS enforces Linux
+//!   `SO_PEERCRED` UID (`WORKTREE_HELPER_PEER_UID` required in `from_env()`).
+//! - Requires a shared printable-ASCII bearer token (32..=256 bytes, constant-time compare, stored
+//!   in `Zeroizing<Vec<u8>>`). Token file must be mode `0400` or `0440` with every path component
+//!   walked via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
 //! - Narrow schema (`schema_version == 1`, `deny_unknown_fields`, max 8 KiB single JSON line)
 //!   with exactly three operations: `chown_worktree`, `seal_git`, `cleanup_worktree`.
 //! - Callers cannot supply paths, uid/gid targets, flags, or shell commands: every target is
-//!   strictly keyed by `run_id` (`[0-9a-f-]{36}`) and opened relative to the startup-pinned
-//!   `root_fd` via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
+//!   strictly keyed by canonical `8-4-4-4-12` lowercase UUID `run_id` and opened relative to the
+//!   startup-pinned `root_fd` via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
 
 #![forbid(unsafe_code)]
 
-use code_workspace::{chown_dir_fd, remove_child_dir_fd, seal_dir_fd, valid_task_id, Ids};
+use code_workspace::{chown_dir_fd, remove_child_dir_fd, seal_dir_fd, Ids};
 use rustix::fd::OwnedFd;
 use rustix::fs::{fstat, open, openat, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -31,6 +35,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
@@ -50,9 +55,12 @@ const FORBIDDEN_SYSTEM_ROOTS: &[&str] = &[
 
 const DIARY_MARKERS: &[&str] = &[
     "/var/lib/noevia-diary",
+    "/state/diary",
+    "/backup-src/diary",
     "noevia-diary",
     "noevia_diary",
     "diary-reader",
+    "diary_ro",
     "diary.db",
     "/api/diary",
 ];
@@ -81,7 +89,7 @@ pub struct HelperConfig {
     pub socket_path: PathBuf,
     pub socket_mode: u32,
     pub peer_uid: Option<u32>,
-    token: Vec<u8>,
+    token: Zeroizing<Vec<u8>>,
     pub workspace_root: PathBuf,
     pub sandbox_ids: Ids,
     pub web_ids: Ids,
@@ -139,7 +147,7 @@ impl HelperConfig {
             socket_path,
             socket_mode,
             peer_uid,
-            token: token.into_bytes(),
+            token: Zeroizing::new(token.into_bytes()),
             workspace_root,
             sandbox_ids,
             web_ids,
@@ -147,37 +155,35 @@ impl HelperConfig {
     }
 
     pub fn from_env() -> Result<Self, HelperError> {
-        let sock = env_required("WORKTREE_HELPER_SOCKET", "missing_socket_path")?;
-        let mode_raw = std::env::var("WORKTREE_HELPER_SOCKET_MODE")
-            .unwrap_or_else(|_| "0660".to_string());
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    pub fn from_lookup<F>(get: F) -> Result<Self, HelperError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let sock = lookup_required(&get, "WORKTREE_HELPER_SOCKET", "missing_socket_path")?;
+        let mode_raw = get("WORKTREE_HELPER_SOCKET_MODE").unwrap_or_else(|| "0660".to_string());
         let socket_mode = parse_socket_mode(&mode_raw)?;
-        let peer_uid = match std::env::var("WORKTREE_HELPER_PEER_UID") {
-            Ok(v) if !v.trim().is_empty() => Some(parse_u32_strict(&v, "invalid_peer_uid")?),
-            _ => None,
-        };
-        let token_file =
-            env_required("WORKTREE_HELPER_TOKEN_FILE", "missing_token_file")?;
+        // M1 (#4325): WORKTREE_HELPER_PEER_UID is REQUIRED (unset, empty, or blank fails closed).
+        let peer_raw = lookup_required(&get, "WORKTREE_HELPER_PEER_UID", "missing_peer_uid")?;
+        let peer_uid = Some(parse_u32_strict(&peer_raw, "invalid_peer_uid")?);
+        let token_file = lookup_required(&get, "WORKTREE_HELPER_TOKEN_FILE", "missing_token_file")?;
         let token = read_token_file(&token_file)?;
-        let root_raw = env_required("WORKTREE_HELPER_ROOT", "missing_workspace_root")?;
-        let sandbox_uid = parse_env_u32_default(
-            "WORKTREE_HELPER_SANDBOX_UID",
-            1000,
-            "invalid_sandbox_ids",
-        )?;
-        let sandbox_gid = parse_env_u32_default(
-            "WORKTREE_HELPER_SANDBOX_GID",
-            1000,
-            "invalid_sandbox_ids",
-        )?;
+        let root_raw = lookup_required(&get, "WORKTREE_HELPER_ROOT", "missing_workspace_root")?;
+        let sandbox_uid =
+            parse_lookup_u32_default(&get, "WORKTREE_HELPER_SANDBOX_UID", 1000, "invalid_sandbox_ids")?;
+        let sandbox_gid =
+            parse_lookup_u32_default(&get, "WORKTREE_HELPER_SANDBOX_GID", 1000, "invalid_sandbox_ids")?;
         let web_uid =
-            parse_env_u32_default("WORKTREE_HELPER_WEB_UID", 10001, "invalid_web_ids")?;
+            parse_lookup_u32_default(&get, "WORKTREE_HELPER_WEB_UID", 10001, "invalid_web_ids")?;
         let web_gid =
-            parse_env_u32_default("WORKTREE_HELPER_WEB_GID", 10001, "invalid_web_ids")?;
+            parse_lookup_u32_default(&get, "WORKTREE_HELPER_WEB_GID", 10001, "invalid_web_ids")?;
         Self::new(
             PathBuf::from(sock),
             socket_mode,
             peer_uid,
-            token,
+            token.to_string(),
             PathBuf::from(root_raw),
             Ids {
                 uid: sandbox_uid,
@@ -195,13 +201,16 @@ impl HelperConfig {
         if cand.len() != self.token.len() {
             return false;
         }
-        bool::from(cand.ct_eq(&self.token))
+        bool::from(cand.ct_eq(self.token.as_slice()))
     }
 }
 
-fn env_required(name: &str, code: &'static str) -> Result<String, HelperError> {
-    let val = std::env::var(name).map_err(|_| HelperError::new(code))?;
-    if val.is_empty() {
+fn lookup_required<F>(get: &F, name: &str, code: &'static str) -> Result<String, HelperError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let val = get(name).ok_or(HelperError::new(code))?;
+    if val.trim().is_empty() {
         return Err(HelperError::new(code));
     }
     Ok(val)
@@ -226,13 +235,17 @@ fn parse_u32_strict(raw: &str, code: &'static str) -> Result<u32, HelperError> {
     Ok(val)
 }
 
-fn parse_env_u32_default(
+fn parse_lookup_u32_default<F>(
+    get: &F,
     name: &str,
     default: u32,
     code: &'static str,
-) -> Result<u32, HelperError> {
-    match std::env::var(name) {
-        Ok(v) if !v.is_empty() => parse_u32_strict(&v, code),
+) -> Result<u32, HelperError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match get(name) {
+        Some(v) if !v.is_empty() => parse_u32_strict(&v, code),
         _ => Ok(default),
     }
 }
@@ -303,27 +316,73 @@ pub fn validate_token_str(token: &str) -> Result<(), HelperError> {
     Ok(())
 }
 
-/// Strict `run_id` check matching `code_workspace::valid_task_id` plus rejecting leading/trailing `-`.
+/// Strict canonical lowercase `8-4-4-4-12` UUID check (#4325 L4).
 pub fn validate_run_id(id: &str) -> Result<(), HelperError> {
-    if !valid_task_id(id) || id.starts_with('-') || id.ends_with('-') || id.contains("..") {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
         return Err(HelperError::new("invalid_run_id"));
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_dash = matches!(i, 8 | 13 | 18 | 23);
+        if is_dash {
+            if b != b'-' {
+                return Err(HelperError::new("invalid_run_id"));
+            }
+        } else if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(HelperError::new("invalid_run_id"));
+        }
     }
     Ok(())
 }
 
-pub fn read_token_file(raw_path: &str) -> Result<String, HelperError> {
-    let path = validate_safe_abs_path(raw_path, "invalid_token_path")?;
-    let fd = open(
-        &path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+/// Opens `path` walking EVERY ancestor component from `/` with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
+/// then opens the leaf regular file with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`.
+fn open_nofollow_walk(path: &Path) -> Result<OwnedFd, HelperError> {
+    let mut comps: Vec<&std::ffi::OsStr> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(seg) => comps.push(seg),
+            _ => return Err(HelperError::new("invalid_token_path")),
+        }
+    }
+    let Some((leaf, parents)) = comps.split_last() else {
+        return Err(HelperError::new("invalid_token_path"));
+    };
+    let mut dir_fd = open(
+        "/",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|_| HelperError::new("unreadable_token_file"))?;
+    for seg in parents {
+        dir_fd = openat(
+            &dir_fd,
+            *seg,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| HelperError::new("unreadable_token_file"))?;
+    }
+    openat(
+        &dir_fd,
+        *leaf,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| HelperError::new("unreadable_token_file"))
+}
+
+pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, HelperError> {
+    let path = validate_safe_abs_path(raw_path, "invalid_token_path")?;
+    let fd = open_nofollow_walk(&path)?;
     let st = fstat(&fd).map_err(|_| HelperError::new("unreadable_token_file"))?;
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return Err(HelperError::new("invalid_token_file_type"));
     }
-    if (st.st_mode & 0o007) != 0 {
+    // M3 (#4325): exact 0400 or 0440 only (no group-write, no world bits, no setuid/setgid/sticky).
+    let mode = st.st_mode & 0o7777;
+    if mode != 0o400 && mode != 0o440 {
         return Err(HelperError::new("insecure_token_mode"));
     }
     let size = u64::try_from(st.st_size).map_err(|_| HelperError::new("invalid_token_size"))?;
@@ -331,20 +390,20 @@ pub fn read_token_file(raw_path: &str) -> Result<String, HelperError> {
         return Err(HelperError::new("token_file_too_large"));
     }
     let file = File::from(fd);
-    let mut buf = Vec::new();
+    let mut buf = Zeroizing::new(Vec::new());
     file.take(MAX_TOKEN_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|_| HelperError::new("unreadable_token_file"))?;
     if (buf.len() as u64) > MAX_TOKEN_FILE_BYTES {
         return Err(HelperError::new("token_file_too_large"));
     }
-    let text = std::str::from_utf8(&buf).map_err(|_| HelperError::new("invalid_token"))?;
+    let text = std::str::from_utf8(buf.as_slice()).map_err(|_| HelperError::new("invalid_token"))?;
     let trimmed = text
         .strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text);
     validate_token_str(trimmed)?;
-    Ok(trimmed.to_string())
+    Ok(Zeroizing::new(trimmed.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -431,10 +490,11 @@ pub fn parse_and_auth_request(
     let raw = RawRequest::deserialize(&mut de).map_err(|_| HelperError::new("invalid_request"))?;
     de.end().map_err(|_| HelperError::new("trailing_data"))?;
 
+    let token = Zeroizing::new(raw.token);
     if raw.schema_version != SCHEMA_VERSION {
         return Err(HelperError::new("unsupported_schema_version"));
     }
-    if !cfg.token_matches(&raw.token) {
+    if !cfg.token_matches(token.as_str()) {
         return Err(HelperError::new("unauthorized"));
     }
     validate_run_id(&raw.run_id)?;
@@ -622,12 +682,22 @@ pub fn bind_listener(cfg: &HelperConfig) -> Result<UnixListener, HelperError> {
         .socket_path
         .parent()
         .ok_or(HelperError::new("invalid_socket_path"))?;
+    let real_parent =
+        fs::canonicalize(parent).map_err(|_| HelperError::new("socket_parent_missing"))?;
+    if real_parent != parent {
+        return Err(HelperError::new("socket_parent_alias"));
+    }
     let parent_meta =
         fs::symlink_metadata(parent).map_err(|_| HelperError::new("socket_parent_missing"))?;
     if !parent_meta.file_type().is_dir() {
         return Err(HelperError::new("socket_parent_not_dir"));
     }
     let self_uid = rustix::process::geteuid().as_raw();
+    // M1 (#4325): socket parent must be owned by helper euid and reject group-write / world bits
+    // (permits 0:10001 0750 or 0700; rejects 0770, 0755, 0777, foreign owner).
+    if parent_meta.uid() != self_uid || (parent_meta.mode() & 0o027) != 0 {
+        return Err(HelperError::new("socket_parent_insecure"));
+    }
     match fs::symlink_metadata(&cfg.socket_path) {
         Ok(m) => {
             if !m.file_type().is_socket() || m.uid() != self_uid || m.nlink() != 1 {
@@ -681,11 +751,11 @@ impl Drop for ActiveConnGuard {
     }
 }
 
-fn read_single_line(stream: &mut UnixStream) -> Result<Vec<u8>, HelperError> {
+fn read_single_line(stream: &mut UnixStream) -> Result<Zeroizing<Vec<u8>>, HelperError> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nonblocking(false);
     let deadline = Instant::now() + IO_TIMEOUT;
-    let mut buf = Vec::with_capacity(512);
+    let mut buf = Zeroizing::new(Vec::with_capacity(512));
     let mut byte = [0u8; 1];
     loop {
         if Instant::now() >= deadline {
@@ -727,7 +797,7 @@ pub fn handle_connection(helper: &WorktreeHelper, mut stream: UnixStream) {
         }
     }
     let resp = match read_single_line(&mut stream) {
-        Ok(line) => helper.handle_raw(&line),
+        Ok(line) => helper.handle_raw(line.as_slice()),
         Err(e) => Response::err(e.code),
     };
     write_response(&mut stream, &resp);
@@ -738,9 +808,21 @@ pub fn serve(
     listener: UnixListener,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    serve_with_poll(helper, listener, stop, || false)
+}
+
+pub fn serve_with_poll<F>(
+    helper: Arc<WorktreeHelper>,
+    listener: UnixListener,
+    stop: Arc<AtomicBool>,
+    mut should_stop: F,
+) -> io::Result<()>
+where
+    F: FnMut() -> bool,
+{
     let active = Arc::new(AtomicUsize::new(0));
     let socket_path = helper.cfg.socket_path.clone();
-    while !stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) && !should_stop() {
         match listener.accept() {
             Ok((stream, _)) => {
                 let cur = active.fetch_add(1, Ordering::AcqRel);
@@ -761,7 +843,10 @@ pub fn serve(
                 thread::sleep(ACCEPT_POLL);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                let _ = fs::remove_file(&socket_path);
+                return Err(e);
+            }
         }
     }
     let _ = fs::remove_file(&socket_path);

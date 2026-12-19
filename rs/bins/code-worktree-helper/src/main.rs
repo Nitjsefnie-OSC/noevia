@@ -1,7 +1,7 @@
 //! Entry point for `code-worktree-helper` (#4317).
 #![forbid(unsafe_code)]
 
-use code_worktree_helper::{bind_listener, serve, HelperConfig, WorktreeHelper};
+use code_worktree_helper::{bind_listener, serve_with_poll, HelperConfig, WorktreeHelper};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -29,7 +29,33 @@ fn main() -> ExitCode {
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
-    if let Err(e) = serve(helper, listener, stop) {
+    #[cfg(target_os = "linux")]
+    let res = {
+        use nix::sys::signal::{SigSet, Signal};
+        use nix::sys::signalfd::{SfdFlags, SignalFd};
+        let mut signals = SigSet::empty();
+        signals.add(Signal::SIGTERM);
+        signals.add(Signal::SIGINT);
+        if signals.thread_block().is_err() {
+            eprintln!("code-worktree-helper: signal mask setup failed");
+            return ExitCode::FAILURE;
+        }
+        let sfd = match SignalFd::with_flags(&signals, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)
+        {
+            Ok(fd) => fd,
+            Err(_) => {
+                eprintln!("code-worktree-helper: signalfd setup failed");
+                return ExitCode::FAILURE;
+            }
+        };
+        serve_with_poll(helper, listener, stop, move || {
+            matches!(sfd.read_signal(), Ok(Some(_)))
+        })
+    };
+    #[cfg(not(target_os = "linux"))]
+    let res = serve_with_poll(helper, listener, stop, || false);
+
+    if let Err(e) = res {
         eprintln!("code-worktree-helper: serve error: {e}");
         return ExitCode::FAILURE;
     }

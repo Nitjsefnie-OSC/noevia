@@ -4,7 +4,8 @@ use super::engine::{self, tree_permissions, Config, Execution, Identity, Plan, R
 use super::lifecycle::{Children, Terminal};
 use code_verify_native::{
     parse_optional_peer_uid, parse_optional_socket_gid, server_groups_allowed,
-    socket_parent_allowed, Commands, Request, Tail, MAX_REQUEST_BYTES, MAX_TAIL_BYTES,
+    socket_parent_allowed, verify_peer_uid, Commands, Request, Tail, MAX_REQUEST_BYTES,
+    MAX_TAIL_BYTES,
 };
 use nix::errno::Errno;
 use nix::sys::resource::{getrlimit, setrlimit, Resource};
@@ -737,12 +738,7 @@ fn serve(c: Config, mut a: Authority) -> Result<()> {
         }
     };
     drop(listener);
-    if let Some(expected_peer) = c.peer_uid {
-        let cred = socket_peercred(&socket)?;
-        if cred.uid.as_raw() != expected_peer {
-            return Err("unexpected socket peer".into());
-        }
-    }
+    verify_peer_uid(c.peer_uid, socket_peercred(&socket)?.uid.as_raw())?;
     socket.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut line = Vec::new();

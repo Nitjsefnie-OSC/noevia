@@ -835,11 +835,13 @@ name = "code-worktree-helper"
 version = "0.1.0"
 dependencies = [
  "code-workspace",
+ "nix",
  "rustix",
  "serde",
  "serde_json",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

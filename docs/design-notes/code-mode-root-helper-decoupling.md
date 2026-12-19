@@ -58,14 +58,14 @@ During Stage 3 (full `10001:10001` cutover), `/backup-src/diary` (`state/diary`,
 
 - **`code-worktree-helper` sidecar (`rs/bins/code-worktree-helper`, `docker/Dockerfile.code-worktree-helper`):**
   - `#![forbid(unsafe_code)]`, Rust binary reusing `code_workspace`'s fd-anchored `openat(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` walkers (`chown_dir_fd`, `seal_dir_fd`, `remove_child_dir_fd`).
-  - Listens only on `WORKTREE_HELPER_SOCKET` (mode `0600`/`0660`, default `0660`, restrictive umask), enforces Linux `SO_PEERCRED` (`WORKTREE_HELPER_PEER_UID`), and requires a constant-time bearer token (`WORKTREE_HELPER_TOKEN_FILE`, `mode & 0o007 == 0`, 32–256 printable ASCII bytes).
-  - Strict `schema_version == 1`, `deny_unknown_fields`, max 8 KiB single JSON-line protocol exposing exactly three ops keyed by validated `run_id` (`[0-9a-f-]{36}`, rejecting leading/trailing `-`):
+  - Listens only on `WORKTREE_HELPER_SOCKET` (mode `0600`/`0660`, default `0660`, restrictive umask), requires and enforces Linux `SO_PEERCRED` (`WORKTREE_HELPER_PEER_UID` mandatory in `from_env()`), and requires a constant-time bearer token (`WORKTREE_HELPER_TOKEN_FILE`, exact `0400`/`0440`, every ancestor walked with `O_DIRECTORY | O_NOFOLLOW`, 32–256 printable ASCII bytes in `Zeroizing`).
+  - Strict `schema_version == 1`, `deny_unknown_fields`, max 8 KiB single JSON-line protocol exposing exactly three ops keyed by canonical lowercase `8-4-4-4-12` UUID `run_id`:
     - `chown_worktree` (`target`: `tree` | `home` | `both`) → hands to startup-pinned `WORKTREE_HELPER_SANDBOX_UID:GID` (default `1000:1000`).
     - `seal_git` (`scope`: `tree` | `git`) → seals worktree or `.git` to startup-pinned `WORKTREE_HELPER_WEB_UID:GID` (default `10001:10001`), stripping ACLs, suid/sgid/sticky, and group/other write bits.
     - `cleanup_worktree` (`target`: `tree` | `home` | `both`) → removes worktree and/or `.harness-home/<run_id>` without following symlinks.
   - Refuses arbitrary paths, uid/gid targets, extra keys, unknown ops (including `sweep_orphans`, deferred until multi-tenant record awareness exists), symlinked roots/children/`.git`, and forbidden/Diary roots.
 - **`code-verify-native` socket group support (`rs/bins/code-verify-native`):**
-  - Added optional `VERIFY_SOCKET_GID` (strict non-zero decimal `u32`; unset keeps `0:0` unchanged) so `code-verify` can run as `0:10001` and create `verify.sock` as `0:10001 0660` with no `CAP_CHOWN`.
+  - Added optional `VERIFY_SOCKET_GID` (strict non-zero decimal `u32`; unset keeps `0:0` unchanged, and requires exact `parent_gid == socket_gid` so `Receipt::begin` and unprivileged `web` traversal agree) so `code-verify` can run as `0:10001` and create `verify.sock` as `0:10001 0660` with no `CAP_CHOWN`.
   - Added optional `VERIFY_PEER_UID` (`SO_PEERCRED` check after `accept()`).
   - `drop_identity()` continues to call `setgroups(&[])` before dropping to `git`/`test`.
 - **Web client & supervisor gate:**

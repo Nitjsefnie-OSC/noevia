@@ -1199,7 +1199,7 @@ fn split_worktree_target<'a>(
     let run_id = target
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|id| code_workspace::valid_task_id(id) && !id.starts_with('-') && !id.ends_with('-'))
+        .filter(|id| is_canonical_uuid(id))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid run id"))?;
     if parent == Path::new(trees_root) {
         Ok((run_id, "tree"))
@@ -1211,4 +1211,16 @@ fn split_worktree_target<'a>(
             "path outside configured worktree root",
         ))
     }
+}
+
+fn is_canonical_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, &b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
 }
