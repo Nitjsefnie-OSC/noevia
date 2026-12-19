@@ -219,6 +219,7 @@ helper_dir=""
 cli_homes_dir=""
 tick_dir=""
 kit_sec_dir=""
+kit_stage_dir=""
 cleaned=0
 cleanup_failed=0
 sleep_pid=""
@@ -339,7 +340,9 @@ validate_root_bind_subdir() {
 }
 
 rm_host_dir() {
-  local dir="$1" img="$2" sub="$3" sensitive="${4:-0}"
+  local dir="$1" img="$2" sensitive="${3:-0}"
+  shift 3
+  local subs=("$@")
   [ -n "$dir" ] || return 0
   if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
     return 0
@@ -351,19 +354,30 @@ rm_host_dir() {
     fi
     return 1
   fi
-  if [[ ! "$sub" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$sub" = "." ] || [ "$sub" = ".." ]; then
-    echo "candidate-boot: WARNING: refusing to remove invalid subdir entry $sub in $dir" >&2
+  if [ "${#subs[@]}" -eq 0 ]; then
+    echo "candidate-boot: WARNING: refusing to remove temp dir $dir without subdir list" >&2
     if [ "$sensitive" = 1 ]; then
       cleanup_failed=1
     fi
     return 1
   fi
+  local sub rm_args=()
+  for sub in "${subs[@]}"; do
+    if [[ ! "$sub" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$sub" = "." ] || [ "$sub" = ".." ]; then
+      echo "candidate-boot: WARNING: refusing to remove invalid subdir entry $sub in $dir" >&2
+      if [ "$sensitive" = 1 ]; then
+        cleanup_failed=1
+      fi
+      return 1
+    fi
+    rm_args+=("/d/$sub")
+  done
   if ! rm -rf -- "$dir" 2>/dev/null; then
     if validate_root_bind_subdir "$dir"; then
       docker run "${THROWAWAY_ROOT_FLAGS[@]}" \
         --entrypoint rm \
         --mount "type=bind,source=$dir,target=/d" \
-        "$img" -rf -- "/d/$sub" >/dev/null 2>&1 || true
+        "$img" -rf -- "${rm_args[@]}" >/dev/null 2>&1 || true
     fi
     rm -rf -- "$dir" >/dev/null 2>&1 || true
   fi
@@ -401,26 +415,23 @@ cleanup() {
     docker volume rm "${created_volumes[@]}" >/dev/null 2>&1 || true
   fi
   if [ -n "$key_dir" ]; then
-    rm_host_dir "$key_dir" "$egress_image" key 0 || true
+    rm_host_dir "$key_dir" "$egress_image" 0 key || true
   fi
   if [ -n "$helper_dir" ]; then
-    rm_host_dir "$helper_dir" "$helper_image" token 1 || true
+    rm_host_dir "$helper_dir" "$helper_image" 1 token || true
   fi
   if [ -n "$cli_homes_dir" ]; then
-    rm_host_dir "$cli_homes_dir" "$cli_runner_image" homes 0 || true
+    rm_host_dir "$cli_homes_dir" "$cli_runner_image" 0 homes || true
   fi
   if [ -n "$tick_dir" ]; then
-    rm_host_dir "$tick_dir" "$tick_image" token 1 || true
+    rm_host_dir "$tick_dir" "$tick_image" 1 token || true
   fi
+  local ks_rm_img="${kit_py_image:-${tick_image:-${helper_image:-$image}}}"
   if [ -n "$kit_sec_dir" ]; then
-    local ks_rm_img="${kit_py_image:-${tick_image:-${helper_image:-$image}}}"
-    rm_host_dir "$kit_sec_dir" "$ks_rm_img" appdata 1 || true
-    if [ -d "$kit_sec_dir" ]; then
-      rm_host_dir "$kit_sec_dir" "$ks_rm_img" out 1 || true
-    fi
-    if [ -d "$kit_sec_dir" ]; then
-      rm_host_dir "$kit_sec_dir" "$ks_rm_img" compose 1 || true
-    fi
+    rm_host_dir "$kit_sec_dir" "$ks_rm_img" 1 appdata out compose || true
+  fi
+  if [ -n "$kit_stage_dir" ]; then
+    rm_host_dir "$kit_stage_dir" "$ks_rm_img" 0 prep-web-nonroot.sh prep-web-nonroot-apply.py || true
   fi
   if [ -n "$cand_tmp_dir" ] && { [ -e "$cand_tmp_dir" ] || [ -L "$cand_tmp_dir" ]; }; then
     if validate_owned_0700_dir "$cand_tmp_dir" "candidate temp dir" 2>/dev/null; then
@@ -467,20 +478,107 @@ if [ -n "$egress_image" ] || [ -n "$helper_image" ] || [ -n "$cli_runner_image" 
   create_candidate_tmp_dir
 fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-KIT_DIR="${CANDIDATE_KIT_DIR:-$SCRIPT_DIR/../release-kit}"
+validate_kit_file() {
+  local f="$1" label="$2" uid="" mode=""
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "candidate-boot: ${label} must be a real regular non-symlink file: $f" >&2
+    return 1
+  fi
+  read -r uid mode < <(dir_uid_mode "$f") || {
+    echo "candidate-boot: failed to stat ${label}: $f" >&2
+    return 1
+  }
+  if [ "$uid" != "$EUID" ] && [ "$uid" != "0" ]; then
+    echo "candidate-boot: ${label} must be owned by uid $EUID or 0 (got uid=${uid:-?}): $f" >&2
+    return 1
+  fi
+  if [ $(( 8#$mode & 0002 )) -ne 0 ]; then
+    echo "candidate-boot: refusing world-writable ${label} (mode=${mode:-?}): $f" >&2
+    return 1
+  fi
+  return 0
+}
+
+validate_kit_dir() {
+  local raw="" real_dir="" uid="" mode="" explicit=0
+  if [ -n "${CANDIDATE_KIT_DIR:-}" ]; then
+    explicit=1
+    raw="$CANDIDATE_KIT_DIR"
+    if [[ "$raw" != /* ]] || [[ "$raw" == *:* ]] || [[ "$raw" == *,* ]]; then
+      echo "candidate-boot: invalid CANDIDATE_KIT_DIR (must be absolute without : or ,)" >&2
+      exit 2
+    fi
+    case "/$raw/" in
+      */../*|*/./*)
+        echo "candidate-boot: invalid CANDIDATE_KIT_DIR (contains relative segment)" >&2
+        exit 2 ;;
+    esac
+    if [ -L "$raw" ] || [ ! -d "$raw" ]; then
+      echo "candidate-boot: CANDIDATE_KIT_DIR must be a real non-symlink directory: $raw" >&2
+      exit 2
+    fi
+    real_dir="$(canonical_dir_path "$raw")" || {
+      echo "candidate-boot: failed to canonicalize CANDIDATE_KIT_DIR: $raw" >&2
+      exit 2
+    }
+    if [ "$real_dir" != "$raw" ]; then
+      echo "candidate-boot: CANDIDATE_KIT_DIR is not canonical (symlink in path): $raw -> $real_dir" >&2
+      exit 2
+    fi
+  else
+    real_dir="$(canonical_dir_path "$SCRIPT_DIR/../release-kit")" || {
+      echo "candidate-boot: failed to canonicalize default release-kit dir" >&2
+      exit 2
+    }
+  fi
+  if [ -z "$real_dir" ] || [[ "$real_dir" != /* ]] || [[ "$real_dir" == *:* ]] || [[ "$real_dir" == *,* ]]; then
+    echo "candidate-boot: invalid canonical kit dir: $real_dir" >&2
+    exit 2
+  fi
+  if [ -L "$real_dir" ] || [ ! -d "$real_dir" ]; then
+    echo "candidate-boot: kit dir must be a real non-symlink directory: $real_dir" >&2
+    exit 2
+  fi
+  if is_forbidden_prod_path "$real_dir"; then
+    echo "candidate-boot: refusing kit dir under forbidden prod path: $real_dir" >&2
+    exit 2
+  fi
+  read -r uid mode < <(dir_uid_mode "$real_dir") || {
+    echo "candidate-boot: failed to stat kit dir: $real_dir" >&2
+    exit 2
+  }
+  if [ "$uid" != "$EUID" ] && [ "$uid" != "0" ]; then
+    echo "candidate-boot: kit dir must be owned by uid $EUID or 0 (got uid=${uid:-?}): $real_dir" >&2
+    exit 2
+  fi
+  if [ $(( 8#$mode & 0002 )) -ne 0 ]; then
+    echo "candidate-boot: refusing world-writable kit dir (mode=${mode:-?}): $real_dir" >&2
+    exit 2
+  fi
+  KIT_DIR="$real_dir"
+}
+
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+KIT_DIR=""
+validate_kit_dir
 
 web_net=(--network none); egress_args=(); helper_args=(); cli_args=(); tick_args=(); secret_args=()
 kit_helper_token_host=""
 kit_tick_token_host=""
 
 if [ "$kit_secrets" = 1 ]; then
-  PREP_SH="$KIT_DIR/prep-web-nonroot.sh"
-  PREP_PY="$KIT_DIR/prep-web-nonroot-apply.py"
-  if [ ! -f "$PREP_SH" ] || [ ! -f "$PREP_PY" ]; then
-    echo "candidate-boot: missing release-kit scripts under $KIT_DIR" >&2
-    exit 1
-  fi
+  validate_kit_file "$KIT_DIR/prep-web-nonroot.sh" "prep-web-nonroot.sh" || exit 2
+  validate_kit_file "$KIT_DIR/prep-web-nonroot-apply.py" "prep-web-nonroot-apply.py" || exit 2
+  # Stage only the two validated kit scripts inside the 0700 candidate dir and mount that read-only.
+  kit_stage_dir="${cand_tmp_dir}/kit-stage"
+  mkdir -m 0700 -- "$kit_stage_dir"
+  validate_root_bind_subdir "$kit_stage_dir" || exit 2
+  cp -P -- "$KIT_DIR/prep-web-nonroot.sh" "$kit_stage_dir/prep-web-nonroot.sh"
+  cp -P -- "$KIT_DIR/prep-web-nonroot-apply.py" "$kit_stage_dir/prep-web-nonroot-apply.py"
+  chmod 0500 "$kit_stage_dir/prep-web-nonroot.sh" "$kit_stage_dir/prep-web-nonroot-apply.py"
+  PREP_SH="$kit_stage_dir/prep-web-nonroot.sh"
+  PREP_PY="$kit_stage_dir/prep-web-nonroot-apply.py"
+
   kit_sec_dir="${cand_tmp_dir}/kit-secrets"
   mkdir -m 0700 -- "$kit_sec_dir"
   validate_root_bind_subdir "$kit_sec_dir" || exit 2
@@ -494,6 +592,7 @@ if [ "$kit_secrets" = 1 ]; then
   ks_tick="$(random_token)"
   ks_helper="$(random_token)"
   (
+    set -C
     umask 0177
     printf '%s\n' "$ks_offsite" > "$kit_sec_dir/appdata/config/offsite-backup.key"
     printf '%s\n' "$ks_hermes" > "$kit_sec_dir/appdata/config/hermes-dashboard.token"
@@ -505,7 +604,7 @@ if [ "$kit_secrets" = 1 ]; then
     fi
     if [ -n "$helper_image" ]; then
       printf '%s\n' "$ks_helper" > "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
-      chmod 0440 "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
+      chmod 0640 "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
     fi
   )
   cat > "$kit_sec_dir/compose/docker-compose.yml" <<YAML
@@ -570,10 +669,11 @@ YAML
       --restore "$kit_restore" --allow-root "$kit_sec_dir/appdata" \
       --journal "$kit_journal" >/dev/null
   else
+    validate_root_bind_subdir "$kit_stage_dir" || exit 2
     docker run "${THROWAWAY_ROOT_FLAGS[@]}" \
       --cap-add DAC_READ_SEARCH \
       --entrypoint python3 \
-      --mount "type=bind,source=$KIT_DIR,target=/kit,readonly" \
+      --mount "type=bind,source=$kit_stage_dir,target=/kit,readonly" \
       --mount "type=bind,source=$kit_sec_dir,target=$kit_sec_dir" \
       "$kit_py_image" /kit/prep-web-nonroot-apply.py apply \
         --plan "$kit_plan" --plan-sha256 "$kit_plan_sha" \
@@ -778,8 +878,8 @@ if [ -n "$tick_image" ]; then
 fi
 
 NONROOT_CHECK="$KIT_DIR/check-web-nonroot.sh"
-if [ ! -f "$NONROOT_CHECK" ]; then
-  echo "error: missing shared non-root checker $NONROOT_CHECK" >&2
+if ! validate_kit_file "$NONROOT_CHECK" "check-web-nonroot.sh"; then
+  echo "error: missing or unsafe shared non-root checker $NONROOT_CHECK" >&2
   exit 1
 fi
 bash "$NONROOT_CHECK" "$image" >/dev/null || exit 1
@@ -861,10 +961,24 @@ if [ "$ready" = 1 ]; then
   # sbstndalton/noevia#4317: verify container Config.User and ps processes via shared checker.
   nonroot_out="$(bash "$NONROOT_CHECK" --mode "$hardening_mode" "$image" "$name")" || exit 1
   helper_said=""
+  probe_unix_socket_connect() {
+    local probe_img="$1" probe_uid="$2" probe_gid="$3" sock_vol="$4" mount_dir="$5" sock_path="$6"
+    local extra_grp=()
+    if [ -n "$egress_image" ]; then
+      extra_grp=(--group-add 1006)
+    fi
+    docker run --rm --pull=never --network none --read-only \
+      --user "${probe_uid}:${probe_gid}" "${extra_grp[@]}" \
+      --cap-drop ALL --security-opt no-new-privileges:true \
+      --pids-limit 32 --memory 64m \
+      -v "${sock_vol}:${mount_dir}:ro" \
+      --entrypoint python3 "$probe_img" -c 'import errno,socket,sys,time; p=sys.argv[1]; d=time.monotonic()+3.0; exec("while True:\n s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2.0)\n try: s.connect(p); s.close(); sys.exit(0)\n except PermissionError: s.close(); sys.exit(13)\n except OSError as e:\n  s.close()\n  if e.errno in (errno.ENOENT,errno.ECONNREFUSED) and time.monotonic()<d: time.sleep(0.2); continue\n  sys.exit(1)")' "$sock_path" >/dev/null 2>&1
+  }
+
   if [ -n "$helper_image" ]; then
-    HELPER_CHECK="$SCRIPT_DIR/../release-kit/check-code-worktree-helper.sh"
-    if [ ! -f "$HELPER_CHECK" ]; then
-      echo "error: missing shared worktree helper checker $HELPER_CHECK" >&2
+    HELPER_CHECK="$KIT_DIR/check-code-worktree-helper.sh"
+    if ! validate_kit_file "$HELPER_CHECK" "check-code-worktree-helper.sh"; then
+      echo "error: missing or unsafe shared worktree helper checker $HELPER_CHECK" >&2
       exit 1
     fi
     if [ "$(docker inspect -f "{{.State.Running}}" "$helper_name" 2>/dev/null || echo false)" != true ]; then
@@ -890,8 +1004,12 @@ if [ "$ready" = 1 ]; then
       echo "error: cli-runner container $cli_runner_name logged $cli_errs permission/startup error(s)" >&2
       exit 1
     fi
-    if ! docker exec "$name" sh -c 'test -r /run/noevia-cli/cap.key && test -S /run/noevia-cli/runner.sock' >/dev/null 2>&1; then
-      echo "error: web candidate cannot access /run/noevia-cli/cap.key or runner.sock" >&2
+    if ! docker exec "$name" sh -c 'test -r /run/noevia-cli/cap.key' >/dev/null 2>&1; then
+      echo "error: web candidate cannot read /run/noevia-cli/cap.key" >&2
+      exit 1
+    fi
+    if ! probe_unix_socket_connect "$image" "$cli_peer_uid" "$cli_peer_uid" "$cli_run_vol" "/run/noevia-cli" "/run/noevia-cli/runner.sock"; then
+      echo "error: uid ${cli_peer_uid}:${cli_peer_uid} cannot connect to /run/noevia-cli/runner.sock" >&2
       exit 1
     fi
     cli_said=", cli-runner qualified beside $cli_runner_image"
@@ -912,8 +1030,12 @@ if [ "$ready" = 1 ]; then
       echo "error: tick-executor container $tick_name logged $tick_errs permission/startup error(s)" >&2
       exit 1
     fi
-    if ! docker exec "$name" sh -c 'test -r /run/tick-executor-secrets/token && test -S /run/tick-executor/tick.sock' >/dev/null 2>&1; then
-      echo "error: web candidate cannot access /run/tick-executor-secrets/token or tick.sock" >&2
+    if ! docker exec "$name" sh -c 'test -r /run/tick-executor-secrets/token' >/dev/null 2>&1; then
+      echo "error: web candidate cannot read /run/tick-executor-secrets/token" >&2
+      exit 1
+    fi
+    if ! probe_unix_socket_connect "$tick_image" 10001 10001 "$tick_sock_vol" "/run/tick-executor" "/run/tick-executor/tick.sock"; then
+      echo "error: uid 10001:10001 cannot connect to /run/tick-executor/tick.sock" >&2
       exit 1
     fi
     tick_said=", tick-executor qualified beside $tick_image"
