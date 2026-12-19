@@ -335,7 +335,7 @@ pub struct Call {
 /// The Diary-touched mark core writes before a Diary tool runs (`diary-scope.cjs` `markDiaryTouched`): an empty file
 /// under the account's folder named for the sha256 of the chat's safe id (the id itself when nothing of it is safe).
 /// Present, or not readable for any reason but absence, is yes.
-fn diary_marked(user_dir: &Path, chat: &str) -> bool {
+pub(crate) fn diary_marked(user_dir: &Path, chat: &str) -> bool {
     use sha2::{Digest, Sha256};
     let safe: String = chat
         .chars()

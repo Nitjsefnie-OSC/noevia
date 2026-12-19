@@ -258,6 +258,10 @@ services:
       # Rust web pair supervisor cutover (#4205, default OFF; distinct from NOEVIA_RUST_SUPERVISOR).
       # Set to 1 (after canary + owner GO) to exec /usr/local/bin/noevia-web-supervisor.
       NOEVIA_WEB_SUPERVISOR_RUST: ${NOEVIA_WEB_SUPERVISOR_RUST:-}
+      # Calibrated NPU web/tool gate (#4313, default OFF; zero NPU calls when OFF).
+      NOEVIA_NPU_TOOL_GATE_V1: ${NOEVIA_NPU_TOOL_GATE_V1:-}
+      NOEVIA_NPU_S1_URL: ${NOEVIA_NPU_S1_URL:-}
+      NOEVIA_NPU_S1_ALLOWED_CIDRS: ${NOEVIA_NPU_S1_ALLOWED_CIDRS:-}
       # Owner-explicit read-only Hermes Diary bridge (default OFF, held until Opus review + owner GO;
       # docs/spec-hermes-diary-bridge.md). Requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS when 1.
       NOEVIA_HERMES_DIARY_BRIDGE: ${NOEVIA_HERMES_DIARY_BRIDGE:-}

@@ -206,7 +206,7 @@ fn str_is_diary_or_journal(val: &JValue) -> bool {
         .is_some_and(policy_leaves::diary_scope::is_diary_or_journal_marker)
 }
 
-fn is_diary_or_journal_frame(frame: &JValue, features: &MessageFeatures) -> bool {
+pub(crate) fn is_diary_or_journal_frame(frame: &JValue, features: &MessageFeatures) -> bool {
     if features.has_diary_mention {
         return true;
     }

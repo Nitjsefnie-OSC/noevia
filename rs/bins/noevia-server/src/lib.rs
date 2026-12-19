@@ -5,11 +5,11 @@
 pub mod account_routes;
 pub mod admin_user_routes;
 pub mod agent_schedules;
-pub mod agents_routes;
-pub mod agents_runner;
 pub mod agents_attention;
 pub mod agents_decide;
 pub mod agents_memory;
+pub mod agents_routes;
+pub mod agents_runner;
 pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
@@ -37,6 +37,7 @@ pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;
 pub mod loop_window;
+pub mod npu_tool_gate;
 pub mod owner_loop;
 pub mod store_token;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
