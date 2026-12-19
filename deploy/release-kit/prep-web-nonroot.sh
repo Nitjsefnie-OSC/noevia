@@ -8,7 +8,7 @@
 #   check   --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--uid <uid>] [--gid <gid>]
 #   plan    --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--plan-out <plan.tsv>] [--restore-out <restore.tsv>] [--uid <uid>] [--gid <gid>]
 #   apply   --plan <plan.tsv> --plan-sha256 <hex64> --restore <restore.tsv> --allow-root <dir> [--journal <path>]
-#   restore --restore <restore.tsv> --restore-sha256 <hex64> --allow-root <dir> [--journal <path>] [--allow-partial]
+#   restore --restore <restore.tsv> --restore-sha256 <hex64> [--plan <plan.tsv>] --allow-root <dir> [--journal <path>] [--allow-partial]
 #
 # Exit 0 on pass, 1 on check/plan failure, 64 on usage/config error. Never prints secrets.
 set -euo pipefail

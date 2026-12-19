@@ -18,6 +18,18 @@ run_t() {
   fi
 }
 
+run_t_guard() {
+  local desc="$1" want_token="$2"; shift 2
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "$want_token" <<<"$out" && ! grep -q "STUB_FIND_CALLED" <<<"$out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - $desc (got rc=$rc, want 1 + '$want_token' without STUB_FIND_CALLED): $out" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 T="$(mktemp -d)"
 trap 'chmod -R u+rwx "$T" 2>/dev/null || true; rm -rf "$T"' EXIT
 
@@ -205,23 +217,23 @@ chmod +x "$SAFE_FIND_BIN/find"
 # H1: walk root '/' refused in plan and check
 F_ROOT="$T/f_root"; make_fixture "$F_ROOT"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|/:/app/server/ui-data|" "$F_ROOT/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root /" 1 \
+run_t_guard "H1: plan refuses walk root /" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_ROOT/appdata" --compose-dir "$F_ROOT/compose" --uid 10001 --gid 10001
-run_t "H1: check refuses walk root /" 1 \
+run_t_guard "H1: check refuses walk root /" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" check --appdata "$F_ROOT/appdata" --compose-dir "$F_ROOT/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # H1: walk root '${UNSET_VAR}/' (canonicalizes to '/') refused
 F_UNSET_SLASH="$T/f_unset_slash"; make_fixture "$F_UNSET_SLASH"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|\${UNSET_VAR:-}/:/app/server/ui-data|" "$F_UNSET_SLASH/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root \${UNSET_VAR:-}/ (canonicalizes to /)" 1 \
+run_t_guard "H1: plan refuses walk root \${UNSET_VAR:-}/ (canonicalizes to /)" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_UNSET_SLASH/appdata" --compose-dir "$F_UNSET_SLASH/compose" --uid 10001 --gid 10001
 
 # H1: walk root '/var/lib' (ancestor of /var/lib/noevia-diary) refused
 F_VARLIB="$T/f_varlib"; make_fixture "$F_VARLIB"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|/var/lib:/app/server/ui-data|" "$F_VARLIB/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" 1 \
+run_t_guard "H1: plan refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" "system_root_walk_forbidden:state_web:/var/lib" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_VARLIB/appdata" --compose-dir "$F_VARLIB/compose" --uid 10001 --gid 10001
-run_t "H1: check refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" 1 \
+run_t_guard "H1: check refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" "system_root_walk_forbidden:state_web:/var/lib" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" check --appdata "$F_VARLIB/appdata" --compose-dir "$F_VARLIB/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # H1: walk root ancestor of Diary mount on a sibling service refused
@@ -234,7 +246,7 @@ cat >> "$F_SIBDIARY/compose/docker-compose.yml" <<YAML
     volumes:
       - ${F_SIBDIARY}/custom_parent/custom_diary_store:/data/diary:ro
 YAML
-run_t "H1: plan refuses walk root that is ancestor of sibling service Diary mount" 1 \
+run_t_guard "H1: plan refuses walk root that is ancestor of sibling service Diary mount" "diary_ancestor_walk_forbidden:state_web" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_SIBDIARY/appdata" --compose-dir "$F_SIBDIARY/compose" --uid 10001 --gid 10001
 
 # H1: relative '..' path resolves against compose_dir (even when invoked from /tmp) and refuses ancestor of state/diary
@@ -429,7 +441,7 @@ cat >> "$F_L1A/compose/docker-compose.yml" <<YAML
     volumes:
       - ${F_L1A}/custom_parent/journal_store:/app/data:ro
 YAML
-run_t "L1: plan refuses walk root ancestor of service named diary even without diary in path" 1   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1A/appdata" --compose-dir "$F_L1A/compose" --uid 10001 --gid 10001
+run_t_guard "L1: plan refuses walk root ancestor of service named diary even without diary in path" "diary_ancestor_walk_forbidden:state_web"   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1A/appdata" --compose-dir "$F_L1A/compose" --uid 10001 --gid 10001
 
 # L1b: Diary descendant walk root check (custom-named diary store child)
 F_L1B="$T/f_l1b"; make_fixture "$F_L1B"
@@ -441,7 +453,7 @@ cat >> "$F_L1B/compose/docker-compose.yml" <<YAML
     volumes:
       - ${F_L1B}/custom_parent/journal_store:/app/data:ro
 YAML
-run_t "L1: plan refuses walk root that is descendant of custom-named diary mount" 1   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1B/appdata" --compose-dir "$F_L1B/compose" --uid 10001 --gid 10001
+run_t_guard "L1: plan refuses walk root that is descendant of custom-named diary mount" "diary_walk_forbidden:state_web"   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1B/appdata" --compose-dir "$F_L1B/compose" --uid 10001 --gid 10001
 
 # L2: case-insensitive no-new-privileges disable values (False, FALSE, 0, f, =0) override base :true -> MUST FAIL
 for bad_nnp in "no-new-privileges:False" "no-new-privileges:FALSE" "no-new-privileges:0" "no-new-privileges:f" "no-new-privileges=0"; do

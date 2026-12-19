@@ -4,18 +4,29 @@ prep-web-nonroot-apply.py (#4317 Phase 3):
 Two-phase, fd-based (O_NOFOLLOW + fstat + fchown + fchmod) apply and restore executor
 for prep-web-nonroot.sh plans and restore manifests.
 
-Security invariants (M1 + M2):
-- Component-by-component openat(..., O_NOFOLLOW) walk from `/` (zero symlink traversal).
+Security invariants:
+- Component-by-component openat(..., O_NOFOLLOW) walk from `/` (zero symlink traversal)
+  for all target paths, --allow-root entries, and --journal paths.
+- O_NONBLOCK on leaf opens prevents hanging on swapped FIFOs.
 - Refuses `/`, relative, trailing `/`, `//`, `/./`, `/../`, control chars, Diary paths,
   protected CLI-homes paths, non-regular/non-dir files, and anything outside `--allow-root`.
-- Rejects setuid/setgid modes (`04000` / `02000` bits) on both old and new modes.
-- Rejects duplicate target paths.
+- Rejects setuid/setgid (`04000`/`02000`), non-dir sticky (`01000`), world-writable (`00002`),
+  and non-allowlisted group-writable (`00020`) modes; enforces `new_m == old_m` on `CHOWN`
+  rows and zero world bits on secret/egress `CHOWN_CHMOD` targets.
+- Rejects duplicate target paths and `(uid_t)-1` / out-of-range uid/gid values.
+- Reads each manifest once (single fd) and hashes those exact bytes in memory.
 - Phase 1 validates every row (SHA-256, header, 1:1 restore parity, live stat + dev/ino).
-- Phase 2 mutates children before parents (deepest path first) for `apply`, re-stats the open
-  fd (verifying dev/ino/uid/gid/mode before mutation), and writes a synced journal so any
-  mid-Phase-2 failure automatically rolls back already-applied rows and `restore --journal`
-  / `restore --allow-partial` can recover cleanly.
+- Phase 2 mutates children before parents (descending depth) for `apply`, re-stats the open
+  fd (verifying dev/ino/uid/gid/mode before mutation), writes+fsyncs write-ahead `INTENT`
+  before mutating and `APPLIED` after, catches ALL failures (including SystemExit /
+  ApplyFail from open_nofollow_path) to trigger journaled rollback marking `ROLLED_BACK`,
+  and reports `auto_rolled_back=<rolled>/<total>`.
+- `restore --journal` cross-checks the full restore manifest: treats unmatched `INTENT`
+  records as possibly mutated (checks both old and new), verifies `ROLLED_BACK` rows are
+  at old, restores unjournaled rows found at `new` while failing loudly (never prints ok).
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import os
@@ -37,6 +48,18 @@ JOURNAL_HDR_RE = re.compile(
 SYSTEM_ROOTS = frozenset(
     {"/", "/var", "/var/lib", "/etc", "/mnt", "/srv", "/usr", "/root", "/home", "/boot", "/proc", "/sys", "/dev"}
 )
+SECRET_EGRESS_CATS = frozenset(
+    {"offsite_backup_key", "hermes_dashboard_token", "n8n_owner_login", "tick_executor_token", "egress_control"}
+)
+GROUP_WRITABLE_ALLOWLIST_CATS = frozenset({"state_web", "offsite"})
+GROUP_WRITABLE_FILE_MODES = frozenset({0o0660, 0o0664})
+GROUP_WRITABLE_DIR_MODES = frozenset({0o0770, 0o0775})
+MAX_UG_ID = 0xFFFFFFFE  # Reject 4294967295 ((uid_t)-1 no-op) and >= 2**32 overflow.
+JOURNAL_TAGS = frozenset({"INTENT", "APPLIED", "ROLLED_BACK"})
+
+
+class ApplyFail(Exception):
+    """Typed failure exception so Phase-2 rollback blocks catch it cleanly."""
 
 
 def fail(msg: str, code: int = 1) -> None:
@@ -44,67 +67,105 @@ def fail(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def _abort(msg: str, raise_err: bool) -> None:
+    if raise_err:
+        raise ApplyFail(msg)
+    fail(msg)
+
+
 def usage_err(msg: str) -> None:
     sys.stderr.write(f"web_nonroot_prep_error={msg}\n")
     sys.exit(64)
 
 
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def check_regular_non_symlink(path: str, label: str) -> None:
+def read_regular_file_and_sha256(path: str, label: str, *, full_walk: bool = False) -> tuple[bytes, str, tuple[int, int]]:
+    """Open a regular non-symlink file once, read its bytes, and hash those exact bytes."""
     if not path:
         usage_err(f"{label}_required_and_regular")
+    fd = None
     try:
-        st = os.lstat(path)
+        if full_walk:
+            fd, st = open_nofollow_path(path, label)
+        else:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            try:
+                fd = os.open(path, flags)
+            except OSError:
+                usage_err(f"{label}_required_and_regular")
+            st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            usage_err(f"{label}_required_and_regular")
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            data = f.read()
+        digest = hashlib.sha256(data).hexdigest()
+        return data, digest, (st.st_dev, st.st_ino)
     except OSError:
         usage_err(f"{label}_required_and_regular")
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        usage_err(f"{label}_required_and_regular")
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
-def validate_path_syntax(p: str, ctx: str) -> None:
+def parse_non_comment_bytes(raw_bytes: bytes, label: str) -> tuple[str, list[str]]:
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        fail(f"{label}_invalid_utf8")
+    if "\r" in raw:
+        fail(f"{label}_cr_forbidden")
+    lines = raw.split("\n")
+    first_line = lines[0] if lines else ""
+    rows = [ln for ln in lines if ln != "" and not ln.startswith("#")]
+    return first_line, rows
+
+
+def validate_path_syntax(p: str, ctx: str, *, raise_err: bool = False) -> None:
     if not p or not p.startswith("/") or p == "/" or p.endswith("/"):
-        fail(f"unsafe_plan_path:{ctx}:{p}")
+        _abort(f"unsafe_plan_path:{ctx}:{p}", raise_err)
     if "//" in p or "/./" in p or "/../" in p or p.endswith("/.") or p.endswith("/.."):
-        fail(f"unnormalized_plan_path:{ctx}:{p}")
+        _abort(f"unnormalized_plan_path:{ctx}:{p}", raise_err)
     if "\n" in p or "\r" in p or "\t" in p or "\x00" in p:
-        fail(f"control_char_in_path:{ctx}")
+        _abort(f"control_char_in_path:{ctx}", raise_err)
     if p in SYSTEM_ROOTS:
-        fail(f"system_root_forbidden:{ctx}:{p}")
+        _abort(f"system_root_forbidden:{ctx}:{p}", raise_err)
     if DIARY_RE.search(p):
-        fail(f"diary_path_forbidden:{ctx}:{p}")
+        _abort(f"diary_path_forbidden:{ctx}:{p}", raise_err)
     if CLI_HOMES_RE.search(p):
-        fail(f"protected_homes_path_forbidden:{ctx}:{p}")
+        _abort(f"protected_homes_path_forbidden:{ctx}:{p}", raise_err)
 
 
-def open_nofollow_path(p: str, ctx: str) -> tuple[int, os.stat_result]:
+def _walk_parent_dir_fd(parts: list[str], ctx: str, p: str, *, raise_err: bool = False) -> int:
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        cur_fd = os.open("/", dir_flags)
+    except OSError:
+        _abort(f"symlink_or_missing_component:{ctx}:{p}", raise_err)
+    for comp in parts[:-1]:
+        try:
+            nxt_fd = os.open(comp, dir_flags, dir_fd=cur_fd)
+        except OSError:
+            os.close(cur_fd)
+            _abort(f"symlink_or_missing_component:{ctx}:{p}", raise_err)
+        os.close(cur_fd)
+        cur_fd = nxt_fd
+    return cur_fd
+
+
+def open_nofollow_path(p: str, ctx: str, *, raise_err: bool = False) -> tuple[int, os.stat_result]:
     """Open canonical absolute path component-by-component with O_NOFOLLOW at every step."""
-    validate_path_syntax(p, ctx)
+    validate_path_syntax(p, ctx, raise_err=raise_err)
     parts = [c for c in p.split("/") if c]
     if not parts:
-        fail(f"unsafe_plan_path:{ctx}:{p}")
+        _abort(f"unsafe_plan_path:{ctx}:{p}", raise_err)
 
-    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    cur_fd = _walk_parent_dir_fd(parts, ctx, p, raise_err=raise_err)
     leaf_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    cur_fd = os.open("/", dir_flags)
     try:
-        for comp in parts[:-1]:
-            try:
-                nxt_fd = os.open(comp, dir_flags, dir_fd=cur_fd)
-            except OSError:
-                fail(f"symlink_or_missing_component:{ctx}:{p}")
-            os.close(cur_fd)
-            cur_fd = nxt_fd
         try:
             leaf_fd = os.open(parts[-1], leaf_flags, dir_fd=cur_fd)
         except OSError:
-            fail(f"missing_or_symlink:{ctx}:{p}")
+            _abort(f"missing_or_symlink:{ctx}:{p}", raise_err)
     finally:
         os.close(cur_fd)
 
@@ -112,31 +173,131 @@ def open_nofollow_path(p: str, ctx: str) -> tuple[int, os.stat_result]:
         st = os.fstat(leaf_fd)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
             os.close(leaf_fd)
-            fail(f"unsupported_file_type:{ctx}:{p}")
+            _abort(f"unsupported_file_type:{ctx}:{p}", raise_err)
         return leaf_fd, st
+    except ApplyFail:
+        raise
+    except SystemExit:
+        raise
     except Exception:
         os.close(leaf_fd)
         raise
 
 
-def validate_mode_no_suid_sgid(mode_str: str, is_dir: bool, target_path: str) -> int:
+def open_journal_write(
+    journal_path: str,
+    forbidden_paths: set[str],
+    forbidden_ids: set[tuple[int, int]],
+) -> int:
+    """Safely open/create journal via full O_NOFOLLOW parent walk + O_NONBLOCK + S_ISREG check."""
+    validate_path_syntax(journal_path, "journal")
+    if journal_path in forbidden_paths:
+        fail(f"journal_collides_with_input:{journal_path}")
+    parts = [c for c in journal_path.split("/") if c]
+    if not parts:
+        fail(f"unsafe_plan_path:journal:{journal_path}")
+
+    cur_fd = _walk_parent_dir_fd(parts, "journal", journal_path)
+    leaf_flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    jfd = None
+    try:
+        try:
+            jfd = os.open(parts[-1], leaf_flags, 0o600, dir_fd=cur_fd)
+        except OSError as exc:
+            fail(f"journal_open_failed:{journal_path}:{exc.errno}")
+    finally:
+        os.close(cur_fd)
+
+    try:
+        st = os.fstat(jfd)
+        if not stat.S_ISREG(st.st_mode):
+            fail(f"journal_not_regular:{journal_path}")
+        if (st.st_dev, st.st_ino) in forbidden_ids:
+            fail(f"journal_collides_with_input:{journal_path}")
+        os.fchmod(jfd, 0o600)
+        os.ftruncate(jfd, 0)
+        return jfd
+    except SystemExit:
+        os.close(jfd)
+        raise
+    except OSError as exc:
+        os.close(jfd)
+        fail(f"journal_prepare_failed:{journal_path}:{exc.errno}")
+
+
+def validate_mode_safe(mode_str: str, is_dir: bool, target_path: str) -> int:
     if not MODE_RE.match(mode_str):
         fail(f"malformed_mode:{mode_str}:{target_path}")
     mode_int = int(mode_str, 8)
-    # Reject setuid (04000) and setgid (02000) unconditionally (M2)
     if mode_int & (stat.S_ISUID | stat.S_ISGID):
         fail(f"suid_sgid_mode_forbidden:{mode_str}:{target_path}")
-    # Reject sticky bit (01000) on non-directories
     if (mode_int & stat.S_ISVTX) and not is_dir:
         fail(f"sticky_bit_non_dir_forbidden:{mode_str}:{target_path}")
+    if mode_int & 0o0002:
+        fail(f"world_writable_mode_forbidden:{mode_str}:{target_path}")
     return mode_int
+
+
+def _is_allowlisted_group_writable(mode_int: int, is_dir: bool) -> bool:
+    allow = GROUP_WRITABLE_DIR_MODES if is_dir else GROUP_WRITABLE_FILE_MODES
+    return mode_int in allow
+
+
+def validate_apply_modes(
+    action: str,
+    cat_name: str,
+    old_m: str,
+    new_m: str,
+    is_dir: bool,
+    target_path: str,
+) -> tuple[int, int]:
+    old_int = validate_mode_safe(old_m, is_dir, target_path)
+    new_int = validate_mode_safe(new_m, is_dir, target_path)
+
+    if action == "CHOWN":
+        if new_int != old_int:
+            fail(f"chown_mode_change_forbidden:{old_m}:{new_m}:{target_path}")
+        if (old_int & 0o0020) and (
+            cat_name not in GROUP_WRITABLE_ALLOWLIST_CATS or not _is_allowlisted_group_writable(old_int, is_dir)
+        ):
+            fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
+    else:  # CHOWN_CHMOD
+        if new_int & 0o0020:
+            fail(f"group_writable_mode_forbidden:{new_m}:{target_path}")
+        if (old_int & 0o0020) and not _is_allowlisted_group_writable(old_int, is_dir):
+            fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
+        if cat_name in SECRET_EGRESS_CATS and (new_int & 0o0007):
+            fail(f"world_access_secret_mode_forbidden:{new_m}:{target_path}")
+
+    return old_int, new_int
+
+
+def validate_restore_modes(
+    old_m: str,
+    new_m: str,
+    is_dir: bool,
+    target_path: str,
+    *,
+    plan_verified: bool,
+) -> tuple[int, int]:
+    old_int = validate_mode_safe(old_m, is_dir, target_path)
+    new_int = validate_mode_safe(new_m, is_dir, target_path)
+    if (old_int & 0o0020) and not plan_verified:
+        if old_int != new_int or not _is_allowlisted_group_writable(old_int, is_dir):
+            fail(f"group_writable_mode_forbidden:{old_m}:{target_path}")
+    if (new_int & 0o0020) and not _is_allowlisted_group_writable(new_int, is_dir):
+        fail(f"group_writable_mode_forbidden:{new_m}:{target_path}")
+    return old_int, new_int
 
 
 def parse_ug(ug_str: str, target_path: str) -> tuple[int, int]:
     m = UG_RE.match(ug_str)
     if not m:
         fail(f"malformed_uid_gid:{ug_str}:{target_path}")
-    return int(m.group(1)), int(m.group(2))
+    uid, gid = int(m.group(1)), int(m.group(2))
+    if not (0 <= uid <= MAX_UG_ID and 0 <= gid <= MAX_UG_ID):
+        fail(f"uid_gid_out_of_range:{ug_str}:{target_path}")
+    return uid, gid
 
 
 def validate_allow_roots(roots: list[str], ctx: str) -> list[str]:
@@ -156,17 +317,6 @@ def in_allow_roots(p: str, roots: list[str]) -> bool:
     return any(p == r or p.startswith(r + "/") for r in roots)
 
 
-def read_non_comment_lines(path: str, label: str) -> tuple[str, list[str]]:
-    with open(path, "r", encoding="utf-8", newline="") as f:
-        raw = f.read()
-    if "\r" in raw:
-        fail(f"{label}_cr_forbidden")
-    lines = raw.split("\n")
-    first_line = lines[0] if lines else ""
-    rows = [ln for ln in lines if ln != "" and not ln.startswith("#")]
-    return first_line, rows
-
-
 def mutate_fd(
     fd: int,
     uid: int,
@@ -174,7 +324,8 @@ def mutate_fd(
     mode: int,
     target_path: str,
     rollback_to: tuple[int, int, int] | None = None,
-) -> None:
+) -> bool:
+    """Apply fchown+fchmod on an open fd."""
     skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
     chowned = False
     if not skip_chown:
@@ -182,6 +333,7 @@ def mutate_fd(
         chowned = True
     try:
         os.fchmod(fd, mode)
+        return False
     except OSError:
         if rollback_to is not None:
             rb_uid, rb_gid, rb_mode = rollback_to
@@ -194,38 +346,48 @@ def mutate_fd(
         raise
 
 
-def rollback_journaled(applied_rows: list[dict]) -> int:
+def _write_journal_line(jf, tag: str, row: dict) -> None:
+    jf.write(f"{tag}\t{row['old_ug']}\t{row['old_m']}\t{row['new_ug']}\t{row['new_m']}\t{row['path']}\n")
+    jf.flush()
+    os.fsync(jf.fileno())
+
+
+def rollback_journaled(applied_rows: list[dict], jf) -> tuple[int, list[str]]:
     rolled = 0
+    failed_paths: list[str] = []
     for row in reversed(applied_rows):
         fd = None
         try:
-            fd, st = open_nofollow_path(row["path"], "auto_rollback")
+            fd, st = open_nofollow_path(row["path"], "auto_rollback", raise_err=True)
             if st.st_dev != row["dev"] or st.st_ino != row["ino"]:
+                failed_paths.append(row["path"])
                 continue
             mutate_fd(fd, row["old_uid"], row["old_gid"], row["old_mode"], row["path"])
+            if jf is not None:
+                try:
+                    _write_journal_line(jf, "ROLLED_BACK", row)
+                except OSError:
+                    pass
             rolled += 1
-        except SystemExit:
-            pass
-        except OSError:
-            pass
+        except (ApplyFail, SystemExit, OSError):
+            failed_paths.append(row["path"])
         finally:
             if fd is not None:
                 os.close(fd)
-    return rolled
+    return rolled, failed_paths
 
 
 def cmd_apply(args: argparse.Namespace) -> None:
-    check_regular_non_symlink(args.plan, "plan_file")
     if not SHA256_RE.match(args.plan_sha256 or ""):
         usage_err("plan_sha256_required_64hex")
-    check_regular_non_symlink(args.restore, "restore_file")
+    plan_bytes, actual_plan_sha, plan_id = read_regular_file_and_sha256(args.plan, "plan_file")
+    restore_bytes, _, restore_id = read_regular_file_and_sha256(args.restore, "restore_file")
     allow_roots = validate_allow_roots(args.allow_root or [], "apply")
 
-    actual_plan_sha = sha256_file(args.plan)
     if actual_plan_sha != args.plan_sha256:
         fail(f"plan_sha256_mismatch:expected_{args.plan_sha256}_got_{actual_plan_sha}")
 
-    r_first, r_rows = read_non_comment_lines(args.restore, "restore_manifest")
+    r_first, r_rows = parse_non_comment_bytes(restore_bytes, "restore_manifest")
     hm = RESTORE_HDR_RE.match(r_first)
     if not hm:
         fail("restore_manifest_bad_header")
@@ -235,7 +397,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
     if len(r_rows) != r_total:
         fail(f"restore_manifest_count_mismatch:header_{r_total}_actual_{len(r_rows)}")
 
-    _, p_rows = read_non_comment_lines(args.plan, "plan")
+    _, p_rows = parse_non_comment_bytes(plan_bytes, "plan")
     if len(p_rows) != len(r_rows):
         fail(f"restore_manifest_row_count_mismatch:plan_{len(p_rows)}_restore_{len(r_rows)}")
 
@@ -269,8 +431,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
         fd, st = open_nofollow_path(target_path, "apply")
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
-        old_mode_int = validate_mode_no_suid_sgid(old_m, is_dir, target_path)
-        new_mode_int = validate_mode_no_suid_sgid(new_m, is_dir, target_path)
+        old_mode_int, new_mode_int = validate_apply_modes(action, cat_name, old_m, new_m, is_dir, target_path)
 
         live_mode = st.st_mode & 0o7777
         if st.st_uid != old_uid or st.st_gid != old_gid or live_mode != old_mode_int:
@@ -298,60 +459,71 @@ def cmd_apply(args: argparse.Namespace) -> None:
             }
         )
 
-    # Order Phase 2: children before parents (descending path depth) to avoid handing parent to lower UID first
+    # Order Phase 2: children before parents (descending depth)
     validated.sort(key=lambda r: (-r["depth"], r["path"]))
 
-    journal_path = args.journal or f"{args.restore}.journal"
-    if os.path.lexists(journal_path) and os.path.islink(journal_path):
-        fail(f"journal_symlink_forbidden:{journal_path}")
+    journal_path = args.journal or f"{os.path.abspath(args.restore)}.journal"
+    forbidden_paths = {args.plan, args.restore, os.path.abspath(args.plan), os.path.abspath(args.restore)}
+    jfd = open_journal_write(journal_path, forbidden_paths, {plan_id, restore_id})
 
-    jfd = os.open(journal_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     applied_rows: list[dict] = []
     fail_at = int(os.environ.get("PREP_WEB_NONROOT_TEST_FAIL_AT", "-1")) if os.geteuid() != 0 else -1
 
-    try:
-        with os.fdopen(jfd, "w", encoding="utf-8") as jf:
-            jf.write(f"# prep-web-nonroot apply journal plan_sha256={args.plan_sha256}\n")
-            jf.flush()
-            os.fsync(jf.fileno())
+    with os.fdopen(jfd, "w", encoding="utf-8") as jf:
+        jf.write(f"# prep-web-nonroot apply journal plan_sha256={args.plan_sha256}\n")
+        jf.flush()
+        os.fsync(jf.fileno())
 
-            for step_i, row in enumerate(validated):
-                fd = None
-                try:
-                    if fail_at >= 0 and step_i == fail_at:
-                        raise OSError("injected_phase2_failure")
-                    fd, st = open_nofollow_path(row["path"], "apply_exec")
-                    live_mode = st.st_mode & 0o7777
-                    if (
-                        st.st_dev != row["dev"]
-                        or st.st_ino != row["ino"]
-                        or st.st_uid != row["old_uid"]
-                        or st.st_gid != row["old_gid"]
-                        or live_mode != row["old_mode"]
-                    ):
-                        raise RuntimeError(f"phase2_drift:{row['path']}")
-                    mutate_fd(
-                        fd,
-                        row["new_uid"],
-                        row["new_gid"],
-                        row["new_mode"],
-                        row["path"],
-                        rollback_to=(row["old_uid"], row["old_gid"], row["old_mode"]),
-                    )
-                    applied_rows.append(row)
-                    jf.write(
-                        f"APPLIED\t{row['old_ug']}\t{row['old_m']}\t{row['new_ug']}\t{row['new_m']}\t{row['path']}\n"
-                    )
-                    jf.flush()
-                    os.fsync(jf.fileno())
-                except Exception as exc:
-                    rolled = rollback_journaled(applied_rows)
-                    fail(f"phase2_apply_failed:{row['path']}:{exc}:auto_rolled_back={rolled}")
-                finally:
-                    if fd is not None:
-                        os.close(fd)
-    except SystemExit:
-        raise
+        for step_i, row in enumerate(validated):
+            fd = None
+            intent_written = False
+            try:
+                if fail_at >= 0 and step_i == fail_at:
+                    raise OSError("injected_phase2_failure")
+                fd, st = open_nofollow_path(row["path"], "apply_exec", raise_err=True)
+                live_mode = st.st_mode & 0o7777
+                if (
+                    st.st_dev != row["dev"]
+                    or st.st_ino != row["ino"]
+                    or st.st_uid != row["old_uid"]
+                    or st.st_gid != row["old_gid"]
+                    or live_mode != row["old_mode"]
+                ):
+                    raise ApplyFail(f"phase2_drift:{row['path']}")
+
+                # Write-ahead INTENT record synced BEFORE mutating inode (H2)
+                _write_journal_line(jf, "INTENT", row)
+                intent_written = True
+
+                mutate_fd(
+                    fd,
+                    row["new_uid"],
+                    row["new_gid"],
+                    row["new_mode"],
+                    row["path"],
+                    rollback_to=(row["old_uid"], row["old_gid"], row["old_mode"]),
+                )
+                applied_rows.append(row)
+                _write_journal_line(jf, "APPLIED", row)
+            except (Exception, SystemExit) as exc:
+                # If mutate_fd failed after INTENT, mark ROLLED_BACK only if fd still matches old state
+                if intent_written and fd is not None and row not in applied_rows:
+                    try:
+                        rb_st = os.fstat(fd)
+                        rb_mode = rb_st.st_mode & 0o7777
+                        if rb_st.st_uid == row["old_uid"] and rb_st.st_gid == row["old_gid"] and rb_mode == row["old_mode"]:
+                            _write_journal_line(jf, "ROLLED_BACK", row)
+                    except OSError:
+                        pass
+                total_applied = len(applied_rows)
+                rolled, failed_paths = rollback_journaled(applied_rows, jf)
+                suffix = f":rollback_failed={','.join(failed_paths[:5])}" if failed_paths else ""
+                fail(
+                    f"phase2_apply_failed:{row['path']}:{exc}:auto_rolled_back={rolled}/{total_applied}{suffix}"
+                )
+            finally:
+                if fd is not None:
+                    os.close(fd)
 
     print(
         f"web_nonroot_prep=ok mode=apply applied={len(applied_rows)} "
@@ -359,17 +531,54 @@ def cmd_apply(args: argparse.Namespace) -> None:
     )
 
 
+def _parse_journal(
+    journal_path: str,
+    r_plan_sha: str,
+) -> tuple[dict[str, tuple[str, str, str, str]], dict[str, str]]:
+    j_bytes, _, _ = read_regular_file_and_sha256(journal_path, "journal_file", full_walk=True)
+    j_first, j_rows = parse_non_comment_bytes(j_bytes, "journal")
+    jhm = JOURNAL_HDR_RE.match(j_first)
+    if not jhm:
+        fail("journal_bad_header")
+    if jhm.group(1) != r_plan_sha:
+        fail("journal_plan_sha_mismatch")
+
+    j_tuples: dict[str, tuple[str, str, str, str]] = {}
+    j_state: dict[str, str] = {}
+    allowed_next = {
+        "INTENT": frozenset({"APPLIED", "ROLLED_BACK"}),
+        "APPLIED": frozenset({"ROLLED_BACK"}),
+        "ROLLED_BACK": frozenset(),
+    }
+    for jline in j_rows:
+        jfields = jline.split("\t")
+        if len(jfields) != 6 or jfields[0] not in JOURNAL_TAGS:
+            fail("malformed_journal_row")
+        tag, j_old_ug, j_old_m, j_new_ug, j_new_m, j_path = jfields
+        tup = (j_old_ug, j_old_m, j_new_ug, j_new_m)
+        if j_path not in j_state:
+            j_tuples[j_path] = tup
+            j_state[j_path] = tag
+        else:
+            if j_tuples[j_path] != tup:
+                fail(f"journal_row_mismatch:{j_path}")
+            prev = j_state[j_path]
+            if tag not in allowed_next[prev]:
+                fail(f"duplicate_journal_path:{j_path}")
+            j_state[j_path] = tag
+    return j_tuples, j_state
+
+
 def cmd_restore(args: argparse.Namespace) -> None:
-    check_regular_non_symlink(args.restore, "restore_file")
     if not SHA256_RE.match(args.restore_sha256 or ""):
         usage_err("restore_sha256_required_64hex")
+    restore_bytes, actual_sha, _ = read_regular_file_and_sha256(args.restore, "restore_file")
     allow_roots = validate_allow_roots(args.allow_root or [], "restore")
 
-    actual_sha = sha256_file(args.restore)
     if actual_sha != args.restore_sha256:
         fail(f"restore_sha256_mismatch:expected_{args.restore_sha256}_got_{actual_sha}")
 
-    r_first, r_rows = read_non_comment_lines(args.restore, "restore_manifest")
+    r_first, r_rows = parse_non_comment_bytes(restore_bytes, "restore_manifest")
     hm = RESTORE_HDR_RE.match(r_first)
     if not hm:
         fail("restore_manifest_bad_header")
@@ -377,26 +586,31 @@ def cmd_restore(args: argparse.Namespace) -> None:
     if len(r_rows) != r_total:
         fail(f"restore_manifest_count_mismatch:header_{r_total}_actual_{len(r_rows)}")
 
-    journal_rows: dict[str, tuple[str, str, str, str]] | None = None
+    plan_rows_by_path: dict[str, tuple[str, str, str, str]] | None = None
+    if args.plan:
+        plan_bytes, actual_plan_sha, _ = read_regular_file_and_sha256(args.plan, "plan_file")
+        if actual_plan_sha != r_plan_sha:
+            fail("restore_plan_sha_mismatch")
+        _, p_rows = parse_non_comment_bytes(plan_bytes, "plan")
+        if len(p_rows) != len(r_rows):
+            fail(f"restore_manifest_row_count_mismatch:plan_{len(p_rows)}_restore_{len(r_rows)}")
+        plan_rows_by_path = {}
+        for pline in p_rows:
+            pfields = pline.split("\t")
+            if len(pfields) != 7 or pfields[0] not in ("CHOWN", "CHOWN_CHMOD"):
+                fail("malformed_plan_row")
+            _, _, p_old_ug, p_old_m, p_new_ug, p_new_m, p_path = pfields
+            if p_path in plan_rows_by_path:
+                fail(f"duplicate_plan_path:{p_path}")
+            plan_rows_by_path[p_path] = (p_old_ug, p_old_m, p_new_ug, p_new_m)
+
+    j_tuples: dict[str, tuple[str, str, str, str]] | None = None
+    j_state: dict[str, str] | None = None
     if args.journal:
-        check_regular_non_symlink(args.journal, "journal_file")
-        j_first, j_rows = read_non_comment_lines(args.journal, "journal")
-        jhm = JOURNAL_HDR_RE.match(j_first)
-        if not jhm:
-            fail("journal_bad_header")
-        if jhm.group(1) != r_plan_sha:
-            fail("journal_plan_sha_mismatch")
-        journal_rows = {}
-        for jline in j_rows:
-            jfields = jline.split("\t")
-            if len(jfields) != 6 or jfields[0] != "APPLIED":
-                fail("malformed_journal_row")
-            _, j_old_ug, j_old_m, j_new_ug, j_new_m, j_path = jfields
-            if j_path in journal_rows:
-                fail(f"duplicate_journal_path:{j_path}")
-            journal_rows[j_path] = (j_old_ug, j_old_m, j_new_ug, j_new_m)
+        j_tuples, j_state = _parse_journal(args.journal, r_plan_sha)
 
     validated: list[dict] = []
+    unjournaled_mutated: list[str] = []
     seen_paths: set[str] = set()
     for rline in r_rows:
         rfields = rline.split("\t")
@@ -410,50 +624,98 @@ def cmd_restore(args: argparse.Namespace) -> None:
             fail(f"duplicate_restore_path:{target_path}")
         seen_paths.add(target_path)
 
+        if plan_rows_by_path is not None:
+            if plan_rows_by_path.get(target_path) != (old_ug, old_m, new_ug, new_m):
+                fail(f"restore_plan_row_mismatch:{target_path}")
+
         if not in_allow_roots(target_path, allow_roots):
             fail(f"path_outside_allow_roots:{target_path}")
 
         fd, st = open_nofollow_path(target_path, "restore")
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
-        old_mode_int = validate_mode_no_suid_sgid(old_m, is_dir, target_path)
-        new_mode_int = validate_mode_no_suid_sgid(new_m, is_dir, target_path)
-
-        if journal_rows is not None:
-            if target_path not in journal_rows:
-                continue
-            if journal_rows[target_path] != (old_ug, old_m, new_ug, new_m):
-                fail(f"journal_row_mismatch:{target_path}")
+        old_mode_int, new_mode_int = validate_restore_modes(
+            old_m,
+            new_m,
+            is_dir,
+            target_path,
+            plan_verified=(plan_rows_by_path is not None),
+        )
 
         live_mode = st.st_mode & 0o7777
         at_new = st.st_uid == new_uid and st.st_gid == new_gid and live_mode == new_mode_int
         at_old = st.st_uid == old_uid and st.st_gid == old_gid and live_mode == old_mode_int
 
-        if at_new:
-            validated.append(
-                {
-                    "path": target_path,
-                    "depth": target_path.count("/"),
-                    "old_uid": old_uid,
-                    "old_gid": old_gid,
-                    "old_mode": old_mode_int,
-                    "new_uid": new_uid,
-                    "new_gid": new_gid,
-                    "new_mode": new_mode_int,
-                    "dev": st.st_dev,
-                    "ino": st.st_ino,
-                }
-            )
-        elif args.allow_partial and at_old:
-            continue
-        else:
-            fail(
-                f"restore_drift:{target_path}:expected_{new_uid}:{new_gid}_{new_mode_int:04o}"
-                f"_got_{st.st_uid}:{st.st_gid}_{live_mode:04o}"
-            )
+        row_obj = {
+            "path": target_path,
+            "depth": target_path.count("/"),
+            "old_uid": old_uid,
+            "old_gid": old_gid,
+            "old_mode": old_mode_int,
+            "new_uid": new_uid,
+            "new_gid": new_gid,
+            "new_mode": new_mode_int,
+            "dev": st.st_dev,
+            "ino": st.st_ino,
+        }
 
-    if journal_rows is not None:
-        unknown_j = set(journal_rows) - seen_paths
+        if j_state is not None and j_tuples is not None:
+            if target_path in j_state:
+                if j_tuples[target_path] != (old_ug, old_m, new_ug, new_m):
+                    fail(f"journal_row_mismatch:{target_path}")
+                st_tag = j_state[target_path]
+                if st_tag == "APPLIED":
+                    if at_new:
+                        validated.append(row_obj)
+                    elif args.allow_partial and at_old:
+                        continue
+                    else:
+                        fail(
+                            f"restore_drift:{target_path}:expected_{new_uid}:{new_gid}_{new_mode_int:04o}"
+                            f"_got_{st.st_uid}:{st.st_gid}_{live_mode:04o}"
+                        )
+                elif st_tag == "INTENT":
+                    if at_new:
+                        validated.append(row_obj)
+                    elif at_old:
+                        continue
+                    else:
+                        fail(
+                            f"restore_drift:{target_path}:intent_unexpected_"
+                            f"{st.st_uid}:{st.st_gid}_{live_mode:04o}"
+                        )
+                else:  # ROLLED_BACK
+                    if at_old:
+                        continue
+                    fail(
+                        f"restore_drift:{target_path}:rolled_back_not_at_old_"
+                        f"{st.st_uid}:{st.st_gid}_{live_mode:04o}"
+                    )
+            else:
+                # Cross-check unjournaled manifest row against live state (H2)
+                if at_old:
+                    continue
+                elif at_new:
+                    validated.append(row_obj)
+                    unjournaled_mutated.append(target_path)
+                else:
+                    fail(
+                        f"restore_drift:{target_path}:unjournaled_unexpected_"
+                        f"{st.st_uid}:{st.st_gid}_{live_mode:04o}"
+                    )
+        else:
+            if at_new:
+                validated.append(row_obj)
+            elif args.allow_partial and at_old:
+                continue
+            else:
+                fail(
+                    f"restore_drift:{target_path}:expected_{new_uid}:{new_gid}_{new_mode_int:04o}"
+                    f"_got_{st.st_uid}:{st.st_gid}_{live_mode:04o}"
+                )
+
+    if j_state is not None:
+        unknown_j = set(j_state) - seen_paths
         if unknown_j:
             fail(f"journal_path_not_in_restore:{sorted(unknown_j)[0]}")
 
@@ -461,10 +723,11 @@ def cmd_restore(args: argparse.Namespace) -> None:
     validated.sort(key=lambda r: (r["depth"], r["path"]))
 
     restored = 0
+    total_to_restore = len(validated)
     for row in validated:
         fd = None
         try:
-            fd, st = open_nofollow_path(row["path"], "restore_exec")
+            fd, st = open_nofollow_path(row["path"], "restore_exec", raise_err=True)
             live_mode = st.st_mode & 0o7777
             if (
                 st.st_dev != row["dev"]
@@ -473,12 +736,27 @@ def cmd_restore(args: argparse.Namespace) -> None:
                 or st.st_gid != row["new_gid"]
                 or live_mode != row["new_mode"]
             ):
-                fail(f"phase2_restore_drift:{row['path']}")
-            mutate_fd(fd, row["old_uid"], row["old_gid"], row["old_mode"], row["path"])
+                raise ApplyFail(f"phase2_restore_drift:{row['path']}")
+            mutate_fd(
+                fd,
+                row["old_uid"],
+                row["old_gid"],
+                row["old_mode"],
+                row["path"],
+                rollback_to=(row["new_uid"], row["new_gid"], row["new_mode"]),
+            )
             restored += 1
+        except (ApplyFail, SystemExit, OSError) as exc:
+            fail(f"phase2_restore_failed:{row['path']}:{exc}:restored={restored}/{total_to_restore}")
         finally:
             if fd is not None:
                 os.close(fd)
+
+    if unjournaled_mutated:
+        fail(
+            f"journal_incomplete:restored={restored}/{total_to_restore}:"
+            f"unjournaled_mutated={len(unjournaled_mutated)}:{','.join(unjournaled_mutated[:5])}"
+        )
 
     print(
         f"web_nonroot_prep=ok mode=restore restored={restored} "
@@ -500,6 +778,7 @@ def main() -> None:
     p_res = sub.add_parser("restore", add_help=False)
     p_res.add_argument("--restore", default="")
     p_res.add_argument("--restore-sha256", default="")
+    p_res.add_argument("--plan", default="")
     p_res.add_argument("--allow-root", action="append", default=[])
     p_res.add_argument("--journal", default="")
     p_res.add_argument("--allow-partial", action="store_true", default=False)
