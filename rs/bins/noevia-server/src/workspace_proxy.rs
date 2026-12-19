@@ -77,6 +77,13 @@ const WS_MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
 pub const WS_RECHECK_ENV: &str = "NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS";
 /// WebSockets open at once across the Hermes workspace (a chat uses two or three).
 const WS_MAX_OPEN: usize = 8;
+/// Non-WebSocket HTTP requests open to the Hermes upstream at once.
+/// Kept well below the upstream relay's 32-connection cap so a browser burst of parallel
+/// lazy-loaded chunks queues briefly instead of overflowing the relay into 502s, leaving
+/// headroom for `WS_MAX_OPEN` (8) sockets and brief close/teardown overlap.
+const HERMES_HTTP_MAX_OPEN: usize = 12;
+/// How long a queued non-WebSocket Hermes request waits for an HTTP connection slot.
+const HERMES_HTTP_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const BODY_CAP: usize = 33 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -922,6 +929,11 @@ fn ws_slots() -> &'static Arc<Semaphore> {
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(WS_MAX_OPEN)))
 }
 
+fn hermes_http_slots() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(Semaphore::new(HERMES_HTTP_MAX_OPEN)))
+}
+
 /// Who holds a request: the browser's session, or a `workspace:hermes` token (workspace_token.rs).
 enum Holder {
     Session(server_auth::Creds),
@@ -992,7 +1004,9 @@ async fn ticketed(
         .parse()
         .ok()?;
     *req.headers_mut() = headers;
-    let (res, guard) = send_upstream(target, false, req).await.ok()?;
+    let (res, guard) = send_upstream(target, HERMES_PREFIX, false, req)
+        .await
+        .ok()?;
     if res.status() != StatusCode::OK {
         return None;
     }
@@ -1456,7 +1470,7 @@ pub async fn serve(
     up_parts.uri = uri;
     let upstream_req = Request::from_parts(up_parts, Limited::new(body, BODY_CAP));
 
-    let (mut res, mut guard) = match send_upstream(target, ws, upstream_req).await {
+    let (mut res, mut guard) = match send_upstream(target, prefix, ws, upstream_req).await {
         Ok(ok) => ok,
         Err((status, msg)) => return deny(status, msg),
     };
@@ -1483,7 +1497,7 @@ pub async fn serve(
                     *retry_req.headers_mut() = retry_headers;
                     drop(res);
                     drop(guard);
-                    match send_upstream(target, false, retry_req).await {
+                    match send_upstream(target, prefix, false, retry_req).await {
                         Ok((retry_res, retry_guard)) => {
                             res = retry_res;
                             guard = retry_guard;
@@ -1750,11 +1764,32 @@ fn strip_hermes_google_fonts(html: &str) -> String {
 
 async fn send_upstream(
     target: &Target,
+    prefix: &str,
     ws: bool,
-    upstream_req: Request<Limited<Body>>,
+    mut upstream_req: Request<Limited<Body>>,
 ) -> Result<(Response<hyper::body::Incoming>, AbortOnDrop), (StatusCode, &'static str)> {
     const UNAVAILABLE: (StatusCode, &str) =
         (StatusCode::BAD_GATEWAY, "the workspace is not answering");
+    let http_permit = if prefix == HERMES_PREFIX && !ws {
+        match tokio::time::timeout(
+            HERMES_HTTP_QUEUE_TIMEOUT,
+            Arc::clone(hermes_http_slots()).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => Some(permit),
+            _ => return Err((StatusCode::SERVICE_UNAVAILABLE, "the workspace is busy")),
+        }
+    } else {
+        None
+    };
+    if prefix == HERMES_PREFIX && !ws {
+        // Ask the upstream to close after each non-WS HTTP response so keep-alive sockets do not
+        // linger in the upstream relay pool.
+        upstream_req
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
     let (mut sender, conn) = match tokio::time::timeout(
         CONNECT_TIMEOUT,
         crate::egress::http1_connect_and_handshake(target.host.as_str(), target.port, true),
@@ -1770,7 +1805,11 @@ async fn send_upstream(
     let driver = if ws {
         tokio::spawn(conn.with_upgrades())
     } else {
-        tokio::spawn(conn)
+        tokio::spawn(async move {
+            // Keep the slot until `conn` (and its TCP socket) completes or is aborted.
+            let _permit = http_permit;
+            conn.await
+        })
     };
     let guard = AbortOnDrop::new(driver.abort_handle());
     let res = match tokio::time::timeout(HEADER_TIMEOUT, sender.send_request(upstream_req)).await {
