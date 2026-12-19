@@ -1084,6 +1084,11 @@ impl App {
         if let Some(h) = egress::extract_local_host_from_url(&config.diary.base, def_id) {
             allowed_local_hosts.push(h);
         }
+        if config.npu_tool_gate_v1 {
+            if let Some(h) = egress::extract_local_host_from_url(&config.npu_s1_url, def_id) {
+                allowed_local_hosts.push(h);
+            }
+        }
         if let Some(h) = std::env::var("CODE_ENGINE_RELAY_HOST")
             .ok()
             .filter(|v| !v.trim().is_empty())

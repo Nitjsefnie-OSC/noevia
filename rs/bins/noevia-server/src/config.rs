@@ -75,6 +75,8 @@ pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
 pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
 /// Local-only resident NPU `s1-router` base URL override (default loopback `http://127.0.0.1:18096`).
 pub const NPU_S1_URL: &str = crate::npu_tool_gate::NPU_S1_URL_ENV;
+/// Explicit private/loopback/CGNAT IP-CIDR allowlist for `NOEVIA_NPU_S1_URL` (default empty = loopback only).
+pub const NPU_S1_ALLOWED_CIDRS: &str = crate::npu_tool_gate::NPU_S1_ALLOWED_CIDRS_ENV;
 /// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
 /// (strict, off by default).
 pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
@@ -426,6 +428,8 @@ pub struct Config {
     pub npu_tool_gate_v1: bool,
     /// Local-only base URL of the permanently resident NPU `s1-router` (`NOEVIA_NPU_S1_URL`).
     pub npu_s1_url: String,
+    /// Parsed private/loopback/CGNAT CIDR allowlist (`NOEVIA_NPU_S1_ALLOWED_CIDRS`; empty = loopback only).
+    pub npu_s1_allowed_cidrs: Vec<crate::npu_tool_gate::NpuS1Cidr>,
     /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
     /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
     /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
@@ -1020,13 +1024,18 @@ impl Config {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
-        if npu_tool_gate_v1
-            && crate::hermes_diary_bridge::verify_upstream_url_local(&npu_s1_url, "local").is_err()
-        {
-            return Err(format!(
-                "{NPU_S1_URL} must be a local/loopback URL when {NPU_TOOL_GATE_V1}=1"
-            ));
-        }
+        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 {
+            let cidrs =
+                crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
+            if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
+                return Err(format!(
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {NPU_TOOL_GATE_V1}=1"
+                ));
+            }
+            cidrs
+        } else {
+            Vec::new()
+        };
         let memory_identity_v1 = crate::node_presence::parse_strict(
             MEMORY_IDENTITY_V1,
             get(MEMORY_IDENTITY_V1).as_deref(),
@@ -1560,6 +1569,7 @@ impl Config {
             npu_attention_hook_v1,
             npu_tool_gate_v1,
             npu_s1_url,
+            npu_s1_allowed_cidrs,
             memory_identity_v1,
             owner_tz,
             ui_v2_default,
@@ -2925,7 +2935,37 @@ mod export_tests {
         let mut tg_ext = base.to_vec();
         tg_ext.push((NPU_TOOL_GATE_V1, "1"));
         tg_ext.push((NPU_S1_URL, "https://public.example.com"));
-        assert!(lookup(&tg_ext).is_err());
+        let err_ext = lookup(&tg_ext).unwrap_err();
+        assert!(err_ext.contains(NPU_S1_URL));
+        assert!(err_ext.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_ext.contains("public.example.com"));
+
+        // Hostname URLs (including *.local) are refused; strict IP-literal only.
+        let mut tg_host = base.to_vec();
+        tg_host.push((NPU_TOOL_GATE_V1, "1"));
+        tg_host.push((NPU_S1_URL, "http://s1-router.local:18096")); // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+        assert!(lookup(&tg_host).is_err());
+
+        // CGNAT /32 rejected when allowlist empty, accepted when explicitly allowlisted.
+        let mut tg_cgnat_denied = base.to_vec();
+        tg_cgnat_denied.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_denied.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist refusal test
+        assert!(lookup(&tg_cgnat_denied).is_err());
+
+        let mut tg_cgnat_ok = base.to_vec();
+        tg_cgnat_ok.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_ok.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist accept test
+        tg_cgnat_ok.push((NPU_S1_ALLOWED_CIDRS, "100.64.1.2/32")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR test
+        let ok_cfg = lookup(&tg_cgnat_ok).unwrap();
+        assert_eq!(ok_cfg.npu_s1_allowed_cidrs.len(), 1);
+
+        // Invalid CIDR refuses startup without echoing raw value.
+        let mut tg_bad_cidr = base.to_vec();
+        tg_bad_cidr.push((NPU_TOOL_GATE_V1, "1"));
+        tg_bad_cidr.push((NPU_S1_ALLOWED_CIDRS, "secret-bad-cidr-val"));
+        let err_cidr = lookup(&tg_bad_cidr).unwrap_err();
+        assert!(err_cidr.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_cidr.contains("secret-bad-cidr-val"));
 
         // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
         // and never echoes invalid values in startup errors.

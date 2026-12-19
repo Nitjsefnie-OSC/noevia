@@ -909,7 +909,7 @@ async fn drive_prepared(
     // Row 53: when core's decision model did not choose (not configured, not loaded, unreachable, or late), the
     // decider's pick runs the turn instead; otherwise it is only read beside core's.
     crate::model_decider::apply(&app, user_dir.clone(), &frame, &mut p).await;
-    let _ = crate::npu_tool_gate::apply(&app, &frame, &mut p).await;
+    let _ = crate::npu_tool_gate::apply(&app, Some(user_dir.as_path()), &frame, &mut p).await;
     crate::model_decider::spawn(&app, user_dir.clone(), &frame);
     crate::autorouter_shadow::spawn(&app, &frame);
     if let Some(body) = shadow {
