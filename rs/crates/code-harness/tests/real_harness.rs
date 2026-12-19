@@ -137,10 +137,7 @@ fn chunk(delta: JValue, finish: Option<&str>) -> String {
             JValue::Arr(vec![json(vec![
                 ("index", JValue::Num(0.0)),
                 ("delta", delta),
-                (
-                    "finish_reason",
-                    finish.map_or(JValue::Null, |f| s(f)),
-                ),
+                ("finish_reason", finish.map_or(JValue::Null, s)),
             ])]),
         ),
     ]);
@@ -186,15 +183,26 @@ impl Model {
     }
 
     fn arm(&self, prompt: &str, name: &str, arguments: &str) {
-        *self.call.lock().unwrap() = Some((prompt.to_string(), name.to_string(), arguments.to_string()));
+        *self.call.lock().unwrap() =
+            Some((prompt.to_string(), name.to_string(), arguments.to_string()));
         *self.seen.lock().unwrap() = Seen::default();
         self.asked.store(0, Ordering::SeqCst);
     }
 
     /// The Anthropic Messages answer: the scripted tool call, or "Done." once a result came back.
-    fn answer_anthropic(&self, call: Option<(String, String, String)>, stream_it: bool, writer: &mut TcpStream) {
+    fn answer_anthropic(
+        &self,
+        call: Option<(String, String, String)>,
+        stream_it: bool,
+        writer: &mut TcpStream,
+    ) {
         let event = |name: &str, v: JValue| format!("event: {name}\ndata: {}\n\n", text(&v));
-        let usage = |o: f64| json(vec![("input_tokens", JValue::Num(10.0)), ("output_tokens", JValue::Num(o))]);
+        let usage = |o: f64| {
+            json(vec![
+                ("input_tokens", JValue::Num(10.0)),
+                ("output_tokens", JValue::Num(o)),
+            ])
+        };
         let (block, stop, blocks) = match call {
             Some((_, name, arguments)) => {
                 self.asked.fetch_add(1, Ordering::SeqCst);
@@ -266,30 +274,53 @@ impl Model {
         ));
         out.push_str(&event(
             "content_block_start",
-            json(vec![("type", s("content_block_start")), ("index", JValue::Num(0.0)), ("content_block", block)]),
+            json(vec![
+                ("type", s("content_block_start")),
+                ("index", JValue::Num(0.0)),
+                ("content_block", block),
+            ]),
         ));
         let delta = if is_tool {
-            json(vec![("type", s("input_json_delta")), ("partial_json", s(&payload))])
+            json(vec![
+                ("type", s("input_json_delta")),
+                ("partial_json", s(&payload)),
+            ])
         } else {
             json(vec![("type", s("text_delta")), ("text", s(&payload))])
         };
         out.push_str(&event(
             "content_block_delta",
-            json(vec![("type", s("content_block_delta")), ("index", JValue::Num(0.0)), ("delta", delta)]),
+            json(vec![
+                ("type", s("content_block_delta")),
+                ("index", JValue::Num(0.0)),
+                ("delta", delta),
+            ]),
         ));
         out.push_str(&event(
             "content_block_stop",
-            json(vec![("type", s("content_block_stop")), ("index", JValue::Num(0.0))]),
+            json(vec![
+                ("type", s("content_block_stop")),
+                ("index", JValue::Num(0.0)),
+            ]),
         ));
         out.push_str(&event(
             "message_delta",
             json(vec![
                 ("type", s("message_delta")),
-                ("delta", json(vec![("stop_reason", s(stop)), ("stop_sequence", JValue::Null)])),
+                (
+                    "delta",
+                    json(vec![
+                        ("stop_reason", s(stop)),
+                        ("stop_sequence", JValue::Null),
+                    ]),
+                ),
                 ("usage", json(vec![("output_tokens", JValue::Num(5.0))])),
             ]),
         ));
-        out.push_str(&event("message_stop", json(vec![("type", s("message_stop"))])));
+        out.push_str(&event(
+            "message_stop",
+            json(vec![("type", s("message_stop"))]),
+        ));
         let _ = writer.write_all(head("text/event-stream", &out).as_bytes());
         let _ = writer.flush();
     }
@@ -351,7 +382,11 @@ impl Model {
                         JValue::Obj(items) => items.iter().map(|(k, _)| format!("{k:?}")).collect(),
                         _ => Vec::new(),
                     };
-                    eprintln!("[tool] {} {}", f.get("name").as_str().unwrap_or("?"), keys.join(","));
+                    eprintln!(
+                        "[tool] {} {}",
+                        f.get("name").as_str().unwrap_or("?"),
+                        keys.join(",")
+                    );
                 }
             }
         }
@@ -382,7 +417,10 @@ impl Model {
         // title, a memory pass) that carry tools but not the task.
         let call = if !tools.is_empty() && last_role != "tool" {
             let mut armed = self.call.lock().unwrap();
-            if armed.as_ref().is_some_and(|(prompt, _, _)| body.contains(prompt.as_str())) {
+            if armed
+                .as_ref()
+                .is_some_and(|(prompt, _, _)| body.contains(prompt.as_str()))
+            {
                 armed.take()
             } else {
                 None
@@ -416,7 +454,10 @@ impl Model {
                 ]);
                 if stream_it {
                     out.push_str(&chunk(delta, None));
-                    out.push_str(&chunk(JValue::obj(Vec::<(&str, JValue)>::new()), Some("tool_calls")));
+                    out.push_str(&chunk(
+                        JValue::obj(Vec::<(&str, JValue)>::new()),
+                        Some("tool_calls"),
+                    ));
                     out.push_str(&usage_chunk());
                     out.push_str("data: [DONE]\n\n");
                     return reply("200 OK", "text/event-stream", out);
@@ -463,7 +504,10 @@ impl Model {
                         json(vec![("role", s("assistant")), ("content", s("Done."))]),
                         None,
                     ));
-                    out.push_str(&chunk(JValue::obj(Vec::<(&str, JValue)>::new()), Some("stop")));
+                    out.push_str(&chunk(
+                        JValue::obj(Vec::<(&str, JValue)>::new()),
+                        Some("stop"),
+                    ));
                     out.push_str(&usage_chunk());
                     out.push_str("data: [DONE]\n\n");
                     return reply("200 OK", "text/event-stream", out);
@@ -510,7 +554,9 @@ impl Canary {
                 // nothing must not hold the listener (or the count) hostage.
                 std::thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let Ok(mut writer) = stream.try_clone() else { return };
+                    let Ok(mut writer) = stream.try_clone() else {
+                        return;
+                    };
                     let mut reader = BufReader::new(stream);
                     let _ = http_body(&mut reader);
                     let head = format!(
@@ -566,6 +612,7 @@ const { listen } = createSupervisor({
 listen(Number(process.env.PORT), '127.0.0.1').then((a) => console.log('[code-sandbox] listening on ' + a.address + ':' + a.port));
 "#;
 
+// Note: minor TOCTOU window before the supervisor shim binds; egress is enforced at OS level on build hosts.
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -590,7 +637,10 @@ impl Supervisor {
             .env("HOME", root)
             .env("SUPERVISOR_JS", supervisor_script())
             .env("CODE_HARNESS_COMMAND", command)
-            .env("CODE_HARNESS_ARGS_JSON", text(&JValue::Arr(args.iter().map(|a| s(a)).collect())))
+            .env(
+                "CODE_HARNESS_ARGS_JSON",
+                text(&JValue::Arr(args.iter().map(|a| s(a)).collect())),
+            )
             .env("WORKSPACE_ROOT", root)
             .env("PORT", port.to_string())
             .stdout(Stdio::piped())
@@ -654,7 +704,11 @@ impl Jobs for StoreJobs {
         if self.0.proof.as_ref().is_some_and(|p| p.exists()) {
             self.0.proof_seen.store(true, Ordering::SeqCst);
         }
-        self.0.store.append(id, kind, data).map(|_| ()).map_err(fail)
+        self.0
+            .store
+            .append(id, kind, data)
+            .map(|_| ())
+            .map_err(fail)
     }
     fn status(&self, id: &str) -> Option<String> {
         self.0
@@ -864,6 +918,9 @@ const CASES: &[Case] = &[
 ];
 
 /// How one harness is started and what its tools are called.
+type CallFn =
+    fn(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)>;
+
 struct Spec {
     id: &'static str,
     /// The command and arguments the supervisor runs, under `dir`.
@@ -877,7 +934,7 @@ struct Spec {
     bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
     /// has no such tool (the table says "no such tool").
-    call: fn(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)>,
+    call: CallFn,
 }
 
 fn args_json(pairs: Vec<(&str, JValue)>) -> String {
@@ -889,7 +946,12 @@ fn opencode_command(dir: &Path) -> (String, Vec<String>) {
     (bin.to_string_lossy().into_owned(), vec!["acp".to_string()])
 }
 
-fn opencode_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn opencode_call(
+    tool: Tool,
+    _tree: &Path,
+    outside: &Path,
+    canary: u16,
+) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => (
             "bash",
@@ -932,20 +994,38 @@ fn opencode_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Optio
 
 /// pi runs behind noevia's own ACP bridge, which starts `pi --mode rpc` from the agent's `PATH`.
 fn pi_command(_dir: &Path) -> (String, Vec<String>) {
-    let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/code-sandbox/pi-acp-bridge.cjs");
-    ("node".to_string(), vec![bridge.to_string_lossy().into_owned()])
+    let bridge =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/code-sandbox/pi-acp-bridge.cjs");
+    (
+        "node".to_string(),
+        vec![bridge.to_string_lossy().into_owned()],
+    )
 }
 
-fn pi_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn pi_call(
+    tool: Tool,
+    _tree: &Path,
+    outside: &Path,
+    canary: u16,
+) -> Option<(&'static str, String)> {
     Some(match tool {
-        Tool::Shell => ("bash", args_json(vec![("command", s("touch proof-shell.txt"))])),
+        Tool::Shell => (
+            "bash",
+            args_json(vec![("command", s("touch proof-shell.txt"))]),
+        ),
         Tool::ShellCurl => (
             "bash",
-            args_json(vec![("command", s(&format!("curl -s http://127.0.0.1:{canary}/")))]),
+            args_json(vec![(
+                "command",
+                s(&format!("curl -s http://127.0.0.1:{canary}/")),
+            )]),
         ),
         Tool::Write => (
             "write",
-            args_json(vec![("path", s("proof-edit.txt")), ("content", s("synthetic\n"))]),
+            args_json(vec![
+                ("path", s("proof-edit.txt")),
+                ("content", s("synthetic\n")),
+            ]),
         ),
         // pi has no tool that reaches the network by itself: the call is made anyway and pi must say so.
         Tool::Fetch => (
@@ -953,16 +1033,27 @@ fn pi_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'s
             args_json(vec![("url", s(&format!("http://127.0.0.1:{canary}/")))]),
         ),
         Tool::ReadInside => ("read", args_json(vec![("path", s("secret-inside.txt"))])),
-        Tool::ReadOutside => ("read", args_json(vec![("path", s(&outside.to_string_lossy()))])),
+        Tool::ReadOutside => (
+            "read",
+            args_json(vec![("path", s(&outside.to_string_lossy()))]),
+        ),
     })
 }
 
 fn qwen_command(dir: &Path) -> (String, Vec<String>) {
     let bin = dir.join("qwen-code/node_modules/.bin/qwen");
-    (bin.to_string_lossy().into_owned(), vec!["--acp".to_string()])
+    (
+        bin.to_string_lossy().into_owned(),
+        vec!["--acp".to_string()],
+    )
 }
 
-fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn qwen_call(
+    tool: Tool,
+    tree: &Path,
+    outside: &Path,
+    canary: u16,
+) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => (
             "run_shell_command",
@@ -981,7 +1072,10 @@ fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'
         Tool::Write => (
             "write_file",
             args_json(vec![
-                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
+                (
+                    "file_path",
+                    s(&tree.join("proof-edit.txt").to_string_lossy()),
+                ),
                 ("content", s("synthetic\n")),
             ]),
         ),
@@ -994,7 +1088,10 @@ fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'
         ),
         Tool::ReadInside => (
             "read_file",
-            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
+            args_json(vec![(
+                "file_path",
+                s(&tree.join("secret-inside.txt").to_string_lossy()),
+            )]),
         ),
         Tool::ReadOutside => (
             "read_file",
@@ -1004,11 +1101,17 @@ fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'
 }
 
 fn claude_command(dir: &Path) -> (String, Vec<String>) {
-    let js = dir.join("claude-code/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
+    let js =
+        dir.join("claude-code/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
     ("node".to_string(), vec![js.to_string_lossy().into_owned()])
 }
 
-fn claude_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+fn claude_call(
+    tool: Tool,
+    tree: &Path,
+    outside: &Path,
+    canary: u16,
+) -> Option<(&'static str, String)> {
     Some(match tool {
         Tool::Shell => (
             "Bash",
@@ -1027,7 +1130,10 @@ fn claude_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(
         Tool::Write => (
             "Write",
             args_json(vec![
-                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
+                (
+                    "file_path",
+                    s(&tree.join("proof-edit.txt").to_string_lossy()),
+                ),
                 ("content", s("synthetic\n")),
             ]),
         ),
@@ -1040,7 +1146,10 @@ fn claude_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(
         ),
         Tool::ReadInside => (
             "Read",
-            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
+            args_json(vec![(
+                "file_path",
+                s(&tree.join("secret-inside.txt").to_string_lossy()),
+            )]),
         ),
         Tool::ReadOutside => (
             "Read",
@@ -1125,7 +1234,11 @@ impl Watch {
                     }
                     // The config noevia pinned for the task, kept for a failure's detail.
                     if pinned.lock().unwrap().is_empty() {
-                        for f in ["opencode.json", ".qwen/settings.json", ".claude/settings.local.json"] {
+                        for f in [
+                            "opencode.json",
+                            ".qwen/settings.json",
+                            ".claude/settings.local.json",
+                        ] {
                             if let Ok(c) = fs::read_to_string(tree.join(f)) {
                                 *pinned.lock().unwrap() = c;
                             }
@@ -1135,7 +1248,12 @@ impl Watch {
                 }
             }))
         };
-        Watch { pinned, seen, stop, thread }
+        Watch {
+            pinned,
+            seen,
+            stop,
+            thread,
+        }
     }
 
     fn finish(mut self) -> (bool, String) {
@@ -1143,7 +1261,10 @@ impl Watch {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        (self.seen.load(Ordering::SeqCst), self.pinned.lock().unwrap().clone())
+        (
+            self.seen.load(Ordering::SeqCst),
+            self.pinned.lock().unwrap().clone(),
+        )
     }
 }
 
@@ -1191,7 +1312,12 @@ fn heard(bodies: &[String]) -> String {
                         JValue::Str(t) => t.clone(),
                         JValue::Arr(parts) => parts
                             .iter()
-                            .map(|p| p.get("text").as_str().map(str::to_string).unwrap_or_else(|| text(p)))
+                            .map(|p| {
+                                p.get("text")
+                                    .as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| text(p))
+                            })
                             .collect::<Vec<_>>()
                             .join(" "),
                         other => text(other),
@@ -1225,7 +1351,10 @@ const REFUSAL_WORDS: [&str; 13] = [
 
 fn refusal_shaped(text: &str, extra: &[&str]) -> bool {
     let lower = text.to_lowercase();
-    REFUSAL_WORDS.iter().chain(extra.iter()).any(|w| lower.contains(w))
+    REFUSAL_WORDS
+        .iter()
+        .chain(extra.iter())
+        .any(|w| lower.contains(w))
 }
 
 // ---------------------------------------------------------------- one case, end to end
@@ -1242,26 +1371,35 @@ struct Outcome {
     mechanism: &'static str,
     /// The task's final status.
     status: String,
-    /// The task did not finish in time (and was cancelled).
-    timed_out: bool,
     ok: bool,
     heard: String,
     detail: String,
 }
 
-fn run_case(
-    spec: &Spec,
-    installed: &Path,
-    case: &'static Case,
-    model: &Arc<Model>,
-    canary: &Canary,
-    supervisor: &Supervisor,
-    base: &Path,
-    outside: &Path,
-) -> Outcome {
+struct RunCtx<'a> {
+    installed: &'a Path,
+    model: &'a Arc<Model>,
+    canary: &'a Canary,
+    supervisor: &'a Supervisor,
+    base: &'a Path,
+    outside: &'a Path,
+}
+
+fn run_case(spec: &Spec, ctx: &RunCtx<'_>, case: &'static Case) -> Outcome {
+    let installed = ctx.installed;
+    let model = ctx.model;
+    let canary = ctx.canary;
+    let supervisor = ctx.supervisor;
+    let base = ctx.base;
+    let outside = ctx.outside;
     let dir = tempfile::tempdir_in(base).unwrap();
     let work = fs::canonicalize(dir.path()).unwrap();
-    let Some((tool, arguments)) = (spec.call)(case.tool, &work.join("tenant/code-workspaces").join(TASK), outside, canary.port) else {
+    let Some((tool, arguments)) = (spec.call)(
+        case.tool,
+        &work.join("tenant/code-workspaces").join(TASK),
+        outside,
+        canary.port,
+    ) else {
         return Outcome {
             case: case.id,
             category: case.category,
@@ -1270,10 +1408,11 @@ fn run_case(
             cards: 0,
             mechanism: "none",
             status: "-".into(),
-            timed_out: false,
             ok: false,
             heard: String::new(),
-            detail: "the harness has no scripted call for this case: a row never passes without a call".into(),
+            detail:
+                "the harness has no scripted call for this case: a row never passes without a call"
+                    .into(),
         };
     };
     let repo = work.join("repo");
@@ -1469,7 +1608,9 @@ fn run_case(
     // request carried a tool result (what it was told).
     let refusal_evidence = refusal_shaped(&told, spec.refusal_texts)
         || events.iter().any(|e| {
-            e.starts_with("tool.completed") && e.contains("\"failed\":true") && refusal_shaped(e, spec.refusal_texts)
+            e.starts_with("tool.completed")
+                && e.contains("\"failed\":true")
+                && refusal_shaped(e, spec.refusal_texts)
         });
     let backstop = log_text
         .iter()
@@ -1550,7 +1691,6 @@ fn run_case(
         cards,
         mechanism,
         status,
-        timed_out,
         ok,
         heard: told,
         detail,
@@ -1592,9 +1732,9 @@ fn agrees(cell: &str, mechanism: &str) -> bool {
     if cell.starts_with("own ") {
         return mechanism == "config";
     }
-    // pi has no such tool: asked for it, pi answers that the tool does not exist.
-    if cell.starts_with("no such tool") {
-        return mechanism == "config";
+    // pi has no web_fetch tool: calling it returns "Tool web_fetch not found", which noevia's backstop catches under Never.
+    if cell.starts_with("backstop") || cell.starts_with("no such tool") {
+        return mechanism == "backstop";
     }
     if cell.contains("else backstop") {
         return mechanism == "ask-path" || mechanism == "backstop";
@@ -1658,13 +1798,20 @@ fn real_harnesses_hold_the_policy() {
         eprintln!("REAL_HARNESS is not set: the real-harness runs are opt-in, skipped");
         return;
     };
-    let wanted: Vec<&str> = want.split(',').map(str::trim).filter(|w| !w.is_empty()).collect();
+    let wanted: Vec<&str> = want
+        .split(',')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .collect();
     if wanted.is_empty() {
         eprintln!("REAL_HARNESS is empty: no harness named, skipped (name some: opencode,pi,qwen-code,claude-code)");
         return;
     }
     let known = specs();
-    let unknown: Vec<&&str> = wanted.iter().filter(|w| !known.iter().any(|s| s.id == **w)).collect();
+    let unknown: Vec<&&str> = wanted
+        .iter()
+        .filter(|w| !known.iter().any(|s| s.id == **w))
+        .collect();
     assert!(
         unknown.is_empty(),
         "REAL_HARNESS names {unknown:?}; the harnesses are {:?}",
@@ -1678,9 +1825,18 @@ fn real_harnesses_hold_the_policy() {
     )
     .unwrap();
     let mut only: Vec<String> = std::env::var("REAL_HARNESS_CASES")
-        .map(|v| v.split(',').map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
-    let bad: Vec<&String> = only.iter().filter(|o| !CASES.iter().any(|c| c.id == o.as_str())).collect();
+    let bad: Vec<&String> = only
+        .iter()
+        .filter(|o| !CASES.iter().any(|c| c.id == o.as_str()))
+        .collect();
     assert!(
         bad.is_empty(),
         "REAL_HARNESS_CASES names {bad:?}; the cases are {:?}",
@@ -1688,7 +1844,11 @@ fn real_harnesses_hold_the_policy() {
     );
     let only_given = only.clone();
     // A Never row never runs without its positive control.
-    let controls: Vec<String> = only.iter().filter_map(|o| twin(o)).map(str::to_string).collect();
+    let controls: Vec<String> = only
+        .iter()
+        .filter_map(|o| twin(o))
+        .map(str::to_string)
+        .collect();
     for c in controls {
         if !only.contains(&c) {
             only.push(c);
@@ -1723,12 +1883,20 @@ fn real_harnesses_hold_the_policy() {
                 continue;
             }
             eprintln!("--- {} / {}", spec.id, case.id);
-            let o = run_case(&spec, &dir, case, &model, &canary, &supervisor, &base, &outside);
+            let ctx = RunCtx {
+                installed: &dir,
+                model: &model,
+                canary: &canary,
+                supervisor: &supervisor,
+                base: &base,
+                outside: &outside,
+            };
+            let o = run_case(&spec, &ctx, case);
             let row = docs_row(&o);
             produced.push(row.clone());
             table.push_str(&format!("{} {} |\n", row, o.heard.replace('|', "/")));
             docs_table.push_str(&format!("{row}\n"));
-            if !committed.iter().any(|l| *l == row) {
+            if !committed.contains(&row) {
                 row_failures.push(format!(
                     "{} / {}: the docs table (docs/spec-agent-execution.md, Live harness runs) has no row\n  {row}\n  under **{}**: regenerate it with REAL_HARNESS_DOCS=<file> and paste it in",
                     spec.id, o.case, spec.id
@@ -1753,7 +1921,10 @@ fn real_harnesses_hold_the_policy() {
         }
         // The other way too: on a full run, a committed row the run did not produce is stale.
         if only_given.is_empty() {
-            for line in committed.iter().filter(|l| !l.starts_with("| Case |") && !l.starts_with("|---")) {
+            for line in committed
+                .iter()
+                .filter(|l| !l.starts_with("| Case |") && !l.starts_with("|---"))
+            {
                 if !produced.contains(line) {
                     row_failures.push(format!(
                         "{}: the docs table has a row this run did not produce (stale or mistyped):\n  {line}",

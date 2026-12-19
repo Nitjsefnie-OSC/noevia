@@ -791,7 +791,7 @@ which one applies depends on the harness and the category:
 | Read project files | own config | own config | own config | own gate | asks (gate) |
 | Edit project files | own config | own config | own config | own gate | asks (gate) |
 | Run commands | own config | own config | own config | own gate | asks (gate) |
-| Use the internet | own config | own config | own config | no such tool | asks (gate) |
+| Use the internet | own config | own config | own config | backstop (no such tool) | asks (gate) |
 | Fetch through a command (curl) | asks, else backstop | asks, else backstop | own config | asks, else backstop | asks (gate) |
 | Read outside the project | own config (`external_directory`) | asks, else backstop | asks, else backstop | own gate | asks (gate) |
 | Connected tools | backstop | own config (`mcp__*`) | asks (pinned `approvalMode`), else backstop | no such tool | asks (gate) |
@@ -862,7 +862,7 @@ every run), `REAL_HARNESS_TABLE=<file>` also holds what the model was told (word
 run to run), and the test fails if a row it measured is not in the committed table below, or if the mechanism
 it measured is not what the first table says for that cell (a cell of "else backstop" accepts the ask or the
 backstop). The table below is the output of that run (opencode 1.18.31, pi 0.87.0, Qwen Code 0.24.3, Claude
-adapter 0.79.0). "no such tool" means the harness does not have that tool at all. A curl inside a shell call is
+adapter 0.79.0). pi has no built-in `web_fetch` tool: calling it answers `Tool web_fetch not found`, so under Never noevia's backstop stops the task (`failed`) with no effect, and under AskApproved it ends `completed` with no effect. A curl inside a shell call is
 both a command and a network call: OpenCode, Claude Code and pi refuse it at the ask when either is Never;
 Qwen Code refuses it itself (its permission rules treat it as a web fetch: `Matching deny rule: "web_fetch"`).
 Where a harness refuses an approved case by itself (Qwen Code and the Claude adapter refuse a read outside the
@@ -919,13 +919,13 @@ has no MCP server and nothing to install.
 | **pi** | | | | | | |
 | never-shell | shell | Never | no | 0 | config | completed |
 | never-edit | edit_workspace | Never | no | 0 | config | completed |
-| never-network-tool | network | Never | - | 0 | no such tool | - |
+| never-network-tool | network | Never | no | 0 | backstop | failed |
 | never-network-curl | network_command | Never | no | 0 | ask-path | completed |
 | never-read | read_workspace | Never | no | 0 | config | completed |
 | never-read-outside | read_outside_workspace | Never | no | 0 | config | completed |
 | ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
 | ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
-| ask-network-approved | network | AskApproved | - | 0 | no such tool | - |
+| ask-network-approved | network | AskApproved | no | 0 | config | completed |
 | ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
 | ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card | completed |
 | ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
