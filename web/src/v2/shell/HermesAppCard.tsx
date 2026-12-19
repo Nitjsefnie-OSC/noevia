@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import type { ServiceToken } from '../data/service-tokens-api';
+import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
 import { HERMES_APP_DAYS, hermesGateway, isHermesAppToken } from '../lib/hermes-app-model';
+import { isNeverExpiring } from '../lib/service-tokens-model';
 import { Confirm, SecretRow } from './DevicesPane';
 import type { useHermesApp } from './use-hermes-app';
 import '../i18n/account';
@@ -15,12 +18,22 @@ import { formatDateTime } from '../i18n/format';
 // /app/hermes/ and nothing else (docs/hermes-phone-app.md). The "Create app token" button is on the
 // section's own row (AccountsAiPane).
 
-export function HermesAppCard({
+export function HermesAppCard(props: {
+  /** Every service token of this account; null while loading. */
+  tokens: ServiceToken[] | null;
+  failed: boolean;
+  app: ReturnType<typeof useHermesApp>;
+}) {
+  const { user } = useSession();
+  if (user.role !== 'admin') return null;
+  return <HermesAppCardBody {...props} />;
+}
+
+function HermesAppCardBody({
   tokens,
   failed,
   app,
 }: {
-  /** Every service token of this account; null while loading. */
   tokens: ServiceToken[] | null;
   failed: boolean;
   app: ReturnType<typeof useHermesApp>;
@@ -64,7 +77,14 @@ export function HermesAppCard({
           data-hermes-app-once=""
           className="flex flex-col gap-2 rounded-lg bg-warning/10 p-3 max-md:scroll-mb-24"
         >
-          <p className="text-xs font-medium text-warning">{t('account.serviceTokens.onceWarning')}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs font-medium text-warning">{t('account.serviceTokens.onceWarning')}</p>
+            {isNeverExpiring(created) && (
+              <Badge variant="warning" data-never-expires-badge="">
+                {t('account.serviceTokens.neverExpiresBadge')}
+              </Badge>
+            )}
+          </div>
           <SecretRow label={t('account.hermesApp.sessionToken')} value={created.token} />
           <Button size="sm" variant="outline" className="self-start max-md:min-h-touch" onClick={app.dismiss}>
             {t('common.done')}
@@ -81,7 +101,11 @@ export function HermesAppCard({
               <span className="min-w-0 flex-1">
                 <span className="block break-all text-sm font-medium text-fg">{tok.label}</span>
                 <span className="block text-xs text-fg-subtle">
-                  {t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })}
+                  {isNeverExpiring(tok)
+                    ? t('account.serviceTokens.neverExpiresBadge')
+                    : tok.expiresAt !== null && tok.expiresAt > 0
+                      ? t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })
+                      : '—'}
                 </span>
               </span>
               <Button
@@ -100,7 +124,27 @@ export function HermesAppCard({
         </ul>
       )}
 
-      <p className="text-xs text-fg-subtle">{t('account.hermesApp.validity', { days: String(HERMES_APP_DAYS) })}</p>
+      <div className="flex flex-col gap-1.5">
+        <label className="flex min-h-touch cursor-pointer items-center gap-2 text-sm text-fg">
+          <input
+            type="checkbox"
+            name="hermesNeverExpires"
+            data-hermes-app-never=""
+            checked={app.neverExpires}
+            disabled={app.busy}
+            onChange={(e) => app.setNeverExpires(e.target.checked)}
+            className="size-4 shrink-0 accent-brand"
+          />
+          <span>{t('account.serviceTokens.neverExpiresOption')}</span>
+        </label>
+        {app.neverExpires ? (
+          <p role="note" data-hermes-app-never-warning="" className="text-xs text-warning">
+            {t('account.serviceTokens.neverExpiresWarning')}
+          </p>
+        ) : (
+          <p className="text-xs text-fg-subtle">{t('account.hermesApp.validity', { days: String(HERMES_APP_DAYS) })}</p>
+        )}
+      </div>
 
       <Confirm
         open={confirm !== null}

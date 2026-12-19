@@ -242,6 +242,19 @@ fn gt(a: Option<f64>, b: f64) -> bool {
     a.is_some_and(|a| a > b)
 }
 
+/// Far-future sentinel stored in `device_grants.expires_at` and `device_tokens.expires_at` for
+/// non-expiring administrator service tokens (ECMAScript's maximum representable timestamp,
+/// 275760-09-13T00:00:00Z). It satisfies the `INTEGER NOT NULL` schema without migration, stays
+/// exact in IEEE 754 `f64` / JavaScript `Number` (`<= Number.MAX_SAFE_INTEGER`), remains a valid
+/// JS `Date`, and is treated as non-expired by every SQL `expires_at>?` / `expires_at<=?` query
+/// and every Rust or JS auth check.
+pub const NEVER_EXPIRES_AT: i64 = 8_640_000_000_000_000;
+
+/// Whether a stored `expires_at` millisecond timestamp represents a non-expiring token.
+pub fn is_never_expiring(expires_at: i64) -> bool {
+    expires_at >= NEVER_EXPIRES_AT
+}
+
 /// SQL (over the unaliased `device_grants` table) true for a REAL service grant: its name starts `service:` AND it
 /// holds no refresh token. A grant made by the admin routes never has a refresh token; a device-flow grant always
 /// does, so a native client that names itself `service:…` is no service grant to the 5-token limit, the listing,
@@ -1129,5 +1142,83 @@ mod tests {
                 "{m} {p}"
             );
         }
+    }
+
+    #[test]
+    fn never_expiring_token_authenticates_far_in_future_and_dies_on_delete() {
+        assert!(is_never_expiring(NEVER_EXPIRES_AT));
+        assert!(!is_never_expiring(NOW + 90 * 86_400_000));
+        assert_eq!((NEVER_EXPIRES_AT as f64) as i64, NEVER_EXPIRES_AT);
+
+        let f = fixture();
+        grant(
+            &f.node,
+            "g-never",
+            "u1",
+            "service:novie:brain_read+inference:local+inference:owner",
+            "nvs_never_tok",
+            NEVER_EXPIRES_AT,
+        );
+
+        let future = NOW + 100 * 365 * 86_400_000;
+        let info = verify_service_bearer(
+            &f.store,
+            &f.writer,
+            "Bearer nvs_never_tok",
+            Scope::Inference,
+            future,
+        )
+        .unwrap();
+        assert_eq!(info.token_id, "g-never");
+        assert_eq!(info.name, "novie");
+        assert!(info.is_owner_inference());
+
+        let touched: i64 = f
+            .node
+            .query_row(
+                "SELECT last_used_at FROM device_grants WHERE id='g-never'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(touched, future);
+        assert!(any_live_admin_grant(&f.store, Scope::InferenceOwner, future).unwrap());
+
+        let a = auth(false);
+        assert!(a
+            .gate(
+                &f.store,
+                &creds("GET", Some("nvs_never_tok"), None),
+                "/api/brain/pages/Home",
+                future,
+            )
+            .unwrap()
+            .is_ok());
+
+        // Revoking removes the grant and immediately invalidates both auth paths.
+        f.node
+            .execute("DELETE FROM device_grants WHERE id='g-never'", [])
+            .unwrap();
+        assert_eq!(
+            verify_service_bearer(
+                &f.store,
+                &f.writer,
+                "Bearer nvs_never_tok",
+                Scope::Inference,
+                future,
+            ),
+            Err(ServiceTokenDenied::Invalid)
+        );
+        assert_eq!(
+            a.gate(
+                &f.store,
+                &creds("GET", Some("nvs_never_tok"), None),
+                "/api/brain/pages/Home",
+                future,
+            )
+            .unwrap()
+            .unwrap_err(),
+            Refusal::Unauthorized
+        );
     }
 }

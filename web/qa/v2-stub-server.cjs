@@ -1405,43 +1405,49 @@ http.createServer(async (req, res) => {
     if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
     if (p === '/api/admin/service-tokens' && req.method === 'GET') {
       const now = Date.now();
-      state.serviceTokens = state.serviceTokens.filter((t) => t.expiresAt > now);
+      state.serviceTokens = state.serviceTokens.filter((t) => t.never || (typeof t.expiresAt === 'number' && t.expiresAt > now));
       return json({
-        tokens: state.serviceTokens.map(({ id, label, scopes, ownerClass, createdAt, lastUsedAt, expiresAt }) => ({
+        tokens: state.serviceTokens.map(({ id, label, scopes, ownerClass, createdAt, lastUsedAt, expiresAt, never }) => ({
           id,
           label,
           scopes: [...scopes],
           ownerClass: Boolean(ownerClass || scopes.includes('inference:owner')),
           createdAt,
           lastUsedAt,
-          expiresAt,
+          expiresAt: never ? null : expiresAt,
+          never: Boolean(never),
         })),
       });
     }
     if (p === '/api/admin/service-tokens' && req.method === 'POST') {
-      const validScopes = new Set(['chat', 'agent', 'brain_read', 'inference', 'inference:local', 'inference:owner', 'inference:swap']);
+      const validScopes = new Set(['chat', 'agent', 'brain_read', 'web_search', 'inference', 'inference:local', 'inference:owner', 'inference:swap', 'workspace:hermes']);
       const label = typeof b.label === 'string' ? b.label : '';
       if (!/^[a-z0-9-]{1,32}$/.test(label)) return json({ error: 'label must be 1 to 32 characters: a-z, 0-9 and -' }, 400);
       if (!Array.isArray(b.scopes) || b.scopes.length === 0 || b.scopes.some((x) => typeof x !== 'string' || !validScopes.has(x))) {
-        return json({ error: 'scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap' }, 400);
+        return json({ error: 'scopes must be a non-empty list of: chat, agent, brain_read, web_search, inference, inference:local, inference:owner, inference:swap' }, 400);
       }
       const scopes = [...new Set(b.scopes)].sort();
       const ownerClass = scopes.includes('inference:owner');
       if (ownerClass && !scopes.includes('inference') && !scopes.includes('inference:local')) {
         return json({ error: 'inference:owner requires inference or inference:local' }, 400);
       }
-      const days = b.days === undefined || b.days === null ? 90 : Number(b.days);
-      if (!Number.isFinite(days) || days < 1) return json({ error: 'days must be a number of at least 1' }, 400);
-      const clampedDays = Math.min(90, Math.floor(days));
+      const never = b.days === 'never';
+      const maxDays = scopes.includes('workspace:hermes') ? 30 : 90;
+      let expiresAt = null;
       const now = Date.now();
-      state.serviceTokens = state.serviceTokens.filter((t) => t.expiresAt > now);
+      if (!never) {
+        const days = b.days === undefined || b.days === null ? maxDays : Number(b.days);
+        if (!Number.isFinite(days) || days < 1) return json({ error: 'days must be a number of at least 1, or "never"' }, 400);
+        const clampedDays = Math.min(maxDays, Math.floor(days));
+        expiresAt = now + clampedDays * 86400000;
+      }
+      state.serviceTokens = state.serviceTokens.filter((t) => t.never || (typeof t.expiresAt === 'number' && t.expiresAt > now));
       if (state.serviceTokens.length >= 5) return json({ error: 'at most 5 service tokens: revoke one first' }, 409);
       if (state.serviceTokens.some((t) => t.label === label)) return json({ error: 'a service token with that label exists' }, 409);
       const id = crypto.randomBytes(16).toString('hex');
       const token = `nvs_qa_${crypto.randomBytes(18).toString('hex')}`;
-      const expiresAt = now + clampedDays * 86400000;
-      state.serviceTokens.push({ id, label, scopes, ownerClass, createdAt: now, lastUsedAt: now, expiresAt });
-      return json({ id, label, token, expiresAt, scopes, ownerClass }, 201);
+      state.serviceTokens.push({ id, label, scopes, ownerClass, createdAt: now, lastUsedAt: now, expiresAt, never });
+      return json({ id, label, token, expiresAt, never, scopes, ownerClass }, 201);
     }
     if ((m = /^\/api\/admin\/service-tokens\/([0-9a-f]{32})$/.exec(p)) && req.method === 'DELETE') {
       const before = state.serviceTokens.length;

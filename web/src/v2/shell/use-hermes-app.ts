@@ -13,6 +13,7 @@ export function useHermesApp(tokens: ServiceToken[] | null, onChanged: () => voi
   const [created, setCreated] = useState<CreatedServiceToken | null>(null);
   const [failure, setFailure] = useState<{ what: 'create' | 'revoke'; cause: unknown } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [neverExpires, setNeverExpires] = useState(false);
   const busyNow = useRef(false);
 
   const run = async (what: 'create' | 'revoke', work: () => Promise<void>) => {
@@ -35,6 +36,8 @@ export function useHermesApp(tokens: ServiceToken[] | null, onChanged: () => voi
     created,
     failure,
     busy,
+    neverExpires,
+    setNeverExpires,
     /** False until the token list is known: a label must not repeat. */
     ready: tokens !== null && !busy,
     dismiss: () => setCreated(null),
@@ -44,9 +47,10 @@ export function useHermesApp(tokens: ServiceToken[] | null, onChanged: () => voi
           await createServiceToken({
             label: nextHermesAppLabel((tokens ?? []).map((x) => x.label)),
             scopes: ['workspace:hermes'],
-            days: HERMES_APP_DAYS,
+            days: neverExpires ? 'never' : HERMES_APP_DAYS,
           }),
         );
+        setNeverExpires(false);
       }),
     revoke: (tok: ServiceToken) =>
       run('revoke', async () => {

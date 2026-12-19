@@ -139,6 +139,15 @@ async fn start_with(
     switch_on: bool,
     more: &[(&str, &str)],
 ) -> (SocketAddr, oneshot::Sender<()>) {
+    start_with_context(dir, switch_on, more, false).await
+}
+
+async fn start_with_context(
+    dir: &Path,
+    switch_on: bool,
+    more: &[(&str, &str)],
+    with_feature_context: bool,
+) -> (SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -151,10 +160,58 @@ async fn start_with(
     if switch_on {
         env.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".into());
     }
+    if with_feature_context {
+        env.insert("NOEVIA_START_ID", "0123456789abcdef0123456789abcdef".into());
+    }
     for (k, v) in more {
         env.insert(k, (*v).to_string());
     }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    if with_feature_context {
+        use server_account::feature_context::{
+            source_fingerprint, BootFacts, BrowserFact, Cancellation, ContextSource, Control,
+            Registration, Reply as FcReply, Snapshot,
+        };
+        let controller = app.feature_context.as_ref().unwrap().controller();
+        let writer = app.writes.writer().unwrap();
+        let snapshot = writer
+            .read(|r| {
+                Ok(Snapshot {
+                    decision: source_fingerprint(r, ContextSource::Decision)?,
+                    machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                    choice: None,
+                    system_one_unconfigured: true,
+                })
+            })
+            .unwrap();
+        let facts = BootFacts {
+            env: app.config.feature_context_env,
+            restart: [false, false],
+            browser: BrowserFact::Available,
+            code: false,
+            trust_proxy: true,
+        };
+        let cancel = Cancellation::default();
+        let control = Control {
+            request: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+            deadline: std::time::Instant::now() + Duration::from_secs(30),
+            cancelled: cancel.signal(),
+        };
+        let res = controller
+            .register(
+                &writer,
+                &control,
+                Registration {
+                    boot: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                    session: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+                    facts: facts.clone(),
+                    snapshot,
+                },
+                |tx| server_account::feature_context::startup::initialize(tx, &facts, now()),
+            )
+            .unwrap();
+        assert!(matches!(res, FcReply::Ready(_)));
+    }
     let (stop, rx) = oneshot::channel();
     tokio::spawn(serve(listener, app, Limits::default(), async {
         let _ = rx.await;
@@ -1212,4 +1269,318 @@ async fn get_service_tokens_lists_scopes_and_owner_class_without_leaking_secrets
     );
     assert_eq!(t_own["ownerClass"], json!(true));
     assert!(t_own.get("token").is_none());
+}
+
+#[tokio::test]
+async fn never_expire_service_token_lifecycle() {
+    const LEGACY_TOKEN: &str = "synthetic-legacy-token-never-expire-0123456789";
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start_with_context(
+        d.path(),
+        true,
+        &[
+            ("UI_AUTH_TOKEN", LEGACY_TOKEN),
+            ("LEGACY_AUTH_COMPAT", "true"),
+        ],
+        true,
+    )
+    .await;
+
+    // Non-admin member cannot mint a never-expire token (403).
+    let member_res = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_MEMBER),
+        &json!({"label": "member-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(member_res.status, 403, "{}", member_res.body);
+
+    // Non-browser device token cannot mint a never-expire token (403).
+    let dev_res = status(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        DEVICE,
+        &json!({"label": "dev-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(dev_res.status, 403, "{}", dev_res.body);
+
+    // Legacy shared token (Credential::Legacy) cannot mint a never-expire token (403); wrong token is 401.
+    let never_body =
+        json!({"label": "legacy-never", "scopes": ["chat"], "days": "never"}).to_string();
+    let bad_legacy = status(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        "not-the-legacy-token",
+        &never_body,
+    )
+    .await;
+    assert_eq!(bad_legacy.status, 401, "{}", bad_legacy.body);
+    let legacy_res = status(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        LEGACY_TOKEN,
+        &never_body,
+    )
+    .await;
+    assert_eq!(legacy_res.status, 403, "{}", legacy_res.body);
+    assert!(!legacy_res.body.contains("nvs_"), "{}", legacy_res.body);
+
+    // Missing CSRF, invalid CSRF, and cross-site Origin are refused on days: "never" (403).
+    let mut no_csrf = cookie(addr, COOKIE_ADMIN);
+    no_csrf.retain(|h| !h.starts_with("X-CSRF-Token"));
+    let no_csrf_res = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &no_csrf,
+        &json!({"label": "no-csrf-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(no_csrf_res.status, 403, "{}", no_csrf_res.body);
+
+    let bad_csrf: Vec<String> = cookie(addr, COOKIE_ADMIN)
+        .into_iter()
+        .map(|h| {
+            if h.starts_with("X-CSRF-Token") {
+                "X-CSRF-Token: wrong".into()
+            } else {
+                h
+            }
+        })
+        .collect();
+    let bad_csrf_res = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &bad_csrf,
+        &json!({"label": "bad-csrf-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(bad_csrf_res.status, 403, "{}", bad_csrf_res.body);
+
+    let evil_origin: Vec<String> = cookie(addr, COOKIE_ADMIN)
+        .into_iter()
+        .map(|h| {
+            if h.starts_with("Origin:") {
+                "Origin: http://evil.example".into()
+            } else {
+                h
+            }
+        })
+        .collect();
+    let evil_origin_res = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &evil_origin,
+        &json!({"label": "evil-origin-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(evil_origin_res.status, 403, "{}", evil_origin_res.body);
+
+    // Non-exact strings are rejected with 400.
+    for bad in ["Never", "never ", "forever", "0"] {
+        let r = send(
+            addr,
+            "POST",
+            "/api/admin/service-tokens",
+            &cookie(addr, COOKIE_ADMIN),
+            &json!({"label": "bad-str", "scopes": ["chat"], "days": bad}).to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+
+    // Admin mints a never-expire token.
+    let create = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"label": "novie-ops", "scopes": ["brain_read", "chat"], "days": "never"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(create.status, 201, "{}", create.body);
+    let created = create.json();
+    let id = created["id"].as_str().unwrap().to_string();
+    let token = token_of(&created);
+    assert_eq!(created["expiresAt"], Value::Null);
+    assert_eq!(created["never"], json!(true));
+    assert_eq!(created["scopes"], json!(["brain_read", "chat"]));
+
+    // Stored with the far-future sentinel in both device_grants and device_tokens.
+    let grant_exp: i64 = db
+        .query_row(
+            "SELECT expires_at FROM device_grants WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let token_exp: i64 = db
+        .query_row(
+            "SELECT expires_at FROM device_tokens WHERE grant_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(grant_exp, server_auth::service::NEVER_EXPIRES_AT);
+    assert_eq!(token_exp, server_auth::service::NEVER_EXPIRES_AT);
+
+    // Listing marks it with expiresAt: null, never: true, shows lastUsedAt, and never leaks token.
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains(&token) && !list.body.contains("nvs_"));
+    let items = list.json()["tokens"].as_array().cloned().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], id);
+    assert_eq!(items[0]["expiresAt"], Value::Null);
+    assert_eq!(items[0]["never"], json!(true));
+    assert!(items[0]["lastUsedAt"].is_i64() || items[0]["lastUsedAt"].is_u64());
+
+    // Insert an already-expired service token and verify the list sweep removes only the expired one.
+    db.execute(
+        "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?1,'service:expired-tok:chat',1,1,2,'127.0.0.1','Synthetic')",
+        [ADMIN],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','access',1,2)",
+        [hex("nvs_expired_tok")],
+    )
+    .unwrap();
+    let after_sweep = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(after_sweep.status, 200, "{}", after_sweep.body);
+    let swept_items = after_sweep.json()["tokens"].as_array().cloned().unwrap();
+    assert_eq!(swept_items.len(), 1);
+    assert_eq!(swept_items[0]["id"], id);
+
+    // Auth path accepts the never-expire token on its scoped route, denies outside scopes.
+    assert!(passed(
+        &status(addr, "GET", "/api/brain/pages/Garden", &token, "").await
+    ));
+    assert!(is_forbidden(
+        &status(addr, "GET", "/api/admin/users", &token, "").await
+    ));
+
+    // Privilege persistence denied: the never-expire nvs_ token itself cannot mint another token (403).
+    let self_mint = status(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &token,
+        &json!({"label": "self-mint-never", "scopes": ["chat"], "days": "never"}).to_string(),
+    )
+    .await;
+    assert_eq!(self_mint.status, 403, "{}", self_mint.body);
+    assert!(!self_mint.body.contains("nvs_"), "{}", self_mint.body);
+
+    // GET /api/auth/devices excludes real service tokens and never leaks the 8640000000000000 sentinel.
+    let devices = send(
+        addr,
+        "GET",
+        "/api/auth/devices",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(devices.status, 200, "{}", devices.body);
+    assert!(
+        !devices.body.contains("8640000000000000"),
+        "{}",
+        devices.body
+    );
+    assert!(!devices.body.contains(&id), "{}", devices.body);
+    assert!(devices.body.contains("qa-device-grant"), "{}", devices.body);
+
+    // DELETE /api/auth/devices/<service-id> refuses with a pointer to /api/admin/service-tokens
+    // and leaves the service token live without recording device.revoke.
+    let del_via_devices = send(
+        addr,
+        "DELETE",
+        &format!("/api/auth/devices/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(del_via_devices.status, 400, "{}", del_via_devices.body);
+    assert!(
+        del_via_devices.body.contains("/api/admin/service-tokens"),
+        "{}",
+        del_via_devices.body
+    );
+    assert!(passed(
+        &status(addr, "GET", "/api/brain/pages/Garden", &token, "").await
+    ));
+    let device_revoke_audits: i64 = db
+        .query_row(
+            "SELECT count(*) FROM audit_events WHERE action='device.revoke'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(device_revoke_audits, 0);
+
+    // Also verify workspace:hermes supports days: "never".
+    let hermes_create = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"label": "hermes-never", "scopes": ["workspace:hermes"], "days": "never"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(hermes_create.status, 201, "{}", hermes_create.body);
+    assert_eq!(hermes_create.json()["expiresAt"], Value::Null);
+    assert_eq!(hermes_create.json()["never"], json!(true));
+
+    // Revoking takes effect immediately: next request gets 401.
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!((del.status, del.json()), (200, json!({"ok": true})));
+    let after = status(addr, "GET", "/api/brain/pages/Garden", &token, "").await;
+    assert_eq!(after.status, 401, "{}", after.body);
+
+    // Audit records never=true and days="never" without the token secret.
+    let audit: Vec<String> = db
+        .prepare("SELECT detail FROM audit_events WHERE action='service_token.create'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(audit.iter().any(|a| a.contains("novie-ops")
+        && a.contains(r#""days":"never""#)
+        && a.contains(r#""never":true"#)));
+    assert!(audit
+        .iter()
+        .all(|a| !a.contains(&token) && !a.contains("nvs_")));
 }

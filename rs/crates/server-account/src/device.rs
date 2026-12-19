@@ -941,7 +941,7 @@ pub fn account(
             ));
         }
         if p == "/api/auth/logout" && m == "POST" {
-            revoke(
+            let _ = revoke(
                 acct,
                 &authn.user.id,
                 grant_id,
@@ -1080,7 +1080,14 @@ pub fn account(
     if p == "/api/auth/devices" && m == "GET" {
         let list = acct.writer.write(|tx| {
             purge_grants(tx, now)?;
-            rows_js(&tx.reader(), "SELECT id,client_name AS clientName,created_at AS createdAt,last_used_at AS lastUsedAt,expires_at AS expiresAt,ip,user_agent AS userAgent FROM device_grants WHERE user_id=?1 AND expires_at>?2 ORDER BY last_used_at DESC", (uid, now))
+            rows_js(
+                &tx.reader(),
+                &format!(
+                    "SELECT id,client_name AS clientName,created_at AS createdAt,last_used_at AS lastUsedAt,expires_at AS expiresAt,ip,user_agent AS userAgent FROM device_grants WHERE user_id=?1 AND expires_at>?2 AND NOT {} ORDER BY last_used_at DESC",
+                    server_auth::service::REAL_GRANT_SQL
+                ),
+                (uid, now),
+            )
         })?;
         let list = list
             .into_iter()
@@ -1102,11 +1109,19 @@ pub fn account(
         if m == "DELETE" {
             let hex32 =
                 id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-            let done = hex32 && revoke(acct, uid, id, uid, "settings", now)?;
-            return Ok(Some(if done {
-                Reply::json(200, &JValue::obj([("ok", JValue::from(true))])).into()
-            } else {
-                Reply::error(404, "not found").into()
+            if !hex32 {
+                return Ok(Some(Reply::error(404, "not found").into()));
+            }
+            return Ok(Some(match revoke(acct, uid, id, uid, "settings", now)? {
+                RevokeOutcome::Revoked => {
+                    Reply::json(200, &JValue::obj([("ok", JValue::from(true))])).into()
+                }
+                RevokeOutcome::ServiceToken => Reply::error(
+                    400,
+                    "service tokens must be revoked via /api/admin/service-tokens",
+                )
+                .into(),
+                RevokeOutcome::NotFound => Reply::error(404, "not found").into(),
             }));
         }
     }
@@ -1163,7 +1178,16 @@ fn pending(acct: &Account, user_code: &JValue, now: i64) -> Result<Option<Pendin
     ))
 }
 
+enum RevokeOutcome {
+    Revoked,
+    NotFound,
+    ServiceToken,
+}
+
 /// device-auth.cjs `revoke(userId, grantId, actorId, reason)`.
+/// Real service grants (`REAL_GRANT_SQL`) are managed exclusively via `/api/admin/service-tokens`
+/// so they are never revoked through `/api/auth/devices/<id>` (which would skip `service_token.revoke`
+/// auditing and `hermes_limits.forget_grants()`).
 fn revoke(
     acct: &Account,
     uid: &str,
@@ -1171,16 +1195,28 @@ fn revoke(
     actor: &str,
     reason: &str,
     now: i64,
-) -> Result<bool, Fault> {
+) -> Result<RevokeOutcome, Fault> {
     Ok(acct.writer.write(|tx| {
         let row = tx.reader().row(
-            "SELECT id, client_name FROM device_grants WHERE id=?1 AND user_id=?2",
+            &format!(
+                "SELECT id, client_name, ({}) AS is_service FROM device_grants WHERE id=?1 AND user_id=?2",
+                server_auth::service::REAL_GRANT_SQL
+            ),
             (grant, uid),
-            |x| Ok((x.get::<_, String>(0)?, x.get::<_, String>(1)?)),
+            |x| {
+                Ok((
+                    x.get::<_, String>(0)?,
+                    x.get::<_, String>(1)?,
+                    x.get::<_, i64>(2)? != 0,
+                ))
+            },
         )?;
-        let Some((id, client_name)) = row else {
-            return Ok(false);
+        let Some((id, client_name, is_service)) = row else {
+            return Ok(RevokeOutcome::NotFound);
         };
+        if is_service {
+            return Ok(RevokeOutcome::ServiceToken);
+        }
         tx.execute(
             "DELETE FROM device_grants WHERE id=?1 AND user_id=?2",
             (&id, uid),
@@ -1197,7 +1233,7 @@ fn revoke(
             ]),
             now,
         )?;
-        Ok(true)
+        Ok(RevokeOutcome::Revoked)
     })?)
 }
 
@@ -1381,6 +1417,8 @@ mod issuance_tests {
         f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'named-grant','refresh',?2,?3)",(util::digest("nvr_named"),T0,T0+60_000))?;
         f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('real-grant',?1,'service:real:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
         f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'real-grant','access',?2,?3)",(util::digest("nvs_real"),T0,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('never-grant',?1,'service:never:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,server_auth::service::NEVER_EXPIRES_AT))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'never-grant','access',?2,?3)",(util::digest("nvs_never"),T0,server_auth::service::NEVER_EXPIRES_AT))?;
         f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('plain-grant',?1,'Synthetic',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
         f.acct
             .writer
@@ -1390,7 +1428,93 @@ mod issuance_tests {
             .prepare("SELECT id FROM device_grants ORDER BY id")?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        assert_eq!(left, vec!["real-grant".to_string()]);
+        assert_eq!(
+            left,
+            vec!["never-grant".to_string(), "real-grant".to_string()]
+        );
+        // 100 years later: real-grant expires and is purged, while never-grant survives.
+        f.acct
+            .writer
+            .write(|tx| purge_grants(tx, T0 + 100 * 365 * 86_400_000))?;
+        let far_left: Vec<String> = f
+            .node
+            .prepare("SELECT id FROM device_grants ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(far_left, vec!["never-grant".to_string()]);
+        Ok(())
+    }
+    #[test]
+    fn devices_endpoint_excludes_real_service_grants_and_refuses_revoking_them() -> Result<(), Error>
+    {
+        let mut f = fixture()?;
+        let never_id = "0123456789abcdef0123456789abcdef";
+        let timed_id = "fedcba9876543210fedcba9876543210";
+        let spoof_id = "11111111111111111111111111111111";
+        let plain_id = "22222222222222222222222222222222";
+        // Real never-expiring and day-based service grants (no refresh token).
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,'service:never:chat',?3,?3,?4,'127.0.0.1','Synthetic')",(never_id,UID,T0,server_auth::service::NEVER_EXPIRES_AT))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'access',?3,?4)",(util::digest("nvs_never_dev"),never_id,T0,server_auth::service::NEVER_EXPIRES_AT))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,'service:timed:chat',?3,?3,?4,'127.0.0.1','Synthetic')",(timed_id,UID,T0,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'access',?3,?4)",(util::digest("nvs_timed_dev"),timed_id,T0,T0+90*86_400_000))?;
+        // Device-flow grant spoofed as service:... (has a refresh token) and an ordinary device grant.
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,'service:spoof:chat',?3,?3,?4,'127.0.0.1','Synthetic')",(spoof_id,UID,T0,T0+30*86_400_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'refresh',?3,?4)",(util::digest("nvr_spoof_dev"),spoof_id,T0,T0+30*86_400_000))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,'Desktop App',?3,?3,?4,'127.0.0.1','Synthetic')",(plain_id,UID,T0,T0+30*86_400_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'refresh',?3,?4)",(util::digest("nvr_plain_dev"),plain_id,T0,T0+30*86_400_000))?;
+
+        // GET /api/auth/devices returns only the non-service device grants, never the sentinel.
+        f.req.method = "GET".into();
+        f.req.creds.method = "GET".into();
+        f.req.path = "/api/auth/devices".into();
+        f.req.creds.cookie =
+            Some("cowork_session=synthetic-session; cowork_csrf=synthetic-csrf".into());
+        f.req.creds.csrf = Some("synthetic-csrf".into());
+        let Outcome::Reply(list_reply) = f.acct.handle(&f.req, T0) else {
+            return Err("expected reply from GET /api/auth/devices".into());
+        };
+        assert_eq!(list_reply.status, 200);
+        let list_body = list_reply.body;
+        assert!(!list_body.contains("8640000000000000"), "{list_body}");
+        assert!(!list_body.contains(never_id), "{list_body}");
+        assert!(!list_body.contains(timed_id), "{list_body}");
+        assert!(list_body.contains(spoof_id), "{list_body}");
+        assert!(list_body.contains(plain_id), "{list_body}");
+
+        // DELETE /api/auth/devices/<service-id> refuses with 400 pointing to /api/admin/service-tokens.
+        f.req.method = "DELETE".into();
+        f.req.creds.method = "DELETE".into();
+        f.req.path = format!("/api/auth/devices/{never_id}");
+        let Outcome::Reply(del_svc) = f.acct.handle(&f.req, T0) else {
+            return Err("expected reply from DELETE /api/auth/devices/<service>".into());
+        };
+        assert_eq!(del_svc.status, 400);
+        let del_svc_body = del_svc.body;
+        assert!(
+            del_svc_body.contains("/api/admin/service-tokens"),
+            "{del_svc_body}"
+        );
+        assert_eq!(count(&f, "audit_events")?, 0);
+        let still_there: i64 = f.node.query_row(
+            "SELECT count(*) FROM device_grants WHERE id IN (?1, ?2)",
+            (never_id, timed_id),
+            |r| r.get(0),
+        )?;
+        assert_eq!(still_there, 2);
+
+        // DELETE /api/auth/devices/<plain-device-id> still succeeds and audits device.revoke.
+        f.req.path = format!("/api/auth/devices/{plain_id}");
+        let Outcome::Reply(del_plain) = f.acct.handle(&f.req, T0) else {
+            return Err("expected reply from DELETE /api/auth/devices/<plain>".into());
+        };
+        assert_eq!(del_plain.status, 200);
+        assert_eq!(count(&f, "audit_events")?, 1);
+        let remaining: i64 = f.node.query_row(
+            "SELECT count(*) FROM device_grants WHERE id=?1",
+            [plain_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(remaining, 0);
         Ok(())
     }
     #[test]
