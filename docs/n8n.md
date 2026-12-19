@@ -85,8 +85,10 @@ What a scope does and does not cover:
 - **Create (administrator, signed-in browser session only).** `POST /api/admin/service-tokens` with
   `{"label":"n8n","scopes":["chat","agent","brain_read"],"days":90}` and the usual `X-CSRF-Token` header. The
   `201` answer carries the token (`nvs_...`) once, in the body only; copy it into the node's "Noevia API"
-  credential. At most 5 per account, `label` is `a-z0-9-` (1 to 32), `days` is at most 90 (the default).
-- **List.** `GET /api/admin/service-tokens`: `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt`.
+  credential. At most 5 per account, `label` is `a-z0-9-` (1 to 32), `days` is at most 90 (the default), or
+  `"never"` for a non-expiring administrator token (revocation still takes effect immediately).
+- **List.** `GET /api/admin/service-tokens`: `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt`
+  (`null` for non-expiring tokens), `never`.
 - **Revoke.** `DELETE /api/admin/service-tokens/<id>`; the next call is `401`.
 - **Rotate every 90 days.** Make a new token, replace it in the n8n credential, revoke the old one.
 - It works whether or not the **nativeClientAuth** switch is on. Its calls count against the account that made it.

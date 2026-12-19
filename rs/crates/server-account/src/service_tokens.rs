@@ -9,6 +9,10 @@
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
+//! Administrators may pass `"days": "never"` on `POST /api/admin/service-tokens` to mint a
+//! non-expiring token (stored as `server_auth::service::NEVER_EXPIRES_AT` and reported as
+//! `expiresAt: null, never: true`). Revocation via `DELETE` still takes effect immediately.
+//!
 //! The token is returned once and never stored, logged or audited; only its digest is kept.
 
 use crate::users::{audit, rows_js};
@@ -68,7 +72,7 @@ pub(crate) fn handle(
     let uid = authn.user.id.as_str();
     if p == PATH {
         return match m {
-            "POST" => create(acct, req, uid, now),
+            "POST" => create(acct, req, authn, now),
             "GET" => list(acct, uid, now),
             _ => reply(Reply::error(405, "method not allowed")),
         };
@@ -167,6 +171,22 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
                                 ),
                             ]
                         }
+                        ("expiresAt", _) => {
+                            let never = v.as_num().is_some_and(|n| {
+                                n.is_finite() && n >= service::NEVER_EXPIRES_AT as f64
+                            });
+                            if never {
+                                vec![
+                                    ("expiresAt".to_string(), JValue::Null),
+                                    ("never".to_string(), JValue::Bool(true)),
+                                ]
+                            } else {
+                                vec![
+                                    ("expiresAt".to_string(), v),
+                                    ("never".to_string(), JValue::Bool(false)),
+                                ]
+                            }
+                        }
                         _ => vec![(k, v)],
                     })
                     .collect(),
@@ -180,7 +200,18 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
     ))
 }
 
-fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
+enum Expiry {
+    Days(i64),
+    Never,
+}
+
+fn create(
+    acct: &Account,
+    req: &Request,
+    authn: &Identity,
+    now: i64,
+) -> Result<Option<Outcome>, Fault> {
+    let uid = authn.user.id.as_str();
     let body = read_object(req)?;
     let Some(label) = body.get("label").as_str().filter(|l| service::label_ok(l)) else {
         return reply(Reply::error(
@@ -229,16 +260,31 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     } else {
         MAX_DAYS
     };
-    let days = match body.get("days") {
-        JValue::Undefined | JValue::Null => longest,
+    let expiry = match body.get("days") {
+        JValue::Undefined | JValue::Null => Expiry::Days(longest),
+        JValue::Str(s) if s == "never" => {
+            if authn.account_role != Role::Admin {
+                return reply(Reply::error(403, "administrator required"));
+            }
+            Expiry::Never
+        }
         other => match other.as_num() {
-            Some(n) if n.is_finite() && n >= 1.0 => (n.floor() as i64).min(longest),
-            _ => return reply(Reply::error(400, "days must be a number of at least 1")),
+            Some(n) if n.is_finite() && n >= 1.0 => Expiry::Days((n.floor() as i64).min(longest)),
+            _ => {
+                return reply(Reply::error(
+                    400,
+                    "days must be a number of at least 1, or \"never\"",
+                ));
+            }
         },
     };
+    let never = matches!(expiry, Expiry::Never);
     let token = format!("{SERVICE_PREFIX}{}", util::random_token(32));
     let grant = util::random_hex(16);
-    let expires = now + days * DAY_MS;
+    let expires = match expiry {
+        Expiry::Days(days) => now + days * DAY_MS,
+        Expiry::Never => service::NEVER_EXPIRES_AT,
+    };
     let name = service::client_name(label, &scopes);
     let same_label = format!("{SERVICE_CLIENT_PREFIX}{label}:");
     let ua = util::slice16(&req.user_agent, 300);
@@ -288,7 +334,14 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
                     "ownerClass",
                     JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
                 ),
-                ("days", JValue::Num(days as f64)),
+                (
+                    "days",
+                    match expiry {
+                        Expiry::Days(days) => JValue::Num(days as f64),
+                        Expiry::Never => JValue::from("never"),
+                    },
+                ),
+                ("never", JValue::Bool(never)),
             ]),
             now,
         )?;
@@ -297,13 +350,26 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     if let Err((status, message)) = made {
         return reply(Reply::error(status, message));
     }
+    if never {
+        let scope_list: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
+        eprintln!(
+            "service_token: minted non-expiring token label={label} scopes={}",
+            scope_list.join("+")
+        );
+    }
+    let expires_json = if never {
+        JValue::Null
+    } else {
+        JValue::Num(expires as f64)
+    };
     reply(Reply::json(
         201,
         &JValue::obj([
             ("id", JValue::from(grant.as_str())),
             ("label", JValue::from(label)),
             ("token", JValue::from(token)),
-            ("expiresAt", JValue::Num(expires as f64)),
+            ("expiresAt", expires_json),
+            ("never", JValue::Bool(never)),
             ("scopes", scope_names(&scopes)),
             (
                 "ownerClass",
@@ -311,4 +377,246 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             ),
         ]),
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::{Body, DavEnv, Settings};
+    use server_auth::{AuthConfig, Authenticator, Creds, PublicUser};
+    use server_store::rusqlite::Connection;
+    use server_store::{db_path, RustAuth, Writer};
+    use std::sync::Arc;
+
+    const SCHEMA: &str = include_str!("../../server-store/tests/fixtures/node-schema.sql");
+    const T0: i64 = 1_800_000_000_000;
+    const ADMIN_ID: &str = "admin-1";
+    const MEMBER_ID: &str = "member-1";
+    const ORIGIN: &str = "http://127.0.0.1";
+
+    struct Fx {
+        _dir: tempfile::TempDir,
+        db: Connection,
+        acct: Account,
+    }
+
+    fn fx() -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(db_path(dir.path())).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        for (id, role) in [(ADMIN_ID, "admin"), (MEMBER_ID, "member")] {
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'QA',?2,'x',?1,1,1)",
+                (id, role),
+            )
+            .unwrap();
+        }
+        let writer = Arc::new(Writer::open(dir.path(), RustAuth::owned()).unwrap());
+        let auth = Arc::new(Authenticator::new(AuthConfig {
+            public_origin: ORIGIN.into(),
+            additional_origins: vec![],
+            legacy_token: String::new(),
+            legacy_compat: false,
+            trust_proxy: true,
+            native_client_auth_env: None,
+            origin_from_settings: false,
+        }));
+        let settings = Settings {
+            public_origin: ORIGIN.into(),
+            webauthn_rp_id: String::new(),
+            trust_proxy: true,
+            data_dir: dir.path().to_owned(),
+            dav_available: false,
+            dav: DavEnv::default(),
+        };
+        let acct = Account::new(writer, auth, settings, RustAuth::owned(), T0);
+        Fx {
+            _dir: dir,
+            db,
+            acct,
+        }
+    }
+
+    fn session_id(uid: &str, role: Role) -> Identity {
+        Identity {
+            user: PublicUser {
+                id: uid.to_string(),
+                username: uid.to_string(),
+                display_name: "QA".to_string(),
+                role,
+                disabled: false,
+                diary_enabled: false,
+                onboarded: true,
+            },
+            account_role: role,
+            credential: Credential::Session {
+                id_hash: "sess".to_string(),
+                csrf_hash: "csrf".to_string(),
+                credential_epoch: Some(0),
+            },
+        }
+    }
+
+    fn req(method: &str, path: &str, body: &str) -> Request {
+        Request {
+            method: method.to_string(),
+            path: path.to_string(),
+            creds: Creds {
+                method: method.to_string(),
+                origin: Some(ORIGIN.into()),
+                cookie: None,
+                csrf: Some("csrf".into()),
+                sec_fetch_site: Some("same-origin".into()),
+                authorization: None,
+            },
+            user_agent: "Synthetic".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            content_type: "application/json".to_string(),
+            body: Body {
+                bytes: body.as_bytes().to_vec(),
+                over: false,
+            },
+        }
+    }
+
+    fn reply_of(out: Result<Option<Outcome>, Fault>) -> (u16, serde_json::Value) {
+        let Some(Outcome::Reply(r)) = out.unwrap() else {
+            panic!("expected reply");
+        };
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap_or(serde_json::Value::Null);
+        (r.status, v)
+    }
+
+    #[test]
+    fn never_expire_survives_sweep_and_counts_toward_limit() {
+        let f = fx();
+        let admin = session_id(ADMIN_ID, Role::Admin);
+        let member = session_id(MEMBER_ID, Role::Member);
+
+        // Member is refused with 403.
+        let (st, _) = reply_of(handle(
+            &f.acct,
+            &req(
+                "POST",
+                PATH,
+                r#"{"label":"nope","scopes":["chat"],"days":"never"}"#,
+            ),
+            &member,
+            T0,
+        ));
+        assert_eq!(st, 403);
+
+        // Mint one never-expire token and one 1-day token as admin.
+        let (st, never_tok) = reply_of(handle(
+            &f.acct,
+            &req(
+                "POST",
+                PATH,
+                r#"{"label":"novie-main","scopes":["inference:local","inference:owner"],"days":"never"}"#,
+            ),
+            &admin,
+            T0,
+        ));
+        assert_eq!(st, 201, "{never_tok}");
+        assert_eq!(never_tok["expiresAt"], serde_json::Value::Null);
+        assert_eq!(never_tok["never"], serde_json::json!(true));
+        let never_id = never_tok["id"].as_str().unwrap().to_string();
+        let never_secret = never_tok["token"].as_str().unwrap().to_string();
+
+        let (st, short_tok) = reply_of(handle(
+            &f.acct,
+            &req(
+                "POST",
+                PATH,
+                r#"{"label":"short","scopes":["chat"],"days":1}"#,
+            ),
+            &admin,
+            T0,
+        ));
+        assert_eq!(st, 201, "{short_tok}");
+        assert_eq!(short_tok["never"], serde_json::json!(false));
+        assert_eq!(short_tok["expiresAt"].as_i64(), Some(T0 + DAY_MS));
+
+        // 100 years later: list() sweeps the expired short token and keeps the never-expire token.
+        let far_future = T0 + 100 * 365 * DAY_MS;
+        let (st, listed) = reply_of(handle(&f.acct, &req("GET", PATH, ""), &admin, far_future));
+        assert_eq!(st, 200);
+        let tokens = listed["tokens"].as_array().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0]["id"], never_id);
+        assert_eq!(tokens[0]["expiresAt"], serde_json::Value::Null);
+        assert_eq!(tokens[0]["never"], serde_json::json!(true));
+
+        // Audit log records never=true, days="never", label, scopes, and never the secret.
+        let audit_detail: String = f
+            .db
+            .query_row(
+                "SELECT detail FROM audit_events WHERE action='service_token.create' AND detail LIKE '%novie-main%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(audit_detail.contains(r#""days":"never""#), "{audit_detail}");
+        assert!(audit_detail.contains(r#""never":true"#), "{audit_detail}");
+        assert!(!audit_detail.contains(&never_secret));
+        assert!(!audit_detail.contains("nvs_"));
+
+        // Never-expire tokens still count toward MAX_PER_ACCOUNT (including workspace:hermes).
+        for i in 1..5 {
+            let body = if i == 4 {
+                format!(r#"{{"label":"hermes-{i}","scopes":["workspace:hermes"],"days":"never"}}"#)
+            } else {
+                format!(r#"{{"label":"tok-{i}","scopes":["chat"],"days":"never"}}"#)
+            };
+            let (st, v) = reply_of(handle(
+                &f.acct,
+                &req("POST", PATH, &body),
+                &admin,
+                far_future,
+            ));
+            assert_eq!(st, 201, "{v}");
+            assert_eq!(v["expiresAt"], serde_json::Value::Null);
+            assert_eq!(v["never"], serde_json::json!(true));
+        }
+        let (st, _) = reply_of(handle(
+            &f.acct,
+            &req(
+                "POST",
+                PATH,
+                r#"{"label":"sixth","scopes":["chat"],"days":"never"}"#,
+            ),
+            &admin,
+            far_future,
+        ));
+        assert_eq!(st, 409);
+
+        // Revoking removes the never-expire grant and its token immediately and frees a slot.
+        let (st, _) = reply_of(handle(
+            &f.acct,
+            &req("DELETE", &format!("{PATH}/{never_id}"), ""),
+            &admin,
+            far_future,
+        ));
+        assert_eq!(st, 200);
+        let remaining_tokens: i64 =
+            f.db.query_row(
+                "SELECT count(*) FROM device_tokens WHERE grant_id=?1",
+                [&never_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_tokens, 0);
+        let (st, _) = reply_of(handle(
+            &f.acct,
+            &req(
+                "POST",
+                PATH,
+                r#"{"label":"sixth","scopes":["chat"],"days":"never"}"#,
+            ),
+            &admin,
+            far_future,
+        ));
+        assert_eq!(st, 201);
+    }
 }

@@ -31,6 +31,10 @@ export function isOwnerToken(token: Pick<ServiceToken, 'scopes' | 'ownerClass'>)
   return token.ownerClass === true || hasOwnerScope(token.scopes);
 }
 
+export function isNeverExpiring(token: Pick<ServiceToken, 'expiresAt' | 'never'>): boolean {
+  return token.never === true || token.expiresAt === null;
+}
+
 export function parseDays(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^[0-9]+$/.test(trimmed)) return null;
@@ -52,13 +56,14 @@ export type ServiceTokenValidationError =
   | 'days';
 
 export type ValidateCreateResult =
-  | { ok: true; label: string; scopes: ServiceTokenScope[]; days: number }
+  | { ok: true; label: string; scopes: ServiceTokenScope[]; days: number | 'never' }
   | { ok: false; code: ServiceTokenValidationError };
 
 export function validateCreateToken(input: {
   rawLabel: string;
   selectedScopes: ReadonlySet<ServiceTokenScope>;
   rawDays: string;
+  neverExpires?: boolean;
   existingLabels: readonly string[];
 }): ValidateCreateResult {
   if (input.existingLabels.length >= SERVICE_TOKEN_MAX) return { ok: false, code: 'limit' };
@@ -68,6 +73,9 @@ export function validateCreateToken(input: {
   const scopes = orderedScopes(input.selectedScopes);
   if (scopes.length === 0) return { ok: false, code: 'scopes' };
   if (!ownerScopeSatisfied(scopes)) return { ok: false, code: 'ownerRequiresInference' };
+  if (input.neverExpires) {
+    return { ok: true, label, scopes, days: 'never' };
+  }
   const days = parseDays(input.rawDays);
   if (days === null) return { ok: false, code: 'days' };
   return { ok: true, label, scopes, days };

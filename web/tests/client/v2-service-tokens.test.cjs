@@ -335,3 +335,95 @@ test('members do not see Service tokens in Settings and direct pane renders noth
     assert.equal(d.requests.filter((r) => r.url.includes('service-tokens')).length, 0, 'member makes zero service-tokens requests');
   });
 });
+
+test('service-tokens model and pane support never-expiring tokens with warning and badge', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/service-tokens-model.ts');
+  assert.equal(m.isNeverExpiring({ expiresAt: null, never: true }), true);
+  assert.equal(m.isNeverExpiring({ expiresAt: null, never: false }), true);
+  assert.equal(m.isNeverExpiring({ expiresAt: NOW + DAY, never: false }), false);
+  assert.deepEqual(
+    m.validateCreateToken({
+      rawLabel: 'novie-perm',
+      selectedScopes: new Set(['inference:local']),
+      rawDays: '',
+      neverExpires: true,
+      existingLabels: [],
+    }),
+    { ok: true, label: 'novie-perm', scopes: ['inference:local'], days: 'never' },
+  );
+
+  const tokens = [
+    {
+      id: '33333333333333333333333333333333',
+      label: 'qa-permanent',
+      scopes: ['inference:local', 'inference:owner'],
+      ownerClass: true,
+      createdAt: NOW - 5 * DAY,
+      lastUsedAt: NOW - 120000,
+      expiresAt: null,
+      never: true,
+    },
+  ];
+  const posted = [];
+  await withDom(server, {
+    role: 'admin',
+    handler: (rel, method, body) => {
+      if (rel === '/api/admin/service-tokens' && method === 'GET') {
+        return { tokens: [...tokens] };
+      }
+      if (rel === '/api/admin/service-tokens' && method === 'POST') {
+        posted.push(body);
+        const created = {
+          id: '44444444444444444444444444444444',
+          label: body.label,
+          scopes: [...body.scopes].sort(),
+          ownerClass: body.scopes.includes('inference:owner'),
+          createdAt: NOW,
+          lastUsedAt: NOW,
+          expiresAt: body.days === 'never' ? null : NOW + body.days * DAY,
+          never: body.days === 'never',
+        };
+        tokens.push(created);
+        return json({ ...created, token: 'nvs_qa_never_secret_123' }, 201);
+      }
+      return undefined;
+    },
+  }, async (d) => {
+    await mountPane(d, 'admin');
+
+    // Existing never-expire token shows the Never expires badge, Never in Expires, and last-used.
+    const existingRow = d.q('[data-service-token-row="qa-permanent"]');
+    assert.ok(existingRow, 'never-expire row renders');
+    assert.ok(existingRow.querySelector('[data-never-expires-badge]'), 'row shows Never expires badge');
+    assert.ok(existingRow.textContent.includes('Never'), 'row shows Never expiry');
+    assert.ok(existingRow.textContent.includes('Last used'), 'row shows Last used');
+
+    // Checking Never expires disables days input and displays warning.
+    const daysInput = d.q('#service-token-days');
+    const neverBox = d.q('[data-service-token-never]');
+    assert.ok(neverBox, 'Never expires checkbox renders');
+    assert.equal(daysInput.disabled, false);
+    assert.equal(d.q('[data-service-token-never-warning]'), null);
+
+    await d.click(neverBox);
+    assert.equal(daysInput.disabled, true, 'days input disabled when Never expires checked');
+    const warning = d.q('[data-service-token-never-warning]');
+    assert.ok(warning, 'warning line renders when Never expires checked');
+    assert.ok(warning.textContent.includes('revoke'), 'warning mentions revocation');
+
+    // Submitting sends days: "never" and renders once card with Never expires badge.
+    await d.setValue(d.q('#service-token-name'), 'novie-agent');
+    const chatBox = d.qa('fieldset label').find((l) => l.querySelector('span.font-mono')?.textContent === 'chat')?.querySelector('input[type="checkbox"]');
+    assert.ok(chatBox, 'chat scope checkbox found');
+    await d.click(chatBox);
+    await d.click(d.q('form button[type="submit"]'));
+    await d.settle();
+
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].days, 'never');
+    const once = d.q('[data-service-token-once]');
+    assert.ok(once, 'show-once card renders');
+    assert.ok(once.querySelector('[data-never-expires-badge]'), 'show-once card marks Never expires');
+    assert.equal(neverBox.checked, false, 'checkbox resets after creation');
+  });
+});

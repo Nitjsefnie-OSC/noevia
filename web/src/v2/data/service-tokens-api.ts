@@ -23,14 +23,16 @@ export interface ServiceToken {
   ownerClass: boolean;
   createdAt: number;
   lastUsedAt: number;
-  expiresAt: number;
+  expiresAt: number | null;
+  never: boolean;
 }
 
 export interface CreatedServiceToken {
   id: string;
   label: string;
   token: string;
-  expiresAt: number;
+  expiresAt: number | null;
+  never: boolean;
   scopes: string[];
   ownerClass: boolean;
 }
@@ -39,7 +41,7 @@ export interface CreateServiceTokenInput {
   label: string;
   /** `workspace:hermes` is minted alone, by the Hermes phone app card; the generic form does not offer it. */
   scopes: ServiceTokenScope[] | ['workspace:hermes'];
-  days: number;
+  days: number | 'never';
 }
 
 interface RawServiceToken {
@@ -50,6 +52,7 @@ interface RawServiceToken {
   createdAt?: unknown;
   lastUsedAt?: unknown;
   expiresAt?: unknown;
+  never?: unknown;
 }
 
 function asScopes(value: unknown): string[] {
@@ -60,10 +63,15 @@ function asTimestamp(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+function asOptionalTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function parseToken(raw: RawServiceToken): ServiceToken | null {
   if (typeof raw?.id !== 'string' || typeof raw?.label !== 'string') return null;
   const scopes = asScopes(raw.scopes);
   const ownerClass = typeof raw.ownerClass === 'boolean' ? raw.ownerClass : scopes.includes('inference:owner');
+  const never = raw.never === true || raw.expiresAt === null;
   return {
     id: raw.id,
     label: raw.label,
@@ -71,7 +79,8 @@ function parseToken(raw: RawServiceToken): ServiceToken | null {
     ownerClass,
     createdAt: asTimestamp(raw.createdAt),
     lastUsedAt: asTimestamp(raw.lastUsedAt),
-    expiresAt: asTimestamp(raw.expiresAt),
+    expiresAt: never ? null : asOptionalTimestamp(raw.expiresAt),
+    never,
   };
 }
 
@@ -86,7 +95,8 @@ export async function createServiceToken(input: CreateServiceTokenInput): Promis
     id: string;
     label: string;
     token: string;
-    expiresAt: number;
+    expiresAt: number | null;
+    never?: unknown;
     scopes?: unknown;
     ownerClass?: unknown;
   }>(
@@ -102,11 +112,13 @@ export async function createServiceToken(input: CreateServiceTokenInput): Promis
   );
   const scopes = asScopes(data.scopes);
   const ownerClass = typeof data.ownerClass === 'boolean' ? data.ownerClass : scopes.includes('inference:owner');
+  const never = data.never === true || data.expiresAt === null;
   return {
     id: data.id,
     label: data.label,
     token: data.token,
-    expiresAt: asTimestamp(data.expiresAt),
+    expiresAt: never ? null : asOptionalTimestamp(data.expiresAt),
+    never,
     scopes,
     ownerClass,
   };

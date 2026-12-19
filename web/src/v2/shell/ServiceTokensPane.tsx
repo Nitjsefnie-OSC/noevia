@@ -21,6 +21,7 @@ import {
   SERVICE_TOKEN_MAX_DAYS,
   SERVICE_TOKEN_MIN_DAYS,
   hasOwnerScope,
+  isNeverExpiring,
   isOwnerToken,
   orderedScopes,
   ownerScopeSatisfied,
@@ -78,6 +79,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
   const [label, setLabel] = useState('');
   const [selectedScopes, setSelectedScopes] = useState<Set<ServiceTokenScope>>(() => new Set());
   const [daysText, setDaysText] = useState(String(SERVICE_TOKEN_DEFAULT_DAYS));
+  const [neverExpires, setNeverExpires] = useState(false);
   const [formError, setFormError] = useState('');
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [created, setCreated] = useState<CreatedServiceToken | null>(null);
@@ -130,6 +132,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       rawLabel: label,
       selectedScopes,
       rawDays: daysText,
+      neverExpires,
       existingLabels: (tokens ?? []).map((x) => x.label),
     });
     if (!check.ok) {
@@ -148,6 +151,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       setLabel('');
       setSelectedScopes(new Set());
       setDaysText(String(SERVICE_TOKEN_DEFAULT_DAYS));
+      setNeverExpires(false);
       setStatus({ ok: true, text: t('account.serviceTokens.createdStatus', { label: made.label }) });
       try {
         const list = await listServiceTokens();
@@ -214,6 +218,11 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                   {t('account.serviceTokens.ownerBadge')}
                 </Badge>
               )}
+              {isNeverExpiring(created) && (
+                <Badge variant="warning" data-never-expires-badge="">
+                  {t('account.serviceTokens.neverExpiresBadge')}
+                </Badge>
+              )}
             </div>
             <Button size="sm" variant="outline" onClick={() => setCreated(null)}>
               {t('common.done')}
@@ -228,11 +237,15 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
               </Badge>
             ))}
           </div>
-          {created.expiresAt > 0 && (
+          {isNeverExpiring(created) ? (
+            <p className="text-xs text-fg-subtle">
+              {t('account.serviceTokens.neverExpiresBadge')}
+            </p>
+          ) : created.expiresAt !== null && created.expiresAt > 0 ? (
             <p className="text-xs text-fg-subtle">
               {t('account.serviceTokens.expiresAt', { when: formatDateTime(created.expiresAt) })}
             </p>
-          )}
+          ) : null}
         </section>
       )}
 
@@ -267,6 +280,11 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                         {t('account.serviceTokens.ownerBadge')}
                       </Badge>
                     )}
+                    {isNeverExpiring(tok) && (
+                      <Badge variant="warning" data-never-expires-badge="">
+                        {t('account.serviceTokens.neverExpiresBadge')}
+                      </Badge>
+                    )}
                   </div>
                   <Button
                     type="button"
@@ -294,7 +312,13 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                   </div>
                   <div className="flex gap-1">
                     <dt>{t('account.serviceTokens.expiresLabel')}</dt>
-                    <dd>{tok.expiresAt > 0 ? formatDateTime(tok.expiresAt) : '—'}</dd>
+                    <dd>
+                      {isNeverExpiring(tok)
+                        ? t('account.serviceTokens.neverExpires')
+                        : tok.expiresAt !== null && tok.expiresAt > 0
+                          ? formatDateTime(tok.expiresAt)
+                          : '—'}
+                    </dd>
                   </div>
                   <div className="flex gap-1">
                     <dt>{t('account.serviceTokens.lastUsedLabel')}</dt>
@@ -368,7 +392,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
             )}
           </fieldset>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <label htmlFor="service-token-days" className="text-xs font-medium text-fg-muted">
               {t('account.serviceTokens.expiryLabel')}
             </label>
@@ -381,19 +405,41 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                 max={SERVICE_TOKEN_MAX_DAYS}
                 step={1}
                 value={daysText}
-                disabled={busy || atLimit}
+                disabled={busy || atLimit || neverExpires}
                 className="w-28"
                 onChange={(e) => {
                   setDaysText(e.target.value);
                   setFormError('');
                 }}
               />
-              <span className="text-xs text-fg-subtle">
-                {expiryPreview
-                  ? t('account.serviceTokens.expiryPreview', { when: expiryPreview, max: String(SERVICE_TOKEN_MAX_DAYS) })
-                  : t('account.serviceTokens.expiryHint', { max: String(SERVICE_TOKEN_MAX_DAYS) })}
-              </span>
+              {!neverExpires && (
+                <span className="text-xs text-fg-subtle">
+                  {expiryPreview
+                    ? t('account.serviceTokens.expiryPreview', { when: expiryPreview, max: String(SERVICE_TOKEN_MAX_DAYS) })
+                    : t('account.serviceTokens.expiryHint', { max: String(SERVICE_TOKEN_MAX_DAYS) })}
+                </span>
+              )}
             </div>
+            <label className="flex min-h-touch cursor-pointer items-center gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                name="neverExpires"
+                data-service-token-never=""
+                checked={neverExpires}
+                disabled={busy || atLimit}
+                onChange={(e) => {
+                  setNeverExpires(e.target.checked);
+                  setFormError('');
+                }}
+                className="size-4 shrink-0 accent-brand"
+              />
+              <span>{t('account.serviceTokens.neverExpiresOption')}</span>
+            </label>
+            {neverExpires && (
+              <p role="note" data-service-token-never-warning="" className="text-xs text-warning">
+                {t('account.serviceTokens.neverExpiresWarning')}
+              </p>
+            )}
           </div>
 
           {atLimit && (

@@ -1381,6 +1381,8 @@ mod issuance_tests {
         f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'named-grant','refresh',?2,?3)",(util::digest("nvr_named"),T0,T0+60_000))?;
         f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('real-grant',?1,'service:real:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
         f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'real-grant','access',?2,?3)",(util::digest("nvs_real"),T0,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('never-grant',?1,'service:never:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,server_auth::service::NEVER_EXPIRES_AT))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'never-grant','access',?2,?3)",(util::digest("nvs_never"),T0,server_auth::service::NEVER_EXPIRES_AT))?;
         f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('plain-grant',?1,'Synthetic',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
         f.acct
             .writer
@@ -1390,7 +1392,20 @@ mod issuance_tests {
             .prepare("SELECT id FROM device_grants ORDER BY id")?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        assert_eq!(left, vec!["real-grant".to_string()]);
+        assert_eq!(
+            left,
+            vec!["never-grant".to_string(), "real-grant".to_string()]
+        );
+        // 100 years later: real-grant expires and is purged, while never-grant survives.
+        f.acct
+            .writer
+            .write(|tx| purge_grants(tx, T0 + 100 * 365 * 86_400_000))?;
+        let far_left: Vec<String> = f
+            .node
+            .prepare("SELECT id FROM device_grants ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(far_left, vec!["never-grant".to_string()]);
         Ok(())
     }
     #[test]

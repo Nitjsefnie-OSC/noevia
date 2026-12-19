@@ -3,6 +3,7 @@ import { Button } from '../components/ui/button';
 import type { ServiceToken } from '../data/service-tokens-api';
 import { plainError } from '../lib/errors';
 import { HERMES_APP_DAYS, hermesGateway, isHermesAppToken } from '../lib/hermes-app-model';
+import { isNeverExpiring } from '../lib/service-tokens-model';
 import { Confirm, SecretRow } from './DevicesPane';
 import type { useHermesApp } from './use-hermes-app';
 import '../i18n/account';
@@ -81,7 +82,11 @@ export function HermesAppCard({
               <span className="min-w-0 flex-1">
                 <span className="block break-all text-sm font-medium text-fg">{tok.label}</span>
                 <span className="block text-xs text-fg-subtle">
-                  {t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })}
+                  {isNeverExpiring(tok)
+                    ? t('account.serviceTokens.neverExpiresBadge')
+                    : tok.expiresAt !== null && tok.expiresAt > 0
+                      ? t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })
+                      : '—'}
                 </span>
               </span>
               <Button
