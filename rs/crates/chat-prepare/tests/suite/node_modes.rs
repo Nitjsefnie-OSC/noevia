@@ -566,6 +566,89 @@ fn to_question<'a>(m: &mut Modes<'a>) {
     assert_eq!(m.step(Reply::Value(Ok(sens))), Step::Ask(Seam::OpenStream));
 }
 
+/// chat.cjs `hardLocal = diaryScope || ...`, `diaryScope` = `isDiaryScope`: a space that starts `diary` in any case, or a chat id
+/// `diary-` / `diary_` in any case, is a Diary turn (so the turn is local, flag `diary`); any other turn asks the sensitivity rule.
+#[test]
+fn a_diary_space_or_chat_in_any_case_is_hard_local() {
+    let history = JValue::Arr(vec![]);
+    let names = vec!["qa.txt".to_string()];
+    let run = |space: JValue, chat: JValue| {
+        let turn = ModesTurn {
+            wants_auto: true,
+            project: &JValue::Null,
+            list_project: false,
+            chat_id: &chat,
+            space_id: &space,
+            message: "QA",
+            attachments: Some(&names),
+            history: &history,
+            compact_only: false,
+            default_provider_id: "default",
+            diary_project_id: "qa-diary",
+            user: true,
+            open_choice: false,
+        };
+        let mut m = Modes::new(turn);
+        let cloud = JValue::obj([("providerId", s("qa-cloud")), ("smart", s("qa-smart"))]);
+        let settings = JValue::obj([
+            ("mode", s("hybrid")),
+            ("whenSensitive", s("ask")),
+            ("cloud", cloud),
+        ]);
+        let row = JValue::obj([("id", s("qa-cloud")), ("baseUrl", s("http://qa.invalid"))]);
+        let mut reply = Reply::Start;
+        for _ in 0..40 {
+            let step = m.step(reply);
+            reply = match step {
+                Step::Ask(Seam::Enabled) => Reply::Value(Ok(JValue::Bool(true))),
+                Step::Ask(Seam::Settings) => Reply::Value(Ok(settings.clone())),
+                Step::Ask(Seam::ChatList(_)) => Reply::Value(Ok(JValue::Arr(vec![]))),
+                Step::Ask(Seam::Provider(_)) => Reply::Value(Ok(row.clone())),
+                Step::Ask(Seam::AutoRoles) => {
+                    Reply::Value(Ok(JValue::obj([("fast", s("qa-fast"))])))
+                }
+                Step::Ask(Seam::PreRule(_)) => Reply::Value(Ok(JValue::Null)),
+                Step::Ask(Seam::Sensitivity) => return "asks the sensitivity rule".to_string(),
+                Step::Ask(Seam::Log(v)) => {
+                    return format!("local, flag {}", v.get("flag").as_str().unwrap_or("-"))
+                }
+                other => panic!("{other:?}"),
+            };
+        }
+        panic!("no end");
+    };
+    let diary = "local, flag diary";
+    let ordinary = "asks the sensitivity rule";
+    for space in [
+        "diary",
+        "Diary",
+        "DIARY",
+        "diary-extras",
+        "Diary-notes",
+        "diaryX",
+    ] {
+        assert_eq!(run(s(space), s("qa-chat")), diary, "{space}");
+    }
+    for chat in ["diary-1", "Diary-1", "DIARY_x", "diary_"] {
+        assert_eq!(run(JValue::Undefined, s(chat)), diary, "{chat}");
+    }
+    // Not a Diary turn: a chat id without the separator, a word that only contains it, or no space or chat at all.
+    for (space, chat) in [
+        (JValue::Undefined, s("diaryx")),
+        (JValue::Undefined, s("diary")),
+        (JValue::Undefined, s("qa-diary-1")),
+        (s("qa-diary"), s("qa-chat")),
+        (s("diar"), JValue::Null),
+        (JValue::Undefined, JValue::Null),
+    ] {
+        assert_eq!(
+            run(space.clone(), chat.clone()),
+            ordinary,
+            "{space:?} {chat:?}"
+        );
+    }
+}
+
 #[test]
 fn a_throwing_question_fails_closed_and_an_abort_writes_nothing() {
     let project = JValue::obj([("id", s("qa-project-1"))]);

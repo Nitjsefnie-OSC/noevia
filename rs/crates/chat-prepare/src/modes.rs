@@ -466,6 +466,11 @@ impl<'a> Modes<'a> {
             && cloud_model(&cloud, "smart")?.truthy();
         let space = self.t.space_id.as_str();
         self.hard_local = space.is_some_and(crate::retrieval::is_diary_space)
+            || self
+                .t
+                .chat_id
+                .as_str()
+                .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
             || (self.t.project.truthy()
                 && self.t.project.get("id").as_str() == Some(self.t.diary_project_id))
             || has_diary_content(self.t.history)?;
