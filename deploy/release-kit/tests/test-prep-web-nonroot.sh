@@ -159,8 +159,8 @@ run_t "4318#17: untraversable state/diary fails (metadata-only stat)" 1 \
 chmod 0755 "$F_SEC/appdata/state/diary"
 
 # apply / restore stubbed to exit 64 in Phase 2 (deferred to Phase 3)
-run_t "Phase 2 split: apply exits 64 (deferred to phase 3)" 64 bash "$PREP" apply
-run_t "Phase 2 split: restore exits 64 (deferred to phase 3)" 64 bash "$PREP" restore
+run_t "Phase 3: apply without required args exits 64" 64 bash "$PREP" apply
+run_t "Phase 3: restore without required args exits 64" 64 bash "$PREP" restore
 
 # ==============================================================================
 # PART 2: H1 — Nested interpolation, Diary-seal, '/', '/var/lib', sibling Diary mounts, relative '..'

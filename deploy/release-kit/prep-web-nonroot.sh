@@ -21,8 +21,8 @@ subcmd="${1:-}"
 case "$subcmd" in
   check|plan) shift ;;
   apply|restore)
-    echo "web_nonroot_prep_error=${subcmd}_deferred_to_phase3" >&2
-    exit 64
+    shift
+    exec python3 "$HERE/prep-web-nonroot-apply.py" "$subcmd" "$@"
     ;;
   *) echo "web_nonroot_prep_error=usage" >&2; exit 64 ;;
 esac
