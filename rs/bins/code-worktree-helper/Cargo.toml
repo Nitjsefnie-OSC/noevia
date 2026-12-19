@@ -1,0 +1,25 @@
+[package]
+name = "code-worktree-helper"
+version = "0.1.0"
+description = "Sealed sidecar performing narrow worktree chown, .git seal, and cleanup operations for unprivileged web Code mode (#4317)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+code-workspace = { path = "../../crates/code-workspace" }
+rustix = { version = "=1.1.5", features = ["fs", "net", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.30", features = ["signal", "socket"] }
+
+[dev-dependencies]
+tempfile = "3"

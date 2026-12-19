@@ -417,8 +417,18 @@ struct Tenant {
 }
 
 /// One Code service per process.
+/// Authenticated client interface to the sealed `code-worktree-helper` sidecar (#4317).
+/// Used when `WEB_HARDENING_MODE=unprivileged` and Code mode is enabled so `web` runs as
+/// `10001:10001` with zero Linux capabilities.
+pub trait WorktreeHelper: Send + Sync {
+    fn chown_worktree(&self, run_id: &str, target: &str) -> std::io::Result<()>;
+    fn seal_git(&self, run_id: &str, scope: &str) -> std::io::Result<()>;
+    fn cleanup_worktree(&self, run_id: &str, target: &str) -> std::io::Result<()>;
+}
+
 pub struct Service {
     options: Options,
+    worktree_helper: Option<Arc<dyn WorktreeHelper>>,
     registry: Arc<Registry>,
     stores: Mutex<HashMap<String, Arc<Tenant>>>,
 }
@@ -470,6 +480,16 @@ pub fn shares_code(project: &JValue) -> bool {
 
 impl Service {
     pub fn new(options: Options) -> Arc<Service> {
+        Service::new_with_worktree_helper(options, None)
+    }
+
+    /// Creates a `Service` optionally delegating privileged worktree operations to a sealed
+    /// `code-worktree-helper` sidecar (`WEB_HARDENING_MODE=unprivileged`, #4317). When `None`,
+    /// reduced-root in-process `chown_tree`/`seal_tree`/`remove_all` is used unchanged.
+    pub fn new_with_worktree_helper(
+        options: Options,
+        worktree_helper: Option<Arc<dyn WorktreeHelper>>,
+    ) -> Arc<Service> {
         let registry = Arc::new(Registry {
             pending: Mutex::new(Vec::new()),
             expired: Mutex::new(HashMap::new()),
@@ -479,6 +499,7 @@ impl Service {
         });
         Arc::new(Service {
             options,
+            worktree_helper,
             registry,
             stores: Mutex::new(HashMap::new()),
         })
@@ -510,20 +531,63 @@ impl Service {
             .as_ref()
             .and_then(|_| store.claim_lifecycle_authority().ok().map(Arc::new));
         let now = o.now.clone();
-        let workspaces = Arc::new(Workspaces::with(
-            WsOptions {
-                dir: dir.to_string(),
-                tree_root: o.tree_root.clone(),
-                owner: o.harness_user,
-                noevia: None,
-                mode: None,
-                epoch: o.epoch.clone(),
-                change_max_buffer: None,
-            },
-            Box::new(move || now()),
-            code_workspace::git::Git::default(),
-            Box::new(code_workspace::chown_tree),
-        ));
+        let ws_opts = WsOptions {
+            dir: dir.to_string(),
+            tree_root: o.tree_root.clone(),
+            owner: o.harness_user,
+            noevia: None,
+            mode: None,
+            epoch: o.epoch.clone(),
+            change_max_buffer: None,
+        };
+        let workspaces = if let Some(helper) = self.worktree_helper.clone() {
+            let trees_root = o
+                .tree_root
+                .clone()
+                .unwrap_or_else(|| format!("{dir}/code-workspaces"));
+            let home_root = format!("{trees_root}/.harness-home");
+            let helper_chown = helper.clone();
+            let tr_chown = trees_root.clone();
+            let hr_chown = home_root.clone();
+            let helper_seal = helper.clone();
+            let tr_seal = trees_root.clone();
+            let helper_clean = helper;
+            let tr_clean = trees_root;
+            let hr_clean = home_root;
+            Arc::new(
+                Workspaces::with(
+                    ws_opts,
+                    Box::new(move || now()),
+                    code_workspace::git::Git::default(),
+                    Box::new(move |target, _ids| {
+                        let (run_id, kind) = split_worktree_target(target, &tr_chown, &hr_chown)?;
+                        helper_chown.chown_worktree(run_id, kind)
+                    }),
+                )
+                .with_seal(Box::new(move |target, _ids| {
+                    let (run_id, kind) = split_worktree_target(target, &tr_seal, "")?;
+                    if kind != "tree" {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "seal target must be a worktree directory",
+                        ));
+                    }
+                    helper_seal.seal_git(run_id, "tree")
+                }))
+                .with_cleaner(Box::new(move |target| {
+                    let (run_id, kind) = split_worktree_target(target, &tr_clean, &hr_clean)?;
+                    helper_clean.cleanup_worktree(run_id, kind)
+                }))
+                .with_defer_handover(true),
+            )
+        } else {
+            Arc::new(Workspaces::with(
+                ws_opts,
+                Box::new(move || now()),
+                code_workspace::git::Git::default(),
+                Box::new(code_workspace::chown_tree),
+            ))
+        };
         workspaces
             .recover()
             .map_err(|e| Fail::new(e.status, e.message))?;
@@ -1122,4 +1186,41 @@ impl Service {
         self.registry.abort_task(task_id);
         before.unwrap_or_else(view_now)
     }
+}
+
+fn split_worktree_target<'a>(
+    target: &'a Path,
+    trees_root: &str,
+    home_root: &str,
+) -> std::io::Result<(&'a str, &'static str)> {
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "worktree path has no parent")
+    })?;
+    let run_id = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|id| is_canonical_uuid(id))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid run id"))?;
+    if parent == Path::new(trees_root) {
+        Ok((run_id, "tree"))
+    } else if !home_root.is_empty() && parent == Path::new(home_root) {
+        Ok((run_id, "home"))
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path outside configured worktree root",
+        ))
+    }
+}
+
+fn is_canonical_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, &b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
 }

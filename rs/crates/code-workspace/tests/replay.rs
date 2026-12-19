@@ -1914,3 +1914,39 @@ fn task_diff_excludes_bytecode_and_cache_dirs_with_gitignore_semantics() {
     };
     assert_eq!(paths3, vec!["wt.py"]);
 }
+
+#[test]
+fn legacy_walk_skips_hardlinked_fifo_and_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&tree).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let fifo = outside.join("hl.fifo");
+    fifo_at(&fifo);
+    fs::set_permissions(&fifo, fs::Permissions::from_mode(0o666)).unwrap();
+    fs::hard_link(&fifo, tree.join("hl.fifo")).unwrap();
+
+    let sock = outside.join("hl.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    fs::set_permissions(&sock, fs::Permissions::from_mode(0o666)).unwrap();
+    fs::hard_link(&sock, tree.join("hl.sock")).unwrap();
+
+    let me = fs::metadata(dir.path()).unwrap();
+    let ids = Ids {
+        uid: me.uid(),
+        gid: me.gid(),
+    };
+    let fifo_ctime = fs::metadata(&fifo).unwrap().ctime_nsec();
+    let sock_ctime = fs::metadata(&sock).unwrap().ctime_nsec();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+
+    chown_tree(&tree, ids).unwrap();
+    seal_tree(&tree, ids).unwrap();
+
+    assert_eq!(fs::metadata(&fifo).unwrap().ctime_nsec(), fifo_ctime);
+    assert_eq!(fs::metadata(&sock).unwrap().ctime_nsec(), sock_ctime);
+    assert_eq!(fs::metadata(&fifo).unwrap().mode() & 0o777, 0o666);
+    assert_eq!(fs::metadata(&sock).unwrap().mode() & 0o777, 0o666);
+}

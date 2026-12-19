@@ -245,6 +245,8 @@ type Clock = Box<dyn Fn() -> f64 + Send + Sync>;
 type Chown = Box<dyn Fn(&Path, Ids) -> io::Result<()> + Send + Sync>;
 /// How a tree is taken back from the harness user: like a [`Chown`], and sealed (see [`seal_tree`]).
 pub type Seal = Box<dyn Fn(&Path, Ids) -> io::Result<()> + Send + Sync>;
+/// How a worktree or harness-home directory is removed (default: [`remove_all`]).
+pub type Cleaner = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 fn cwd_or_root() -> String {
     std::env::current_dir()
@@ -266,6 +268,8 @@ pub struct Workspaces {
     git: Git,
     chown: Chown,
     seal: Seal,
+    cleaner: Option<Cleaner>,
+    defer_handover: bool,
     change_max_buffer: usize,
     lock: Mutex<()>,
 }
@@ -593,6 +597,37 @@ pub fn remove_all(target: &str) -> io::Result<()> {
     fs::remove_dir(target)
 }
 
+/// Removes the immediate child directory `child` inside the pinned directory descriptor `parent`,
+/// never following symlinks (`openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat(REMOVEDIR)`). A missing
+/// child returns `Ok(false)`; a removed directory returns `Ok(true)`. Symlinks and non-directories
+/// are refused with an error so callers cannot trick removal across a root boundary.
+pub fn remove_child_dir_fd(parent: &rustix::fd::OwnedFd, child: &str) -> io::Result<bool> {
+    use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags};
+    use rustix::io::Errno;
+    if child.is_empty() || child == "." || child == ".." || child.contains('/') || child.contains('\0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid child name"));
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = match openat(parent, child, flags, Mode::empty()) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target is not a real directory",
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    empty_dir(&dir, 0)?;
+    drop(dir);
+    match unlinkat(parent, child, AtFlags::REMOVEDIR) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Removes every entry of the open directory `fd` (see [`remove_all`]).
 fn empty_dir(fd: &rustix::fd::OwnedFd, depth: usize) -> io::Result<()> {
     use rustix::fs::{fstat, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
@@ -746,6 +781,48 @@ pub fn seal_tree(target: &Path, ids: Ids) -> io::Result<()> {
     walk_tree(target, ids, true, &|_| {})
 }
 
+/// Runs [`chown_tree`] directly on an already-opened directory descriptor (`O_NOFOLLOW | O_DIRECTORY`)
+/// in strict helper mode (#4317 / #4325 H1):
+/// - opens every entry via `openat(O_PATH | O_NOFOLLOW | O_CLOEXEC)` and operates strictly via fd
+///   (`/proc/self/fd` / `AT_EMPTY_PATH`), never by name after `statat`;
+/// - refuses any non-directory with `st_nlink > 1` (regular file, FIFO, socket, symlink);
+/// - refuses FIFOs, sockets, and device nodes outright (allows only directories, regular files,
+///   and symlinks; symlinks are skipped and never followed);
+/// - refuses mount crossings (`st_dev != root_dev`);
+/// - when running as uid 0, holds each walked directory at `0:0 0700` during traversal and
+///   applies target ownership only after children finish.
+pub fn chown_dir_fd(dir: &rustix::fd::OwnedFd, name: &str, ids: Ids) -> io::Result<()> {
+    use rustix::fs::{fstat, Gid, Uid};
+    let root_dev = fstat(dir)?.st_dev;
+    let walker = TreeWalk {
+        uid: Some(Uid::from_raw(ids.uid)),
+        gid: Some(Gid::from_raw(ids.gid)),
+        seal: false,
+        strict_helper: true,
+        lock_dirs: rustix::process::geteuid().as_raw() == 0,
+        root_dev,
+        between: &|_| {},
+    };
+    walker.dir(dir, name, 0)
+}
+
+/// Runs [`seal_tree`] directly on an already-opened directory descriptor (`O_NOFOLLOW | O_DIRECTORY`)
+/// in strict helper mode (see [`chown_dir_fd`]).
+pub fn seal_dir_fd(dir: &rustix::fd::OwnedFd, name: &str, ids: Ids) -> io::Result<()> {
+    use rustix::fs::{fstat, Gid, Uid};
+    let root_dev = fstat(dir)?.st_dev;
+    let walker = TreeWalk {
+        uid: Some(Uid::from_raw(ids.uid)),
+        gid: Some(Gid::from_raw(ids.gid)),
+        seal: true,
+        strict_helper: true,
+        lock_dirs: rustix::process::geteuid().as_raw() == 0,
+        root_dev,
+        between: &|_| {},
+    };
+    walker.dir(dir, name, 0)
+}
+
 /// [`chown_tree`], calling `between(name)` after each entry has been looked at and before it is
 /// opened to descend: where a racing harness would swap it (tests use it to do exactly that).
 #[doc(hidden)]
@@ -766,12 +843,6 @@ pub fn walk_tree(
     between: &dyn Fn(&std::ffi::CStr),
 ) -> io::Result<()> {
     use rustix::fs::{open, Gid, Mode, OFlags, Uid};
-    let walker = TreeWalk {
-        uid: Some(Uid::from_raw(ids.uid)),
-        gid: Some(Gid::from_raw(ids.gid)),
-        seal,
-        between,
-    };
     let shown_target = target.to_string_lossy().into_owned();
     let top = open(
         target,
@@ -779,6 +850,16 @@ pub fn walk_tree(
         Mode::empty(),
     )
     .map_err(|e| uv_error(&io::Error::from(e), "open", &shown_target))?;
+    let root_dev = rustix::fs::fstat(&top)?.st_dev;
+    let walker = TreeWalk {
+        uid: Some(Uid::from_raw(ids.uid)),
+        gid: Some(Gid::from_raw(ids.gid)),
+        seal,
+        strict_helper: false,
+        lock_dirs: false,
+        root_dev,
+        between,
+    };
     let name = target
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -807,11 +888,14 @@ fn strip_acls(fd: &rustix::fd::OwnedFd, is_dir: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// One run of [`walk_tree`].
+/// One run of [`walk_tree`], [`chown_dir_fd`], or [`seal_dir_fd`].
 struct TreeWalk<'a> {
     uid: Option<rustix::fs::Uid>,
     gid: Option<rustix::fs::Gid>,
     seal: bool,
+    strict_helper: bool,
+    lock_dirs: bool,
+    root_dev: u64,
     between: &'a dyn Fn(&std::ffi::CStr),
 }
 
@@ -828,8 +912,27 @@ impl TreeWalk<'_> {
         Ok(())
     }
 
+    /// Chown an `O_PATH | O_NOFOLLOW` descriptor directly via `AT_EMPTY_PATH` (never by path name).
+    fn chown_path_fd(&self, entry_fd: &rustix::fd::OwnedFd) -> io::Result<()> {
+        use rustix::fs::{chownat, AtFlags};
+        match chownat(entry_fd, "", self.uid, self.gid, AtFlags::EMPTY_PATH) {
+            Ok(()) => Ok(()),
+            // On kernels refusing AT_EMPTY_PATH for certain O_PATH types, retry via /proc/self/fd.
+            Err(rustix::io::Errno::INVAL | rustix::io::Errno::BADF | rustix::io::Errno::NOTSUP) => {
+                use std::os::fd::AsRawFd;
+                rustix::fs::chown(
+                    format!("/proc/self/fd/{}", entry_fd.as_raw_fd()),
+                    self.uid,
+                    self.gid,
+                )
+                .map_err(Into::into)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn dir(&self, fd: &rustix::fd::OwnedFd, shown: &str, depth: usize) -> io::Result<()> {
-        use rustix::fs::{fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+        use rustix::fs::{fchmod, fchown, fstat, openat, Dir, FileType, Gid, Mode, OFlags, Uid};
         use rustix::io::Errno;
         use std::os::fd::AsRawFd;
         if depth > MAX_CHOWN_DEPTH {
@@ -837,8 +940,20 @@ impl TreeWalk<'_> {
                 "{shown} is nested too deeply to hand over"
             )));
         }
-        if self.seal {
-            self.take(fd, fstat(fd)?.st_mode, true)?;
+        let dir_st = fstat(fd)?;
+        if dir_st.st_dev != self.root_dev {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{shown}: mount crossing refused"),
+            ));
+        }
+        // In strict helper mode running as uid 0, temporarily lock the directory to 0:0 0700 while
+        // traversing its entries so neither `web` nor `sandbox` can race directory mutations.
+        if self.lock_dirs {
+            fchown(fd, Some(Uid::from_raw(0)), Some(Gid::from_raw(0)))?;
+            fchmod(fd, Mode::from_raw_mode(0o700))?;
+        } else if self.seal && !self.strict_helper {
+            self.take(fd, dir_st.st_mode, true)?;
         }
         let mut names = Vec::new();
         for entry in Dir::read_from(fd)? {
@@ -860,10 +975,40 @@ impl TreeWalk<'_> {
             } else {
                 format!("{shown}/{}", name.to_string_lossy())
             };
-            let st = statat(fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|e| uv_error(&io::Error::from(e), "lstat", &where_))?;
+            // Pin the entry ONCE with O_PATH | O_NOFOLLOW | O_CLOEXEC; every subsequent check and
+            // mutation uses this exact descriptor (never a by-name chownat after statat).
+            let path_fd = match openat(
+                fd,
+                name.as_c_str(),
+                OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(pfd) => pfd,
+                Err(Errno::NOENT) if !self.strict_helper => continue,
+                Err(Errno::LOOP) => return Err(replaced(&where_)),
+                Err(e) => return Err(uv_error(&io::Error::from(e), "open", &where_)),
+            };
+            let st = fstat(&path_fd)?;
+            // Hook used by race tests between pinning/inspecting the entry and opening/acting.
             (self.between)(name.as_c_str());
-            match FileType::from_raw_mode(st.st_mode) {
+            if st.st_dev != self.root_dev {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{where_}: mount crossing refused"),
+                ));
+            }
+            let ftype = FileType::from_raw_mode(st.st_mode);
+            // Unconditionally guard every non-directory against hardlinks BEFORE type dispatch.
+            if ftype != FileType::Directory && st.st_nlink > 1 {
+                if self.strict_helper {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{where_}: hardlinked non-directory refused"),
+                    ));
+                }
+                continue;
+            }
+            match ftype {
                 FileType::Directory => {
                     let flags =
                         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -877,91 +1022,103 @@ impl TreeWalk<'_> {
                     if FileType::from_raw_mode(now.st_mode) != FileType::Directory
                         || now.st_dev != st.st_dev
                         || now.st_ino != st.st_ino
+                        || now.st_dev != self.root_dev
                     {
                         return Err(replaced(&where_));
                     }
                     self.dir(&child, &where_, depth + 1)?;
                 }
                 FileType::RegularFile => {
-                    if st.st_nlink > 1 {
+                    // Open the exact pinned inode via /proc/self/fd (never re-resolving `name`).
+                    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+                    let file = rustix::fs::open(
+                        format!("/proc/self/fd/{}", path_fd.as_raw_fd()),
+                        flags,
+                        Mode::empty(),
+                    )
+                    .map_err(|e| uv_error(&io::Error::from(e), "open", &where_))?;
+                    let now = fstat(&file)?;
+                    if FileType::from_raw_mode(now.st_mode) != FileType::RegularFile
+                        || now.st_dev != st.st_dev
+                        || now.st_ino != st.st_ino
+                        || now.st_dev != self.root_dev
+                    {
+                        return Err(replaced(&where_));
+                    }
+                    if now.st_nlink > 1 {
+                        if self.strict_helper {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!("{where_}: hardlinked regular file refused"),
+                            ));
+                        }
                         continue;
                     }
-                    // O_NONBLOCK: an entry swapped for a fifo must not hang the walk; it fails the check below.
-                    let flags =
-                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-                    let file = openat(fd, name.as_c_str(), flags, Mode::empty())
-                        .map_err(|e| uv_error(&io::Error::from(e), "open", &where_))?;
-                    let now = fstat(&file)?;
-                    if FileType::from_raw_mode(now.st_mode) == FileType::RegularFile
-                        && now.st_dev == st.st_dev
-                        && now.st_ino == st.st_ino
-                        && now.st_nlink == 1
-                    {
-                        self.take(&file, now.st_mode, false)?;
+                    self.take(&file, now.st_mode, false)?;
+                }
+                FileType::Symlink => {
+                    // Symlinks are never followed and never chown'd by name. In strict helper mode
+                    // we skip them outright; in legacy mode we chown only the pinned O_PATH fd.
+                    if !self.strict_helper {
+                        self.chown_path_fd(&path_fd)?;
                     }
                 }
-                // A FIFO taken back: opened without blocking (and never through a link), so the
-                // mode and ACLs go through the descriptor of the very inode that was looked at.
-                FileType::Fifo if self.seal && st.st_nlink == 1 => {
-                    let flags =
-                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-                    let fifo = match openat(fd, name.as_c_str(), flags, Mode::empty()) {
-                        Ok(fifo) => fifo,
-                        Err(Errno::LOOP | Errno::NOTDIR) => return Err(replaced(&where_)),
-                        Err(e) => return Err(uv_error(&io::Error::from(e), "open", &where_)),
-                    };
+                // In strict helper mode, FIFOs, sockets, and device nodes are refused outright.
+                FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice
+                    if self.strict_helper =>
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{where_}: special file type refused"),
+                    ));
+                }
+                // Legacy non-helper seal mode: single-link FIFO opened via pinned /proc/self/fd.
+                FileType::Fifo if self.seal => {
+                    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+                    let fifo = rustix::fs::open(
+                        format!("/proc/self/fd/{}", path_fd.as_raw_fd()),
+                        flags,
+                        Mode::empty(),
+                    )
+                    .map_err(|e| uv_error(&io::Error::from(e), "open", &where_))?;
                     let now = fstat(&fifo)?;
                     if FileType::from_raw_mode(now.st_mode) != FileType::Fifo
                         || now.st_dev != st.st_dev
                         || now.st_ino != st.st_ino
+                        || now.st_nlink > 1
                     {
                         return Err(replaced(&where_));
                     }
                     self.take(&fifo, now.st_mode, false)?;
                 }
-                // A socket taken back: an `O_PATH` descriptor cannot be `fchmod`ed, but the magic
-                // link `/proc/self/fd/<n>` names exactly that inode (the entry itself is
-                // not followed, and nothing is changed unless `fstat` says it is the socket seen).
-                FileType::Socket if self.seal && st.st_nlink == 1 => {
-                    rustix::fs::chownat(
-                        fd,
-                        name.as_c_str(),
-                        self.uid,
-                        self.gid,
-                        AtFlags::SYMLINK_NOFOLLOW,
-                    )?;
-                    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                    match openat(fd, name.as_c_str(), flags, Mode::empty()) {
-                        Ok(sock) => {
-                            let now = fstat(&sock)?;
-                            if FileType::from_raw_mode(now.st_mode) != FileType::Socket
-                                || now.st_dev != st.st_dev
-                                || now.st_ino != st.st_ino
-                            {
-                                return Err(replaced(&where_));
-                            }
-                            // Where `/proc` is not mounted this fails and the mode is left.
-                            let _ = rustix::fs::chmod(
-                                format!("/proc/self/fd/{}", sock.as_raw_fd()),
-                                Mode::from_raw_mode(now.st_mode & 0o755),
-                            );
-                        }
-                        Err(Errno::LOOP | Errno::NOTDIR) => return Err(replaced(&where_)),
-                        Err(e) => return Err(uv_error(&io::Error::from(e), "open", &where_)),
-                    }
+                // Legacy non-helper seal mode: single-link socket chowned/chmodded via pinned fd.
+                FileType::Socket if self.seal => {
+                    self.chown_path_fd(&path_fd)?;
+                    let _ = rustix::fs::chmod(
+                        format!("/proc/self/fd/{}", path_fd.as_raw_fd()),
+                        Mode::from_raw_mode(st.st_mode & 0o755),
+                    );
                 }
-                // A link, fifo or socket: the entry itself, never what it names.
-                _ => rustix::fs::chownat(
-                    fd,
-                    name.as_c_str(),
-                    self.uid,
-                    self.gid,
-                    AtFlags::SYMLINK_NOFOLLOW,
-                )?,
+                _ if self.strict_helper => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{where_}: unsupported file type refused"),
+                    ));
+                }
+                // Legacy non-helper chown mode: chown only the pinned O_PATH fd, never by name.
+                _ => {
+                    self.chown_path_fd(&path_fd)?;
+                }
             }
         }
-        if !self.seal {
-            self.take(fd, 0, true)?;
+        // Apply final directory ownership/mode after all entries are processed (and if locked 0:0
+        // during traversal, restore original permission bits when !self.seal so chown_dir_fd does
+        // not permanently leave 0755 directories as 0700 — #4325 M1).
+        if self.lock_dirs || !self.seal || self.strict_helper {
+            self.take(fd, dir_st.st_mode, true)?;
+            if self.lock_dirs && !self.seal {
+                fchmod(fd, Mode::from_raw_mode(dir_st.st_mode & 0o777))?;
+            }
         }
         Ok(())
     }
@@ -1022,6 +1179,8 @@ impl Workspaces {
             git,
             chown,
             seal: Box::new(seal_tree),
+            cleaner: None,
+            defer_handover: false,
             change_max_buffer: options
                 .change_max_buffer
                 .unwrap_or(pipeline::CHANGE_MAX_BUFFER),
@@ -1035,6 +1194,57 @@ impl Workspaces {
     pub fn with_seal(mut self, seal: Seal) -> Workspaces {
         self.seal = seal;
         self
+    }
+
+    /// Replaces how a worktree or harness-home directory is removed on release or claim undo
+    /// (default: [`remove_all`]). Used by unprivileged deployments that delegate cleanup to
+    /// `code-worktree-helper`.
+    #[must_use]
+    pub fn with_cleaner(mut self, cleaner: Cleaner) -> Workspaces {
+        self.cleaner = Some(cleaner);
+        self
+    }
+
+    /// Defers handing a newly claimed tree and harness home to `owner` until
+    /// [`Workspaces::hand_over`] is called (after the caller writes pinned config files as the
+    /// unprivileged web uid). Default: `false` (reduced-root hands over inside `claim`).
+    #[must_use]
+    pub fn with_defer_handover(mut self, defer: bool) -> Workspaces {
+        self.defer_handover = defer;
+        self
+    }
+
+    /// Whether [`Workspaces::claim`] leaves newly created trees owned by the web process until
+    /// [`Workspaces::hand_over`] is called.
+    pub fn defers_handover(&self) -> bool {
+        self.defer_handover
+    }
+
+    /// Hands `tree` and optional `home` over to the configured `owner` (no-op when `owner` is
+    /// `None`). Used when [`Workspaces::defers_handover`] is true so unprivileged `web` can write
+    /// pinned harness configs before delegating `chown_worktree` to `code-worktree-helper`.
+    pub fn hand_over(&self, tree: &str, home: Option<&str>) -> io::Result<()> {
+        let Some(owner) = self.owner else {
+            return Ok(());
+        };
+        (self.chown)(Path::new(tree), owner)?;
+        if let Some(h) = home.filter(|h| !h.is_empty()) {
+            (self.chown)(Path::new(h), owner)?;
+        }
+        Ok(())
+    }
+
+    /// Where the tree directories live (`tree_root` when set, else `<dir>/code-workspaces`).
+    pub fn trees_root(&self) -> &str {
+        &self.trees
+    }
+
+    fn clean_tree(&self, target: &str) -> io::Result<()> {
+        if let Some(cleaner) = &self.cleaner {
+            cleaner(Path::new(target))
+        } else {
+            remove_all(target)
+        }
     }
 
     /// Where the records live.
@@ -1290,7 +1500,7 @@ impl Workspaces {
     fn undo(&self, mode: Mode, repo: &str, tree: &str, home: &str) {
         match mode {
             Mode::Clone => {
-                let _ = remove_all(tree);
+                let _ = self.clean_tree(tree);
             }
             Mode::Worktree => {
                 if self
@@ -1300,12 +1510,12 @@ impl Workspaces {
                     )
                     .is_err()
                 {
-                    let _ = remove_all(tree);
+                    let _ = self.clean_tree(tree);
                 }
                 let _ = self.run(&hostile(&["worktree", "prune"]), Some(repo));
             }
         }
-        let _ = remove_all(home);
+        let _ = self.clean_tree(home);
     }
 
     /// What a new tree needs before a harness may have it: the pinned paths refused when the
@@ -1352,15 +1562,17 @@ impl Workspaces {
                 ),
             ));
         }
-        if let Some(owner) = self.owner {
-            let handed = (self.chown)(Path::new(tree), owner)
-                .and_then(|()| (self.chown)(Path::new(home), owner));
-            if let Err(e) = handed {
-                self.undo(mode, repo, tree, home);
-                return Err(Error::new(
-                    Some(500),
-                    format!("Could not hand the workspace to the harness user: {e}"),
-                ));
+        if !self.defer_handover {
+            if let Some(owner) = self.owner {
+                let handed = (self.chown)(Path::new(tree), owner)
+                    .and_then(|()| (self.chown)(Path::new(home), owner));
+                if let Err(e) = handed {
+                    self.undo(mode, repo, tree, home);
+                    return Err(Error::new(
+                        Some(500),
+                        format!("Could not hand the workspace to the harness user: {e}"),
+                    ));
+                }
             }
         }
         Ok(pins)
@@ -1850,12 +2062,12 @@ impl Workspaces {
                     );
                 }
             }
-            if let Err(e) = remove_all(&path) {
+            if let Err(e) = self.clean_tree(&path) {
                 removed = false;
                 error = JValue::Str(e.to_string());
             }
             if record.get("home").truthy() {
-                let _ = remove_all(record.get("home").as_str().unwrap_or(""));
+                let _ = self.clean_tree(record.get("home").as_str().unwrap_or(""));
             }
         } else {
             if let Err(e) = self.drop_pinned(&record) {

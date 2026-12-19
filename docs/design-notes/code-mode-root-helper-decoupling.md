@@ -1,7 +1,7 @@
 # Design Note: Decoupling Code-Mode Root Operations So `web` Runs Fully as UID 10001
 
 - **Related:** sbstndalton/noevia#4183, #4317
-- **Status:** Design only (Phase 2c; no runtime changes in this PR)
+- **Status:** Step 1 implemented (Stage 2 foundation, default-off behind `NOEVIA_CODE_WORKTREE_HELPER_SOCKET`; `reduced-root` unchanged)
 - **Goal:** Eliminate the last 3 Linux capabilities (`CHOWN`, `DAC_OVERRIDE`, `FOWNER` — `WEB_HARDENING_MODE=reduced-root`) required by `web` when Code mode (`NOEVIA_FEATURE_CODE_HARNESS=true`) is enabled, allowing `web` to run unconditionally as `10001:10001` with `cap_drop: [ALL]` and `no-new-privileges:true`.
 
 ---
@@ -51,3 +51,33 @@ During Stage 3 (full `10001:10001` cutover), `/backup-src/diary` (`state/diary`,
 - Changing the host directory group/mode of `state/diary` (`0:10001 0750`) via an owner-approved change outside Diary content.
 
 `prep-web-nonroot.sh` never lists, traverses, or modifies `state/diary`; it reports only `stat` metadata so this decision stays explicit and owner-gated.
+
+---
+
+## 4. What Was Built (Step 1, Refs #4317)
+
+- **`code-worktree-helper` sidecar (`rs/bins/code-worktree-helper`, `docker/Dockerfile.code-worktree-helper`):**
+  - `#![forbid(unsafe_code)]`, Rust binary reusing `code_workspace`'s fd-anchored `openat(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` walkers (`chown_dir_fd`, `seal_dir_fd`, `remove_child_dir_fd`).
+  - Listens only on `WORKTREE_HELPER_SOCKET` (mode `0600`/`0660`, default `0660`, restrictive umask), requires and enforces Linux `SO_PEERCRED` (`WORKTREE_HELPER_PEER_UID` mandatory in `from_env()`), and requires a constant-time bearer token (`WORKTREE_HELPER_TOKEN_FILE`, exact `0400`/`0440`, every ancestor walked with `O_DIRECTORY | O_NOFOLLOW`, 32–256 printable ASCII bytes in `Zeroizing`).
+  - Strict `schema_version == 1`, `deny_unknown_fields`, max 8 KiB single JSON-line protocol exposing exactly three ops keyed by canonical lowercase `8-4-4-4-12` UUID `run_id`:
+    - `chown_worktree` (`target`: `tree` | `home` | `both`) → hands to startup-pinned `WORKTREE_HELPER_SANDBOX_UID:GID` (default `1000:1000`).
+    - `seal_git` (`scope`: `tree` | `git`) → seals worktree or `.git` to startup-pinned `WORKTREE_HELPER_WEB_UID:GID` (default `10001:10001`), stripping ACLs, suid/sgid/sticky, and group/other write bits.
+    - `cleanup_worktree` (`target`: `tree` | `home` | `both`) → removes worktree and/or `.harness-home/<run_id>` without following symlinks.
+  - Refuses arbitrary paths, uid/gid targets, extra keys, unknown ops (including `sweep_orphans`, deferred until multi-tenant record awareness exists), symlinked roots/children/`.git`, and forbidden/Diary roots.
+- **`code-verify-native` socket group support (`rs/bins/code-verify-native`):**
+  - Added optional `VERIFY_SOCKET_GID` (strict non-zero decimal `u32`; unset keeps `0:0` unchanged, and requires exact `parent_gid == socket_gid` so `Receipt::begin` and unprivileged `web` traversal agree) so `code-verify` can run as `0:10001` and create `verify.sock` as `0:10001 0660` with no `CAP_CHOWN`.
+  - Added optional `VERIFY_PEER_UID` (`SO_PEERCRED` check after `accept()`).
+  - `drop_identity()` continues to call `setgroups(&[])` before dropping to `git`/`test`.
+- **Web client & supervisor gate:**
+  - `rs/crates/code-workspace/src/lib.rs`: added `chown_dir_fd`, `seal_dir_fd`, `remove_child_dir_fd`, `Workspaces::with_cleaner`, `Workspaces::with_defer_handover`, and `Workspaces::hand_over`.
+  - `rs/crates/code-harness/src/service.rs`: added `WorktreeHelper` trait and `Service::new_with_worktree_helper` (default `None` leaves `reduced-root` unchanged).
+  - `rs/crates/code-harness/src/executor.rs`: when `defers_handover()` is true, writes pinned harness configs as the unprivileged web uid (`NoopHandover`), then invokes `workspaces.hand_over()` via the helper before connecting to the sandbox.
+  - `rs/bins/noevia-server/src/code_worktree_helper.rs`: validated Unix-socket client wired through `config.rs` and `code_routes.rs` (default-off; requires valid token file whenever `NOEVIA_CODE_WORKTREE_HELPER_SOCKET` is set).
+  - `build/web-supervisor.sh`: `profile_gate` allows unprivileged + Code mode only when both `NOEVIA_CODE_WORKTREE_HELPER_SOCKET` and `NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE` are explicitly set (absolute paths, no `..`); `reduced-root` works unchanged.
+- **Compose overlay & release-kit check:**
+  - `deploy/examples/code-worktree-helper.override.yml`: `network_mode: none`, `read_only: true`, `cap_drop: [ALL]`, `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`, `no-new-privileges:true`, `user: 0:10001`, socket/verify volumes `:ro` in `web`, `create_host_path: false` on token binds.
+  - `deploy/release-kit/check-code-worktree-helper.sh`: read-only hardening gate checking user, network, read-only rootfs, exact caps, `no-new-privileges`, no published ports, strict mount allowlist, and `/proc/1/status` (`0x0b` / `CapAmb=0` / `NoNewPrivs=1`).
+- **Remaining for Stage 3 cutover:**
+  - Run a full live Docker candidate boot with real distinct UIDs (`0:10001` helper + `0:10001` verifier + `10001:10001` web + `1000:1000` sandbox) verifying `CAP_CHOWN`/`DAC_OVERRIDE`/`FOWNER` across UID boundaries and `SO_PEERCRED` between containers.
+  - Resolve `/backup-src/diary` ownership/backup decoupling (§3).
+  - Provision the host `0640 0:10001` helper token file and switch `kit.conf` to `WEB_HARDENING_MODE=unprivileged`.
