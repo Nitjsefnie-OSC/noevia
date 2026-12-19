@@ -481,6 +481,79 @@ class GitTests(unittest.TestCase):
         self.assertNotIn("testhost-alpha", out + err)
         self.assertNotIn(bad_host, out + err)
 
+    def test_diff_commit_metadata_empty_range_passes(self):
+        rc, out, err = self.run_scan("--diff", "main..main")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_diff_commit_metadata_merge_commit_is_scanned(self):
+        self.git("checkout", "-q", "-b", "side-meta", "main")
+        self.write("side.txt", "clean\n")
+        self.commit("side commit")
+        self.git("checkout", "-q", "main")
+        self.write("main.txt", "clean\n")
+        self.commit("main commit")
+        self.git("merge", "--no-ff", "--no-commit", "side-meta")
+        bad_host = dns("merger", "local")
+        self._commit_with_meta(
+            "merge side-meta",
+            "Example User",
+            "123456+example-user@users.noreply.github.com",
+            committer_name="Merge Bot",
+            committer_email="bot@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "HEAD~1..HEAD")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("committer-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
+    def test_diff_commit_metadata_allowlist_and_inline_marker_cannot_bypass(self):
+        self.write(
+            "tools/host-hygiene/allowlist.txt",
+            "commit/* local-hostname try bypass\n"
+            "commit-metadata local-hostname try bypass\n"
+            "commit/* private-ipv4 try bypass\n",
+        )
+        self.commit("add allowlist entries")
+        self.git("checkout", "-q", "-b", "topic-bypass", "main")
+        self.write("a.txt", "clean\n")
+        bad_host = dns("sneak", "local")
+        bad_ip = ip(10, 4, 4, 4)
+        self._commit_with_meta(
+            "clean change",
+            mk("Example # @@ allow local-hostname -- try bypass"),
+            "dev@" + bad_host,
+            committer_name="Example Committer",
+            committer_email="dev@" + bad_ip,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-bypass")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertIn("committer-email", out)
+        self.assertIn("private-ipv4", out)
+        self.assertNotIn(bad_host, out + err)
+        self.assertNotIn(bad_ip, out + err)
+
+    def test_push_scans_commit_metadata(self):
+        self.git("checkout", "-q", "-b", "topic-push-meta", "main")
+        self.write("a.txt", "clean\n")
+        bad_host = dns("pushbox", "ts.net")
+        head = self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "dev@" + bad_host,
+        )
+        base = self.git("rev-parse", "main").strip()
+        rc, out, err = self.run_scan(
+            "--push",
+            stdin="refs/heads/topic-push-meta %s refs/heads/topic-push-meta %s\n" % (head, base),
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
     def test_diff_spec_validation(self):
         for bad in ("main", "main...topic"):
             self.assertEqual(self.run_scan("--diff", bad)[0], 2, bad)

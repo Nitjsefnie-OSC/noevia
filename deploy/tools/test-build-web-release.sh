@@ -103,7 +103,11 @@ echo "\$*" >> "$ssh_log"
 cat >/dev/null
 case "\$*" in
   *"df -Pk"*)
-    df -Pk -- "/" | awk 'NR==2 {print \$4}' ;;
+    if [ "\${FAKE_SSH_FAIL:-0}" = "1" ]; then
+      echo "ssh: simulated failure" >&2
+      exit 255
+    fi
+    sh -c "\${@: -1}" ;;
   *"bash -s --"*)
     # Re-parse the remote command the way the remote login shell would, and record its argv.
     remote_cmd="\${@: -1}"
@@ -116,12 +120,16 @@ chmod +x "$work/bin/ssh"
 cat > "$work/bin/df" <<'DFSHIM'
 #!/usr/bin/env bash
 avail="${FAKE_DF_AVAIL_KIB:-1048576}"
+if [ -n "${FAKE_DF_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$FAKE_DF_LOG"
+fi
 if [ "${FAKE_DF_FAIL:-0}" = "1" ]; then
   echo "df: simulated failure" >&2
   exit 1
 fi
+source_dev="${FAKE_DF_SOURCE:-/dev/fake}"
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
-printf '/dev/fake 2097152 1048576 %s 50%% /\n' "$avail"
+printf '%s 2097152 1048576 %s 50%% /\n' "$source_dev" "$avail"
 DFSHIM
 chmod +x "$work/bin/df"
 
@@ -216,6 +224,39 @@ check "disk-space precheck allows copy when free space equals 3x tree size" \
 FAKE_DF_AVAIL_KIB="not-a-number" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
 check "disk-space precheck fails closed on unreadable df output" \
   '[ $rc -eq 2 ] && grep -q "could not determine free disk space" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+FAKE_DF_FAIL=1 NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck exits 2 and skips copy when df fails" \
+  '[ $rc -eq 2 ] && grep -q "could not determine free disk space" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+FAKE_SSH_FAIL=1 NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck exits 2 and skips copy when ssh fails" \
+  '[ $rc -eq 2 ] && grep -q "could not determine free disk space" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+FAKE_DF_AVAIL_KIB="$need_kib" FAKE_DF_SOURCE="/dev/fake disk" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck parses df output when filesystem column contains spaces" \
+  '[ $rc -eq 0 ] && grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"; rm -f "$work/df.log"
+mkdir -p "$work/ancestor"
+FAKE_DF_LOG="$work/df.log" FAKE_DF_AVAIL_KIB="$need_kib" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir "$work/ancestor/does/not/exist" "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "disk-space precheck walks up to existing ancestor for missing remote-dir" \
+  '[ $rc -eq 0 ] && grep -qF -- "$work/ancestor" "$work/df.log" && grep -q "tar -xf" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+cat > "$work/bin/du" <<'DUSHIM'
+#!/usr/bin/env bash
+echo "du: simulated failure" >&2
+exit 1
+DUSHIM
+chmod +x "$work/bin/du"
+FAKE_DF_AVAIL_KIB="$need_kib" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+rm -f "$work/bin/du"
+check "disk-space precheck exits 2 and skips copy when du fails" \
+  '[ $rc -eq 2 ] && grep -q "could not determine size of release tree" "$work/err" && ! grep -q "tar -xf" "$ssh_log"'
 
 echo "passed=$passes failed=$fails"
 [ "$fails" -eq 0 ]

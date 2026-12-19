@@ -127,17 +127,25 @@ if [ -n "$build_host" ]; then
     echo "error: invalid --remote-dir '$remote_dir' (must be an absolute path)" >&2
     exit 2
   fi
-  tree_kib="$(du -sk "$tree" | awk '{print $1}')"
+  tree_kib=""
+  if ! tree_kib="$(du -sk "$tree" | awk '{print $1}')"; then
+    echo "error: could not determine size of release tree $tree" >&2
+    exit 2
+  fi
   if [[ ! "$tree_kib" =~ ^[0-9]+$ ]]; then
     echo "error: could not determine size of release tree $tree" >&2
     exit 2
   fi
   need_kib=$(( tree_kib * 3 ))
+  avail_kib=""
   # shellcheck disable=SC2029
-  avail_kib="$(
+  if ! avail_kib="$(
     ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$build_host" \
-      "target='$remote_dir'; while [ ! -e \"\$target\" ] && [ \"\$target\" != / ]; do target=\$(dirname -- \"\$target\"); done; df -Pk -- \"\$target\" | awk 'NR==2 {print \$4}'" </dev/null
-  )"
+      "target='$remote_dir'; while [ ! -e \"\$target\" ] && [ \"\$target\" != / ]; do target=\$(dirname -- \"\$target\"); done; out=\$(LC_ALL=C df -Pk -- \"\$target\") || exit 1; printf '%s\n' \"\$out\" | awk 'NR==2 && NF>=6 {print \$(NF-2)}'" </dev/null
+  )"; then
+    echo "error: could not determine free disk space on $build_host:$remote_dir (got '${avail_kib}')" >&2
+    exit 2
+  fi
   if [[ ! "$avail_kib" =~ ^[0-9]+$ ]]; then
     echo "error: could not determine free disk space on $build_host:$remote_dir (got '${avail_kib}')" >&2
     exit 2
