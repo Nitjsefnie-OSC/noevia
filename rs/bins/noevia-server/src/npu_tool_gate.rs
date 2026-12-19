@@ -474,18 +474,22 @@ async fn is_diary_turn(
             .chat_key
             .as_deref()
             .filter(|k| !k.is_empty())
-            .or_else(|| p.chat_id.as_deref().filter(|k| !k.is_empty()));
-        if let Some(chat) = chat_key {
-            let dir_owned = dir.to_path_buf();
-            let chat_owned = chat.to_owned();
-            let marked = tokio::task::spawn_blocking(move || {
-                crate::tool_runner::diary_marked(&dir_owned, &chat_owned)
-            })
-            .await
-            .unwrap_or(true);
-            if marked {
-                return true;
-            }
+            .or_else(|| p.chat_id.as_deref().filter(|k| !k.is_empty()))
+            .or_else(|| (!p.title.chat_id.is_empty()).then_some(p.title.chat_id.as_str()));
+        let Some(chat) = chat_key else {
+            // R2-L3: Fail closed when user_dir is present but no chat identifier is available,
+            // matching tool_runner::diary_restricted.
+            return true;
+        };
+        let dir_owned = dir.to_path_buf();
+        let chat_owned = chat.to_owned();
+        let marked = tokio::task::spawn_blocking(move || {
+            crate::tool_runner::diary_marked(&dir_owned, &chat_owned)
+        })
+        .await
+        .unwrap_or(true);
+        if marked {
+            return true;
         }
     }
 
@@ -595,7 +599,7 @@ async fn fetch_npu_signals(
             resident: true,
             autoload: false,
             latency_ms: elapsed_ms,
-            category: raw_cat.to_string(),
+            category: raw_cat.trim().to_ascii_lowercase(),
             needs_tools: nt_f32,
             needs_vision: nv_f32,
         },
@@ -705,6 +709,16 @@ pub async fn apply_with_allowlist(
         return NpuToolGateOutcome::FlagOff;
     }
 
+    // R2-L3: Narrow-only gating is a guaranteed no-op when no tools are offered or widenable.
+    // Short-circuit before disk stat (`diary_marked`) and NPU HTTP.
+    if p.tools.is_empty() && p.widen.is_none() && p.gate_tool.is_none() {
+        return NpuToolGateOutcome::Applied {
+            reason: NpuToolGateReason::NoSelectedToolboxes,
+            local_only: false,
+            tools_remaining: 0,
+        };
+    }
+
     let mut features = extract_features(&p.message);
     let is_diary = is_diary_turn(user_dir, frame, p, &features).await;
     let msg_privacy_locked = is_privacy_locked_message(&p.message)
@@ -718,12 +732,25 @@ pub async fn apply_with_allowlist(
         features.has_diary_mention = true;
     }
 
+    let router_cfg = AutorouterConfig {
+        enabled: true,
+        npu_tool_gate_v1: true,
+        ..AutorouterConfig::default()
+    };
+
     // Privacy invariant: NEVER send Diary/privacy-locked text over HTTP to the NPU router.
     let live_resp = if privacy_locked {
         None
     } else {
         match fetch_npu_signals(s1_base_url, allowed_cidrs, &p.message).await {
-            Ok(resp) => Some(resp),
+            Ok(resp) => {
+                // R2-H1: Fail closed when S1 category confidence is below the autorouter floor
+                // instead of falling through to Rung2S1LowConf + ToolsPlan::off() tool wipe.
+                if resp.confidence < router_cfg.s1_min_confidence {
+                    return NpuToolGateOutcome::FallbackLegacy("s1_low_confidence");
+                }
+                Some(resp)
+            }
             Err(reason) => return NpuToolGateOutcome::FallbackLegacy(reason),
         }
     };
@@ -773,11 +800,7 @@ pub async fn apply_with_allowlist(
     });
 
     let router = Autorouter::new(
-        AutorouterConfig {
-            enabled: true,
-            npu_tool_gate_v1: true,
-            ..AutorouterConfig::default()
-        },
+        router_cfg,
         RouteTable::default(),
         MachineRegistry::default(),
     );
@@ -801,6 +824,14 @@ pub async fn apply_with_allowlist(
 
     if !dec.applied {
         return NpuToolGateOutcome::FallbackLegacy("guard_rejected");
+    }
+
+    // R2-H1: Never wipe offered tools on an autorouter S1 fallback or NoSelectedToolboxes mismatch.
+    if !privacy_locked
+        && (plan.audit.fallback_occurred
+            || (dec.reason == NpuToolGateReason::NoSelectedToolboxes && has_any_tool_offered))
+    {
+        return NpuToolGateOutcome::FallbackLegacy("s1_low_confidence");
     }
 
     // Narrow-only application to Prepared::tools, routes, widen, and gate_tool/gate_prefetch.
@@ -1454,5 +1485,228 @@ mod tests {
             0,
             "ZERO NPU calls allowed across all Diary fences"
         );
+    }
+
+    #[tokio::test]
+    async fn r2_h1_low_confidence_s1_fails_closed_and_never_wipes_tools() {
+        let (url, calls) = spawn_mock(MockMode::Json(
+            r#"{"category":"research","category_p":0.45,"flags":{"needs_tools":0.95,"needs_vision":0.0}}"#
+                .to_string(),
+        ))
+        .await;
+        let frame = JValue::Obj(Default::default());
+
+        for prompt in [
+            "Check my calendar for tomorrow",
+            "What is the latest CVE for OpenSSL?",
+            "Use the read_file tool on config.rs",
+        ] {
+            let mut p = sample_prepared(prompt, &["tavily_search", "read_file"], None);
+            let before = p.clone();
+            let out = apply_with_allowlist(true, &url, &[], None, &frame, &mut p).await;
+            assert_eq!(
+                out,
+                NpuToolGateOutcome::FallbackLegacy("s1_low_confidence"),
+                "prompt {prompt:?} must fail closed on low S1 confidence"
+            );
+            assert_eq!(p, before, "prompt {prompt:?} tools must remain untouched");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn r2_m1_taint_skip_and_per_call_origin_guard_make_zero_http_calls() {
+        let frame = JValue::Obj(Default::default());
+
+        // (a) Diary-tainted EgressContext + allowlisted CGNAT target -> FallbackLegacy("s1_taint_skip"),
+        // never poisons ctx.was_taint_refused(), and leaves Prepared untouched.
+        let tmp_dir =
+            std::env::temp_dir().join(format!("noevia-npu-gate-taint-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let uid = "00000000-0000-4000-8000-0000000000a1";
+        let now = 1_700_000_000_000i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            &tmp_dir,
+            uid,
+            now,
+            now + crate::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            Arc::clone(&bridge),
+            Some(tmp_dir.clone()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+        let ctx = crate::egress::EgressContext::for_source(Arc::clone(&src), Some(uid.into()));
+        let cgnat_allow = parse_allowed_cidrs(Some("100.64.1.2/32")).unwrap(); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR taint-skip test
+
+        let mut p_taint = sample_prepared(
+            "What is the weather today?",
+            &["tavily_search", "read_file"],
+            None,
+        );
+        let before_taint = p_taint.clone();
+        let out_taint = crate::egress::scope_context(ctx.clone(), async {
+            apply_with_allowlist(
+                true,
+                "http://100.64.1.2:18096", // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT target taint-skip test
+                &cgnat_allow,
+                None,
+                &frame,
+                &mut p_taint,
+            )
+            .await
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert_eq!(
+            out_taint,
+            NpuToolGateOutcome::FallbackLegacy("s1_taint_skip")
+        );
+        assert!(
+            !ctx.was_taint_refused(),
+            "must never poison EgressContext refusal state"
+        );
+        assert_eq!(p_taint, before_taint);
+
+        // (b) Per-call origin validation in fetch_npu_signals blocks disallowed URLs with ZERO HTTP calls.
+        let (mock_url, mock_calls) = spawn_mock(MockMode::Json(
+            r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#
+                .to_string(),
+        ))
+        .await;
+        // Live loopback mock URL passed against a non-matching CGNAT allowlist -> rejected before HTTP.
+        let mut p_mismatch = sample_prepared("Hi there!", &["tavily_search", "read_file"], None);
+        let before_mismatch = p_mismatch.clone();
+        let out_mismatch =
+            apply_with_allowlist(true, &mock_url, &cgnat_allow, None, &frame, &mut p_mismatch)
+                .await;
+        assert_eq!(
+            out_mismatch,
+            NpuToolGateOutcome::FallbackLegacy("s1_url_not_in_allowlist")
+        );
+        assert_eq!(p_mismatch, before_mismatch);
+        assert_eq!(mock_calls.load(Ordering::SeqCst), 0);
+
+        // Hostname URL and userinfo URL rejected per call with zero mutations.
+        let mut p_host = sample_prepared("Hi there!", &["tavily_search"], None);
+        let b_host = p_host.clone();
+        assert_eq!(
+            apply_with_allowlist(
+                true,
+                "http://s1-router.local:18096", // host-hygiene: allow local-hostname -- synthetic per-call hostname refusal test
+                &[],
+                None,
+                &frame,
+                &mut p_host,
+            )
+            .await,
+            NpuToolGateOutcome::FallbackLegacy("s1_url_hostname_forbidden")
+        );
+        assert_eq!(p_host, b_host);
+
+        let mut p_userinfo = sample_prepared("Hi there!", &["tavily_search"], None);
+        let b_userinfo = p_userinfo.clone();
+        assert_eq!(
+            apply_with_allowlist(
+                true,
+                "http://user:pass@127.0.0.1:18096",
+                &[],
+                None,
+                &frame,
+                &mut p_userinfo,
+            )
+            .await,
+            NpuToolGateOutcome::FallbackLegacy("s1_url_userinfo_forbidden")
+        );
+        assert_eq!(p_userinfo, b_userinfo);
+    }
+
+    #[tokio::test]
+    async fn r2_l2_l3_normalizes_category_short_circuits_toolless_and_fails_closed_without_chat_id()
+    {
+        let frame = JValue::Obj(Default::default());
+
+        // R2-L2: Mixed-case padded " Coding " is normalized so decide_npu_web_tool_gate treats it
+        // as coding (tools ON, web OFF -> strips web tool, keeps local tool).
+        let (url_coding, _) = spawn_mock(MockMode::Json(
+            r#"{"category":" Coding ","category_p":0.92,"flags":{"needs_tools":0.85,"needs_vision":0.0}}"#
+                .to_string(),
+        ))
+        .await;
+        let mut p_coding = sample_prepared(
+            "Inspect config.rs in the repo",
+            &["tavily_search", "read_file"],
+            None,
+        );
+        let out_coding =
+            apply_with_allowlist(true, &url_coding, &[], None, &frame, &mut p_coding).await;
+        assert!(matches!(
+            out_coding,
+            NpuToolGateOutcome::Applied {
+                tools_remaining: 1,
+                ..
+            }
+        ));
+        let kept: Vec<&str> = p_coding
+            .tools
+            .iter()
+            .filter_map(extract_tool_name)
+            .collect();
+        assert_eq!(kept, vec!["read_file"]);
+
+        // R2-L3a: Tool-less turn short-circuits before disk stat and HTTP (0 NPU calls).
+        let (url_noop, calls_noop) = spawn_mock(MockMode::Json(
+            r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#
+                .to_string(),
+        ))
+        .await;
+        let mut p_empty = sample_prepared("Hi there!", &[], None);
+        let out_empty =
+            apply_with_allowlist(true, &url_noop, &[], None, &frame, &mut p_empty).await;
+        assert_eq!(
+            out_empty,
+            NpuToolGateOutcome::Applied {
+                reason: NpuToolGateReason::NoSelectedToolboxes,
+                local_only: false,
+                tools_remaining: 0,
+            }
+        );
+        assert_eq!(calls_noop.load(Ordering::SeqCst), 0);
+
+        // R2-L3b: When user_dir is present and chat_key, chat_id, title.chat_id are all empty,
+        // fail closed as Diary (0 NPU calls, local_only=true, web stripped).
+        let tmp_dir =
+            std::env::temp_dir().join(format!("noevia-npu-gate-nochat-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mut p_nochat = sample_prepared(
+            "What is the weather today?",
+            &["tavily_search", "read_file"],
+            None,
+        );
+        p_nochat.chat_key = None;
+        p_nochat.chat_id = None;
+        p_nochat.title.chat_id.clear();
+        let out_nochat = apply_with_allowlist(
+            true,
+            &url_noop,
+            &[],
+            Some(tmp_dir.as_path()),
+            &frame,
+            &mut p_nochat,
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert!(matches!(
+            out_nochat,
+            NpuToolGateOutcome::Applied {
+                local_only: true,
+                tools_remaining: 1,
+                ..
+            }
+        ));
+        assert_eq!(calls_noop.load(Ordering::SeqCst), 0);
     }
 }
