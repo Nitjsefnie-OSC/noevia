@@ -275,9 +275,12 @@ echo "files committed (env $NKEYS key(s), override $want_tot line(s)); compose r
 timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-web.out" 2>&1 || fail web_up_failed
 [ "$(insp "$WEB" '{{.Image}}')" = "$IMG0" ] || fail image_changed
 [ "$(insp "$WEB" '{{.State.Health.Status}}')" = healthy ] || fail not_healthy
-if [ -n "${CONF_NOEVIA_WEB_UID:-}" ] || [ "${CHECK_WEB_NONROOT:-0}" = 1 ]; then
+if [ "${CHECK_WEB_NONROOT:-1}" = 0 ]; then
+  echo "WARN web_nonroot_check_skipped: CHECK_WEB_NONROOT=0 explicitly set (bypassing non-root check for $WEB)" >&2
+  warn "web_nonroot_check_skipped"
+else
   [ -f "$HERE/check-web-nonroot.sh" ] || fail web_nonroot_check_missing
-  bash "$HERE/check-web-nonroot.sh" --conf "${KIT_CONF:-$HERE/kit.conf}" "$IMG0" "$WEB" >/dev/null || fail web_running_as_root
+  bash "$HERE/check-web-nonroot.sh" --expected-uid "${CONF_NOEVIA_WEB_UID:-10001}" "$IMG0" "$WEB" >/dev/null || fail web_running_as_root
 fi
 for ((i = 0; i < NKEYS; i++)); do
   [ "$(cenv_of "${KEYS[$i]}")" = "${NEWS[$i]}" ] || fail container_value

@@ -1940,5 +1940,38 @@ check "#3504: a value outside shadow|1 is refused" '[ $rc != 0 ] && ! grep -q "^
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST has its ^1$ supervisor row once and is held in held-switches.txt" \
   '[ "$(grep -cxF "NOEVIA_WEB_SUPERVISOR_RUST ^1\$ supervisor" "$kit/web-switches.txt")" = 1 ] && grep -qx NOEVIA_WEB_SUPERVISOR_RUST "$kit/held-switches.txt"'
 
+# noevia#4317 H2: switch.sh enforces check-web-nonroot.sh by default (10001), fails closed on root, and logs loud WARN on CHECK_WEB_NONROOT=0.
+setup nr_pass
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh passes by default (10001:10001) even when NOEVIA_WEB_UID is omitted from kit.conf" \
+  '[ $rc = 0 ] && grep -q "^switch=verified " <<<"$out"'
+
+setup nr_fail_root
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh fails closed and restores when web runs as root (0:0)" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+
+setup nr_fail_ps
+printf '1 0 0 0 0 docker-init\n10 0 0 0 0 node\n' >"$FAKE/c/cowork-web-1/ps"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh fails closed when ps shows root node process" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out"'
+
+setup nr_optout
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" CHECK_WEB_NONROOT=0 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: explicit CHECK_WEB_NONROOT=0 opt-out logs loud WARN and exits 3 (verified_with_warnings)" \
+  '[ $rc = 3 ] && grep -q "WARN web_nonroot_check_skipped" <<<"$out" && grep -q "^switch=verified_with_warnings " <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

@@ -25,7 +25,10 @@ case "$1" in
     exit "${STUB_CTR_RC:-0}"
     ;;
   run)
-    # getent passwd noevia lookup
+    if [[ "$*" == *"getent group noevia"* ]]; then
+      printf '%s\n' "${STUB_GROUP-noevia:x:10001:}"
+      exit "${STUB_GROUP_RC:-0}"
+    fi
     printf '%s\n' "${STUB_PASSWD-noevia:x:10001:10001::/srv/noevia-home:/usr/sbin/nologin}"
     exit "${STUB_PASSWD_RC:-0}"
     ;;
@@ -62,8 +65,10 @@ for bad in "" "0" "0:0" "root" "Root" "root:root" "+0" "00" ":10001" "10001:" "1
   run_chk "container Config.User='$bad' fails" 1 env STUB_CTR_USER="$bad" bash "$CHK" cowork-web:test cowork-web-1
 done
 
-# 3. H3: Symbolic 'noevia' accepted ONLY when /etc/passwd maps noevia -> expected_uid:expected_gid
+# 3. H3 & L1: Symbolic 'noevia' / 'noevia:noevia' verified against /etc/passwd and /etc/group
 run_chk "noevia passes when passwd maps 10001:10001" 0 env STUB_IMG_USER="noevia" bash "$CHK" cowork-web:test
+run_chk "noevia:noevia passes when passwd and group map 10001" 0 env STUB_IMG_USER="noevia:noevia" bash "$CHK" cowork-web:test
+run_chk "noevia:noevia fails when /etc/group maps noevia to gid 0 (L1)" 1 env STUB_IMG_USER="noevia:noevia" STUB_GROUP="noevia:x:0:" bash "$CHK" cowork-web:test
 run_chk "noevia fails when passwd maps 0:0" 1 env STUB_IMG_USER="noevia" STUB_PASSWD="noevia:x:0:0::/:/bin/sh" bash "$CHK" cowork-web:test
 run_chk "noevia fails when passwd maps 10001:0" 1 env STUB_IMG_USER="noevia" STUB_PASSWD="noevia:x:10001:0::/:/bin/sh" bash "$CHK" cowork-web:test
 run_chk "noevia fails when expected-uid is 10002" 1 env STUB_IMG_USER="noevia" bash "$CHK" --expected-uid 10002 cowork-web:test
@@ -79,7 +84,10 @@ run_chk "ps with ONLY pid1 docker-init (no expected_uid proc) fails" 1 env STUB_
 run_chk "empty ps output fails" 1 env STUB_PS='' bash "$CHK" cowork-web:test cowork-web-1
 run_chk "ps exec error fails" 1 env STUB_PS_RC=1 bash "$CHK" cowork-web:test cowork-web-1
 
-# 5. M2: explicit missing --conf or KIT_CONF fails closed; invalid kit.conf emits kit_error
+# 5. H1 & M2: --conf with NOEVIA_WEB_UID=10002 is actually honored (not lost in subshell); missing/bad fails closed
+printf 'NOEVIA_WEB_UID=10002\n' > "$T/uid10002.conf"
+run_chk "H1: --conf NOEVIA_WEB_UID=10002 rejects 10001:10001" 1 env STUB_IMG_USER=10001:10001 bash "$CHK" --conf "$T/uid10002.conf" cowork-web:test
+run_chk "H1: --conf NOEVIA_WEB_UID=10002 accepts 10002:10002" 0 env STUB_IMG_USER=10002:10002 bash "$CHK" --conf "$T/uid10002.conf" cowork-web:test
 run_chk "explicit missing --conf fails closed (64)" 64 bash "$CHK" --conf "$T/no-such.conf" cowork-web:test
 run_chk "explicit missing KIT_CONF fails closed (64)" 64 env KIT_CONF="$T/no-such.conf" bash "$CHK" cowork-web:test
 printf 'UNKNOWN_KEY=1\n' > "$T/bad.conf"

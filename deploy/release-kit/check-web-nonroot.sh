@@ -48,11 +48,7 @@ if [ "$conf_explicit" = 1 ] && [ ! -f "$conf" ]; then
   exit 64
 fi
 if [ -n "$conf" ] && [ -f "$conf" ] && declare -F kit_conf >/dev/null 2>&1; then
-  kc_out=""
-  if ! kc_out="$(kit_conf "$conf" 2>&1)"; then
-    [ -n "$kc_out" ] && printf '%s\n' "$kc_out" >&2
-    exit 1
-  fi
+  kit_conf "$conf" >&2 || exit 1
 fi
 
 if [ -z "$expected_uid" ]; then
@@ -67,7 +63,7 @@ if [[ ! "$expected_uid" =~ ^[1-9][0-9]*$ ]] || [[ ! "$expected_gid" =~ ^[1-9][0-
 fi
 
 verify_noevia_passwd_mapping() {
-  local line="" pname="" px="" puid="" pgid="" rest=""
+  local check_group="${1:-0}" line="" pname="" px="" puid="" pgid="" rest="" gline="" gname="" gx="" ggid="" grest=""
   line="$(docker run --rm --pull never --network none --entrypoint sh "$image" -c 'getent passwd noevia' 2>/dev/null)" || {
     echo "web_nonroot_fail=passwd_lookup_failed" >&2
     return 1
@@ -77,6 +73,18 @@ verify_noevia_passwd_mapping() {
   if [ "$pname" != "noevia" ] || [ "$puid" != "$expected_uid" ] || [ "$pgid" != "$expected_gid" ]; then
     echo "web_nonroot_fail=noevia_passwd_mismatch:${puid:-}:${pgid:-}:expected_${expected_uid}_${expected_gid}" >&2
     return 1
+  fi
+  if [ "$check_group" = 1 ]; then
+    gline="$(docker run --rm --pull never --network none --entrypoint sh "$image" -c 'getent group noevia' 2>/dev/null)" || {
+      echo "web_nonroot_fail=group_lookup_failed" >&2
+      return 1
+    }
+    gline="${gline%$'\r'}"
+    IFS=: read -r gname gx ggid grest <<<"$gline"
+    if [ "$gname" != "noevia" ] || [ "$ggid" != "$expected_gid" ]; then
+      echo "web_nonroot_fail=noevia_group_mismatch:${ggid:-}:expected_${expected_gid}" >&2
+      return 1
+    fi
   fi
   return 0
 }
@@ -97,8 +105,12 @@ check_user_spec() {
     fi
     return 0
   fi
-  if [ "$spec" = "noevia" ] || [ "$spec" = "noevia:noevia" ]; then
-    verify_noevia_passwd_mapping || return 1
+  if [ "$spec" = "noevia" ]; then
+    verify_noevia_passwd_mapping 0 || return 1
+    return 0
+  fi
+  if [ "$spec" = "noevia:noevia" ]; then
+    verify_noevia_passwd_mapping 1 || return 1
     return 0
   fi
   echo "web_nonroot_fail=${label}_user_invalid:${spec}" >&2
