@@ -1,13 +1,14 @@
 #!/bin/bash
-# prep-web-nonroot.sh <check|plan> [options] (#4317 Phase 2):
+# prep-web-nonroot.sh <check|plan|apply|restore> [options] (#4317 Phase 2 + Phase 3):
 # Dynamic, config-driven read-only pre-cutover validator (`check`) and recursive ownership/restore
 # plan generator (`plan`) for migrating web to unprivileged uid:gid (default 10001:10001) or
-# explicit reduced-root Code mode. Uses `docker compose config --format json` + `jq` so list
-# merges, YAML anchors, and booleans match Docker Compose exactly.
+# explicit reduced-root Code mode. Uses `docker compose config --format json` (captured in memory)
+# + `jq` so list merges, YAML anchors, and booleans match Docker Compose exactly.
 #
-#   check --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--uid <uid>] [--gid <gid>]
-#   plan  --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--plan-out <plan.tsv>] [--restore-out <restore.tsv>] [--uid <uid>] [--gid <gid>]
-#   apply / restore: deferred to #4317 Phase 3 (exits 64).
+#   check   --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--uid <uid>] [--gid <gid>]
+#   plan    --conf <kit.conf> | --appdata <dir> --compose-dir <dir> [--mode <unprivileged|reduced-root>] [--plan-out <plan.tsv>] [--restore-out <restore.tsv>] [--uid <uid>] [--gid <gid>]
+#   apply   --plan <plan.tsv> --plan-sha256 <hex64> --restore <restore.tsv> --allow-root <dir> [--journal <path>]
+#   restore --restore <restore.tsv> --restore-sha256 <hex64> --allow-root <dir> [--journal <path>] [--allow-partial]
 #
 # Exit 0 on pass, 1 on check/plan failure, 64 on usage/config error. Never prints secrets.
 set -euo pipefail
@@ -134,15 +135,13 @@ read_env_key() {
   ' "$envf"
 }
 
-# Render fully merged compose config via `docker compose config --format json` (H2: no hand-parsing!)
-tmp_cfg="$(mktemp)"
-tmp_cfg_err="$(mktemp)"
+# Render fully merged compose config into memory via `docker compose config --format json` (H2 + L3: never write secrets to temp files)
 tmp_plan=""
 tmp_restore=""
 tmp_find=""
 tmp_err=""
 cleanup_tmp() {
-  rm -f "$tmp_cfg" "$tmp_cfg_err" ${tmp_plan:+"$tmp_plan"} ${tmp_restore:+"$tmp_restore"} ${tmp_find:+"$tmp_find"} ${tmp_err:+"$tmp_err"}
+  rm -f ${tmp_plan:+"$tmp_plan"} ${tmp_restore:+"$tmp_restore"} ${tmp_find:+"$tmp_find"} ${tmp_err:+"$tmp_err"}
 }
 trap cleanup_tmp EXIT
 
@@ -155,11 +154,11 @@ for cf in "${compose_files[@]}"; do
 done
 compose_args+=(config --format json)
 
-if ! docker "${compose_args[@]}" >"$tmp_cfg" 2>"$tmp_cfg_err"; then
+if ! cfg_json="$(docker "${compose_args[@]}" 2>/dev/null)"; then
   echo "web_nonroot_prep_fail=compose_config_failed" >&2
   exit 1
 fi
-if ! jq -e '.services | type == "object"' "$tmp_cfg" >/dev/null 2>&1; then
+if ! jq -e '.services | type == "object"' <<<"$cfg_json" >/dev/null 2>&1; then
   echo "web_nonroot_prep_fail=compose_config_invalid_json" >&2
   exit 1
 fi
@@ -196,7 +195,7 @@ while IFS=$'\t' read -r hsrc raw_tgt; do
     /run/tick-executor-secrets/token) tick_tok_src="$hsrc" ;;
     /run/noevia-egress-control) egress_ctrl_src="$hsrc" ;;
   esac
-done < <(jq -r '(.services.web.volumes // [])[] | select(.type == "bind" and .source != null and .target != null) | [.source, .target] | @tsv' "$tmp_cfg")
+done < <(jq -r '(.services.web.volumes // [])[] | select(.type == "bind" and .source != null and .target != null) | [.source, .target] | @tsv' <<<"$cfg_json")
 
 # Collect ALL Diary mount sources across EVERY service in the merged compose config (H1)
 all_diary_mounts=()
@@ -204,17 +203,17 @@ while IFS= read -r dm; do
   [ -n "${dm:-}" ] || continue
   all_diary_mounts+=("$(anchor_relative_to_compose "$dm")")
 done < <(jq -r '
-  (.services // {}) | to_entries[] | (.value.volumes // [])[]
+  (.services // {}) | to_entries[] | .key as $svc | (.value.volumes // [])[]
   | select(.type == "bind" and .source != null and .target != null)
-  | select((.source | test("diary"; "i")) or (.target | test("diary"; "i")))
+  | select(($svc | test("diary"; "i")) or (.source | test("diary"; "i")) or (.target | test("diary"; "i")))
   | .source
-' "$tmp_cfg")
+' <<<"$cfg_json")
 
 if [ -z "$egress_ctrl_src" ]; then
   egress_ctrl_src="$(anchor_relative_to_compose "$(read_env_key "$env_file" CODE_EGRESS_CONTROL_KEY_DIR)")"
 fi
 egress_gid="$(read_env_key "$env_file" CODE_EGRESS_KEY_GID)"
-[ -n "$egress_gid" ] || egress_gid="$(jq -r '.services.web.environment.CODE_EGRESS_KEY_GID // empty' "$tmp_cfg")"
+[ -n "$egress_gid" ] || egress_gid="$(jq -r '.services.web.environment.CODE_EGRESS_KEY_GID // empty' <<<"$cfg_json")"
 [ -n "$egress_gid" ] || egress_gid="1006"
 
 # H1: Hard Diary-seal & system-root walk guard
@@ -262,16 +261,20 @@ assert_safe_walk_root() {
       echo "web_nonroot_prep_fail=diary_ancestor_walk_forbidden:${cat}" >&2
       exit 1
     fi
+    if [[ "$r_canon" == "$d_canon/"* ]]; then
+      echo "web_nonroot_prep_fail=diary_walk_forbidden:${cat}" >&2
+      exit 1
+    fi
   done
 }
 
 # Code mode detection matching build/web-supervisor.sh code_mode_detect
 flag_val="$(read_env_key "$env_file" NOEVIA_FEATURE_CODE_HARNESS)"
-if [ -z "$flag_val" ]; then flag_val="$(jq -r '.services.web.environment.NOEVIA_FEATURE_CODE_HARNESS // empty' "$tmp_cfg")"; fi
+if [ -z "$flag_val" ]; then flag_val="$(jq -r '.services.web.environment.NOEVIA_FEATURE_CODE_HARNESS // empty' <<<"$cfg_json")"; fi
 ep_val="$(read_env_key "$env_file" CODE_HARNESS_ENDPOINT)"
-if [ -z "$ep_val" ]; then ep_val="$(jq -r '.services.web.environment.CODE_HARNESS_ENDPOINT // empty' "$tmp_cfg")"; fi
+if [ -z "$ep_val" ]; then ep_val="$(jq -r '.services.web.environment.CODE_HARNESS_ENDPOINT // empty' <<<"$cfg_json")"; fi
 user_val="$(read_env_key "$env_file" CODE_HARNESS_USER)"
-if [ -z "$user_val" ]; then user_val="$(jq -r '.services.web.environment.CODE_HARNESS_USER // empty' "$tmp_cfg")"; fi
+if [ -z "$user_val" ]; then user_val="$(jq -r '.services.web.environment.CODE_HARNESS_USER // empty' <<<"$cfg_json")"; fi
 
 flag_lc="${flag_val,,}"
 code_mode="unknown"
@@ -401,7 +404,7 @@ if [ "$subcmd" = plan ]; then
 
   cur_egress_uid="$(read_env_key "$env_file" CODE_EGRESS_KEY_UID)"
   cur_cli_uid="$(read_env_key "$env_file" CLI_RUNNER_PEER_UID)"
-  [ -n "$cur_cli_uid" ] || cur_cli_uid="$(jq -r '.services.web.environment.CLI_RUNNER_PEER_UID // empty' "$tmp_cfg")"
+  [ -n "$cur_cli_uid" ] || cur_cli_uid="$(jq -r '.services.web.environment.CLI_RUNNER_PEER_UID // empty' <<<"$cfg_json")"
   cur_web_uid="$(read_env_key "$env_file" NOEVIA_WEB_UID)"
 
   if [ "$hardening_mode" = "reduced-root" ]; then
@@ -442,31 +445,31 @@ fail_item() {
 
 # Explicit reduced-root mode (Code mode on): validate merged services.web JSON directly (H2)
 if [ "$hardening_mode" = "reduced-root" ]; then
-  if ! jq -e '.services.web | type == "object"' "$tmp_cfg" >/dev/null 2>&1; then
+  if ! jq -e '.services.web | type == "object"' <<<"$cfg_json" >/dev/null 2>&1; then
     fail_item "reduced_root:missing_services_web"
   else
-    w_priv="$(jq -r '.services.web.privileged // false' "$tmp_cfg")"
+    w_priv="$(jq -r '.services.web.privileged // false' <<<"$cfg_json")"
     if [ "$w_priv" != "false" ]; then
       fail_item "reduced_root:privileged_forbidden"
     fi
 
-    w_user="$(jq -r '.services.web.user // empty' "$tmp_cfg")"
+    w_user="$(jq -r '.services.web.user // empty' <<<"$cfg_json")"
     if [ "$w_user" != "0:0" ] && [ "$w_user" != "0" ]; then
       fail_item "reduced_root:missing_user_0_0"
     fi
 
-    if ! jq -e '(.services.web.cap_drop // []) | index("ALL") != null' "$tmp_cfg" >/dev/null 2>&1; then
+    if ! jq -e '(.services.web.cap_drop // []) | index("ALL") != null' <<<"$cfg_json" >/dev/null 2>&1; then
       fail_item "reduced_root:missing_cap_drop_ALL"
     fi
 
-    sorted_caps="$(jq -r '(.services.web.cap_add // [])[]' "$tmp_cfg" | sed -e '/^$/d' -e 's/^CAP_//' | sort -u | paste -sd, -)"
+    sorted_caps="$(jq -r '(.services.web.cap_add // [])[]' <<<"$cfg_json" | sed -e '/^$/d' -e 's/^CAP_//' | sort -u | paste -sd, -)"
     if [ "$sorted_caps" != "CHOWN,DAC_OVERRIDE,FOWNER" ]; then
       fail_item "reduced_root:cap_add_mismatch:${sorted_caps:-empty}"
     fi
 
-    if jq -e '(.services.web.security_opt // []) | any(test("^no-new-privileges[:=]false$"))' "$tmp_cfg" >/dev/null 2>&1; then
+    if jq -e '(.services.web.security_opt // []) | map(select(test("^no-new-privileges"; "i"))) | (length > 0) and any(test("^no-new-privileges([:=](true|t|1))?$"; "i") | not)' <<<"$cfg_json" >/dev/null 2>&1; then
       fail_item "reduced_root:no_new_privileges_disabled"
-    elif ! jq -e '(.services.web.security_opt // []) | any(test("^no-new-privileges([:=]true)?$"))' "$tmp_cfg" >/dev/null 2>&1; then
+    elif ! jq -e '(.services.web.security_opt // []) | any(test("^no-new-privileges([:=](true|t|1))?$"; "i"))' <<<"$cfg_json" >/dev/null 2>&1; then
       fail_item "reduced_root:missing_no_new_privileges"
     fi
 
@@ -481,7 +484,7 @@ if [ "$hardening_mode" = "reduced-root" ]; then
         cmd_ok_root=1
       fi
       prev_tok="$tok"
-    done < <(jq -r '(.services.web.command // []) | if type == "array" then .[] else split(" ")[] end' "$tmp_cfg")
+    done < <(jq -r '(.services.web.command // []) | if type == "array" then .[] else split(" ")[] end' <<<"$cfg_json")
     if [ "$cmd_ok_req" != 1 ] || [ "$cmd_ok_root" != 1 ]; then
       fail_item "reduced_root:missing_require_hardened_root_b"
     fi
@@ -636,10 +639,10 @@ if [ -n "$diary_src" ] && { [ -e "$diary_src" ] || [ -L "$diary_src" ]; }; then
 fi
 
 # Compose checks for unprivileged mode (from merged JSON)
-if ! jq -e '.services["web-init"] | type == "object"' "$tmp_cfg" >/dev/null 2>&1; then
+if ! jq -e '.services["web-init"] | type == "object"' <<<"$cfg_json" >/dev/null 2>&1; then
   fail_item "compose:missing_web_init_service"
 fi
-tmpfs_lines="$(jq -r '(.services.web.tmpfs // [])[]' "$tmp_cfg")"
+tmpfs_lines="$(jq -r '(.services.web.tmpfs // [])[]' <<<"$cfg_json")"
 if ! grep -qE "^/srv/noevia-home:.*uid=${want_uid}([,[:space:]]|$)" <<<"$tmpfs_lines" \
    || ! grep -qE "^/srv/noevia-home:.*gid=${want_gid}([,[:space:]]|$)" <<<"$tmpfs_lines"; then
   fail_item "compose:missing_tmpfs_noevia_home_uid_${want_uid}_gid_${want_gid}"

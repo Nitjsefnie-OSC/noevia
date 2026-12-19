@@ -153,5 +153,31 @@ for vec in \
     env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$PB" --plan-sha256 "$PB_SHA" --restore "$RB" --allow-root "$T/root"
 done
 
+
+# 7. M1: restore --journal validates header plan_sha256 and row parity
+P_JOK="$T/p_jok.tsv"; R_JOK="$T/r_jok.tsv"; J_OK="$T/j_ok.tsv"; J_BADSHA="$T/j_badsha.tsv"; J_BADROW="$T/j_badrow.tsv"
+P_JOK_SHA="$(make_pair "$P_JOK" "$R_JOK"   "$(printf 'CHOWN_CHMOD	state_web	%s:%s	0644	%s:%s	0440	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/f2.txt")")"
+R_JOK_SHA="$(sha256sum "$R_JOK" | awk '{print $1}')"
+run_t "M1: apply creates journal for restore --journal test" 0   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_JOK" --plan-sha256 "$P_JOK_SHA" --restore "$R_JOK" --allow-root "$T/root" --journal "$J_OK"
+cp "$J_OK" "$J_BADSHA"
+sed -i 's/plan_sha256=[0-9a-f]\{64\}/plan_sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$J_BADSHA"
+run_t "M1: restore --journal rejects mismatched plan_sha256" 1   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_JOK" --restore-sha256 "$R_JOK_SHA" --allow-root "$T/root" --journal "$J_BADSHA"
+cp "$J_OK" "$J_BADROW"
+sed -i 's/	0440	/	0400	/' "$J_BADROW"
+run_t "M1: restore --journal rejects mismatched APPLIED row" 1   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_JOK" --restore-sha256 "$R_JOK_SHA" --allow-root "$T/root" --journal "$J_BADROW"
+run_t "M1: restore --journal accepts matching journal and restores mode" 0   env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_JOK" --restore-sha256 "$R_JOK_SHA" --allow-root "$T/root" --journal "$J_OK"
+if [ "$(stat -c '%04a' "$T/root/dir/f2.txt")" = "0644" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - M1: restore --journal did not restore 0644" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# 8. M1: O_NONBLOCK prevents hanging on a FIFO leaf and rejects it as unsupported file type
+mkfifo -m 0644 "$T/root/dir/fifo_leaf"
+P_FIFO="$T/p_fifo.tsv"; R_FIFO="$T/r_fifo.tsv"
+P_FIFO_SHA="$(make_pair "$P_FIFO" "$R_FIFO"   "$(printf 'CHOWN_CHMOD	test	%s:%s	0644	%s:%s	0440	%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$T/root/dir/fifo_leaf")")"
+run_t "M1: apply rejects FIFO leaf without blocking" 1   timeout 5 env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_FIFO" --plan-sha256 "$P_FIFO_SHA" --restore "$R_FIFO" --allow-root "$T/root"
+
 echo "test-prep-web-nonroot-apply: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

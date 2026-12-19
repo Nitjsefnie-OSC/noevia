@@ -31,6 +31,9 @@ MODE_RE = re.compile(r"^[0-7]{4}$")
 RESTORE_HDR_RE = re.compile(
     r"^# prep-web-nonroot restore manifest plan_sha256=([0-9a-f]{64}) total_entries=([0-9]+)$"
 )
+JOURNAL_HDR_RE = re.compile(
+    r"^# prep-web-nonroot apply journal plan_sha256=([0-9a-f]{64})$"
+)
 SYSTEM_ROOTS = frozenset(
     {"/", "/var", "/var/lib", "/etc", "/mnt", "/srv", "/usr", "/root", "/home", "/boot", "/proc", "/sys", "/dev"}
 )
@@ -88,7 +91,7 @@ def open_nofollow_path(p: str, ctx: str) -> tuple[int, os.stat_result]:
         fail(f"unsafe_plan_path:{ctx}:{p}")
 
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    leaf_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    leaf_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     cur_fd = os.open("/", dir_flags)
     try:
         for comp in parts[:-1]:
@@ -164,11 +167,31 @@ def read_non_comment_lines(path: str, label: str) -> tuple[str, list[str]]:
     return first_line, rows
 
 
-def mutate_fd(fd: int, uid: int, gid: int, mode: int, target_path: str) -> None:
+def mutate_fd(
+    fd: int,
+    uid: int,
+    gid: int,
+    mode: int,
+    target_path: str,
+    rollback_to: tuple[int, int, int] | None = None,
+) -> None:
     skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
+    chowned = False
     if not skip_chown:
         os.fchown(fd, uid, gid)
-    os.fchmod(fd, mode)
+        chowned = True
+    try:
+        os.fchmod(fd, mode)
+    except OSError:
+        if rollback_to is not None:
+            rb_uid, rb_gid, rb_mode = rollback_to
+            try:
+                if chowned:
+                    os.fchown(fd, rb_uid, rb_gid)
+                os.fchmod(fd, rb_mode)
+            except OSError:
+                pass
+        raise
 
 
 def rollback_journaled(applied_rows: list[dict]) -> int:
@@ -176,7 +199,9 @@ def rollback_journaled(applied_rows: list[dict]) -> int:
     for row in reversed(applied_rows):
         fd = None
         try:
-            fd, _ = open_nofollow_path(row["path"], "auto_rollback")
+            fd, st = open_nofollow_path(row["path"], "auto_rollback")
+            if st.st_dev != row["dev"] or st.st_ino != row["ino"]:
+                continue
             mutate_fd(fd, row["old_uid"], row["old_gid"], row["old_mode"], row["path"])
             rolled += 1
         except SystemExit:
@@ -305,7 +330,14 @@ def cmd_apply(args: argparse.Namespace) -> None:
                         or live_mode != row["old_mode"]
                     ):
                         raise RuntimeError(f"phase2_drift:{row['path']}")
-                    mutate_fd(fd, row["new_uid"], row["new_gid"], row["new_mode"], row["path"])
+                    mutate_fd(
+                        fd,
+                        row["new_uid"],
+                        row["new_gid"],
+                        row["new_mode"],
+                        row["path"],
+                        rollback_to=(row["old_uid"], row["old_gid"], row["old_mode"]),
+                    )
                     applied_rows.append(row)
                     jf.write(
                         f"APPLIED\t{row['old_ug']}\t{row['old_m']}\t{row['new_ug']}\t{row['new_m']}\t{row['path']}\n"
@@ -341,20 +373,28 @@ def cmd_restore(args: argparse.Namespace) -> None:
     hm = RESTORE_HDR_RE.match(r_first)
     if not hm:
         fail("restore_manifest_bad_header")
-    r_total = int(hm.group(2))
+    r_plan_sha, r_total = hm.group(1), int(hm.group(2))
     if len(r_rows) != r_total:
         fail(f"restore_manifest_count_mismatch:header_{r_total}_actual_{len(r_rows)}")
 
-    journal_paths: set[str] | None = None
+    journal_rows: dict[str, tuple[str, str, str, str]] | None = None
     if args.journal:
         check_regular_non_symlink(args.journal, "journal_file")
-        _, j_rows = read_non_comment_lines(args.journal, "journal")
-        journal_paths = set()
+        j_first, j_rows = read_non_comment_lines(args.journal, "journal")
+        jhm = JOURNAL_HDR_RE.match(j_first)
+        if not jhm:
+            fail("journal_bad_header")
+        if jhm.group(1) != r_plan_sha:
+            fail("journal_plan_sha_mismatch")
+        journal_rows = {}
         for jline in j_rows:
             jfields = jline.split("\t")
             if len(jfields) != 6 or jfields[0] != "APPLIED":
                 fail("malformed_journal_row")
-            journal_paths.add(jfields[5])
+            _, j_old_ug, j_old_m, j_new_ug, j_new_m, j_path = jfields
+            if j_path in journal_rows:
+                fail(f"duplicate_journal_path:{j_path}")
+            journal_rows[j_path] = (j_old_ug, j_old_m, j_new_ug, j_new_m)
 
     validated: list[dict] = []
     seen_paths: set[str] = set()
@@ -379,8 +419,11 @@ def cmd_restore(args: argparse.Namespace) -> None:
         old_mode_int = validate_mode_no_suid_sgid(old_m, is_dir, target_path)
         new_mode_int = validate_mode_no_suid_sgid(new_m, is_dir, target_path)
 
-        if journal_paths is not None and target_path not in journal_paths:
-            continue
+        if journal_rows is not None:
+            if target_path not in journal_rows:
+                continue
+            if journal_rows[target_path] != (old_ug, old_m, new_ug, new_m):
+                fail(f"journal_row_mismatch:{target_path}")
 
         live_mode = st.st_mode & 0o7777
         at_new = st.st_uid == new_uid and st.st_gid == new_gid and live_mode == new_mode_int
@@ -408,6 +451,11 @@ def cmd_restore(args: argparse.Namespace) -> None:
                 f"restore_drift:{target_path}:expected_{new_uid}:{new_gid}_{new_mode_int:04o}"
                 f"_got_{st.st_uid}:{st.st_gid}_{live_mode:04o}"
             )
+
+    if journal_rows is not None:
+        unknown_j = set(journal_rows) - seen_paths
+        if unknown_j:
+            fail(f"journal_path_not_in_restore:{sorted(unknown_j)[0]}")
 
     # Restore parents before children (ascending depth) to reclaim parent dirs first
     validated.sort(key=lambda r: (r["depth"], r["path"]))
