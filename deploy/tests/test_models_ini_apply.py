@@ -289,7 +289,7 @@ class FlashNextSpecDraftNMaxSection(unittest.TestCase):
 
 
 class LiveFastpathAutoSections(unittest.TestCase):
-    """All 6 active production sections enable GGML_SYCL_FASTPATH_AUTO=1 and omit promoted manual flags."""
+    """All 5 active production sections enable GGML_SYCL_FASTPATH_AUTO=1 and omit promoted manual flags."""
 
     PROMOTED_MANUAL_ENVS = {
         "env.GGML_SYCL_SPARSE_FA",
@@ -308,11 +308,10 @@ class LiveFastpathAutoSections(unittest.TestCase):
         "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini": "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL",
         "gemma-4-26B-A4B-it-abliterated-Q4_K.16k.ini": "gemma-4-26B-A4B-it-abliterated-Q4_K",
         "gemma-4-E4B-it-abliterated-Q4_K.48k.ini": "gemma-4-E4B-it-abliterated-Q4_K",
-        "Qwen3.5-4B-UD-Q8_K_XL.32k.ini": "Qwen3.5-4B-UD-Q8_K_XL",
         "Inkling-2-Mini-abliterated-IQ4_NL.64k.ini": "Inkling-2-Mini-abliterated-IQ4_NL",
     }
 
-    def test_all_six_live_sections_enable_auto_and_drop_promoted_manual_flags(self):
+    def test_all_live_sections_enable_auto_and_drop_promoted_manual_flags(self):
         for fname, header in self.LIVE_SECTIONS.items():
             sec = D / fname
             self.assertTrue(sec.exists(), fname)
@@ -341,9 +340,9 @@ class LiveFastpathAutoSections(unittest.TestCase):
         self.assertEqual(q4["cache-ram"], "8192")
         self.assertEqual(q4["spec-draft-sampling"], "probabilistic")
 
-        q35 = kv(D / "Qwen3.5-4B-UD-Q8_K_XL.32k.ini")
-        self.assertEqual(q35["env.GGML_SYCL_OP_DISABLE"], "q8_0_wide_ncols,sycl_graph")
-        self.assertEqual(q35["env.ONEAPI_DEVICE_SELECTOR"], "level_zero:0")
+        e4b = kv(D / "gemma-4-E4B-it-abliterated-Q4_K.48k.ini")
+        self.assertEqual(e4b["device"], "SYCL0")
+        self.assertEqual(e4b["env.ONEAPI_DEVICE_SELECTOR"], "level_zero:0")
 
         ink = kv(D / "Inkling-2-Mini-abliterated-IQ4_NL.64k.ini")
         self.assertEqual(ink["ctx-size"], "65536")

@@ -2391,8 +2391,9 @@ impl Host for FrontHost {
         }
     }
 
-    /// noevia#4166: a Diary tool anywhere in a parallel batch makes the whole batch a Diary turn before any of it starts, so
-    /// no call beside it sends its request off this server (the calls run side by side, and a result may land in any order).
+    /// noevia#4166: a Diary tool anywhere in a parallel chunk makes the turn a Diary turn before any call of the whole chunk
+    /// starts, so no call beside it sends its request off this server (the calls run side by side, and a result may land in
+    /// any order).
     fn batch_planned(&self, runs: &[ToolRun]) {
         if runs
             .iter()
@@ -3513,7 +3514,7 @@ impl FrontHost {
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
         // noevia#4159: from here on, a call that sends its request off this server is core's.
-        // (A parallel batch sets the flag for all its calls before any starts: [`Host::batch_planned`].)
+        // (A parallel chunk sets the flag for all its calls before any starts: [`Host::batch_planned`].)
         if crate::chat_graph::is_diary_tool(&run.name) {
             self.diary_turn.store(true, Ordering::SeqCst);
         }
@@ -4828,8 +4829,8 @@ mod tests {
         assert_eq!(last.get("diaryScope"), &JValue::Bool(true));
     }
 
-    /// noevia#4166: a Diary tool anywhere in a parallel batch flags every call of that batch, whichever of them starts
-    /// first; a batch with no Diary tool flags none.
+    /// noevia#4166: a Diary tool anywhere in a parallel chunk flags every call of that chunk, whichever of them starts
+    /// first; a chunk with no Diary tool flags none.
     #[tokio::test]
     async fn a_diary_tool_in_a_batch_flags_every_call_of_the_batch() {
         for (second, flagged) in [("diary_read_today", true), ("web_fetch", false)] {
@@ -4859,6 +4860,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// noevia#4166: the hook alone, no timing in it: a Diary tool in the planned calls (anywhere, any case, namespaced) turns the
+    /// flag on; calls without one leave it off; and once on it stays on.
+    #[tokio::test]
+    async fn batch_planned_flags_the_turn_for_a_diary_tool_and_for_nothing_else() {
+        use chat_turn::host::Host as _;
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths, _bodies) = core_bridge_bodies().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let planned = |names: &[&str]| -> Vec<ToolRun> {
+            names.iter().map(|n| tool_call(n, "{}", &[n])).collect()
+        };
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        for none in [
+            &[][..],
+            &["web_search"][..],
+            &["web_search", "web_fetch"][..],
+            &["diaryx_read"][..],
+        ] {
+            host.batch_planned(&planned(none));
+            assert!(!host.diary_turn.load(Ordering::SeqCst), "{none:?}");
+        }
+        for diary in [
+            &["diary_read_today"][..],
+            &["web_search", "diary_read_today"][..],
+            &["Diary_Search", "web_search"][..],
+            &["web_search", "mcp__noevia_diary__read"][..],
+        ] {
+            host.diary_turn.store(false, Ordering::SeqCst);
+            host.batch_planned(&planned(diary));
+            assert!(host.diary_turn.load(Ordering::SeqCst), "{diary:?}");
+        }
+        host.batch_planned(&planned(&["web_search"]));
+        assert!(
+            host.diary_turn.load(Ordering::SeqCst),
+            "a later chunk with no Diary tool does not clear it"
+        );
+    }
+
+    /// noevia#4166: a chunk is planned when it is made, not when it starts: one dropped before any call began (the run was
+    /// cancelled in between) has already marked the turn, and nothing was sent.
+    #[tokio::test]
+    async fn a_chunk_dropped_before_it_starts_still_leaves_the_turn_a_diary_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths, bodies) = core_bridge_bodies().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let chunk = chat_turn::parallel::Batch::new(
+            &host,
+            vec![
+                tool_call("web_search", "{}", &["web_search"]),
+                tool_call("diary_read_today", "{}", &["diary_read_today"]),
+            ],
+            chat_turn::parallel::ParallelConfig::default(),
+        );
+        drop(chunk);
+        assert!(host.diary_turn.load(Ordering::SeqCst));
+        assert!(bodies.lock().unwrap().is_empty(), "no call was sent");
     }
 
     /// noevia-rs#957: [`core_bridge`], with each request's body kept as well (in the order of the paths).

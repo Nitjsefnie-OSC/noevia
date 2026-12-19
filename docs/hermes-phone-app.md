@@ -47,8 +47,9 @@ New requests are refused at once. Connections already open close within a minute
 The app asks `/app/hermes/api/status` how to sign in before it has a token. While at least one app
 token exists, Noevia answers that one address without sign-in, saying only that no sign-in page is
 in the way: nothing about Hermes. With no app token, it answers `unauthorized` like the rest of
-`/app/hermes/`. Signed in with the token, the app also gets Hermes's version and whether its gateway
-is running.
+`/app/hermes/`. Signed in with the token, the app also gets Hermes's version, release date, whether its gateway
+is running, its gateway state, and the active agent count (`active_agents`, a non-negative integer;
+defaults to `0` if omitted upstream, dropped if malformed).
 
 ## For client authors
 
