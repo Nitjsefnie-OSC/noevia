@@ -79,11 +79,20 @@ pub const WS_RECHECK_ENV: &str = "NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS";
 const WS_MAX_OPEN: usize = 8;
 /// Non-WebSocket HTTP requests open to the Hermes upstream at once.
 /// Kept well below the upstream relay's 32-connection cap so a browser burst of parallel
-/// lazy-loaded chunks queues briefly instead of overflowing the relay into 502s, leaving
-/// headroom for `WS_MAX_OPEN` (8) sockets and brief close/teardown overlap.
-const HERMES_HTTP_MAX_OPEN: usize = 12;
+/// lazy-loaded chunks queues briefly instead of overflowing the relay into 502s:
+/// even with 2-wave teardown overlap and all WS slots busy (8 closing + 8 opening + 8 WS = 24),
+/// 8 full slots of headroom remain.
+const HERMES_HTTP_MAX_OPEN: usize = 8;
 /// How long a queued non-WebSocket Hermes request waits for an HTTP connection slot.
 const HERMES_HTTP_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded timeout for buffering a proxied Hermes HTML shell (`HERMES_HTML_CAP` = 512 KiB).
+const HERMES_HTML_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Per-frame idle read timeout for non-WS, non-SSE streamed Hermes HTTP responses.
+/// Releases the `hermes_http_slots` permit if a stalled upstream stops sending body frames.
+/// `text/event-stream` (SSE) responses are exempt because they are legitimately long-lived.
+pub const HERMES_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Names the knob for overriding `HERMES_BODY_IDLE_TIMEOUT` (milliseconds; tests shorten it).
+pub const HERMES_BODY_IDLE_ENV: &str = "NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS";
 
 const BODY_CAP: usize = 33 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1553,14 +1562,23 @@ pub async fn serve(
                 "the workspace returned an unreadable page",
             );
         };
-        let Ok(collected) = Limited::new(UpstreamBody::new(incoming, guard), HERMES_HTML_CAP)
-            .collect()
-            .await
-        else {
-            return deny(
-                StatusCode::BAD_GATEWAY,
-                "the workspace returned an unreadable page",
-            );
+        let collected = match tokio::time::timeout(
+            HERMES_HTML_BODY_TIMEOUT,
+            Limited::new(UpstreamBody::new(incoming, guard), HERMES_HTML_CAP).collect(),
+        )
+        .await
+        {
+            Ok(Ok(collected)) => collected,
+            Ok(Err(_)) => {
+                return deny(
+                    StatusCode::BAD_GATEWAY,
+                    "the workspace returned an unreadable page",
+                );
+            }
+            Err(_) => {
+                eprintln!("[workspace-proxy] hermes html body collection timeout");
+                return deny(StatusCode::GATEWAY_TIMEOUT, "the workspace took too long");
+            }
         };
         let raw = collected.to_bytes();
         let Ok(decoded_owned) = decode_hermes_body(&raw, enc, HERMES_HTML_CAP) else {
@@ -1580,6 +1598,17 @@ pub async fn serve(
         return Response::from_parts(rparts, Body::from(raw));
     }
     let body = UpstreamBody::new(incoming, guard);
+    if prefix == HERMES_PREFIX && !is_event_stream(&rparts.headers) {
+        // Exempt `text/event-stream` (SSE) responses from the idle timeout so legitimately
+        // long-lived event streams are not terminated during quiet periods.
+        return Response::from_parts(
+            rparts,
+            Body::new(IdleTimeoutBody::new(
+                body,
+                app.config.workspace_hermes_body_idle,
+            )),
+        );
+    }
     Response::from_parts(rparts, Body::new(body))
 }
 
@@ -1709,6 +1738,85 @@ fn is_hermes_html_ct(h: &HeaderMap) -> bool {
         })
 }
 
+fn is_event_stream(h: &HeaderMap) -> bool {
+    h.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+/// Wraps an `UpstreamBody` with a per-frame idle timeout so a stalled non-SSE Hermes HTTP
+/// upstream cannot hold a `hermes_http_slots` permit indefinitely. On timeout, `inner` is
+/// dropped immediately to abort the connection driver task and release the slot.
+struct IdleTimeoutBody {
+    inner: Option<UpstreamBody>,
+    idle: Duration,
+    timer: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+impl IdleTimeoutBody {
+    fn new(inner: UpstreamBody, idle: Duration) -> Self {
+        let timer = Box::pin(tokio::time::sleep(idle));
+        Self {
+            inner: Some(inner),
+            idle,
+            timer,
+        }
+    }
+}
+
+impl http_body::Body for IdleTimeoutBody {
+    type Data = axum::body::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        use std::future::Future;
+        use std::task::Poll;
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match std::pin::Pin::new(inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                let deadline = tokio::time::Instant::now() + self.idle;
+                self.timer.as_mut().reset(deadline);
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(std::io::Error::other(err)))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => match self.timer.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    // Drop `UpstreamBody` immediately to abort the driver task and release the slot.
+                    self.inner = None;
+                    eprintln!("[workspace-proxy] hermes response body idle timeout");
+                    Poll::Ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream response body idle timeout",
+                    ))))
+                }
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_none_or(http_body::Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner
+            .as_ref()
+            .map_or_else(http_body::SizeHint::default, http_body::Body::size_hint)
+    }
+}
+
 /// #4041: removes remote Google Fonts `<link ...>` tags (`fonts.googleapis.com` /
 /// `fonts.gstatic.com`) from proxied Hermes HTML so the dashboard makes zero third-party font
 /// requests and logs zero CSP violations against `style-src 'self' 'unsafe-inline'`.
@@ -1778,7 +1886,10 @@ async fn send_upstream(
         .await
         {
             Ok(Ok(permit)) => Some(permit),
-            _ => return Err((StatusCode::SERVICE_UNAVAILABLE, "the workspace is busy")),
+            _ => {
+                eprintln!("[workspace-proxy] upstream slot queue timeout prefix={prefix}");
+                return Err((StatusCode::SERVICE_UNAVAILABLE, "the workspace is busy"));
+            }
         }
     } else {
         None
@@ -1800,7 +1911,16 @@ async fn send_upstream(
         Ok(Err(crate::egress::Http1ConnectError::DiaryTainted)) => {
             return Err((StatusCode::FORBIDDEN, crate::egress::TAINTED_ERR_CODE));
         }
-        _ => return Err(UNAVAILABLE),
+        Ok(Err(_)) => {
+            eprintln!(
+                "[workspace-proxy] upstream connect failed prefix={prefix} reason=connect_error"
+            );
+            return Err(UNAVAILABLE);
+        }
+        Err(_) => {
+            eprintln!("[workspace-proxy] upstream connect failed prefix={prefix} reason=timeout");
+            return Err(UNAVAILABLE);
+        }
     };
     let driver = if ws {
         tokio::spawn(conn.with_upgrades())
@@ -1814,8 +1934,14 @@ async fn send_upstream(
     let guard = AbortOnDrop::new(driver.abort_handle());
     let res = match tokio::time::timeout(HEADER_TIMEOUT, sender.send_request(upstream_req)).await {
         Ok(Ok(res)) => res,
-        Ok(Err(_)) => return Err(UNAVAILABLE),
-        Err(_) => return Err((StatusCode::GATEWAY_TIMEOUT, "the workspace took too long")),
+        Ok(Err(_)) => {
+            eprintln!("[workspace-proxy] upstream send failed prefix={prefix} reason=send_error");
+            return Err(UNAVAILABLE);
+        }
+        Err(_) => {
+            eprintln!("[workspace-proxy] upstream send failed prefix={prefix} reason=timeout");
+            return Err((StatusCode::GATEWAY_TIMEOUT, "the workspace took too long"));
+        }
     };
     Ok((res, guard))
 }
