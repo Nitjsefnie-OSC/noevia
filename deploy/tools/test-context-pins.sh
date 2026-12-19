@@ -73,4 +73,25 @@ ctx e8 "$c2" "$want" "ARG NOEVIA_RS_SUBTREE=rs"
 # the same context with the real git still stages
 stage e8 && ok "...and stages with the real git" || bad "e8 with real git" "$(cat "$work/err-e8")"
 
+# 6. native verifier digest pin with NATIVE_VERIFIER_RS_SUBTREE=rs
+vctx() { # <name> <ref> <digest> [<subtree-line>]
+  rm -rf "$work/$1"; mkdir -p "$work/$1"
+  cp "$here/../../core/code-sandbox/verify-native-source.py" "$work/$1/verify-native-source.py"
+  { echo 'FROM scratch'; echo "ARG NATIVE_VERIFIER_RS_REF=$2"; echo "ARG NATIVE_VERIFIER_SOURCE_SHA256=$3"; [ -z "${4:-}" ] || echo "$4"
+    echo 'RUN --mount=type=bind,source=rs-pins,target=/pins true'; } > "$work/$1/Dockerfile"
+}
+vtar="$work/v-$c2.tar"
+git -C "$work/repo" -c tar.umask=0002 archive --format=tar --mtime="$(git -C "$work/repo" show -s --format=%cI "$c2")" --prefix="noevia-rs-$c2/" "$c2:rs" > "$vtar"
+vdigest="$(python3 -I "$here/../../core/code-sandbox/verify-native-source.py" digest "$vtar" "noevia-rs-$c2")"
+vctx v1 "$c2" "$vdigest" "ARG NATIVE_VERIFIER_RS_SUBTREE=rs"
+stage v1 && [ -f "$work/v1/rs-pins/$c2.tar" ] && ok "native verifier subtree digest pin stages" || bad "native verifier subtree digest pin" "$(cat "$work/err-v1")"
+vctx v2 "$c2" "$(printf '0%.0s' $(seq 64))" "ARG NATIVE_VERIFIER_RS_SUBTREE=rs"
+! stage v2 && grep -q "the build expects" "$work/err-v2" && ok "native verifier wrong digest is refused" || bad "native verifier wrong digest refused" "$(cat "$work/err-v2")"
+vctx v3 "$c2" "$vdigest" "ARG NATIVE_VERIFIER_RS_SUBTREE=bins"
+! stage v3 && grep -q "only rs is allowed" "$work/err-v3" && ok "native verifier non-rs subtree is refused" || bad "native verifier non-rs subtree refused" "$(cat "$work/err-v3")"
+vctx v4 "$feat" "$vdigest" "ARG NATIVE_VERIFIER_RS_SUBTREE=rs"
+head_save="$head"; head="$feat"
+! stage v4 && grep -q "not in the history of main" "$work/err-v4" && ok "native verifier subtree pin off main is refused" || bad "native verifier off-main refused" "$(cat "$work/err-v4")"
+head="$head_save"
+
 echo "$passes passed, $fails failed"; [ "$fails" = 0 ]

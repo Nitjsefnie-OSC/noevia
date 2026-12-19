@@ -16,10 +16,11 @@ import re
 import sys
 import tarfile
 
-MAX_ARCHIVE = 64 * 1024 * 1024
-MAX_EXPANDED = 128 * 1024 * 1024
+# Bounded archive caps: monorepo rs/ subtree export is ~313 MiB uncompressed.
+MAX_ARCHIVE = 256 * 1024 * 1024
+MAX_EXPANDED = 512 * 1024 * 1024
 MAX_ENTRIES = 20000
-MAX_CONTENT = 128 * 1024 * 1024
+MAX_CONTENT = 512 * 1024 * 1024
 DOMAIN = b'noevia-reviewed-git-export-v1\0'
 
 
