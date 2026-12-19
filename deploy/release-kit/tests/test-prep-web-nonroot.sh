@@ -18,6 +18,18 @@ run_t() {
   fi
 }
 
+run_t_guard() {
+  local desc="$1" want_token="$2"; shift 2
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "$want_token" <<<"$out" && ! grep -q "STUB_FIND_CALLED" <<<"$out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - $desc (got rc=$rc, want 1 + '$want_token' without STUB_FIND_CALLED): $out" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 T="$(mktemp -d)"
 trap 'chmod -R u+rwx "$T" 2>/dev/null || true; rm -rf "$T"' EXIT
 
@@ -158,9 +170,9 @@ run_t "4318#17: untraversable state/diary fails (metadata-only stat)" 1 \
   bash "$PREP" check --appdata "$F_SEC/appdata" --compose-dir "$F_SEC/compose" --uid "$MY_UID" --gid "$MY_GID"
 chmod 0755 "$F_SEC/appdata/state/diary"
 
-# apply / restore stubbed to exit 64 in Phase 2 (deferred to Phase 3)
-run_t "Phase 2 split: apply exits 64 (deferred to phase 3)" 64 bash "$PREP" apply
-run_t "Phase 2 split: restore exits 64 (deferred to phase 3)" 64 bash "$PREP" restore
+# apply / restore without required args exit 64 in Phase 3
+run_t "Phase 3: apply without required args exits 64" 64 bash "$PREP" apply
+run_t "Phase 3: restore without required args exits 64" 64 bash "$PREP" restore
 
 # ==============================================================================
 # PART 2: H1 — Nested interpolation, Diary-seal, '/', '/var/lib', sibling Diary mounts, relative '..'
@@ -205,23 +217,23 @@ chmod +x "$SAFE_FIND_BIN/find"
 # H1: walk root '/' refused in plan and check
 F_ROOT="$T/f_root"; make_fixture "$F_ROOT"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|/:/app/server/ui-data|" "$F_ROOT/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root /" 1 \
+run_t_guard "H1: plan refuses walk root /" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_ROOT/appdata" --compose-dir "$F_ROOT/compose" --uid 10001 --gid 10001
-run_t "H1: check refuses walk root /" 1 \
+run_t_guard "H1: check refuses walk root /" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" check --appdata "$F_ROOT/appdata" --compose-dir "$F_ROOT/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # H1: walk root '${UNSET_VAR}/' (canonicalizes to '/') refused
 F_UNSET_SLASH="$T/f_unset_slash"; make_fixture "$F_UNSET_SLASH"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|\${UNSET_VAR:-}/:/app/server/ui-data|" "$F_UNSET_SLASH/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root \${UNSET_VAR:-}/ (canonicalizes to /)" 1 \
+run_t_guard "H1: plan refuses walk root \${UNSET_VAR:-}/ (canonicalizes to /)" "system_root_walk_forbidden:state_web:/" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_UNSET_SLASH/appdata" --compose-dir "$F_UNSET_SLASH/compose" --uid 10001 --gid 10001
 
 # H1: walk root '/var/lib' (ancestor of /var/lib/noevia-diary) refused
 F_VARLIB="$T/f_varlib"; make_fixture "$F_VARLIB"
 sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|/var/lib:/app/server/ui-data|" "$F_VARLIB/compose/docker-compose.yml"
-run_t "H1: plan refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" 1 \
+run_t_guard "H1: plan refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" "system_root_walk_forbidden:state_web:/var/lib" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_VARLIB/appdata" --compose-dir "$F_VARLIB/compose" --uid 10001 --gid 10001
-run_t "H1: check refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" 1 \
+run_t_guard "H1: check refuses walk root /var/lib (ancestor of /var/lib/noevia-diary)" "system_root_walk_forbidden:state_web:/var/lib" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" check --appdata "$F_VARLIB/appdata" --compose-dir "$F_VARLIB/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # H1: walk root ancestor of Diary mount on a sibling service refused
@@ -234,7 +246,7 @@ cat >> "$F_SIBDIARY/compose/docker-compose.yml" <<YAML
     volumes:
       - ${F_SIBDIARY}/custom_parent/custom_diary_store:/data/diary:ro
 YAML
-run_t "H1: plan refuses walk root that is ancestor of sibling service Diary mount" 1 \
+run_t_guard "H1: plan refuses walk root that is ancestor of sibling service Diary mount" "diary_ancestor_walk_forbidden:state_web" \
   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_SIBDIARY/appdata" --compose-dir "$F_SIBDIARY/compose" --uid 10001 --gid 10001
 
 # H1: relative '..' path resolves against compose_dir (even when invoked from /tmp) and refuses ancestor of state/diary
@@ -414,6 +426,94 @@ services:
 YAML
 run_t "M3: unordered YAML long-syntax bind mounts pass check" 0 \
   bash "$PREP" check --appdata "$F_LONG/appdata" --compose-dir "$F_LONG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+
+# ==============================================================================
+# PART 5: #4319 r3 Low findings (L1, L2, L3)
+# ==============================================================================
+# L1a: Diary detection by service name .key even when source/target omit "diary"
+F_L1A="$T/f_l1a"; make_fixture "$F_L1A"
+mkdir -p "$F_L1A/custom_parent/journal_store/subdir"
+sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|${F_L1A}/custom_parent:/app/server/ui-data|" "$F_L1A/compose/docker-compose.yml"
+cat >> "$F_L1A/compose/docker-compose.yml" <<YAML
+  diary:
+    image: diary:test
+    volumes:
+      - ${F_L1A}/custom_parent/journal_store:/app/data:ro
+YAML
+run_t_guard "L1: plan refuses walk root ancestor of service named diary even without diary in path" "diary_ancestor_walk_forbidden:state_web"   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1A/appdata" --compose-dir "$F_L1A/compose" --uid 10001 --gid 10001
+
+# L1b: Diary descendant walk root check (custom-named diary store child)
+F_L1B="$T/f_l1b"; make_fixture "$F_L1B"
+mkdir -p "$F_L1B/custom_parent/journal_store/subdir"
+sed -i "s|\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data|${F_L1B}/custom_parent/journal_store/subdir:/app/server/ui-data|" "$F_L1B/compose/docker-compose.yml"
+cat >> "$F_L1B/compose/docker-compose.yml" <<YAML
+  diary:
+    image: diary:test
+    volumes:
+      - ${F_L1B}/custom_parent/journal_store:/app/data:ro
+YAML
+run_t_guard "L1: plan refuses walk root that is descendant of custom-named diary mount" "diary_walk_forbidden:state_web"   env PATH="$SAFE_FIND_BIN:$PATH" bash "$PREP" plan --appdata "$F_L1B/appdata" --compose-dir "$F_L1B/compose" --uid 10001 --gid 10001
+
+# L2: case-insensitive no-new-privileges disable values (False, FALSE, 0, f, =0) override base :true -> MUST FAIL
+for bad_nnp in "no-new-privileges:False" "no-new-privileges:FALSE" "no-new-privileges:0" "no-new-privileges:f" "no-new-privileges=0"; do
+  F_L2="$T/f_l2_$(printf '%s' "$bad_nnp" | tr ':=' '__')"; make_fixture "$F_L2"
+  cat >> "$F_L2/compose/docker-compose.yml" <<YAML
+    security_opt:
+      - no-new-privileges:true
+YAML
+  cat > "$F_L2/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - ${bad_nnp}
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
+YAML
+  run_t "L2: check --mode reduced-root rejects ${bad_nnp} overriding :true" 1     bash "$PREP" check --mode reduced-root --appdata "$F_L2/appdata" --compose-dir "$F_L2/compose"
+done
+
+# L2 positive: case-insensitive true values (:TRUE, :1) pass
+for good_nnp in "no-new-privileges:TRUE" "no-new-privileges:1"; do
+  F_L2G="$T/f_l2g_$(printf '%s' "$good_nnp" | tr ':=' '__')"; make_fixture "$F_L2G"
+  cat > "$F_L2G/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - ${good_nnp}
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
+YAML
+  run_t "L2: check --mode reduced-root accepts ${good_nnp}" 0     bash "$PREP" check --mode reduced-root --appdata "$F_L2G/appdata" --compose-dir "$F_L2G/compose"
+done
+
+# L3: compose config JSON held in memory (no tmp_cfg file created or referenced)
+F_L3="$T/f_l3"; make_fixture "$F_L3"
+printf 'INFERENCE_API_KEY=SENTINEL_SECRET_L3_99999\n' >> "$F_L3/appdata/config/.env"
+cat > "$F_L3/compose/docker-compose.override.yml" <<'YAML'
+services:
+  web:
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
+    environment:
+      INFERENCE_API_KEY: "${INFERENCE_API_KEY}"
+YAML
+L3_TMP="$T/l3_tmp"; mkdir -p "$L3_TMP"
+l3_rc=0
+l3_out="$(TMPDIR="$L3_TMP" bash "$PREP" check --mode reduced-root --appdata "$F_L3/appdata" --compose-dir "$F_L3/compose" 2>&1)" || l3_rc=$?
+if [ "$l3_rc" -eq 0 ] && ! grep -q "SENTINEL_SECRET_L3_99999" <<<"$l3_out" && ! grep -q "tmp_cfg" "$PREP" && [ -z "$(ls -A "$L3_TMP")" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - L3: in-memory compose config check failed (rc=$l3_rc out=$l3_out)" >&2
+  FAIL=$((FAIL + 1))
+fi
 
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
