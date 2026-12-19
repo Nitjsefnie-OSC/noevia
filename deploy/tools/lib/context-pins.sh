@@ -16,7 +16,8 @@
 #                       (its main) and the tar is `git archive <ref>:rs` (the rs/ directory as the tar root), for a
 #                       build that needs rs/ code newer than the last imported noevia-rs commit. Only `rs` is allowed.
 #                       ARG NATIVE_VERIFIER_RS_REF with ARG NATIVE_VERIFIER_SOURCE_SHA256: noevia-rs, content digest
-#                       (computed by the context's own verify-native-source.py)
+#                       (computed by the context's own verify-native-source.py); optional ARG NATIVE_VERIFIER_RS_SUBTREE=rs
+#                       stages git archive <ref>:rs from a main commit of THIS repo.
 #   sandbox-bridge.lock NOEVIA_RS_REF / NOEVIA_RS_SHA256: noevia-rs, sha256 of the tar
 #   qualification/python-oracle.json  "ref" / "sha256": noevia-services, sha256 of the tar
 #
@@ -67,7 +68,8 @@ ctx_pins_list() {
     ref="$(sed -n 's/^ARG NATIVE_VERIFIER_RS_REF=//p' "$df" | head -1)"
     if [ -n "$ref" ]; then
       want="$(sed -n 's/^ARG NATIVE_VERIFIER_SOURCE_SHA256=//p' "$df" | head -1)"
-      printf '%s digest %s noevia-rs Dockerfile:NATIVE_VERIFIER_RS_REF -\n' "$ref" "${want:-none}"
+      sub="$(sed -n 's/^ARG NATIVE_VERIFIER_RS_SUBTREE=//p' "$df" | head -1)"; sub="${sub:--}"
+      printf '%s digest %s noevia-rs Dockerfile:NATIVE_VERIFIER_RS_REF %s\n' "$ref" "${want:-none}" "$sub"
     fi
   fi
   if [ -f "$ctx/sandbox-bridge.lock" ]; then
@@ -105,8 +107,8 @@ ctx_pins_stage() {
       -|rs) ;;
       *) echo "context pins: $ctx $what has NOEVIA_RS_SUBTREE '$sub'; only rs is allowed" >&2; return 1 ;;
     esac
-    if [ "$sub" != - ] && { [ "$name" != noevia-rs ] || [ "$kind" != tar ]; }; then
-      echo "context pins: $ctx $what: a subtree pin is only for a noevia-rs tar" >&2; return 1
+    if [ "$sub" != - ] && { [ "$name" != noevia-rs ] || { [ "$kind" != tar ] && [ "$kind" != digest ]; }; }; then
+      echo "context pins: $ctx $what: a subtree pin is only for a noevia-rs archive" >&2; return 1
     fi
     if [ "$sub" != - ]; then ctx_pins_subtree_ok "$repo" "$ref" "$ctx $what" || return 1; fi
     case "$name" in

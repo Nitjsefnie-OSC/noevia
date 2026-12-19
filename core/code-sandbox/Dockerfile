@@ -52,8 +52,9 @@ RUN cargo build --locked --release -p code-sandbox-supervisor --bins \
 # independent of tar owner/time and compression; the bounded validator checks every
 # path/type/executable bit/content of the staged rs-pins/<ref>.tar before extracting any build input.
 FROM python:3.12-slim-bookworm AS native-verifier-src
-ARG NATIVE_VERIFIER_RS_REF=e21b92a219c5266429d8d3cff1fe9df76003ce3c
-ARG NATIVE_VERIFIER_SOURCE_SHA256=a4dd45eb2e475a9762efbaf568c398b60bfe4fb1fa9ce5b6afae4385ad64ffe3
+ARG NATIVE_VERIFIER_RS_REF=a00ea77579f6f88ee231a34d2a234b6d474449b8
+ARG NATIVE_VERIFIER_RS_SUBTREE=rs
+ARG NATIVE_VERIFIER_SOURCE_SHA256=464f019d331391260da3aeed4cefbea32d05c5a7c6fca6d779bdd93f9dfe6655
 COPY verify-native-source.py /verify-native-source.py
 RUN --mount=type=bind,source=rs-pins,target=/pins python3 /verify-native-source.py extract "/pins/$NATIVE_VERIFIER_RS_REF.tar" "noevia-rs-$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
 
