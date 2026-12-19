@@ -575,5 +575,50 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# 19. Stage-3: WAL apply/restore round-trip for code_worktree_helper_token pinned to 0440
+WT_TOK_DIR="$T/root/secrets"
+WT_TOK="$WT_TOK_DIR/code-worktree-helper.token"
+mkdir -p "$WT_TOK_DIR"
+printf 'STAGE3_WAL_TOKEN_SENTINEL_1234567890ABCDEFGH\n' > "$WT_TOK"
+chmod 0640 "$WT_TOK"
+
+P_WT="$T/p_wt.tsv"; R_WT="$T/r_wt.tsv"; J_WT="$T/j_wt.tsv"
+P_WT_SHA="$(make_pair "$P_WT" "$R_WT" \
+  "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")")"
+R_WT_SHA="$(sha256sum "$R_WT" | cut -d' ' -f1)"
+
+run_t_match "Stage-3 WAL: apply transitions code_worktree_helper_token 0640 -> 0440" 0 "web_nonroot_prep=ok mode=apply applied=1" \
+  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WT" --plan-sha256 "$P_WT_SHA" --restore "$R_WT" --allow-root "$T/root" --journal "$J_WT"
+
+wt_mode_after="$(stat -c '%04a' "$WT_TOK")"
+if [ "$wt_mode_after" = "0440" ] \
+  && grep -qF "$(printf 'INTENT\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")" "$J_WT" \
+  && grep -qF "$(printf 'APPLIED\t%s:%s\t0640\t%s:%s\t0440\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")" "$J_WT"; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 WAL: expected mode 0440 + INTENT/APPLIED in journal (got mode=$wt_mode_after)" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+run_t_match "Stage-3 WAL: restore --journal restores code_worktree_helper_token 0440 -> 0640" 0 "web_nonroot_prep=ok mode=restore restored=1" \
+  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" restore --restore "$R_WT" --restore-sha256 "$R_WT_SHA" --plan "$P_WT" --allow-root "$T/root" --journal "$J_WT"
+
+wt_mode_restored="$(stat -c '%04a' "$WT_TOK")"
+if [ "$wt_mode_restored" = "0640" ]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - Stage-3 WAL: expected restored mode 0640 (got $wt_mode_restored)" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+# 20. Stage-3: apply.py pins code_worktree_helper_token new mode strictly to 0440 (rejects 0640, 0400, 0660, 0444)
+for bad_wt_m in 0640 0400 0660 0444; do
+  P_WTB="$T/p_wtb_${bad_wt_m}.tsv"; R_WTB="$T/r_wtb_${bad_wt_m}.tsv"
+  P_WTB_SHA="$(make_pair "$P_WTB" "$R_WTB" \
+    "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t%s:%s\t%s\t%s' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$bad_wt_m" "$WT_TOK")")"
+  run_t_match "Stage-3 WAL: apply rejects non-0440 target mode ${bad_wt_m} on code_worktree_helper_token" 1 "code_worktree_helper_token_mode_must_be_0440" \
+    env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WTB" --plan-sha256 "$P_WTB_SHA" --restore "$R_WTB" --allow-root "$T/root"
+done
+
 echo "test-prep-web-nonroot-apply: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

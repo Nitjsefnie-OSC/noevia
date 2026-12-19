@@ -54,6 +54,7 @@ SECRET_EGRESS_CATS = frozenset(
         "hermes_dashboard_token",
         "n8n_owner_login",
         "tick_executor_token",
+        "code_worktree_helper_token",
         "egress_control",
         "egress_issuer",
     }
@@ -260,6 +261,12 @@ def validate_apply_modes(
 ) -> tuple[int, int]:
     old_int = validate_mode_safe(old_m, is_dir, target_path)
     new_int = validate_mode_safe(new_m, is_dir, target_path)
+
+    if cat_name == "code_worktree_helper_token":
+        if is_dir:
+            fail(f"code_worktree_helper_token_must_be_file:{target_path}")
+        if new_int != 0o0440:
+            fail(f"code_worktree_helper_token_mode_must_be_0440:{new_m}:{target_path}")
 
     if action == "CHOWN":
         if new_int != old_int:
