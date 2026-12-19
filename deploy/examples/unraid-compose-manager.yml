@@ -104,6 +104,9 @@ services:
   web:
     # tini as PID 1 reaps zombies and forwards SIGTERM to web-supervisor.sh (#1777).
     init: true
+    # #2362 / #3564: front shutdown (>= 6 s + fork) + Core 3 s hooks can reach ~9.6 s;
+    # 15 s keeps a safety margin above Docker's 10 s default SIGKILL.
+    stop_grace_period: 15s
     networks: [default, ocr, laya]
     # sbstndalton/noevia#4183: web runs unprivileged. uid 10001 owns the state directory (the `web-init` service hands
     # root-owned files over once, below); every capability is dropped and none can be regained (Docker gives a non-root
