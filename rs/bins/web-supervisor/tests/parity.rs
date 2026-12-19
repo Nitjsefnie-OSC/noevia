@@ -113,3 +113,254 @@ fn parity_reference_script_equals_live_script_except_stop_deadline_4250() {
         "tests/parity/web-supervisor.sh has drifted from build/web-supervisor.sh beyond the documented #2362 6 s stop deadline"
     );
 }
+
+/// Behavioural parity: compares `web_supervisor::profile::{worktree_helper_configured, profile_gate}`
+/// directly against the frozen shell reference `tests/parity/web-supervisor.sh` across unset,
+/// partially set, fully set, and invalid worktree helper configurations, every `code_mode_detect`
+/// branch, and both unprivileged and reduced-root profiles.
+#[test]
+fn profile_gate_and_worktree_helper_match_reference_shell_script() {
+    if !have("bash") {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the profile parity test needs bash on PATH"
+        );
+        eprintln!("skip - the profile parity test needs bash on PATH");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parity/web-supervisor.sh");
+    let sock = "/run/noevia-worktree-helper/helper.sock";
+    let tok = "/run/noevia-worktree-helper/helper.token";
+
+    let cases: &[(&str, bool, &[(&str, &str)])] = &[
+        // Helper unset, empty, whitespace-only.
+        ("unset-unpriv", false, &[]),
+        ("unset-root", true, &[]),
+        (
+            "empty-helper-flag-on",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", ""),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", ""),
+            ],
+        ),
+        (
+            "ws-helper-flag-on",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", " \t\n "),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", "\r\x0b\x0c "),
+            ],
+        ),
+        // Helper partially set.
+        (
+            "partial-sock-only",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+            ],
+        ),
+        (
+            "partial-tok-only",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        // Helper invalid values (must fail closed identically to shell).
+        (
+            "invalid-rel-sock",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", "relative/helper.sock"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "invalid-rel-tok",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", "./helper.token"),
+            ],
+        ),
+        (
+            "invalid-dotdot-sock",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", "/run/../etc/helper.sock"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "invalid-dotdot-substring-tok",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", "/run/a..b/helper.token"),
+            ],
+        ),
+        (
+            "invalid-unicode-space-sock",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", "\u{00a0}/run/h/sock"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        // Helper fully set (and trimmed) with every code_mode=on source.
+        (
+            "on-flag-helper-ok",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", " Yes "),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", " \t/run/h/sock\r "),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", "\n/run/h/tok\x0c"),
+            ],
+        ),
+        (
+            "on-endpoint-no-helper",
+            false,
+            &[("CODE_HARNESS_ENDPOINT", "http://sandbox:8030")],
+        ),
+        (
+            "on-endpoint-helper-ok",
+            false,
+            &[
+                ("CODE_HARNESS_ENDPOINT", "http://sandbox:8030"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "on-user-no-helper",
+            false,
+            &[("CODE_HARNESS_USER", "sandbox")],
+        ),
+        (
+            "on-user-helper-ok",
+            false,
+            &[
+                ("CODE_HARNESS_USER", "sandbox"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        // Unknown code mode still refuses even when helper is configured.
+        (
+            "unknown-unset-helper-ok",
+            false,
+            &[
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "unknown-unparsed-helper-ok",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "maybe"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "unknown-unicode-space-flag",
+            false,
+            &[("NOEVIA_FEATURE_CODE_HARNESS", "\u{00a0}false")],
+        ),
+        // Code off and reduced root cases.
+        (
+            "off-flag-unpriv",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "false"),
+                ("CODE_HARNESS_ENDPOINT", "http://sandbox:8030"),
+            ],
+        ),
+        (
+            "off-flag-helper-ok",
+            false,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "0"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+        (
+            "on-flag-root-no-helper",
+            true,
+            &[("NOEVIA_FEATURE_CODE_HARNESS", "1")],
+        ),
+        (
+            "off-flag-root-helper-ok",
+            true,
+            &[
+                ("NOEVIA_FEATURE_CODE_HARNESS", "off"),
+                ("NOEVIA_CODE_WORKTREE_HELPER_SOCKET", sock),
+                ("NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE", tok),
+            ],
+        ),
+    ];
+
+    for (name, reduced_root, pairs) in cases {
+        let env = web_supervisor::env::Env::from_pairs(pairs.iter().copied());
+        let rs_helper = web_supervisor::profile::worktree_helper_configured(&env);
+        let rs_out = web_supervisor::profile::profile_gate(&env, *reduced_root);
+
+        let mut rs_stderr = rs_out.profile_line.clone();
+        rs_stderr.push('\n');
+        if let Some(ref msg) = rs_out.refusal {
+            rs_stderr.push_str(msg);
+            rs_stderr.push('\n');
+        }
+        if let Some(ref msg) = rs_out.warning {
+            rs_stderr.push_str(msg);
+            rs_stderr.push('\n');
+        }
+
+        let root_arg = if *reduced_root { "1" } else { "0" };
+        let mut cmd = Command::new("bash");
+        cmd.env_clear()
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
+            .envs(pairs.iter().copied())
+            .arg("-c")
+            .arg(format!(
+                "source \"$1\"; worktree_helper_configured && echo helper=1 || echo helper=0; profile_gate {root_arg}"
+            ))
+            .arg("--")
+            .arg(&script);
+        let out = cmd
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run bash for case {name}: {e}"));
+        let sh_stdout = String::from_utf8_lossy(&out.stdout);
+        let sh_stderr = String::from_utf8_lossy(&out.stderr);
+        let sh_helper = sh_stdout.trim() == "helper=1";
+
+        assert_eq!(
+            rs_helper, sh_helper,
+            "case {name}: worktree_helper_configured mismatch (stdout={sh_stdout:?})"
+        );
+        assert_eq!(
+            rs_out.allowed,
+            out.status.success(),
+            "case {name}: profile_gate exit status mismatch (rs_allowed={}, sh_status={:?}, sh_stderr={sh_stderr:?})",
+            rs_out.allowed,
+            out.status.code()
+        );
+        assert_eq!(
+            rs_stderr, sh_stderr,
+            "case {name}: profile_gate stderr mismatch"
+        );
+    }
+}
