@@ -22,8 +22,33 @@ STUB = r'''#!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/calls"
 case "$1" in
   run) echo "stubcontainer"; exit 0 ;;
-  inspect) echo "${STUB_RUNNING:-true}"; exit 0 ;;
-  exec) cat "$STUB_DIR/ready" 2>/dev/null; exit "${STUB_EXEC_RC:-0}" ;;
+  image)
+    if [ "${2:-}" = "inspect" ]; then
+      printf '%s\n' "${STUB_IMAGE_USER-10001:10001}"
+      exit "${STUB_IMAGE_INSPECT_RC:-0}"
+    fi
+    exit 1
+    ;;
+  inspect)
+    if [[ "$*" == *"Config.User"* ]]; then
+      printf '%s\n' "${STUB_CTR_USER-10001:10001}"
+    else
+      echo "${STUB_RUNNING:-true}"
+    fi
+    exit 0
+    ;;
+  exec)
+    if [[ "$*" == *" ps "* ]]; then
+      if [ -f "$STUB_DIR/ps" ]; then
+        cat "$STUB_DIR/ps"
+      else
+        printf '0 docker-init\n10001 noevia-server\n10001 node\n'
+      fi
+      exit "${STUB_PS_RC:-0}"
+    fi
+    cat "$STUB_DIR/ready" 2>/dev/null
+    exit "${STUB_EXEC_RC:-0}"
+    ;;
   logs) cat "$STUB_DIR/logs" 2>/dev/null; exit 0 ;;
   rm|network) exit 0 ;;
   *) exit 1 ;;
@@ -212,6 +237,27 @@ class CandidateBootTests(unittest.TestCase):
             self.assertGreaterEqual(len(value), 32)
             self.assertNotIn(value, result.stdout + result.stderr)
 
+
+    def test_refuses_empty_or_root_config_user(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        for bad_user in ('', '0', '0:0', 'root', 'root:root'):
+            res_img = self.run_script(SHA, STUB_IMAGE_USER=bad_user)
+            self.assertEqual(res_img.returncode, 1, f'image user {bad_user!r} should fail')
+            self.assertIn('Config.User', res_img.stderr)
+            res_ctr = self.run_script(SHA, STUB_CTR_USER=bad_user)
+            self.assertEqual(res_ctr.returncode, 1, f'container user {bad_user!r} should fail')
+            self.assertIn('Config.User', res_ctr.stderr)
+
+    def test_refuses_root_process_other_than_docker_init(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'ps').write_text('0 docker-init\n0 node\n10001 noevia-server\n')
+        res = self.run_script(SHA)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('root process(es) other than docker-init: node', res.stderr)
+        # Only docker-init as uid 0 passes
+        (self.dir / 'ps').write_text('0 docker-init\n10001 noevia-server\n10001 node\n')
+        res_ok = self.run_script(SHA)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
 
 if __name__ == '__main__':
     unittest.main()

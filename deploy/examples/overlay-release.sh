@@ -166,6 +166,7 @@ fi
 cp "$base/releases/$NEW/noevia/build/web-supervisor.sh" "$work/web-supervisor.sh"
 cat > "$work/Dockerfile" <<DOCKER
 FROM $web_image
+USER 0:0
 # Replace every application-owned entry, including old nested routes. Dependencies
 # and the runtime data mount point stay in place; this runs only in the image build.
 RUN find /app/server -mindepth 1 -maxdepth 1 ! -name node_modules ! -name ui-data -exec rm -rf {} + && rm -rf /app/dist /app/contracts
@@ -174,6 +175,10 @@ COPY server /app/server
 COPY contracts /app/contracts
 COPY web-supervisor.sh /app/web-supervisor.sh
 RUN getent group 10001 >/dev/null || groupadd --gid 10001 noevia; getent passwd 10001 >/dev/null || useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
+RUN install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop \
+ && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data \
+ && install -d -o 0 -g 10001 -m 0750 /run/tick-executor
+USER 10001:10001
 DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
 # #4183: the image that was just built must really carry what the hardened compose depends on: the uid 10001 user and a
