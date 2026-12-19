@@ -91,9 +91,12 @@ async function desktop(browser, base) {
     await goTo(p, base, hash);
     check((await p.locator('[data-engine-entry] button').count()) === 1, `${hash}: one Engine entry, the pill`);
   }
+  // PR #4002 (ff3c5bad9): the top-right Engine pill opens the right-hand Engine drawer sheet.
   await p.locator('[data-engine-entry] button').click();
-  await p.waitForTimeout(500);
-  check((await p.evaluate(() => window.location.hash)).startsWith('#/engine'), 'the pill opens Engine');
+  await p.locator('[data-engine-drawer]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  check(await p.locator('[data-engine-drawer]').isVisible(), 'the pill opens the Engine drawer');
+  await p.locator('[data-engine-drawer-close]').click();
+  await p.locator('[data-engine-drawer]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
 
   // ⌘K in every mode.
   for (const hash of ['#/chat', '#/agents', '#/diary']) {

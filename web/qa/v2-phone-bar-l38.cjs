@@ -171,7 +171,8 @@ async function desktop(browser, base) {
   await p.waitForTimeout(700);
   check(await p.locator('nav[data-phone-tabs]').count() === 0, '1440: no phone bar');
   const modes = await p.locator('.mode-switch [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
-  check(JSON.stringify(modes) === JSON.stringify(['agent', 'classic', 'diary']), `1440: the desktop switch is Agents, Chat, Diary (${modes.join(', ')})`);
+  // PR #4002 (ff3c5bad9) added Make as the fourth desktop mode segment.
+  check(JSON.stringify(modes) === JSON.stringify(['agent', 'classic', 'diary', 'make']), `1440: the desktop switch is Agents, Chat, Diary, Make (${modes.join(', ')})`);
   check(await p.locator('[data-workspace]').count() === 3, '1440: the workspace row is still at the top');
   await shot(p, 'agents-1440');
   check(errors.length === 0, `1440: no page errors (${errors.join(' | ') || 'none'})`);

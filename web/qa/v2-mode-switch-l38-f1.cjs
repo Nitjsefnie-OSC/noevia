@@ -74,7 +74,8 @@ async function widthsAndFlow(browser, base) {
   const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/chat`);
   await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
-  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary']), 'the switch is Agents | Chat | Diary');
+  // PR #4002 (ff3c5bad9) added Make as the fourth desktop mode segment.
+  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary', 'make']), 'the switch is Agents | Chat | Diary | Make');
   check(await p.locator('.mode-switch').count() === 1, 'one switch on the page');
   check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
@@ -84,6 +85,11 @@ async function widthsAndFlow(browser, base) {
   check(await p.locator('.mode-switch[aria-label]').evaluate((e) => e.tagName === 'NAV') && await p.locator('.mode-switch [aria-pressed]').count() === 0, 'the switch is a nav with no toggle buttons');
   check(await p.locator('.mode-switch [data-mode="classic"]').getAttribute('aria-current') === 'true', 'on Engine (no mode of its own) Chat is aria-current="true", not "page"');
   await shot(p, 'fix-f1-switch-engine-1440');
+  // Settings S3 (62e3c0fcf) opens #/engine as a desktop Settings modal; close it before clicking the header switch.
+  if (await p.locator('[data-settings-modal]').count()) {
+    await p.keyboard.press('Escape');
+    await p.locator('[data-settings-modal]').waitFor({ state: 'detached', timeout: 5000 });
+  }
   await p.locator('.mode-switch [data-mode="agent"]').click();
   await p.waitForTimeout(500);
   check((await hashOf(p)).startsWith('#/agents'), `Agents opens (${await hashOf(p)})`);
@@ -150,7 +156,8 @@ async function workspaces(browser, base) {
     const header = await p.locator('.mode-header').boundingBox();
     check(header.height <= 100, `${width}: the header is at most two rows (${header.height.toFixed(0)} px)`);
     const widths = await p.evaluate(() => [...window.__w]);
-    check(widths.length === 1 && widths[0] === 264, `${width}: the switch is one width from the first paint (${widths.join(', ')} px)`);
+    // PR #4002 (ff3c5bad9): 4 segments x 5.5rem = 352px (was 3 x 5.5rem = 264px).
+    check(widths.length === 1 && widths[0] === 352, `${width}: the switch is one width from the first paint (${widths.join(', ')} px)`);
     const b = await box(p);
     check(Math.abs(b.x + b.width / 2 - width / 2) <= 1 && b.x >= 0 && b.x + b.width <= width, `${width}: the switch is centred and on screen (x ${b.x.toFixed(1)})`);
     // Not clipped, squeezed or hidden under the switch: each tab is on screen, at least 44 px wide, and does not overlap the switch.
