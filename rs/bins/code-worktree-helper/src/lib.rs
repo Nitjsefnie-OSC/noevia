@@ -24,20 +24,21 @@
 
 use code_workspace::{chown_dir_fd, remove_child_dir_fd, seal_dir_fd, Ids};
 use rustix::fd::OwnedFd;
-use rustix::fs::{fstat, open, openat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{fstat, mkdirat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -780,6 +781,88 @@ impl BoundSocket {
 /// creates a private `0700` staging directory inside `parent`, binds the socket there, sets its
 /// exact mode (`0600`/`0660`), atomically renames it to `cfg.socket_path`, and removes the staging
 /// directory.
+fn random_stage_suffix() -> u64 {
+    let seq = BIND_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut buf = [0u8; 8];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            return u64::from_ne_bytes(buf);
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0u64, |d| d.as_nanos() as u64);
+    nanos ^ (u64::from(std::process::id()) << 32) ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// Safely removes stale `.bind-*` staging directories owned by `self_uid` inside `parent_fd`,
+/// checking `(type, dev, ino, uid)` before unlink and never following symlinks (L1).
+fn cleanup_stale_bind_dirs(parent_fd: &OwnedFd, self_uid: u32) {
+    let Ok(iter_fd) = openat(
+        parent_fd,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let Ok(mut dir) = Dir::read_from(&iter_fd) else {
+        return;
+    };
+    let mut candidates: Vec<OsString> = Vec::new();
+    while let Some(Ok(entry)) = dir.next() {
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name.as_bytes().starts_with(b".bind-") {
+            candidates.push(name.to_owned());
+        }
+    }
+    drop(dir);
+    drop(iter_fd);
+
+    for name in candidates {
+        let Ok(st) = statat(parent_fd, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        if FileType::from_raw_mode(st.st_mode) != FileType::Directory || st.st_uid != self_uid {
+            continue;
+        }
+        let Ok(d_fd) = openat(
+            parent_fd,
+            name.as_os_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        let Ok(d_st) = fstat(&d_fd) else {
+            continue;
+        };
+        if FileType::from_raw_mode(d_st.st_mode) != FileType::Directory
+            || d_st.st_dev != st.st_dev
+            || d_st.st_ino != st.st_ino
+            || d_st.st_uid != self_uid
+        {
+            continue;
+        }
+        if let Ok(s_st) = statat(&d_fd, "s", AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(s_st.st_mode) == FileType::Socket && s_st.st_uid == self_uid
+            {
+                let _ = unlinkat(&d_fd, "s", AtFlags::empty());
+            }
+        }
+        drop(d_fd);
+        if let Ok(now) = statat(parent_fd, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(now.st_mode) == FileType::Directory
+                && now.st_dev == d_st.st_dev
+                && now.st_ino == d_st.st_ino
+                && now.st_uid == self_uid
+            {
+                let _ = unlinkat(parent_fd, name.as_os_str(), AtFlags::REMOVEDIR);
+            }
+        }
+    }
+}
+
 pub fn bind_listener(cfg: &HelperConfig) -> Result<BoundSocket, HelperError> {
     let parent = cfg
         .socket_path
@@ -829,15 +912,29 @@ pub fn bind_listener(cfg: &HelperConfig) -> Result<BoundSocket, HelperError> {
         Err(_) => return Err(HelperError::new("stale_socket_check_failed")),
     }
 
-    // Bind in a private 0700 staging directory to avoid any process-wide umask() race (#4325 L3).
-    let seq = BIND_SEQ.fetch_add(1, Ordering::Relaxed);
-    let stage_name = format!(".bind-{}-{seq}", std::process::id());
+    // Clean up any stale `.bind-*` staging dirs owned by our euid before creating a new one (L1).
+    cleanup_stale_bind_dirs(&parent_fd, self_uid);
+
+    // Bind in a private 0700 staging directory with a pid + random suffix to avoid both
+    // process-wide umask() races (#4325 L3) and post-SIGKILL name collisions (L1).
+    let mut stage_name = String::new();
+    let mut created = false;
+    for _ in 0..8 {
+        let candidate = format!(".bind-{}-{:016x}", std::process::id(), random_stage_suffix());
+        match mkdirat(&parent_fd, candidate.as_str(), Mode::from_raw_mode(0o700)) {
+            Ok(()) => {
+                stage_name = candidate;
+                created = true;
+                break;
+            }
+            Err(Errno::EXIST) => continue,
+            Err(_) => return Err(HelperError::new("socket_stage_failed")),
+        }
+    }
+    if !created {
+        return Err(HelperError::new("socket_stage_failed"));
+    }
     let stage_dir = parent.join(&stage_name);
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700);
-    builder
-        .create(&stage_dir)
-        .map_err(|_| HelperError::new("socket_stage_failed"))?;
     let stage_sock = stage_dir.join("s");
     let bind_res = (|| -> Result<(UnixListener, u64, u64), HelperError> {
         let listener =
@@ -872,13 +969,15 @@ pub fn bind_listener(cfg: &HelperConfig) -> Result<BoundSocket, HelperError> {
 #[cfg(target_os = "linux")]
 pub fn check_peer_cred(
     stream: &UnixStream,
-    expected_uid: u32,
+    expected_uid: Option<u32>,
     expected_gid: Option<u32>,
 ) -> Result<(), HelperError> {
     let cred = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
         .map_err(|_| HelperError::new("peercred_failed"))?;
-    if cred.uid() != expected_uid {
-        return Err(HelperError::new("peer_uid_mismatch"));
+    if let Some(uid) = expected_uid {
+        if cred.uid() != uid {
+            return Err(HelperError::new("peer_uid_mismatch"));
+        }
     }
     if let Some(gid) = expected_gid {
         if cred.gid() != gid {
@@ -891,7 +990,7 @@ pub fn check_peer_cred(
 #[cfg(not(target_os = "linux"))]
 pub fn check_peer_cred(
     _stream: &UnixStream,
-    _expected_uid: u32,
+    _expected_uid: Option<u32>,
     _expected_gid: Option<u32>,
 ) -> Result<(), HelperError> {
     Err(HelperError::new("peercred_unsupported"))
@@ -944,8 +1043,8 @@ fn write_response(stream: &mut UnixStream, resp: &Response) {
 }
 
 pub fn handle_connection(helper: &WorktreeHelper, mut stream: UnixStream) {
-    if let Some(expected_uid) = helper.cfg.peer_uid {
-        if let Err(e) = check_peer_cred(&stream, expected_uid, helper.cfg.peer_gid) {
+    if helper.cfg.peer_uid.is_some() || helper.cfg.peer_gid.is_some() {
+        if let Err(e) = check_peer_cred(&stream, helper.cfg.peer_uid, helper.cfg.peer_gid) {
             write_response(&mut stream, &Response::err(e.code));
             return;
         }
