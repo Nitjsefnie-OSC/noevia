@@ -902,7 +902,7 @@ run_t_match "Stage-3: egress prefix group_add ${diff_gid}0 rejected" 1 "egress_c
   bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
 
 # Expected exact output when group_add IS satisfied (only host dir + key group ownership differ when running non-root)
-eg_expected_nonroot="$(printf 'web_nonroot_prep_fail=egress_control:expected_%s_%s_got_%s_%s_0750\nweb_nonroot_prep_fail=egress_control_key:expected_%s_%s_0440_got_%s_%s_0440' \
+eg_expected_nonroot="$(printf 'web_nonroot_prep_fail=egress_control:expected_%s_%s_0750_got_%s_%s_0750\nweb_nonroot_prep_fail=egress_control_key:expected_%s_%s_0440_got_%s_%s_0440' \
   "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID" "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID")"
 
 # Quoted flow list
@@ -1242,6 +1242,15 @@ for bad_eg in 0400 0640; do
     bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
 done
 chmod 0440 "$F_POL_CHK/egress/current.key"
+
+# 5.4 egress_control directory non-0750 (e.g. 0770 or 0700) refused by check
+for bad_egd in 0770 0700; do
+  chmod "$bad_egd" "$F_POL_CHK/egress"
+  run_t_match "5.4: egress_control dir mode ${bad_egd} refused by check" 1 \
+    "egress_control:expected_${MY_UID}_${MY_GID}_0750_got_${MY_UID}_${MY_GID}_${bad_egd}" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_POL_CHK/appdata" --compose-dir "$F_POL_CHK/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+chmod 0750 "$F_POL_CHK/egress"
 
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -14,6 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use egress_issuer::files::{read_legacy_key, IssuerFiles};
+use egress_proxy::control::engine::KeyProvider;
+use egress_proxy::control::keyfile::KeyFile;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -291,6 +294,9 @@ fn kit_secret_policy_matches_every_reader_permission_check() {
                 assert_eq!(row.policy_kind, "shared_root_web_gid");
                 assert_eq!((row.owner_uid, row.owner_gid), (0, want_gid));
                 assert_eq!(plan_m, 0o0440);
+                // Legacy 0640 is accepted by check only, never by apply.
+                assert_eq!(check_ms, vec![0o0440, 0o0640]);
+                assert_eq!(apply_ms, vec![0o0440]);
                 let p = secrets_dir.join("tick-executor.token");
                 fs::write(&p, format!("{token_64}\n")).unwrap();
                 for &m in &check_ms {
@@ -317,24 +323,39 @@ fn kit_secret_policy_matches_every_reader_permission_check() {
                 assert_eq!((row.owner_uid, row.owner_gid), (0, want_gid));
                 assert_eq!(plan_m, 0o0440);
                 assert_eq!(check_ms, vec![0o0440]);
+                assert_eq!(apply_ms, vec![0o0440]);
                 assert_eq!((row.min_size, row.max_size), (Some(32), Some(4096)));
                 let p = secrets_dir.join("code-worktree-helper.token");
                 fs::write(&p, format!("{token_64}\n")).unwrap();
+                let p_canon = fs::canonicalize(&p).unwrap();
+                let p_str = p_canon.to_str().unwrap();
                 for &m in &check_ms {
-                    fs::set_permissions(&p, fs::Permissions::from_mode(m)).unwrap();
+                    fs::set_permissions(&p_canon, fs::Permissions::from_mode(m)).unwrap();
                     assert!(
-                        noevia_server::code_worktree_helper::read_token_file(p.to_str().unwrap())
-                            .is_ok(),
-                        "code_worktree_helper::read_token_file failed at kit mode {:04o}",
+                        noevia_server::code_worktree_helper::read_token_file(p_str).is_ok(),
+                        "web code_worktree_helper::read_token_file failed at kit mode {:04o}",
                         m
                     );
+                    let sidecar_tok = code_worktree_helper::read_token_file(p_str).unwrap_or_else(
+                        |e| {
+                            panic!(
+                                "sidecar code_worktree_helper::read_token_file failed at kit mode {:04o}: {:?}",
+                                m, e
+                            )
+                        },
+                    );
+                    assert_eq!(sidecar_tok.as_str(), token_64);
                 }
-                for bad in [0o0640_u32, 0o0600, 0o0444] {
-                    fs::set_permissions(&p, fs::Permissions::from_mode(bad)).unwrap();
+                for bad in [0o0640_u32, 0o0600, 0o0444, 0o0660] {
+                    fs::set_permissions(&p_canon, fs::Permissions::from_mode(bad)).unwrap();
                     assert!(
-                        noevia_server::code_worktree_helper::read_token_file(p.to_str().unwrap())
-                            .is_err(),
-                        "code_worktree_helper::read_token_file must reject mode {:04o}",
+                        noevia_server::code_worktree_helper::read_token_file(p_str).is_err(),
+                        "web code_worktree_helper::read_token_file must reject mode {:04o}",
+                        bad
+                    );
+                    assert!(
+                        code_worktree_helper::read_token_file(p_str).is_err(),
+                        "sidecar code_worktree_helper::read_token_file must reject mode {:04o}",
                         bad
                     );
                 }
@@ -344,18 +365,118 @@ fn kit_secret_policy_matches_every_reader_permission_check() {
                 assert_eq!(row.policy_kind, "shared_web_egress_gid");
                 assert_eq!(row.writer, "web");
                 assert_eq!((row.owner_uid, row.owner_gid), (want_uid, egress_gid));
-                // Matches rs/crates/egress-issuer/src/files.rs:154 and rs/bins/egress-proxy/src/control/keyfile.rs:109
                 assert_eq!(plan_m, 0o0440);
                 assert_eq!(check_ms, vec![0o0440]);
-                let key_dir = tmp.path().join("egress-control");
+                assert_eq!(apply_ms, vec![0o0440]);
+
+                // Query the kit policy with the live test process uid/gid so both real
+                // readers (egress-issuer and egress-proxy) validate the kit-planned owner
+                // AND mode against a real file on disk.
+                let proc_uid = rustix::process::getuid().as_raw();
+                let proc_gid = rustix::process::getgid().as_raw();
+                assert_ne!(
+                    proc_uid, 0,
+                    "egress_control parity test must run as non-root to verify non-root owner parity"
+                );
+                assert_ne!(
+                    proc_gid, 0,
+                    "egress_control parity test requires non-zero gid"
+                );
+                let proc_rows = load_kit_policy(proc_uid, proc_gid, proc_gid);
+                let proc_row = proc_rows
+                    .iter()
+                    .find(|r| r.category == "egress_control")
+                    .expect("egress_control row present in process-uid policy");
+                let proc_check_ms: Vec<u32> = proc_row
+                    .check_modes
+                    .iter()
+                    .map(|s| parse_octal(s))
+                    .collect();
+
+                let canon_tmp = fs::canonicalize(tmp.path()).unwrap();
+                let key_dir = canon_tmp.join("egress-control");
                 fs::create_dir_all(&key_dir).unwrap();
                 fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o750)).unwrap();
                 let key_file = key_dir.join("current.key");
                 fs::write(&key_file, format!("{key_64_hex}\n")).unwrap();
+
+                let issuer_files = IssuerFiles {
+                    key_file: key_file.clone(),
+                    uid: proc_row.owner_uid,
+                    gid: proc_row.owner_gid,
+                    state_file: key_dir.join("issuer/state.json"),
+                };
+                let proxy_keyfile = KeyFile::new(&key_file, proc_row.owner_uid, proc_row.owner_gid)
+                    .expect("egress-proxy KeyFile::new accepts canonical key path");
+
+                for &m in &proc_check_ms {
+                    fs::set_permissions(&key_file, fs::Permissions::from_mode(m)).unwrap();
+                    let issuer_got = read_legacy_key(&issuer_files).unwrap_or_else(|e| {
+                        panic!(
+                            "egress-issuer::files::read_legacy_key rejected kit owner {}:{} mode {:04o}: {:?}",
+                            proc_row.owner_uid, proc_row.owner_gid, m, e
+                        )
+                    });
+                    assert_eq!(issuer_got, Some([0xab_u8; 32]));
+                    proxy_keyfile.current().unwrap_or_else(|e| {
+                        panic!(
+                            "egress-proxy::control::keyfile::KeyFile::current rejected kit owner {}:{} mode {:04o}: {:?}",
+                            proc_row.owner_uid, proc_row.owner_gid, m, e
+                        )
+                    });
+                }
+
+                // Both readers must reject non-0440 modes.
+                for bad in [0o0400_u32, 0o0640, 0o0444, 0o0600] {
+                    fs::set_permissions(&key_file, fs::Permissions::from_mode(bad)).unwrap();
+                    assert!(
+                        read_legacy_key(&issuer_files).is_err(),
+                        "egress-issuer::files::read_legacy_key must reject mode {:04o}",
+                        bad
+                    );
+                    assert!(
+                        proxy_keyfile.current().is_err(),
+                        "egress-proxy::control::keyfile::KeyFile::current must reject mode {:04o}",
+                        bad
+                    );
+                }
+
+                // Restore valid 0440 mode and verify both readers reject wrong owner UID (e.g. 0:egress_gid).
                 fs::set_permissions(&key_file, fs::Permissions::from_mode(plan_m)).unwrap();
-                let meta = fs::symlink_metadata(&key_file).unwrap();
-                assert_eq!(meta.permissions().mode() & 0o7777, 0o0440);
-                assert_eq!(meta.len(), 65);
+                let wrong_uid_issuer = IssuerFiles {
+                    key_file: key_file.clone(),
+                    uid: 0,
+                    gid: proc_row.owner_gid,
+                    state_file: key_dir.join("issuer/state.json"),
+                };
+                assert!(
+                    read_legacy_key(&wrong_uid_issuer).is_err(),
+                    "egress-issuer must reject root-owned current.key when running as non-root"
+                );
+                let wrong_uid_proxy = KeyFile::new(&key_file, 0, proc_row.owner_gid)
+                    .expect("KeyFile::new with uid 0");
+                assert!(
+                    wrong_uid_proxy.current().is_err(),
+                    "egress-proxy must reject mismatched owner uid"
+                );
+
+                // Verify parent directory mode checks match prep-web-nonroot.sh (0750 required).
+                fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o770)).unwrap();
+                assert!(
+                    read_legacy_key(&issuer_files).is_err(),
+                    "egress-issuer must reject group-writable egress_control dir 0770"
+                );
+                assert!(
+                    proxy_keyfile.current().is_err(),
+                    "egress-proxy must reject group-writable egress_control dir 0770"
+                );
+                fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
+                assert!(
+                    read_legacy_key(&issuer_files).is_err(),
+                    "egress-issuer must reject 0700 egress_control dir lacking group rx"
+                );
+                fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o750)).unwrap();
+
                 covered.insert(row.category.clone());
             }
             other => {

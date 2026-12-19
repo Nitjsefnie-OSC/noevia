@@ -112,7 +112,7 @@ def derive_secret_policy(
         owner_uid, owner_gid = 0, want_gid
         plan_mode = 0o0440
         check_modes = tuple(sorted({0o0440, *rule.legacy_check_modes}))
-        apply_modes = tuple(sorted({0o0440, *rule.legacy_check_modes}))
+        apply_modes = (0o0440,)
     else:
         raise ValueError(f"unsupported secret policy rule: {rule}")
     return {
@@ -333,15 +333,11 @@ def validate_apply_modes(
     new_m: str,
     is_dir: bool,
     target_path: str,
+    new_uid: int,
+    new_gid: int,
 ) -> tuple[int, int]:
     old_int = validate_mode_safe(old_m, is_dir, target_path)
     new_int = validate_mode_safe(new_m, is_dir, target_path)
-
-    if cat_name == "code_worktree_helper_token":
-        if is_dir:
-            fail(f"code_worktree_helper_token_must_be_file:{target_path}")
-        if new_int != 0o0440:
-            fail(f"code_worktree_helper_token_mode_must_be_0440:{new_m}:{target_path}")
 
     if action == "CHOWN":
         if new_int != old_int:
@@ -361,6 +357,8 @@ def validate_apply_modes(
     rule = SECRET_FILE_BY_CAT.get(cat_name)
     if rule is not None:
         if cat_name == "egress_control" and is_dir:
+            if new_uid == 0 or new_gid == 0:
+                fail(f"egress_control_dir_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
             if new_int != 0o0750:
                 fail(f"egress_control_dir_mode_must_be_0750:{new_m}:{target_path}")
         else:
@@ -368,8 +366,20 @@ def validate_apply_modes(
                 fail(f"{cat_name}_must_be_file:{target_path}")
             derived = derive_secret_policy(rule, 10001, 10001, 1006)
             if derived["policy_kind"] == "web_only":
+                if new_uid == 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
                 if (new_int & 0o0077) != 0 or new_int not in derived["apply_modes_int"]:
                     fail(f"{cat_name}_mode_must_be_owner_only_0400:{new_m}:{target_path}")
+            elif derived["policy_kind"] == "shared_root_web_gid":
+                if new_uid != 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_root_and_nonroot_gid:{new_uid}:{new_gid}:{target_path}")
+                if new_int not in derived["apply_modes_int"]:
+                    fail(f"{cat_name}_mode_must_be_0440:{new_m}:{target_path}")
+            elif derived["policy_kind"] == "shared_web_egress_gid":
+                if new_uid == 0 or new_gid == 0:
+                    fail(f"{cat_name}_owner_must_be_nonroot:{new_uid}:{new_gid}:{target_path}")
+                if new_int not in derived["apply_modes_int"]:
+                    fail(f"{cat_name}_mode_must_be_0440:{new_m}:{target_path}")
             elif new_int not in derived["apply_modes_int"]:
                 fail(f"{cat_name}_mode_policy_violation:{new_m}:{target_path}")
 
@@ -537,7 +547,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
         fd, st = open_nofollow_path(target_path, "apply")
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
-        old_mode_int, new_mode_int = validate_apply_modes(action, cat_name, old_m, new_m, is_dir, target_path)
+        old_mode_int, new_mode_int = validate_apply_modes(action, cat_name, old_m, new_m, is_dir, target_path, new_uid, new_gid)
 
         live_mode = st.st_mode & 0o7777
         if st.st_uid != old_uid or st.st_gid != old_gid or live_mode != old_mode_int:
@@ -748,7 +758,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
         os.close(fd)
         is_dir = stat.S_ISDIR(st.st_mode)
         if plan_row is not None:
-            validate_apply_modes(plan_row[0], plan_row[1], old_m, new_m, is_dir, target_path)
+            validate_apply_modes(plan_row[0], plan_row[1], old_m, new_m, is_dir, target_path, new_uid, new_gid)
         old_mode_int, new_mode_int = validate_restore_modes(
             old_m,
             new_m,
@@ -757,8 +767,11 @@ def cmd_restore(args: argparse.Namespace) -> None:
             plan_verified=(plan_row is not None),
         )
 
+        skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
+        exp_new_uid = old_uid if skip_chown else new_uid
+        exp_new_gid = old_gid if skip_chown else new_gid
         live_mode = st.st_mode & 0o7777
-        at_new = st.st_uid == new_uid and st.st_gid == new_gid and live_mode == new_mode_int
+        at_new = st.st_uid == exp_new_uid and st.st_gid == exp_new_gid and live_mode == new_mode_int
         at_old = st.st_uid == old_uid and st.st_gid == old_gid and live_mode == old_mode_int
 
         row_obj = {
@@ -843,12 +856,15 @@ def cmd_restore(args: argparse.Namespace) -> None:
         fd = None
         try:
             fd, st = open_nofollow_path(row["path"], "restore_exec", raise_err=True)
+            skip_chown = os.geteuid() != 0 and os.environ.get("PREP_WEB_NONROOT_TEST_SKIP_CHOWN") == "1"
+            exp_new_uid = row["old_uid"] if skip_chown else row["new_uid"]
+            exp_new_gid = row["old_gid"] if skip_chown else row["new_gid"]
             live_mode = st.st_mode & 0o7777
             if (
                 st.st_dev != row["dev"]
                 or st.st_ino != row["ino"]
-                or st.st_uid != row["new_uid"]
-                or st.st_gid != row["new_gid"]
+                or st.st_uid != exp_new_uid
+                or st.st_gid != exp_new_gid
                 or live_mode != row["new_mode"]
             ):
                 raise ApplyFail(f"phase2_restore_drift:{row['path']}")

@@ -387,6 +387,7 @@ while IFS=$'\t' read -r hsrc raw_tgt; do
   hsrc="$(anchor_relative_to_compose "$hsrc")"
   if [ -n "$project_store_tok_target" ] && [ "$raw_tgt" = "$project_store_tok_target" ]; then
     project_store_tok_src="$hsrc"
+    continue
   fi
   case "$raw_tgt" in
     /app/server/ui-data) state_web_src="$hsrc" ;;
@@ -1376,8 +1377,8 @@ if [ "$egress_ctrl_mounted" = 1 ] || has_service "egress-rs" || [ "$egress_gid_e
   else
     assert_safe_walk_root "egress_control" "$egress_ctrl_src"
     read -r eu eg em < <(stat_ugm "$egress_ctrl_src") || { fail_item "egress_control:stat_failed"; eu=""; }
-    if [ -n "${eu:-}" ] && [ "$egress_gid_valid" = 1 ] && { [ "$eu" != "$want_uid" ] || [ "$eg" != "$egress_gid" ]; }; then
-      fail_item "egress_control:expected_${want_uid}_${egress_gid}_got_${eu}_${eg}_${em}"
+    if [ -n "${eu:-}" ] && [ "$egress_gid_valid" = 1 ] && { [ "$eu" != "$want_uid" ] || [ "$eg" != "$egress_gid" ] || [ "$em" != "0750" ]; }; then
+      fail_item "egress_control:expected_${want_uid}_${egress_gid}_0750_got_${eu}_${eg}_${em}"
     fi
     if [ -e "$egress_ctrl_src/current.key" ] || [ -L "$egress_ctrl_src/current.key" ]; then
       if [ -L "$egress_ctrl_src/current.key" ] || [ ! -f "$egress_ctrl_src/current.key" ]; then
