@@ -2594,7 +2594,10 @@ mod tests {
         std::fs::create_dir_all(&sock_dir).unwrap();
 
         let res = bind_private_socket(&sock_dir, None);
-        assert!(res.is_err(), "pre-existing directory at socket_path must fail");
+        assert!(
+            res.is_err(),
+            "pre-existing directory at socket_path must fail"
+        );
         assert!(
             sock_dir.is_dir(),
             "pre-existing directory must remain intact"

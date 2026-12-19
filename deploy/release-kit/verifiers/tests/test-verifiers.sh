@@ -88,4 +88,41 @@ grep -q "count_ge" "$DIR/post-stage3.sh"
 grep -q "count_eq" "$DIR/post-stage3.sh"
 echo "PASS: post-stage3.sh growing-table rules present"
 
+# 6. Unit checks: verify-never-expire.py scope matches server canonical Scope list; verify-rhythm-tick.py quotes awk $1/$2
+python3 - "$DIR" <<'PY'
+import importlib.util
+import re
+import shlex
+import sys
+from pathlib import Path
+
+vdir = Path(sys.argv[1])
+repo_root = vdir.parents[2]
+
+# 6a. Check verify-never-expire.py scopes against rs/crates/server-auth/src/service.rs
+service_rs = (repo_root / "rs/crates/server-auth/src/service.rs").read_text(encoding="utf-8")
+valid_scopes = set(re.findall(r'Scope::[A-Za-z0-9_]+\s*=>\s*"([^"]+)"', service_rs))
+assert "brain_read" in valid_scopes, f"failed to parse canonical scopes from service.rs: {valid_scopes}"
+vne = (vdir / "verify-never-expire.py").read_text(encoding="utf-8")
+m = re.search(r'"scopes"\s*:\s*\[([^\]]+)\]', vne)
+assert m, "could not find scopes list in verify-never-expire.py"
+used_scopes = re.findall(r'"([^"]+)"', m.group(1))
+assert used_scopes, f"no scopes found in verify-never-expire.py: {m.group(0)}"
+bad = [s for s in used_scopes if s not in valid_scopes]
+assert not bad, f"invalid scopes in verify-never-expire.py: {bad} (valid: {sorted(valid_scopes)})"
+print(f"PASS: verify-never-expire.py scopes valid: {used_scopes}")
+
+# 6b. Check verify-rhythm-tick.py build_kit_conf_cmd preserves $1 and $2 safely
+spec = importlib.util.spec_from_file_location("verify_rhythm_tick", vdir / "verify-rhythm-tick.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+cmd = mod.build_kit_conf_cmd("/path/with space/kit.conf")
+parts = shlex.split(cmd)
+expected_awk = '$1=="WEB_HARDENING_MODE"{print $2}'
+assert "$1" in cmd and "$2" in cmd, f"expected $1 and $2 in command: {cmd!r}"
+assert f"'{expected_awk}'" in cmd, f"awk program not single-quoted: {cmd!r}"
+assert parts == ["awk", "-F=", expected_awk, "/path/with space/kit.conf"], f"unexpected parsed command: {parts!r}"
+print("PASS: verify-rhythm-tick.py build_kit_conf_cmd preserves $1/$2")
+PY
+
 echo "ALL_VERIFIER_TESTS_PASS"
