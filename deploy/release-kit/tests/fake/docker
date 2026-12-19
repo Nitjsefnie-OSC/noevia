@@ -32,6 +32,7 @@ render() {  # render <name-or-id> <format>
   f=${f//'{{with index .Config "StopTimeout"}}{{.}}{{else}}-{{end}}'/$(rd "$n" StopTimeout -)}
   f=${f//'{{.Name}}'//$n}; f=${f//'{{.Id}}'/$(rd "$n" Id "id-$n")}; f=${f//'{{.Image}}'/$(rd "$n" Image)}
   f=${f//'{{.Config.Image}}'/$(rd "$n" ConfigImage)}
+  f=${f//'{{.Config.User}}'/$(rd "$n" User "10001:10001")}
   f=${f//'{{.State.StartedAt}}'/$(rd "$n" Started 2026-01-01T00:00:00Z)}
   f=${f//'{{.State.FinishedAt}}'/$(rd "$n" Finished 0001-01-01T00:00:00Z)}
   f=${f//'{{.State.Status}}'/$(rd "$n" Status running)}
@@ -84,8 +85,14 @@ case "$cmd" in
   image)
     sub=$1; shift
     case "$sub" in
-      inspect) ref=; while [ $# -gt 0 ]; do case "$1" in --format) shift;; *) ref=$1;; esac; shift; done
-               [ -f "$img/$(key "$ref")" ] || { echo "Error: No such image: $ref" >&2; exit 1; }; cat "$img/$(key "$ref")" ;;
+      inspect) fmt=; ref=; while [ $# -gt 0 ]; do case "$1" in --format|-f) fmt=$2; shift;; *) ref=$1;; esac; shift; done
+               if [ "$fmt" = '{{.Config.User}}' ]; then
+                 if [ -f "$img/$(key "$ref").User" ]; then cat "$img/$(key "$ref").User"
+                 elif [ -f "$FAKE/img_user" ]; then cat "$FAKE/img_user"
+                 else printf '10001:10001\n'; fi
+               else
+                 [ -f "$img/$(key "$ref")" ] || { echo "Error: No such image: $ref" >&2; exit 1; }; cat "$img/$(key "$ref")"
+               fi ;;
       rm) rm -f "$img/$(key "${@: -1}")" ;;
     esac ;;
   tag) src=$1; dst=$2; if [ -f "$img/$(key "$src")" ]; then cp "$img/$(key "$src")" "$img/$(key "$dst")"; else printf '%s
@@ -95,7 +102,7 @@ case "$cmd" in
   stop) n=$(resolve "${@: -1}") || exit 1; [ ! -f "$FAKE/stop_fail" ] || { echo "fake stop failure" >&2; exit 1; }; echo exited >"$c/$n/Status"; echo "stop $n" >>"$FAKE/events" ;;
   start) n=$(resolve "${@: -1}") || exit 1; echo running >"$c/$n/Status"; echo 0 >"$c/$n/RC"; echo "start $n" >>"$FAKE/events" ;;
   exec) while [[ "$1" == -* ]]; do case "$1" in -e) shift;; esac; shift; done; n=$(resolve "$1") || exit 1; shift
-        if [[ "$*" == *api/ready* ]]; then cat "$c/$n/ready"; elif [[ "$*" == *api/health* ]]; then exit "$(cat "$FAKE/diary_health_rc" 2>/dev/null || echo 0)"; fi ;;
+        if [[ "$*" == *api/ready* ]]; then cat "$c/$n/ready"; elif [[ "$*" == *api/health* ]]; then exit "$(cat "$FAKE/diary_health_rc" 2>/dev/null || echo 0)"; elif [[ "$*" == *"ps -eo "* ]]; then if [ -f "$c/$n/ps" ]; then cat "$c/$n/ps"; else printf '1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n'; fi; fi ;;
   compose)
     envf=; files=(); while [ $# -gt 0 ]; do case "$1" in --env-file) envf=$2; shift;; -f) files+=("$2"); shift;; esac; shift; done
     exec bash "$(dirname "$0")/compose-render" "$envf" "${files[@]}" ;;

@@ -66,9 +66,9 @@ trap cleanup EXIT
 
 web_net=(--network none); egress_args=()
 if [ -n "$egress_image" ]; then
-  # The owner and group the installation's profile uses by default. Web publishes the key, so it keeps CHOWN.
+  # #4317: web runs as uid 10001; key dir is owned by 10001:1006 and web joins group 1006 (no CHOWN cap needed).
   key_dir="$(mktemp -d)"
-  install -d -m 0750 -o 0 -g 1006 "$key_dir/key"
+  install -d -m 0750 -o 10001 -g 1006 "$key_dir/key"
   docker network create --internal "$net_name" >/dev/null
   key_mount=/run/noevia-egress-control
   docker run -d --name "$egress_name" --network "$net_name" --network-alias egress-rs-code \
@@ -76,17 +76,27 @@ if [ -n "$egress_image" ]; then
     -v "$key_dir/key:$key_mount:ro" \
     -e CODE_EGRESS_BIND=egress-rs-code -e CODE_EGRESS_PORT=8040 \
     -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" \
-    -e CODE_EGRESS_CONTROL_KEY_UID=0 -e CODE_EGRESS_CONTROL_KEY_GID=1006 \
+    -e CODE_EGRESS_CONTROL_KEY_UID=10001 -e CODE_EGRESS_CONTROL_KEY_GID=1006 \
     "$egress_image" --native-control-v1 >/dev/null
   web_net=(--network "$net_name")
-  egress_args=(--cap-add CHOWN -v "$key_dir/key:$key_mount"
+  egress_args=(--group-add 1006 -v "$key_dir/key:$key_mount"
     -e CODE_EGRESS_PORT=8040 -e CODE_EGRESS_IMPL=rust -e CODE_EGRESS_RUST_HOST=egress-rs-code
-    -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" -e CODE_EGRESS_KEY_UID=0 -e CODE_EGRESS_KEY_GID=1006)
+    -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" -e CODE_EGRESS_KEY_UID=10001 -e CODE_EGRESS_KEY_GID=1006)
 fi
+
+# sbstndalton/noevia#4317: shared non-root check (deploy/release-kit/check-web-nonroot.sh).
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+NONROOT_CHECK="$SCRIPT_DIR/../release-kit/check-web-nonroot.sh"
+if [ ! -f "$NONROOT_CHECK" ]; then
+  echo "error: missing shared non-root checker $NONROOT_CHECK" >&2
+  exit 1
+fi
+bash "$NONROOT_CHECK" "$image" >/dev/null || exit 1
 
 docker run -d --name "$name" \
   "${web_net[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:size=64m,mode=1777 \
+  --tmpfs /srv/noevia-home:size=64m,uid=10001,gid=10001,mode=0700 \
   --tmpfs "$data_root:size=256m,mode=0777" \
   -e UI_DATA_DIR="$data_dir" \
   -e UI_PORT=8021 \
@@ -135,8 +145,10 @@ fi
 # Count, never print, the log lines: they can carry paths and request detail.
 errors="$(docker logs "$name" 2>&1 | grep -Eci 'error|EROFS|FATAL' || true)"
 if [ "$ready" = 1 ]; then
+  # sbstndalton/noevia#4317: verify container Config.User and ps processes via shared checker.
+  nonroot_out="$(bash "$NONROOT_CHECK" "$image" "$name")" || exit 1
   if [ -n "$egress_image" ]; then egress_said="qualified beside $egress_image"; else egress_said="NOT qualified"; fi
-  if [ "$egress_ready" = 1 ]; then echo "ok: $image ready at $sha ($body), error lines: $errors (front $front, egress $egress_said)"; else
+  if [ "$egress_ready" = 1 ]; then echo "ok: $image ready at $sha ($body), $nonroot_out, error lines: $errors (front $front, egress $egress_said)"; else
     echo "error: $image has no authenticated egress Ready beside $egress_image within ${wait_s}s (front $front, error lines: $errors)" >&2; exit 1; fi
   if [ "$egress_ready" = 1 ]; then exit 0; fi
 fi

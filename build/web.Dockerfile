@@ -138,14 +138,12 @@ WORKDIR /app
 # tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
 # only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.
 RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 && rm -rf /var/lib/apt/lists/* && tini --version
-# sbstndalton/noevia#4183: the unprivileged account the compose `user: "10001:10001"` runs web as. The image's own
-# default stays root (a restore harness and older compose files start it that way); this only gives uid 10001 a
-# passwd entry, because node's os.userInfo() throws for a uid it cannot name, and Docker takes HOME from it. The home
-# directory is not created here: compose mounts a tmpfs on /srv/noevia-home for it. No shell, no login.
+# sbstndalton/noevia#4183, #4317: the unprivileged account (`USER 10001:10001` below) that web runs as by default.
+# Gives uid 10001 a passwd entry (node's os.userInfo() throws for an unnamed uid, and Docker takes HOME from it).
+# No shell, no login. Pre-create runtime mount points with uid/gid 10001 ownership so fresh named volumes and
+# deployments without explicit tmpfs/chown overrides are writable/traversable by 10001:10001.
 RUN groupadd --gid 10001 noevia && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
-# Owner-loop state mount point (slice 1, default-off): pre-create owned by 10001:10001 so Docker
-# initializes a fresh named volume writable by the non-root web profile.
-RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/noevia-owner-loop
+RUN install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop  && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data  && install -d -o 0 -g 10001 -m 0750 /run/tick-executor
 COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
@@ -177,6 +175,9 @@ LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
       org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.version="${OCI_VERSION}" \
       org.opencontainers.image.created="${OCI_CREATED}"
+# sbstndalton/noevia#4317: run web unprivileged by default so Config.User is never empty or 0.
+# Root-only one-shots (web-init, web-root.override.yml, web-code-root.override.yml) explicitly set user: "0:0".
+USER 10001:10001
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
 # The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_WEB_SUPERVISOR_RUST=1, noevia-web-supervisor --health; with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.

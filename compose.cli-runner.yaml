@@ -41,10 +41,10 @@ services:
       # The runner refuses to start unless this file is in /homes: the encrypted volume carries it,
       # an unmounted mount point (an empty directory on the array) does not.
       CLI_RUNNER_HOMES_MARKER: .noevia-cli-homes
-      # The web container's uid (root today: build/web.Dockerfile has no USER): the capability key
-      # and the socket are given to it alone; an account's CLI (uid 20001+) can neither read the key
-      # nor connect.
-      CLI_RUNNER_PEER_UID: ${CLI_RUNNER_PEER_UID:-0}
+      # The web container's uid (#4317: build/web.Dockerfile sets USER 10001:10001 by default):
+      # the capability key and the socket are given to it alone; an account's CLI (uid 20001+)
+      # can neither read the key nor connect.
+      CLI_RUNNER_PEER_UID: ${CLI_RUNNER_PEER_UID:-${NOEVIA_WEB_UID:-10001}}
       # The admission rule's container limit (the cgroup's memory.max is read first).
       CLI_RUNNER_MEM_LIMIT_BYTES: "3221225472"
       # Slice 1b (plan §E3): HTTPS for the CLIs goes only through cli-egress, each CLI under its own grant (the
