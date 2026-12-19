@@ -65,6 +65,8 @@ pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
 pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
 pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
 pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
+pub const RHYTHM_TICK_EXECUTOR_SOCKET: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET";
+pub const RHYTHM_TICK_EXECUTOR_TOKEN_FILE: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE";
 /// Wave 4 Mechanic 2 Decide-Then-Speak gate switch (strict, off by default).
 pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
 /// Wave 4 Mechanic 3 Attention Budget & Waiting Room switch (strict, off by default).
@@ -1088,9 +1090,31 @@ impl Config {
                     raw
                 }
             };
+            let executor = match get(RHYTHM_TICK_EXECUTOR_SOCKET).filter(|s| !s.is_empty()) {
+                None => None,
+                Some(sock_raw) => {
+                    let sock_path = crate::agents_tick::validate_executor_socket_path(&sock_raw)
+                        .map_err(|_| {
+                            format!("{RHYTHM_TICK_EXECUTOR_SOCKET}: invalid executor socket path")
+                        })?;
+                    let tok_path = get(RHYTHM_TICK_EXECUTOR_TOKEN_FILE)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            format!(
+                                "{RHYTHM_TICK_EXECUTOR_SOCKET} requires {RHYTHM_TICK_EXECUTOR_TOKEN_FILE}"
+                            )
+                        })?;
+                    let token = crate::agents_tick::read_executor_token_file(&tok_path)
+                        .map_err(|code| format!("{RHYTHM_TICK_EXECUTOR_TOKEN_FILE}: {code}"))?;
+                    Some(crate::agents_tick::TickExecutorClientConfig::new(
+                        sock_path, token,
+                    ))
+                }
+            };
             let mut runner = crate::agents_tick::TickRunnerConfig::new(ws_path, image);
             runner.instance_scope = instance_scope;
             runner.decide_speak_v1 = decide_speak_v1;
+            runner.executor = executor;
             Some(RhythmTickSettings {
                 runner,
                 user,
@@ -2808,6 +2832,45 @@ mod export_tests {
         assert_eq!(parsed.runner.container_image, valid_img);
         assert_eq!(parsed.runner.instance_scope, "prod-a");
         assert_eq!(parsed.user, "qa-admin");
+        assert!(
+            parsed.runner.executor.is_none(),
+            "unset executor socket keeps legacy local docker path"
+        );
+
+        // Sealed tick executor socket requires a valid token file and non-Diary socket path.
+        let mut sock_no_tok = valid_all.clone();
+        sock_no_tok.push((RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"));
+        assert!(lookup(&sock_no_tok).is_err());
+
+        let td = tempfile::tempdir().unwrap();
+        let weak_tok = td.path().join("weak.tok");
+        std::fs::write(&weak_tok, "too-short").unwrap();
+        let mut sock_weak_tok = sock_no_tok.clone();
+        sock_weak_tok.push((RHYTHM_TICK_EXECUTOR_TOKEN_FILE, weak_tok.to_str().unwrap()));
+        assert!(lookup(&sock_weak_tok).is_err());
+
+        let good_tok = td.path().join("good.tok");
+        let secret = "s".repeat(48);
+        std::fs::write(&good_tok, format!("{secret}\n")).unwrap();
+        let mut bad_diary_sock = valid_all.clone();
+        bad_diary_sock.extend([
+            (RHYTHM_TICK_EXECUTOR_SOCKET, "/var/lib/noevia-diary/t.sock"),
+            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
+        ]);
+        assert!(lookup(&bad_diary_sock).is_err());
+
+        let mut valid_exec = valid_all.clone();
+        valid_exec.extend([
+            (RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"),
+            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
+        ]);
+        let parsed_exec = lookup(&valid_exec).unwrap().rhythm_tick.unwrap();
+        let exec = parsed_exec.runner.executor.unwrap();
+        assert_eq!(
+            exec.socket_path,
+            PathBuf::from("/run/tick-executor/tick.sock")
+        );
+        assert!(!format!("{exec:?}").contains(&secret));
         assert_eq!(parsed.tz, chrono_tz::America::New_York);
         assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
         assert!(!parsed.runner.decide_speak_v1);

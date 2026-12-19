@@ -1,0 +1,69 @@
+# Sealed Tick Executor overlay for Wave 4 NOEVIA_RHYTHM_TICK_V1 — INERT / OFF by default.
+#
+#   docker compose -f compose.yaml -f compose.tick-executor.yaml --profile tick-executor up -d tick-executor web
+#
+# Security boundary:
+# - `web` NEVER receives a `docker` binary or `/var/run/docker.sock`.
+# - `tick-executor` runs with `network_mode: none`, `read_only: true`, `cap_drop: [ALL]`,
+#   `no-new-privileges:true`, and exposes ONLY an authenticated Unix domain socket to `web`.
+# - `tick-executor` runs ONLY the startup-pinned `@sha256:` image with fixed hardened flags and
+#   ZERO container mounts; callers cannot choose images, mounts, env vars, or Python code.
+# - `NOEVIA_RHYTHM_TICK_V1` defaults OFF (`""`).
+
+services:
+  tick-executor:
+    profiles:
+      - tick-executor
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.tick-executor
+    image: noevia-tick-executor:${TICK_EXECUTOR_VERSION:-dev}
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    environment:
+      TICK_EXECUTOR_SOCKET: /run/tick-executor/tick.sock
+      TICK_EXECUTOR_SOCKET_MODE: "0660"
+      TICK_EXECUTOR_TOKEN_FILE: /run/tick-executor-secrets/token
+      TICK_EXECUTOR_IMAGE: "${NOEVIA_RHYTHM_TICK_IMAGE:-python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732}"
+      TICK_EXECUTOR_INSTANCE: "${NOEVIA_RHYTHM_TICK_INSTANCE:-default}"
+      TICK_EXECUTOR_STEP_PY: /opt/tick-executor/rhythm_tick_step.py
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tick-executor-socket:/run/tick-executor
+      - type: bind
+        source: ${NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_HOST_FILE:-/mnt/docker/appdata/cowork/secrets/tick-executor.token}
+        target: /run/tick-executor-secrets/token
+        read_only: true
+
+  web:
+    environment:
+      NOEVIA_RHYTHM_TICK_V1: "${NOEVIA_RHYTHM_TICK_V1:-}"
+      NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT: "${NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT:-/opt/tick-workspace}"
+      NOEVIA_RHYTHM_TICK_IMAGE: "${NOEVIA_RHYTHM_TICK_IMAGE:-python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732}"
+      NOEVIA_RHYTHM_TICK_USER: "${NOEVIA_RHYTHM_TICK_USER:-}"
+      NOEVIA_RHYTHM_TICK_INSTANCE: "${NOEVIA_RHYTHM_TICK_INSTANCE:-default}"
+      NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET: "${NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET:-/run/tick-executor/tick.sock}"
+      NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE: "${NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE:-/run/tick-executor-secrets/token}"
+    volumes:
+      - tick-executor-socket:/run/tick-executor
+      - type: bind
+        source: ${NOEVIA_RHYTHM_TICK_WORKSPACE_HOST_DIR:-/mnt/docker/appdata/cowork/tick-workspace}
+        target: /opt/tick-workspace
+        read_only: true
+      - type: bind
+        source: ${NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_HOST_FILE:-/mnt/docker/appdata/cowork/secrets/tick-executor.token}
+        target: /run/tick-executor-secrets/token
+        read_only: true
+
+volumes:
+  tick-executor-socket:

@@ -1044,8 +1044,8 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
         (
             "bins/noevia-server/src/agents_tick.rs",
             (
-                &["Command::new"][..],
-                "Local system process probe (non-network rhythm tick helper)",
+                &["Command::new", "UnixStream::connect"][..],
+                "Local system process probe + authenticated Unix domain socket to sealed tick executor sidecar (no TCP/UDP/DNS/external egress)",
             ),
         ),
         // Path-dependency binaries of noevia-server (R6-3)
