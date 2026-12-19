@@ -250,8 +250,9 @@ mod tests {
     use crate::node_presence::NodePresence;
     use std::time::Duration;
 
-    /// A Node clock that has proven absence (manual: nothing samples behind the test's back).
-    async fn proven_absent() -> Arc<NodePresence> {
+    /// A Node clock that has proven absence and is then left alone (manual: nothing samples behind the test's back), for the one test
+    /// that is about the cached reading itself. Its reading goes stale after the sampling gap, so no other test may rely on it (#3912).
+    async fn proven_absent_manual() -> Arc<NodePresence> {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
         drop(l);
@@ -270,6 +271,45 @@ mod tests {
             p.sample_once().await;
         }
         assert!(p.reading());
+        p
+    }
+
+    /// A Node clock with its own sampler, not yet proven (the sampler, not the test, keeps the reading fresh: a stalled test
+    /// thread must not let the reading go stale between the proof and the assertions, #3912).
+    fn sampled_presence() -> Arc<NodePresence> {
+        let procs = std::env::temp_dir().join(format!(
+            "qa-embedding-bg-procs-sampled-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&procs).unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        drop(l);
+        let p = Arc::new(NodePresence::with_settle(
+            &addr,
+            Duration::from_millis(200),
+            &procs,
+        ));
+        p.start();
+        p
+    }
+
+    /// Waits for the sampler to prove absence (an outcome, not a time): a loaded host may take far longer than the settle time.
+    async fn until_proven(p: &NodePresence) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while !p.reading() {
+            assert!(
+                std::time::Instant::now() < end,
+                "absence was never proven within 60 s"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// A Node clock that has proven absence and keeps proving it (its own sampler keeps the reading fresh).
+    async fn proven_absent() -> Arc<NodePresence> {
+        let p = sampled_presence();
+        until_proven(&p).await;
         p
     }
 
@@ -305,7 +345,7 @@ mod tests {
     #[tokio::test]
     async fn a_node_back_since_the_latest_sample_fails_the_next_work_proof() {
         let dir = tempfile::tempdir().unwrap();
-        let presence = proven_absent().await;
+        let presence = proven_absent_manual().await;
         let lock = Arc::new(OwnerLock::new(Some(dir.path())));
         let check = node_absent_with(Arc::clone(&presence), Arc::clone(&lock));
         let addr = presence.authority().to_owned();
@@ -414,7 +454,7 @@ mod tests {
     #[tokio::test]
     async fn front_only_ownership_guard_checks_node_presence_and_owner_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let presence = proven_absent().await;
+        let presence = sampled_presence();
         let addr = presence.authority().to_owned();
 
         let http_for = |p: Arc<NodePresence>, l: Arc<OwnerLock>| {
@@ -444,11 +484,7 @@ mod tests {
         drop(node);
 
         // 2. Re-prove absence now that Node is stopped -> front A confirms and acquires OwnerLock.
-        presence.sample_once().await;
-        for _ in 0..4 {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            presence.sample_once().await;
-        }
+        until_proven(&presence).await;
         assert!(http_a
             .ownership("http://127.0.0.1:9", "t", "s")
             .await
