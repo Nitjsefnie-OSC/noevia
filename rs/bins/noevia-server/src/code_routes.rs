@@ -138,6 +138,8 @@ pub struct Settings {
     pub verify_endpoint: Option<String>,
     /// Track R11: what the front's own engine facts read of the environment (code_facts.rs).
     pub facts: crate::code_facts::Settings,
+    /// Optional authenticated client for `code-worktree-helper` (`WEB_HARDENING_MODE=unprivileged`, #4317).
+    pub worktree_helper: Option<crate::code_worktree_helper::Client>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -158,6 +160,7 @@ impl std::fmt::Debug for Settings {
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
             .field("facts", &self.facts)
+            .field("worktree_helper", &self.worktree_helper)
             .finish()
     }
 }
@@ -183,6 +186,7 @@ impl Settings {
             lang: get("LANG"),
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
             facts: crate::code_facts::Settings::from_lookup(get),
+            worktree_helper: None,
         }
     }
 
@@ -825,8 +829,12 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                     rt: rt.clone(),
                 }) as Arc<dyn Egress>
             });
-            Service::new(Options {
-                turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
+            let worktree_helper = s.worktree_helper.clone().map(|c| {
+                Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>
+            });
+            Service::new_with_worktree_helper(
+                Options {
+                    turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
                 repos: parse_repos(&s.repos),
                 harnesses: default_harnesses(
                     s.harness_name.as_deref(),
@@ -859,7 +867,9 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                     )
                         as Box<dyn code_verify::Verifier>))),
                 })),
-            })
+                },
+                worktree_helper,
+            )
         })
         .clone()
 }

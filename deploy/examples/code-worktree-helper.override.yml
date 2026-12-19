@@ -1,0 +1,94 @@
+# sbstndalton/noevia#4317: Unprivileged Code-mode overlay using code-worktree-helper.
+#
+#   docker compose -f compose.yaml -f deploy/examples/code-sandbox.override.yml \
+#     -f deploy/examples/code-worktree-helper.override.yml --profile code up -d
+#
+# Replaces deploy/examples/web-code-root.override.yml (reduced-root) so `web` runs fully as
+# 10001:10001 with cap_drop: [ALL] and no-new-privileges:true while Code mode is enabled.
+#
+# Security boundary (same sealed-sidecar pattern as compose.tick-executor.yaml):
+# - `code-worktree-helper` runs as `0:${NOEVIA_WEB_GID:-10001}` with `network_mode: none`,
+#   `read_only: true`, `cap_drop: [ALL]`, `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`,
+#   `no-new-privileges:true`, creates `helper.sock` as `0:10001` mode `0660`, and enforces
+#   Linux `SO_PEERCRED` UID matching `${NOEVIA_WEB_UID:-10001}` plus a constant-time bearer token.
+# - `code-worktree-helper` mounts ONLY `code-workspaces`, its Unix socket volume, and the
+#   pre-provisioned `0640 0:10001` token file (`create_host_path: false`). It NEVER mounts
+#   `state/web`, `secrets`, `.env`, `offsite`, `state/diary`, or `docker.sock`.
+# - `code-verify` runs as `0:${NOEVIA_WEB_GID:-10001}` with `VERIFY_SOCKET_GID` and
+#   `VERIFY_PEER_UID` so `verify.sock` is created `0:10001 0660` with no `CAP_CHOWN`.
+# - `web` mounts both socket volumes `:ro` so it can connect() without replacing socket nodes.
+# - Needs Docker Compose 2.24 or newer.
+
+services:
+  code-worktree-helper:
+    profiles: ["code"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.code-worktree-helper
+    image: noevia-code-worktree-helper:${CODE_WORKTREE_HELPER_VERSION:-dev}
+    user: "0:${NOEVIA_WEB_GID:-10001}"
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    environment:
+      WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      WORKTREE_HELPER_SOCKET_MODE: "0660"
+      WORKTREE_HELPER_PEER_UID: "${NOEVIA_WEB_UID:-10001}"
+      WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+      WORKTREE_HELPER_ROOT: "${CODE_WORKSPACE_ROOT:-/workspaces/trees}"
+      WORKTREE_HELPER_SANDBOX_UID: "${CODE_WORKTREE_SANDBOX_UID:-1000}"
+      WORKTREE_HELPER_SANDBOX_GID: "${CODE_WORKTREE_SANDBOX_GID:-1000}"
+      WORKTREE_HELPER_WEB_UID: "${NOEVIA_WEB_UID:-10001}"
+      WORKTREE_HELPER_WEB_GID: "${NOEVIA_WEB_GID:-10001}"
+    volumes:
+      - code-workspaces:/workspaces
+      - code-worktree-helper-socket:/run/code-worktree-helper
+      - type: bind
+        source: ${NOEVIA_CODE_WORKTREE_HELPER_TOKEN_HOST_FILE:-/mnt/docker/appdata/cowork/secrets/code-worktree-helper.token}
+        target: /run/code-worktree-helper-secrets/token
+        read_only: true
+        bind:
+          create_host_path: false
+
+  code-verify:
+    user: "0:${NOEVIA_WEB_GID:-10001}"
+    environment:
+      VERIFY_SOCKET_GID: "${NOEVIA_WEB_GID:-10001}"
+      VERIFY_PEER_UID: "${NOEVIA_WEB_UID:-10001}"
+
+  web:
+    user: "${NOEVIA_WEB_UID:-10001}:${NOEVIA_WEB_GID:-10001}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["bash", "/app/web-supervisor.sh", "--require-hardened"]
+    environment:
+      WEB_HARDENING_MODE: unprivileged
+      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+    volumes:
+      - code-worktree-helper-socket:/run/code-worktree-helper:ro
+      - code-verify-socket:/run/noevia-verify:ro
+      - type: bind
+        source: ${NOEVIA_CODE_WORKTREE_HELPER_TOKEN_HOST_FILE:-/mnt/docker/appdata/cowork/secrets/code-worktree-helper.token}
+        target: /run/code-worktree-helper-secrets/token
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  code-worktree-helper-socket:

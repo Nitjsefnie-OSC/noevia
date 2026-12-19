@@ -2,7 +2,10 @@
 use super::budget::{bootstrap_deadline, bootstrap_live, Admission, Budget};
 use super::engine::{self, tree_permissions, Config, Execution, Identity, Plan, Runner};
 use super::lifecycle::{Children, Terminal};
-use code_verify_native::{Commands, Request, Tail, MAX_REQUEST_BYTES, MAX_TAIL_BYTES};
+use code_verify_native::{
+    parse_optional_peer_uid, parse_optional_socket_gid, server_groups_allowed,
+    socket_parent_allowed, Commands, Request, Tail, MAX_REQUEST_BYTES, MAX_TAIL_BYTES,
+};
 use nix::errno::Errno;
 use nix::sys::resource::{getrlimit, setrlimit, Resource};
 use nix::sys::signal::{SigSet, Signal as NixSignal};
@@ -56,10 +59,11 @@ fn status_field<'a>(text: &'a str, key: &str) -> Result<&'a str> {
         .ok_or("missing process evidence")?
         .trim())
 }
-fn privileged_shape() -> Result<()> {
+fn privileged_shape(expected_socket_gid: Option<u32>) -> Result<()> {
     let text = fs::read_to_string("/proc/self/status")?;
+    let expected_gid = expected_socket_gid.unwrap_or(0);
     if getuid().as_raw() != 0
-        || getgid().as_raw() != 0
+        || getgid().as_raw() != expected_gid
         || status_field(&text, "NoNewPrivs:")? != "1"
         || u64::from_str_radix(status_field(&text, "CapEff:")?, 16)? != 0xc0
         || u64::from_str_radix(status_field(&text, "CapPrm:")?, 16)? != 0xc0
@@ -109,14 +113,20 @@ fn drop_identity(who: Identity) -> Result<()> {
     Ok(())
 }
 fn helper() -> Result<()> {
-    privileged_shape()?;
+    let socket_gid =
+        parse_optional_socket_gid(std::env::var("VERIFY_SOCKET_GID").ok().as_deref())?;
+    privileged_shape(socket_gid)?;
     same_executable()?;
     if getppid().as_raw() != 1 || getpid().as_raw() == 1 {
         return Err("helper parent".into());
     }
     let stdin = io::stdin();
     let creds = socket_peercred(&stdin)?;
-    if creds.pid.as_raw_nonzero().get() != 1 || creds.uid.as_raw() != 0 || creds.gid.as_raw() != 0 {
+    let expected_gid = socket_gid.unwrap_or(0);
+    if creds.pid.as_raw_nonzero().get() != 1
+        || creds.uid.as_raw() != 0
+        || creds.gid.as_raw() != expected_gid
+    {
         return Err("bootstrap peer".into());
     }
     let mut channel = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
@@ -200,6 +210,7 @@ struct Authority {
     executable: PathBuf,
     git: Identity,
     test: Identity,
+    socket_gid: Option<u32>,
     children: Children,
     shutdown: SignalFd,
     stopping: bool,
@@ -272,7 +283,11 @@ impl Authority {
         command
             .arg("--owned-helper")
             .env_clear()
-            .current_dir("/")
+            .current_dir("/");
+        if let Some(gid) = self.socket_gid {
+            command.env("VERIFY_SOCKET_GID", gid.to_string());
+        }
+        command
             .stdin(Stdio::from(OwnedFd::from(child)))
             .stdout(signal_fd.map_or_else(Stdio::piped, Stdio::from))
             .stderr(Stdio::piped());
@@ -509,7 +524,11 @@ fn trusted_directory(p: &Path, uid: u32, group_write: bool) -> Result<PathBuf> {
     Ok(real)
 }
 fn config() -> Result<(Config, Authority)> {
-    privileged_shape()?;
+    let socket_gid =
+        parse_optional_socket_gid(std::env::var("VERIFY_SOCKET_GID").ok().as_deref())?;
+    let peer_uid =
+        parse_optional_peer_uid(std::env::var("VERIFY_PEER_UID").ok().as_deref())?;
+    privileged_shape(socket_gid)?;
     same_executable()?;
     if getpid().as_raw() != 1 {
         return Err("namespace init required".into());
@@ -539,7 +558,7 @@ fn config() -> Result<(Config, Authority)> {
     let parent = socket.parent().ok_or("socket parent")?;
     let parent = trusted_directory(parent, 0, true)?;
     let m = fs::metadata(&parent)?;
-    if m.gid() != 0 || m.mode() & 0o007 != 0 {
+    if !socket_parent_allowed(m.gid(), m.mode(), socket_gid) {
         return Err("socket isolation".into());
     }
     let roots = [&root, &copy, &scratch, &control, &parent];
@@ -574,6 +593,7 @@ fn config() -> Result<(Config, Authority)> {
         ))?
         .min(MAX_TAIL_BYTES),
         min_uptime: positive(std::env::var("VERIFY_MIN_UPTIME_MS").ok(), 11000),
+        peer_uid,
     };
     let mut signals = SigSet::empty();
     for signal in [
@@ -590,6 +610,7 @@ fn config() -> Result<(Config, Authority)> {
         executable: std::env::current_exe()?,
         git,
         test,
+        socket_gid,
         children: Children::default(),
         shutdown,
         stopping: false,
@@ -599,10 +620,7 @@ fn config() -> Result<(Config, Authority)> {
         return Err("unexpected startup children".into());
     }
     let groups = fs::read_to_string("/proc/self/status")?;
-    if status_field(&groups, "Groups:")?
-        .split_whitespace()
-        .any(|v| v.parse::<u32>().map_or(true, |g| g != 0 && g != git.gid))
-    {
+    if !server_groups_allowed(status_field(&groups, "Groups:")?, git.gid, socket_gid) {
         return Err("unexpected server groups".into());
     }
     // Prove the pidfd kernel prerequisite without signalling anything.
@@ -719,6 +737,12 @@ fn serve(c: Config, mut a: Authority) -> Result<()> {
         }
     };
     drop(listener);
+    if let Some(expected_peer) = c.peer_uid {
+        let cred = socket_peercred(&socket)?;
+        if cred.uid.as_raw() != expected_peer {
+            return Err("unexpected socket peer".into());
+        }
+    }
     socket.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut line = Vec::new();

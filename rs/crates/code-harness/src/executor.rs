@@ -1086,10 +1086,15 @@ impl Executor {
                     denied: &never,
                 },
             };
-            let pinned = match code_harness_config::write_harness_config(
-                &pin,
-                &mut code_harness_config::Chown,
-            ) {
+            let defer_handover = self.deps.workspaces.defers_handover();
+            let mut chown_handover = code_harness_config::Chown;
+            let mut noop_handover = NoopHandover;
+            let handover: &mut dyn code_harness_config::Handover = if defer_handover {
+                &mut noop_handover
+            } else {
+                &mut chown_handover
+            };
+            let pinned = match code_harness_config::write_harness_config(&pin, handover) {
                 Ok(record) => record.to_json(),
                 Err(e) => {
                     let message = e.to_string();
@@ -1129,6 +1134,22 @@ impl Executor {
                 }),
                 _ => None,
             };
+            if defer_handover {
+                if let Err(e) = self.deps.workspaces.hand_over(&path, home.as_deref()) {
+                    let message = format!("Could not hand the workspace to the harness user: {e}");
+                    let _ = self.deps.jobs.append(
+                        task_id,
+                        "step.completed",
+                        JValue::obj([
+                            ("id", s("harness.handover")),
+                            ("failed", JValue::Bool(true)),
+                            ("error", s(&clip(&message, 300))),
+                        ]),
+                    );
+                    finish(&session);
+                    return Err(Fail::new(Some(500), message));
+                }
+            }
             let mut options = code_acp::Options::new(Transport::Socket(String::new()), &path);
             // code-acp refuses a missing transport in Node's words ("No coding harness ...").
             options.transport = self.deps.transport.clone();
@@ -1320,5 +1341,30 @@ impl Executor {
             }),
             other => other,
         }
+    }
+}
+
+/// No-op handover used only when `Workspaces::defers_handover` is enabled: unprivileged `web`
+/// writes pinned harness configs as its own uid, then delegates ownership hand-off of the whole
+/// tree and harness home to `code-worktree-helper` before starting the sandbox (#4317).
+struct NoopHandover;
+
+impl code_harness_config::Handover for NoopHandover {
+    fn directory(
+        &mut self,
+        _dir: std::os::fd::BorrowedFd<'_>,
+        _path: &Path,
+        _owner: code_harness_config::Owner,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn file(
+        &mut self,
+        _file: std::os::fd::BorrowedFd<'_>,
+        _path: &Path,
+        _owner: code_harness_config::Owner,
+    ) -> std::io::Result<()> {
+        Ok(())
     }
 }

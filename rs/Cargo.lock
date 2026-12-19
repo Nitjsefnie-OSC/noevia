@@ -831,6 +831,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "code-worktree-helper"
+version = "0.1.0"
+dependencies = [
+ "code-workspace",
+ "rustix",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
 name = "completeness-report"
 version = "0.1.0"
 dependencies = [

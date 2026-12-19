@@ -245,6 +245,8 @@ type Clock = Box<dyn Fn() -> f64 + Send + Sync>;
 type Chown = Box<dyn Fn(&Path, Ids) -> io::Result<()> + Send + Sync>;
 /// How a tree is taken back from the harness user: like a [`Chown`], and sealed (see [`seal_tree`]).
 pub type Seal = Box<dyn Fn(&Path, Ids) -> io::Result<()> + Send + Sync>;
+/// How a worktree or harness-home directory is removed (default: [`remove_all`]).
+pub type Cleaner = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 fn cwd_or_root() -> String {
     std::env::current_dir()
@@ -266,6 +268,8 @@ pub struct Workspaces {
     git: Git,
     chown: Chown,
     seal: Seal,
+    cleaner: Option<Cleaner>,
+    defer_handover: bool,
     change_max_buffer: usize,
     lock: Mutex<()>,
 }
@@ -593,6 +597,37 @@ pub fn remove_all(target: &str) -> io::Result<()> {
     fs::remove_dir(target)
 }
 
+/// Removes the immediate child directory `child` inside the pinned directory descriptor `parent`,
+/// never following symlinks (`openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat(REMOVEDIR)`). A missing
+/// child returns `Ok(false)`; a removed directory returns `Ok(true)`. Symlinks and non-directories
+/// are refused with an error so callers cannot trick removal across a root boundary.
+pub fn remove_child_dir_fd(parent: &rustix::fd::OwnedFd, child: &str) -> io::Result<bool> {
+    use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags};
+    use rustix::io::Errno;
+    if child.is_empty() || child == "." || child == ".." || child.contains('/') || child.contains('\0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid child name"));
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = match openat(parent, child, flags, Mode::empty()) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target is not a real directory",
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    empty_dir(&dir, 0)?;
+    drop(dir);
+    match unlinkat(parent, child, AtFlags::REMOVEDIR) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Removes every entry of the open directory `fd` (see [`remove_all`]).
 fn empty_dir(fd: &rustix::fd::OwnedFd, depth: usize) -> io::Result<()> {
     use rustix::fs::{fstat, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
@@ -744,6 +779,32 @@ pub fn chown_tree(target: &Path, ids: Ids) -> io::Result<()> {
 /// the harness wrote.
 pub fn seal_tree(target: &Path, ids: Ids) -> io::Result<()> {
     walk_tree(target, ids, true, &|_| {})
+}
+
+/// Runs [`chown_tree`] directly on an already-opened directory descriptor (`O_NOFOLLOW | O_DIRECTORY`),
+/// eliminating path-based TOCTOU between root validation and traversal.
+pub fn chown_dir_fd(dir: &rustix::fd::OwnedFd, name: &str, ids: Ids) -> io::Result<()> {
+    use rustix::fs::{Gid, Uid};
+    let walker = TreeWalk {
+        uid: Some(Uid::from_raw(ids.uid)),
+        gid: Some(Gid::from_raw(ids.gid)),
+        seal: false,
+        between: &|_| {},
+    };
+    walker.dir(dir, name, 0)
+}
+
+/// Runs [`seal_tree`] directly on an already-opened directory descriptor (`O_NOFOLLOW | O_DIRECTORY`),
+/// eliminating path-based TOCTOU between root validation and traversal.
+pub fn seal_dir_fd(dir: &rustix::fd::OwnedFd, name: &str, ids: Ids) -> io::Result<()> {
+    use rustix::fs::{Gid, Uid};
+    let walker = TreeWalk {
+        uid: Some(Uid::from_raw(ids.uid)),
+        gid: Some(Gid::from_raw(ids.gid)),
+        seal: true,
+        between: &|_| {},
+    };
+    walker.dir(dir, name, 0)
 }
 
 /// [`chown_tree`], calling `between(name)` after each entry has been looked at and before it is
@@ -1022,6 +1083,8 @@ impl Workspaces {
             git,
             chown,
             seal: Box::new(seal_tree),
+            cleaner: None,
+            defer_handover: false,
             change_max_buffer: options
                 .change_max_buffer
                 .unwrap_or(pipeline::CHANGE_MAX_BUFFER),
@@ -1035,6 +1098,57 @@ impl Workspaces {
     pub fn with_seal(mut self, seal: Seal) -> Workspaces {
         self.seal = seal;
         self
+    }
+
+    /// Replaces how a worktree or harness-home directory is removed on release or claim undo
+    /// (default: [`remove_all`]). Used by unprivileged deployments that delegate cleanup to
+    /// `code-worktree-helper`.
+    #[must_use]
+    pub fn with_cleaner(mut self, cleaner: Cleaner) -> Workspaces {
+        self.cleaner = Some(cleaner);
+        self
+    }
+
+    /// Defers handing a newly claimed tree and harness home to `owner` until
+    /// [`Workspaces::hand_over`] is called (after the caller writes pinned config files as the
+    /// unprivileged web uid). Default: `false` (reduced-root hands over inside `claim`).
+    #[must_use]
+    pub fn with_defer_handover(mut self, defer: bool) -> Workspaces {
+        self.defer_handover = defer;
+        self
+    }
+
+    /// Whether [`Workspaces::claim`] leaves newly created trees owned by the web process until
+    /// [`Workspaces::hand_over`] is called.
+    pub fn defers_handover(&self) -> bool {
+        self.defer_handover
+    }
+
+    /// Hands `tree` and optional `home` over to the configured `owner` (no-op when `owner` is
+    /// `None`). Used when [`Workspaces::defers_handover`] is true so unprivileged `web` can write
+    /// pinned harness configs before delegating `chown_worktree` to `code-worktree-helper`.
+    pub fn hand_over(&self, tree: &str, home: Option<&str>) -> io::Result<()> {
+        let Some(owner) = self.owner else {
+            return Ok(());
+        };
+        (self.chown)(Path::new(tree), owner)?;
+        if let Some(h) = home.filter(|h| !h.is_empty()) {
+            (self.chown)(Path::new(h), owner)?;
+        }
+        Ok(())
+    }
+
+    /// Where the tree directories live (`tree_root` when set, else `<dir>/code-workspaces`).
+    pub fn trees_root(&self) -> &str {
+        &self.trees
+    }
+
+    fn clean_tree(&self, target: &str) -> io::Result<()> {
+        if let Some(cleaner) = &self.cleaner {
+            cleaner(Path::new(target))
+        } else {
+            remove_all(target)
+        }
     }
 
     /// Where the records live.
@@ -1290,7 +1404,7 @@ impl Workspaces {
     fn undo(&self, mode: Mode, repo: &str, tree: &str, home: &str) {
         match mode {
             Mode::Clone => {
-                let _ = remove_all(tree);
+                let _ = self.clean_tree(tree);
             }
             Mode::Worktree => {
                 if self
@@ -1300,12 +1414,12 @@ impl Workspaces {
                     )
                     .is_err()
                 {
-                    let _ = remove_all(tree);
+                    let _ = self.clean_tree(tree);
                 }
                 let _ = self.run(&hostile(&["worktree", "prune"]), Some(repo));
             }
         }
-        let _ = remove_all(home);
+        let _ = self.clean_tree(home);
     }
 
     /// What a new tree needs before a harness may have it: the pinned paths refused when the
@@ -1352,15 +1466,17 @@ impl Workspaces {
                 ),
             ));
         }
-        if let Some(owner) = self.owner {
-            let handed = (self.chown)(Path::new(tree), owner)
-                .and_then(|()| (self.chown)(Path::new(home), owner));
-            if let Err(e) = handed {
-                self.undo(mode, repo, tree, home);
-                return Err(Error::new(
-                    Some(500),
-                    format!("Could not hand the workspace to the harness user: {e}"),
-                ));
+        if !self.defer_handover {
+            if let Some(owner) = self.owner {
+                let handed = (self.chown)(Path::new(tree), owner)
+                    .and_then(|()| (self.chown)(Path::new(home), owner));
+                if let Err(e) = handed {
+                    self.undo(mode, repo, tree, home);
+                    return Err(Error::new(
+                        Some(500),
+                        format!("Could not hand the workspace to the harness user: {e}"),
+                    ));
+                }
             }
         }
         Ok(pins)
@@ -1850,12 +1966,12 @@ impl Workspaces {
                     );
                 }
             }
-            if let Err(e) = remove_all(&path) {
+            if let Err(e) = self.clean_tree(&path) {
                 removed = false;
                 error = JValue::Str(e.to_string());
             }
             if record.get("home").truthy() {
-                let _ = remove_all(record.get("home").as_str().unwrap_or(""));
+                let _ = self.clean_tree(record.get("home").as_str().unwrap_or(""));
             }
         } else {
             if let Err(e) = self.drop_pinned(&record) {

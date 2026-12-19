@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1.7
+# Sealed code-worktree-helper sidecar for unprivileged Code mode (#4317).
+# Holds CHOWN/DAC_OVERRIDE/FOWNER ONLY inside a network_mode:none, read-only container
+# mounting only the code-workspaces volume, its own socket volume, and a 0640 bearer token.
+
+FROM rust:1.99-bookworm AS builder
+WORKDIR /src
+COPY rs/ /src/rs/
+RUN cargo build --manifest-path rs/Cargo.toml --locked --release -p code-worktree-helper --bin code-worktree-helper
+
+FROM debian:bookworm-slim
+RUN mkdir -p /run/code-worktree-helper /workspaces \
+    && chown 0:10001 /run/code-worktree-helper \
+    && chmod 0750 /run/code-worktree-helper
+COPY --from=builder --chmod=0555 /src/rs/target/release/code-worktree-helper /usr/local/bin/code-worktree-helper
+ENV WORKTREE_HELPER_SOCKET=/run/code-worktree-helper/helper.sock
+ENV WORKTREE_HELPER_SOCKET_MODE=0660
+ENV WORKTREE_HELPER_ROOT=/workspaces
+USER 0:10001
+ENTRYPOINT ["/usr/local/bin/code-worktree-helper"]

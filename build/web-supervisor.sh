@@ -219,15 +219,25 @@ code_mode_detect() { # prints "STATE SOURCE": on|off|unknown, and what it came f
   if [ -n "$f" ]; then echo "unknown flag-unparsed"; else echo "unknown unset"; fi
 }
 code_mode_state() { local st; st=$(code_mode_detect); echo "${st%% *}"; }
+worktree_helper_configured() {
+  local sock tok
+  sock=$(trim_ws "${NOEVIA_CODE_WORKTREE_HELPER_SOCKET:-}")
+  tok=$(trim_ws "${NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE:-}")
+  [ -n "$sock" ] && [ -n "$tok" ] || return 1
+  [[ "$sock" == /* ]] && [[ "$sock" != *..* ]] || return 1
+  [[ "$tok" == /* ]] && [[ "$tok" != *..* ]] || return 1
+  return 0
+}
 profile_gate() { # ROOT(0|1) -> 0 ok, 1 refused; logs the profile
-  local root="$1" code why
+  local root="$1" code why helper=0
   read -r code why <<< "$(code_mode_detect)"
-  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code code_mode_source=$why" >&2
-  if [ "$root" != 1 ] && [ "$code" = on ]; then
+  worktree_helper_configured && helper=1
+  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code code_mode_source=$why worktree_helper=$([ "$helper" = 1 ] && echo configured || echo off)" >&2
+  if [ "$root" != 1 ] && [ "$code" = on ] && [ "$helper" != 1 ]; then
     case "$why" in
-      endpoint) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_ENDPOINT is set and NOEVIA_FEATURE_CODE_HARNESS is not. An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
-      user) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_USER is set and NOEVIA_FEATURE_CODE_HARNESS is not (detected from CODE_HARNESS_USER alone). An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
-      *) echo "web-supervisor: refusing: Code mode is on (NOEVIA_FEATURE_CODE_HARNESS), and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      endpoint) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_ENDPOINT is set and NOEVIA_FEATURE_CODE_HARNESS is not. An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root) or configure code-worktree-helper (NOEVIA_CODE_WORKTREE_HELPER_SOCKET + NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      user) echo "web-supervisor: refusing: Code mode looks on: CODE_HARNESS_USER is set and NOEVIA_FEATURE_CODE_HARNESS is not (detected from CODE_HARNESS_USER alone). An unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root) or configure code-worktree-helper (NOEVIA_CODE_WORKTREE_HELPER_SOCKET + NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE); if Code really is off, set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
+      *) echo "web-supervisor: refusing: Code mode is on (NOEVIA_FEATURE_CODE_HARNESS), and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root) or configure code-worktree-helper (NOEVIA_CODE_WORKTREE_HELPER_SOCKET + NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE), or set NOEVIA_FEATURE_CODE_HARNESS=false" >&2 ;;
     esac
     return 1
   fi

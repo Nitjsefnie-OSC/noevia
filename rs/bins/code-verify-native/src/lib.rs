@@ -219,6 +219,56 @@ impl Tail {
     }
 }
 
+/// Maximum non-sentinel Unix UID/GID accepted for optional socket isolation settings (#4317).
+pub const MAX_VALID_UNIX_ID: u32 = 0xFFFF_FFFD;
+
+/// Strictly parses an optional non-zero `VERIFY_SOCKET_GID` (decimal digits only, `1..=0xFFFFFFFD`).
+/// Empty or unset returns `Ok(None)` so default `0:0` deployments remain unchanged.
+pub fn parse_optional_socket_gid(raw: Option<&str>) -> Result<Option<u32>, &'static str> {
+    let Some(val) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid VERIFY_SOCKET_GID");
+    }
+    let gid: u32 = val.parse().map_err(|_| "invalid VERIFY_SOCKET_GID")?;
+    if gid == 0 || gid > MAX_VALID_UNIX_ID {
+        return Err("invalid VERIFY_SOCKET_GID");
+    }
+    Ok(Some(gid))
+}
+
+/// Strictly parses an optional `VERIFY_PEER_UID` (decimal digits only, `0..=0xFFFFFFFD`).
+/// Empty or unset returns `Ok(None)`.
+pub fn parse_optional_peer_uid(raw: Option<&str>) -> Result<Option<u32>, &'static str> {
+    let Some(val) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid VERIFY_PEER_UID");
+    }
+    let uid: u32 = val.parse().map_err(|_| "invalid VERIFY_PEER_UID")?;
+    if uid > MAX_VALID_UNIX_ID {
+        return Err("invalid VERIFY_PEER_UID");
+    }
+    Ok(Some(uid))
+}
+
+/// Validates that `/proc/self/status` `Groups:` contains only `0`, `git_gid`, and (when set)
+/// `socket_gid`.
+pub fn server_groups_allowed(groups_field: &str, git_gid: u32, socket_gid: Option<u32>) -> bool {
+    groups_field.split_whitespace().all(|v| {
+        v.parse::<u32>()
+            .is_ok_and(|g| g == 0 || g == git_gid || socket_gid == Some(g))
+    })
+}
+
+/// Validates that the verifier socket parent directory has group `0` (or `socket_gid` when set)
+/// and no world permission bits.
+pub fn socket_parent_allowed(parent_gid: u32, parent_mode: u32, socket_gid: Option<u32>) -> bool {
+    (parent_gid == 0 || socket_gid == Some(parent_gid)) && (parent_mode & 0o007) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +403,30 @@ mod tests {
         tail.total = MAX_SAFE_COUNTER - 1;
         tail.push(b"abc");
         assert_eq!(tail.read().total_bytes, MAX_SAFE_COUNTER);
+    }
+    #[test]
+    fn optional_socket_gid_and_peer_uid_parse_strictly() {
+        assert_eq!(parse_optional_socket_gid(None), Ok(None));
+        assert_eq!(parse_optional_socket_gid(Some("")), Ok(None));
+        assert_eq!(parse_optional_socket_gid(Some("10001")), Ok(Some(10001)));
+        for bad in ["0", "+10001", " 10001", "10001 ", "abc", "4294967294", "4294967295"] {
+            assert!(parse_optional_socket_gid(Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_optional_peer_uid(None), Ok(None));
+        assert_eq!(parse_optional_peer_uid(Some("")), Ok(None));
+        assert_eq!(parse_optional_peer_uid(Some("0")), Ok(Some(0)));
+        assert_eq!(parse_optional_peer_uid(Some("10001")), Ok(Some(10001)));
+        for bad in ["-1", "+1", "10001x", "4294967294", "4294967295"] {
+            assert!(parse_optional_peer_uid(Some(bad)).is_err(), "{bad:?}");
+        }
+        assert!(server_groups_allowed("0 1005", 1005, None));
+        assert!(!server_groups_allowed("0 1005 10001", 1005, None));
+        assert!(server_groups_allowed("0 1005 10001", 1005, Some(10001)));
+        assert!(!server_groups_allowed("0 1005 10001 999", 1005, Some(10001)));
+        assert!(socket_parent_allowed(0, 0o750, None));
+        assert!(!socket_parent_allowed(10001, 0o750, None));
+        assert!(socket_parent_allowed(10001, 0o750, Some(10001)));
+        assert!(!socket_parent_allowed(10001, 0o755, Some(10001)));
+        assert!(!socket_parent_allowed(999, 0o750, Some(10001)));
     }
 }

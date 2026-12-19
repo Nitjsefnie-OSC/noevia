@@ -108,6 +108,7 @@ pub(super) struct Config {
     pub(super) wall: u64,
     pub(super) tail: usize,
     pub(super) min_uptime: u64,
+    pub(super) peer_uid: Option<u32>,
 }
 pub(super) struct Execution {
     pub(super) terminal: Terminal,
@@ -609,6 +610,7 @@ mod tests {
             wall: 10000,
             tail: 16384,
             min_uptime: 1,
+            peer_uid: None,
         };
         // These fields are deliberately not acted on by the portable engine seam.
         assert_eq!(config.min_uptime, 1);

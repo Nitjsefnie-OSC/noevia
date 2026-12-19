@@ -1533,7 +1533,9 @@ impl Config {
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: {
-                let code = crate::code_routes::Settings::from_lookup(&get);
+                let mut code = crate::code_routes::Settings::from_lookup(&get);
+                code.worktree_helper =
+                    crate::code_worktree_helper::Client::from_env_lookup(&get)?;
                 // sbstndalton/noevia#4174: refuse Code spawn mode (CODE_HARNESS_COMMAND without
                 // CODE_HARNESS_ENDPOINT) when a store secret exists unless explicitly opted in.
                 let allow_unsafe_spawn = match get("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN").as_deref() {
