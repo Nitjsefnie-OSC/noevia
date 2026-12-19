@@ -73,6 +73,8 @@ pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
 pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
 /// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
 pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
+/// Local-only resident NPU `s1-router` base URL override (default loopback `http://127.0.0.1:18096`).
+pub const NPU_S1_URL: &str = crate::npu_tool_gate::NPU_S1_URL_ENV;
 /// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
 /// (strict, off by default).
 pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
@@ -420,8 +422,10 @@ pub struct Config {
     /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
     pub npu_attention_hook_v1: bool,
     /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
-    /// Parsed at startup and reserved for live server routing wiring into `autorouter::Autorouter::route_with_npu_tool_gate`.
+    /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
     pub npu_tool_gate_v1: bool,
+    /// Local-only base URL of the permanently resident NPU `s1-router` (`NOEVIA_NPU_S1_URL`).
+    pub npu_s1_url: String,
     /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
     /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
     /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
@@ -1012,6 +1016,17 @@ impl Config {
         }
         let npu_tool_gate_v1 =
             crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
+        let npu_s1_url = get(NPU_S1_URL)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
+        if npu_tool_gate_v1
+            && crate::hermes_diary_bridge::verify_upstream_url_local(&npu_s1_url, "local").is_err()
+        {
+            return Err(format!(
+                "{NPU_S1_URL} must be a local/loopback URL when {NPU_TOOL_GATE_V1}=1"
+            ));
+        }
         let memory_identity_v1 = crate::node_presence::parse_strict(
             MEMORY_IDENTITY_V1,
             get(MEMORY_IDENTITY_V1).as_deref(),
@@ -1544,6 +1559,7 @@ impl Config {
             attention_waiting_room_v1,
             npu_attention_hook_v1,
             npu_tool_gate_v1,
+            npu_s1_url,
             memory_identity_v1,
             owner_tz,
             ui_v2_default,
@@ -2906,6 +2922,10 @@ mod export_tests {
         let err_tg = lookup(&tg_bad).unwrap_err();
         assert!(err_tg.contains(NPU_TOOL_GATE_V1));
         assert!(!err_tg.contains("secret-tool-gate-val"));
+        let mut tg_ext = base.to_vec();
+        tg_ext.push((NPU_TOOL_GATE_V1, "1"));
+        tg_ext.push((NPU_S1_URL, "https://public.example.com"));
+        assert!(lookup(&tg_ext).is_err());
 
         // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
         // and never echoes invalid values in startup errors.
