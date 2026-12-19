@@ -6,11 +6,14 @@
 //! Security boundary:
 //! - Listens ONLY on a configured Unix domain socket (never TCP), inside a canonical directory
 //!   owned by the helper's euid with mode rejecting group-write and world bits (`mode & 0o027 == 0`),
-//!   created under a restrictive umask with mode `0600` or `0660`, and ALWAYS enforces Linux
-//!   `SO_PEERCRED` UID (`WORKTREE_HELPER_PEER_UID` required in `from_env()`).
+//!   bound inside a private `0700` staging dir, chmodded, and atomically renamed into place
+//!   (no process-global `umask()` mutation).
+//! - ALWAYS enforces Linux `SO_PEERCRED` UID (and optional GID) via `nix::sys::socket::sockopt::PeerCredentials`,
+//!   which accepts `pid == 0` across separate Docker container PID namespaces.
 //! - Requires a shared printable-ASCII bearer token (32..=256 bytes, constant-time compare, stored
-//!   in `Zeroizing<Vec<u8>>`). Token file must be mode `0400` or `0440` with every path component
-//!   walked via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
+//!   in pre-sized `Zeroizing` buffers). Token file must be exact `0400` or `0440` with every path
+//!   component walked via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
+//! - Shutdown unlinks the socket ONLY when `(st_dev, st_ino, uid)` still matches the bound socket.
 //! - Narrow schema (`schema_version == 1`, `deny_unknown_fields`, max 8 KiB single JSON line)
 //!   with exactly three operations: `chown_worktree`, `seal_git`, `cleanup_worktree`.
 //! - Callers cannot supply paths, uid/gid targets, flags, or shell commands: every target is
@@ -21,16 +24,17 @@
 
 use code_workspace::{chown_dir_fd, remove_child_dir_fd, seal_dir_fd, Ids};
 use rustix::fd::OwnedFd;
-use rustix::fs::{fstat, open, openat, FileType, Mode, OFlags};
+use rustix::fs::{fstat, open, openat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +53,8 @@ pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
 const HARNESS_HOME_DIR: &str = ".harness-home";
 
+static BIND_SEQ: AtomicU64 = AtomicU64::new(0);
+
 const FORBIDDEN_SYSTEM_ROOTS: &[&str] = &[
     "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib64",
 ];
@@ -64,6 +70,19 @@ const DIARY_MARKERS: &[&str] = &[
     "diary.db",
     "/api/diary",
 ];
+
+/// String wrapper that deserializes directly into `Zeroizing<String>` so parse errors on later
+/// fields or trailing data always wipe the token from heap memory (#4325 L4).
+struct ZeroizingString(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for ZeroizingString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(|s| Self(Zeroizing::new(s)))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperError {
@@ -89,6 +108,7 @@ pub struct HelperConfig {
     pub socket_path: PathBuf,
     pub socket_mode: u32,
     pub peer_uid: Option<u32>,
+    pub peer_gid: Option<u32>,
     token: Zeroizing<Vec<u8>>,
     pub workspace_root: PathBuf,
     pub sandbox_ids: Ids,
@@ -101,6 +121,7 @@ impl std::fmt::Debug for HelperConfig {
             .field("socket_path", &self.socket_path)
             .field("socket_mode", &format_args!("{:04o}", self.socket_mode))
             .field("peer_uid", &self.peer_uid)
+            .field("peer_gid", &self.peer_gid)
             .field("token", &"[REDACTED]")
             .field("workspace_root", &self.workspace_root)
             .field("sandbox_ids", &self.sandbox_ids)
@@ -115,7 +136,30 @@ impl HelperConfig {
         socket_path: PathBuf,
         socket_mode: u32,
         peer_uid: Option<u32>,
-        token: String,
+        token: Zeroizing<String>,
+        workspace_root: PathBuf,
+        sandbox_ids: Ids,
+        web_ids: Ids,
+    ) -> Result<Self, HelperError> {
+        Self::new_with_peer_gid(
+            socket_path,
+            socket_mode,
+            peer_uid,
+            None,
+            token,
+            workspace_root,
+            sandbox_ids,
+            web_ids,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_peer_gid(
+        socket_path: PathBuf,
+        socket_mode: u32,
+        peer_uid: Option<u32>,
+        peer_gid: Option<u32>,
+        token: Zeroizing<String>,
         workspace_root: PathBuf,
         sandbox_ids: Ids,
         web_ids: Ids,
@@ -134,7 +178,12 @@ impl HelperConfig {
                 return Err(HelperError::new("invalid_peer_uid"));
             }
         }
-        validate_token_str(&token)?;
+        if let Some(gid) = peer_gid {
+            if gid > MAX_VALID_ID {
+                return Err(HelperError::new("invalid_peer_gid"));
+            }
+        }
+        validate_token_str(token.as_str())?;
         let workspace_root = validate_safe_abs_path(
             workspace_root
                 .to_str()
@@ -143,11 +192,14 @@ impl HelperConfig {
         )?;
         validate_nonzero_ids(sandbox_ids, "invalid_sandbox_ids")?;
         validate_nonzero_ids(web_ids, "invalid_web_ids")?;
+        let mut tok_bytes = Zeroizing::new(Vec::with_capacity(token.len()));
+        tok_bytes.extend_from_slice(token.as_bytes());
         Ok(Self {
             socket_path,
             socket_mode,
             peer_uid,
-            token: Zeroizing::new(token.into_bytes()),
+            peer_gid,
+            token: tok_bytes,
             workspace_root,
             sandbox_ids,
             web_ids,
@@ -168,22 +220,35 @@ impl HelperConfig {
         // M1 (#4325): WORKTREE_HELPER_PEER_UID is REQUIRED (unset, empty, or blank fails closed).
         let peer_raw = lookup_required(&get, "WORKTREE_HELPER_PEER_UID", "missing_peer_uid")?;
         let peer_uid = Some(parse_u32_strict(&peer_raw, "invalid_peer_uid")?);
+        let peer_gid = match get("WORKTREE_HELPER_PEER_GID") {
+            Some(v) if !v.trim().is_empty() => Some(parse_u32_strict(&v, "invalid_peer_gid")?),
+            _ => None,
+        };
         let token_file = lookup_required(&get, "WORKTREE_HELPER_TOKEN_FILE", "missing_token_file")?;
         let token = read_token_file(&token_file)?;
         let root_raw = lookup_required(&get, "WORKTREE_HELPER_ROOT", "missing_workspace_root")?;
-        let sandbox_uid =
-            parse_lookup_u32_default(&get, "WORKTREE_HELPER_SANDBOX_UID", 1000, "invalid_sandbox_ids")?;
-        let sandbox_gid =
-            parse_lookup_u32_default(&get, "WORKTREE_HELPER_SANDBOX_GID", 1000, "invalid_sandbox_ids")?;
+        let sandbox_uid = parse_lookup_u32_default(
+            &get,
+            "WORKTREE_HELPER_SANDBOX_UID",
+            1000,
+            "invalid_sandbox_ids",
+        )?;
+        let sandbox_gid = parse_lookup_u32_default(
+            &get,
+            "WORKTREE_HELPER_SANDBOX_GID",
+            1000,
+            "invalid_sandbox_ids",
+        )?;
         let web_uid =
             parse_lookup_u32_default(&get, "WORKTREE_HELPER_WEB_UID", 10001, "invalid_web_ids")?;
         let web_gid =
             parse_lookup_u32_default(&get, "WORKTREE_HELPER_WEB_GID", 10001, "invalid_web_ids")?;
-        Self::new(
+        Self::new_with_peer_gid(
             PathBuf::from(sock),
             socket_mode,
             peer_uid,
-            token.to_string(),
+            peer_gid,
+            token,
             PathBuf::from(root_raw),
             Ids {
                 uid: sandbox_uid,
@@ -335,8 +400,6 @@ pub fn validate_run_id(id: &str) -> Result<(), HelperError> {
     Ok(())
 }
 
-/// Opens `path` walking EVERY ancestor component from `/` with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
-/// then opens the leaf regular file with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`.
 fn open_nofollow_walk(path: &Path) -> Result<OwnedFd, HelperError> {
     let mut comps: Vec<&std::ffi::OsStr> = Vec::new();
     for c in path.components() {
@@ -389,8 +452,11 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, HelperError>
     if size > MAX_TOKEN_FILE_BYTES {
         return Err(HelperError::new("token_file_too_large"));
     }
+    let cap = usize::try_from(size)
+        .unwrap_or(MAX_TOKEN_FILE_BYTES as usize)
+        .saturating_add(1);
     let file = File::from(fd);
-    let mut buf = Zeroizing::new(Vec::new());
+    let mut buf = Zeroizing::new(Vec::with_capacity(cap));
     file.take(MAX_TOKEN_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|_| HelperError::new("unreadable_token_file"))?;
@@ -423,12 +489,12 @@ pub enum SealScope {
     Git,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRequest {
     schema_version: u32,
     op: String,
-    token: String,
+    token: ZeroizingString,
     run_id: String,
     #[serde(default)]
     target: Option<TargetKind>,
@@ -490,11 +556,10 @@ pub fn parse_and_auth_request(
     let raw = RawRequest::deserialize(&mut de).map_err(|_| HelperError::new("invalid_request"))?;
     de.end().map_err(|_| HelperError::new("trailing_data"))?;
 
-    let token = Zeroizing::new(raw.token);
     if raw.schema_version != SCHEMA_VERSION {
         return Err(HelperError::new("unsupported_schema_version"));
     }
-    if !cfg.token_matches(token.as_str()) {
+    if !cfg.token_matches(raw.token.0.as_str()) {
         return Err(HelperError::new("unauthorized"));
     }
     validate_run_id(&raw.run_id)?;
@@ -677,11 +742,54 @@ fn map_cleanup_error(err: io::Error) -> HelperError {
     }
 }
 
-pub fn bind_listener(cfg: &HelperConfig) -> Result<UnixListener, HelperError> {
+/// Bound Unix listener plus the exact `(parent_fd, leaf, dev, ino, uid)` identity recorded at bind
+/// time so shutdown only unlinks the socket this listener actually created (#4325 M2).
+pub struct BoundSocket {
+    pub listener: UnixListener,
+    parent_fd: OwnedFd,
+    leaf: OsString,
+    dev: u64,
+    ino: u64,
+    uid: u32,
+}
+
+impl BoundSocket {
+    pub fn dev(&self) -> u64 {
+        self.dev
+    }
+
+    pub fn ino(&self) -> u64 {
+        self.ino
+    }
+
+    /// Unlink the socket path only if it is still a socket matching `(dev, ino, uid)`.
+    pub fn unlink_if_same(&self) {
+        if let Ok(st) = statat(&self.parent_fd, self.leaf.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(st.st_mode) == FileType::Socket
+                && st.st_dev == self.dev
+                && st.st_ino == self.ino
+                && st.st_uid == self.uid
+            {
+                let _ = unlinkat(&self.parent_fd, self.leaf.as_os_str(), AtFlags::empty());
+            }
+        }
+    }
+}
+
+/// Binds the helper Unix socket WITHOUT touching process-global `umask()` (#4325 L3):
+/// creates a private `0700` staging directory inside `parent`, binds the socket there, sets its
+/// exact mode (`0600`/`0660`), atomically renames it to `cfg.socket_path`, and removes the staging
+/// directory.
+pub fn bind_listener(cfg: &HelperConfig) -> Result<BoundSocket, HelperError> {
     let parent = cfg
         .socket_path
         .parent()
         .ok_or(HelperError::new("invalid_socket_path"))?;
+    let leaf = cfg
+        .socket_path
+        .file_name()
+        .ok_or(HelperError::new("invalid_socket_path"))?
+        .to_owned();
     let real_parent =
         fs::canonicalize(parent).map_err(|_| HelperError::new("socket_parent_missing"))?;
     if real_parent != parent {
@@ -698,49 +806,94 @@ pub fn bind_listener(cfg: &HelperConfig) -> Result<UnixListener, HelperError> {
     if parent_meta.uid() != self_uid || (parent_meta.mode() & 0o027) != 0 {
         return Err(HelperError::new("socket_parent_insecure"));
     }
-    match fs::symlink_metadata(&cfg.socket_path) {
+    let parent_fd = open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| HelperError::new("socket_parent_open_failed"))?;
+    let p_st = fstat(&parent_fd).map_err(|_| HelperError::new("socket_parent_open_failed"))?;
+    if p_st.st_dev != parent_meta.dev() || p_st.st_ino != parent_meta.ino() {
+        return Err(HelperError::new("socket_parent_replaced"));
+    }
+    match statat(&parent_fd, leaf.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
         Ok(m) => {
-            if !m.file_type().is_socket() || m.uid() != self_uid || m.nlink() != 1 {
+            if FileType::from_raw_mode(m.st_mode) != FileType::Socket
+                || m.st_uid != self_uid
+                || m.st_nlink != 1
+            {
                 return Err(HelperError::new("stale_socket_unsafe"));
             }
-            fs::remove_file(&cfg.socket_path)
-                .map_err(|_| HelperError::new("stale_socket_remove_failed"))?;
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(Errno::NOENT) => {}
         Err(_) => return Err(HelperError::new("stale_socket_check_failed")),
     }
-    let mask = if cfg.socket_mode == 0o600 {
-        0o177
-    } else {
-        0o117
-    };
-    let old_mask = rustix::process::umask(Mode::from_raw_mode(mask));
-    let bind_res = UnixListener::bind(&cfg.socket_path);
-    rustix::process::umask(old_mask);
-    let listener = bind_res.map_err(|_| HelperError::new("socket_bind_failed"))?;
-    fs::set_permissions(
-        &cfg.socket_path,
-        fs::Permissions::from_mode(cfg.socket_mode),
-    )
-    .map_err(|_| HelperError::new("socket_chmod_failed"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| HelperError::new("socket_setup_failed"))?;
-    Ok(listener)
+
+    // Bind in a private 0700 staging directory to avoid any process-wide umask() race (#4325 L3).
+    let seq = BIND_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stage_name = format!(".bind-{}-{seq}", std::process::id());
+    let stage_dir = parent.join(&stage_name);
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+        .create(&stage_dir)
+        .map_err(|_| HelperError::new("socket_stage_failed"))?;
+    let stage_sock = stage_dir.join("s");
+    let bind_res = (|| -> Result<(UnixListener, u64, u64), HelperError> {
+        let listener =
+            UnixListener::bind(&stage_sock).map_err(|_| HelperError::new("socket_bind_failed"))?;
+        fs::set_permissions(&stage_sock, fs::Permissions::from_mode(cfg.socket_mode))
+            .map_err(|_| HelperError::new("socket_chmod_failed"))?;
+        let st = fs::symlink_metadata(&stage_sock)
+            .map_err(|_| HelperError::new("socket_stat_failed"))?;
+        fs::rename(&stage_sock, &cfg.socket_path)
+            .map_err(|_| HelperError::new("socket_rename_failed"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| HelperError::new("socket_setup_failed"))?;
+        Ok((listener, st.dev(), st.ino()))
+    })();
+    let _ = fs::remove_file(&stage_sock);
+    let _ = fs::remove_dir(&stage_dir);
+    let (listener, dev, ino) = bind_res?;
+    Ok(BoundSocket {
+        listener,
+        parent_fd,
+        leaf,
+        dev,
+        ino,
+        uid: self_uid,
+    })
 }
 
+/// Checks Linux `SO_PEERCRED` using `nix::sys::socket::sockopt::PeerCredentials`, which accepts
+/// `pid == 0` across separate Docker container PID namespaces and validates `uid` (and optional
+/// `gid`) only (#4325 H1).
 #[cfg(target_os = "linux")]
-pub fn check_peer_uid(stream: &UnixStream, expected: u32) -> Result<(), HelperError> {
-    let cred = rustix::net::sockopt::socket_peercred(stream)
+pub fn check_peer_cred(
+    stream: &UnixStream,
+    expected_uid: u32,
+    expected_gid: Option<u32>,
+) -> Result<(), HelperError> {
+    let cred = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
         .map_err(|_| HelperError::new("peercred_failed"))?;
-    if cred.uid.as_raw() != expected {
+    if cred.uid() != expected_uid {
         return Err(HelperError::new("peer_uid_mismatch"));
+    }
+    if let Some(gid) = expected_gid {
+        if cred.gid() != gid {
+            return Err(HelperError::new("peer_gid_mismatch"));
+        }
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn check_peer_uid(_stream: &UnixStream, _expected: u32) -> Result<(), HelperError> {
+pub fn check_peer_cred(
+    _stream: &UnixStream,
+    _expected_uid: u32,
+    _expected_gid: Option<u32>,
+) -> Result<(), HelperError> {
     Err(HelperError::new("peercred_unsupported"))
 }
 
@@ -755,7 +908,8 @@ fn read_single_line(stream: &mut UnixStream) -> Result<Zeroizing<Vec<u8>>, Helpe
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nonblocking(false);
     let deadline = Instant::now() + IO_TIMEOUT;
-    let mut buf = Zeroizing::new(Vec::with_capacity(512));
+    // Pre-size to MAX_REQUEST_BYTES so token bytes never reallocate into freed heap chunks (L4).
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_REQUEST_BYTES));
     let mut byte = [0u8; 1];
     loop {
         if Instant::now() >= deadline {
@@ -791,7 +945,7 @@ fn write_response(stream: &mut UnixStream, resp: &Response) {
 
 pub fn handle_connection(helper: &WorktreeHelper, mut stream: UnixStream) {
     if let Some(expected_uid) = helper.cfg.peer_uid {
-        if let Err(e) = check_peer_uid(&stream, expected_uid) {
+        if let Err(e) = check_peer_cred(&stream, expected_uid, helper.cfg.peer_gid) {
             write_response(&mut stream, &Response::err(e.code));
             return;
         }
@@ -805,15 +959,15 @@ pub fn handle_connection(helper: &WorktreeHelper, mut stream: UnixStream) {
 
 pub fn serve(
     helper: Arc<WorktreeHelper>,
-    listener: UnixListener,
+    bound: BoundSocket,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
-    serve_with_poll(helper, listener, stop, || false)
+    serve_with_poll(helper, bound, stop, || false)
 }
 
 pub fn serve_with_poll<F>(
     helper: Arc<WorktreeHelper>,
-    listener: UnixListener,
+    bound: BoundSocket,
     stop: Arc<AtomicBool>,
     mut should_stop: F,
 ) -> io::Result<()>
@@ -821,9 +975,8 @@ where
     F: FnMut() -> bool,
 {
     let active = Arc::new(AtomicUsize::new(0));
-    let socket_path = helper.cfg.socket_path.clone();
     while !stop.load(Ordering::Acquire) && !should_stop() {
-        match listener.accept() {
+        match bound.listener.accept() {
             Ok((stream, _)) => {
                 let cur = active.fetch_add(1, Ordering::AcqRel);
                 if cur >= MAX_CONCURRENT_CONNS {
@@ -844,11 +997,11 @@ where
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => {
-                let _ = fs::remove_file(&socket_path);
+                bound.unlink_if_same();
                 return Err(e);
             }
         }
     }
-    let _ = fs::remove_file(&socket_path);
+    bound.unlink_if_same();
     Ok(())
 }

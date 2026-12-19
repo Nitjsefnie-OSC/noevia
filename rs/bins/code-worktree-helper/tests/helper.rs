@@ -16,6 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use zeroize::Zeroizing;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -46,7 +47,7 @@ fn setup() -> Result<(tempfile::TempDir, HelperConfig, WorktreeHelper), Box<dyn 
         sock,
         0o660,
         Some(rustix::process::geteuid().as_raw()),
-        TEST_TOKEN.to_string(),
+        Zeroizing::new(TEST_TOKEN.to_string()),
         root,
         ids,
         ids,
@@ -345,10 +346,11 @@ fn h1_hardlinks_fifos_sockets_and_swap_race_never_escape() -> TestResult {
     assert_eq!(r.get("ok"), Some(&json!(false)));
     fs::remove_file(tree.join("single.sock"))?;
 
-    // 4. Multi-threaded race: swap symlink <-> hardlinked regular file over 500 iterations
+    // 4. Multi-threaded race: stage hardlink and symlink OUTSIDE `tree` so the walk always
+    // reaches `race-entry` (not `.staging-hl` sorted before `r`), and assert both ok and err counts.
     let target_name = tree.join("race-entry");
-    let staging_hl = tree.join(".staging-hl");
-    let staging_sym = tree.join(".staging-sym");
+    let staging_hl = outside.join(".staging-hl");
+    let staging_sym = outside.join(".staging-sym");
     fs::hard_link(&victim_reg, &staging_hl)?;
     symlink(&outside, &staging_sym)?;
     fs::rename(&staging_sym, &target_name)?;
@@ -373,16 +375,26 @@ fn h1_hardlinks_fifos_sockets_and_swap_race_never_escape() -> TestResult {
         }
     });
 
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
     for _ in 0..500 {
-        let _ = call_raw(
-            &helper,
+        for payload in [
             json!({"schema_version": 1, "op": "chown_worktree", "token": TEST_TOKEN, "run_id": RUN_ID, "target": "tree"}),
-        );
-        let _ = call_raw(
-            &helper,
             json!({"schema_version": 1, "op": "seal_git", "token": TEST_TOKEN, "run_id": RUN_ID, "scope": "tree"}),
-        );
+        ] {
+            if let Ok(resp) = call_raw(&helper, payload) {
+                if resp.get("ok") == Some(&json!(true)) {
+                    ok_count += 1;
+                } else {
+                    err_count += 1;
+                }
+            }
+        }
     }
+    assert!(
+        ok_count > 0 && err_count > 0,
+        "expected race to hit both symlink (ok) and hardlink (err) states, got ok={ok_count} err={err_count}"
+    );
     stop_race.store(true, Ordering::Relaxed);
     swapper.join().map_err(|_| "swapper thread panicked")?;
 
@@ -451,7 +463,7 @@ fn path_escapes_canonical_uuid_and_symlinks_refused() -> TestResult {
         cfg.socket_path.clone(),
         0o660,
         None,
-        TEST_TOKEN.to_string(),
+        Zeroizing::new(TEST_TOKEN.to_string()),
         sym_root,
         self_ids(),
         self_ids(),
@@ -631,7 +643,7 @@ fn config_rejects_zero_ids_and_stale_regular_file_socket() -> TestResult {
         sock.clone(),
         0o660,
         None,
-        TEST_TOKEN.into(),
+        Zeroizing::new(TEST_TOKEN.into()),
         root.clone(),
         Ids { uid: 0, gid: 1000 },
         self_ids(),
@@ -641,7 +653,7 @@ fn config_rejects_zero_ids_and_stale_regular_file_socket() -> TestResult {
         sock.clone(),
         0o660,
         None,
-        TEST_TOKEN.into(),
+        Zeroizing::new(TEST_TOKEN.into()),
         root.clone(),
         self_ids(),
         Ids { uid: 10001, gid: 0 },
@@ -651,7 +663,7 @@ fn config_rejects_zero_ids_and_stale_regular_file_socket() -> TestResult {
         sock,
         0o666,
         None,
-        TEST_TOKEN.into(),
+        Zeroizing::new(TEST_TOKEN.into()),
         root,
         self_ids(),
         self_ids(),
@@ -666,5 +678,57 @@ fn config_rejects_zero_ids_and_stale_regular_file_socket() -> TestResult {
         bind_listener(&bad_cfg).err().map(|e| e.code),
         Some("stale_socket_unsafe")
     );
+    Ok(())
+}
+
+#[test]
+fn m2_replaced_socket_is_not_unlinked_on_shutdown() -> TestResult {
+    let (_td, cfg, helper) = setup()?;
+    let bound = bind_listener(&cfg)?;
+    let orig_ino = bound.ino();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let h = Arc::new(helper);
+    let srv = thread::spawn(move || serve(h, bound, stop_srv));
+
+    // Simulate a replacement process atomically replacing helper.sock with a new socket inode.
+    let replacement = cfg.socket_path.with_extension("replacement");
+    let _new_listener = UnixListener::bind(&replacement)?;
+    let new_ino = fs::symlink_metadata(&replacement)?.ino();
+    assert_ne!(orig_ino, new_ino);
+    fs::rename(&replacement, &cfg.socket_path)?;
+
+    stop.store(true, Ordering::Release);
+    let res = srv.join().map_err(|_| "server thread panicked")?;
+    res?;
+
+    assert!(
+        cfg.socket_path.exists(),
+        "stopping old helper must NOT unlink replacement socket"
+    );
+    assert_eq!(fs::symlink_metadata(&cfg.socket_path)?.ino(), new_ino);
+    Ok(())
+}
+
+#[test]
+fn h1_peer_gid_mismatch_is_refused() -> TestResult {
+    let (_td, mut cfg, _helper) = setup()?;
+    let self_gid = rustix::process::getegid().as_raw();
+    cfg.peer_gid = Some(if self_gid == 12345 { 12346 } else { 12345 });
+    let helper = Arc::new(WorktreeHelper::open(cfg.clone())?);
+    let bound = bind_listener(&cfg)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv = thread::spawn(move || serve(helper, bound, stop_srv));
+
+    let req = format!(
+        "{}\n",
+        json!({"schema_version": 1, "op": "chown_worktree", "token": TEST_TOKEN, "run_id": RUN_ID})
+    );
+    let resp = send_line(&cfg.socket_path, req.as_bytes())?;
+    assert_eq!(resp.get("error"), Some(&json!("peer_gid_mismatch")));
+    stop.store(true, Ordering::Release);
+    let res = srv.join().map_err(|_| "server thread panicked")?;
+    res?;
     Ok(())
 }

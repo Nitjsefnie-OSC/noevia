@@ -181,8 +181,11 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str
     if size > MAX_TOKEN_FILE_BYTES {
         return Err("worktree_helper_token_file_too_large");
     }
+    let cap = usize::try_from(size)
+        .unwrap_or(MAX_TOKEN_FILE_BYTES as usize)
+        .saturating_add(1);
     let file = File::from(fd);
-    let mut buf = Zeroizing::new(Vec::new());
+    let mut buf = Zeroizing::new(Vec::with_capacity(cap));
     file.take(MAX_TOKEN_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|_| "unreadable_worktree_helper_token_file")?;
@@ -234,9 +237,9 @@ impl Client {
         let mut stream = UnixStream::connect(&self.socket_path)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let mut payload = Zeroizing::new(
-            serde_json::to_vec(req).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
-        );
+        let mut payload = Zeroizing::new(Vec::with_capacity(512));
+        serde_json::to_writer(&mut *payload, req)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         payload.push(b'\n');
         stream.write_all(payload.as_slice())?;
         stream.flush()?;

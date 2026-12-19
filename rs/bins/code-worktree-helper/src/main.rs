@@ -21,16 +21,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let listener = match bind_listener(helper.config()) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("code-worktree-helper: socket error: {}", e.code);
-            return ExitCode::FAILURE;
-        }
-    };
-    let stop = Arc::new(AtomicBool::new(false));
+    // Configure SignalFd BEFORE bind_listener so signal-setup failure cannot orphan a socket (M2).
     #[cfg(target_os = "linux")]
-    let res = {
+    let sfd = {
         use nix::sys::signal::{SigSet, Signal};
         use nix::sys::signalfd::{SfdFlags, SignalFd};
         let mut signals = SigSet::empty();
@@ -40,20 +33,28 @@ fn main() -> ExitCode {
             eprintln!("code-worktree-helper: signal mask setup failed");
             return ExitCode::FAILURE;
         }
-        let sfd = match SignalFd::with_flags(&signals, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)
-        {
+        match SignalFd::with_flags(&signals, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK) {
             Ok(fd) => fd,
             Err(_) => {
                 eprintln!("code-worktree-helper: signalfd setup failed");
                 return ExitCode::FAILURE;
             }
-        };
-        serve_with_poll(helper, listener, stop, move || {
-            matches!(sfd.read_signal(), Ok(Some(_)))
-        })
+        }
     };
+    let bound = match bind_listener(helper.config()) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("code-worktree-helper: socket error: {}", e.code);
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "linux")]
+    let res = serve_with_poll(helper, bound, stop, move || {
+        matches!(sfd.read_signal(), Ok(Some(_)))
+    });
     #[cfg(not(target_os = "linux"))]
-    let res = serve_with_poll(helper, listener, stop, || false);
+    let res = serve_with_poll(helper, bound, stop, || false);
 
     if let Err(e) = res {
         eprintln!("code-worktree-helper: serve error: {e}");

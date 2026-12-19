@@ -738,7 +738,9 @@ fn serve(c: Config, mut a: Authority) -> Result<()> {
         }
     };
     drop(listener);
-    verify_peer_uid(c.peer_uid, socket_peercred(&socket)?.uid.as_raw())?;
+    if let Some(expected_peer) = c.peer_uid {
+        check_accepted_peer(&socket, expected_peer)?;
+    }
     socket.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut line = Vec::new();
@@ -846,4 +848,27 @@ pub fn entry() -> Result<()> {
     }
     let (c, a) = config()?;
     serve(c, a)
+}
+
+/// Check accepted Unix-socket peer credentials via `getsockopt(SO_PEERCRED)` using nix's
+/// `PeerCredentials`, which accepts `pid == 0` across separate container PID namespaces (#4325 H1).
+fn check_accepted_peer(socket: &UnixStream, expected_uid: u32) -> Result<()> {
+    let cred = nix::sys::socket::getsockopt(socket, nix::sys::socket::sockopt::PeerCredentials)?;
+    verify_peer_uid(Some(expected_uid), cred.uid())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod peercred_tests {
+    use super::*;
+
+    #[test]
+    fn check_accepted_peer_uses_so_peercred_uid_over_real_unix_stream() -> Result<()> {
+        let (a, _b) = UnixStream::pair()?;
+        let self_uid = getuid().as_raw();
+        check_accepted_peer(&a, self_uid)?;
+        let other_uid = if self_uid == 12345 { 12346 } else { 12345 };
+        assert!(check_accepted_peer(&a, other_uid).is_err());
+        Ok(())
+    }
 }

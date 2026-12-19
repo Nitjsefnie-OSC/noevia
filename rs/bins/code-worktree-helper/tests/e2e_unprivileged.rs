@@ -2,6 +2,7 @@
 
 use code_workspace::{git::Git, Claim, Ids, Options, Workspaces};
 use code_worktree_helper::{bind_listener, serve, HelperConfig, WorktreeHelper};
+use zeroize::Zeroizing;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -83,7 +84,7 @@ fn unprivileged_synthetic_code_task_lifecycle_via_helper_socket() -> TestResult 
         sock.clone(),
         0o660,
         Some(rustix::process::geteuid().as_raw()),
-        TEST_TOKEN.to_string(),
+        Zeroizing::new(TEST_TOKEN.to_string()),
         trees.clone(),
         ids,
         ids,

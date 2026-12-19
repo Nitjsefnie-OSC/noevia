@@ -1112,9 +1112,13 @@ impl TreeWalk<'_> {
             }
         }
         // Apply final directory ownership/mode after all entries are processed (and if locked 0:0
-        // during traversal, unlock only at completion).
+        // during traversal, restore original permission bits when !self.seal so chown_dir_fd does
+        // not permanently leave 0755 directories as 0700 — #4325 M1).
         if self.lock_dirs || !self.seal || self.strict_helper {
             self.take(fd, dir_st.st_mode, true)?;
+            if self.lock_dirs && !self.seal {
+                fchmod(fd, Mode::from_raw_mode(dir_st.st_mode & 0o777))?;
+            }
         }
         Ok(())
     }
