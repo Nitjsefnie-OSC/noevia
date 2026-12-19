@@ -44,6 +44,7 @@ class OverlayAndSupervisorTests(unittest.TestCase):
         self.assertIn("FOWNER", text)
         self.assertIn("VERIFY_SOCKET_GID", text)
         self.assertIn("VERIFY_PEER_UID", text)
+        self.assertIn("nocopy: true", text)
         self.assertIn("code-worktree-helper-socket:/run/code-worktree-helper:ro", text)
         self.assertIn("code-verify-socket:/run/noevia-verify:ro", text)
         self.assertIn("WEB_HARDENING_MODE: unprivileged", text)
