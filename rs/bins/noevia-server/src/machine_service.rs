@@ -166,10 +166,10 @@ fn random_id() -> String {
     rand_core::OsRng.fill_bytes(&mut b);
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn client() -> Result<reqwest::Client, registry::Refusal> {
-    reqwest::Client::builder()
+fn client() -> Result<crate::egress::Client, registry::Refusal> {
+    crate::egress::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .dns_resolver(Arc::new(crate::decision_settings_routes::LocalOnly {
             link_local: false,
         }))
@@ -178,7 +178,7 @@ fn client() -> Result<reqwest::Client, registry::Refusal> {
         .map_err(|_| unavailable())
 }
 async fn fetch(
-    client: &reqwest::Client,
+    client: &crate::egress::Client,
     url: &str,
     body: Option<Value>,
     cap: usize,
@@ -325,12 +325,11 @@ async fn validate_address(address: &str) -> Result<bool, registry::Refusal> {
     };
     let lookup = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::net::lookup_host((name.as_str(), 0)),
+        crate::egress::lookup_host(name.as_str(), 0),
     )
     .await;
     match lookup {
         Ok(Ok(addresses)) => {
-            let addresses: Vec<_> = addresses.collect();
             if addresses.is_empty() {
                 return Ok(true);
             }
@@ -924,7 +923,7 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         json!({"machine":target["machine"]["id"],"model":target["model"]}),
     )
     .await;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _guard = guard;
         execute(app, id, target, receiver).await;
     });

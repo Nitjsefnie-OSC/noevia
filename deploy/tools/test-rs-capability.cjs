@@ -44,6 +44,8 @@ const touched = (b) => b.replace('mkdir -p /out; \\\n', 'mkdir -p /out; \\\n    
 const sameAsPlain = (b) => { const d = deriveFeatures(b, cargo); return d instanceof Set && [...d].sort().join() === [...derived].sort().join(); };
 featureCases.push(['cache mounts and the source touch derive the same features', sameAsPlain(touched(cacheMount('--mount=type=cache,id=a,target=/usr/local/cargo/registry --mount=type=cache,id=b,target=/src/target')))]);
 featureCases.push(['a cache mount alone derives the same features', sameAsPlain(cacheMount('--mount=type=cache,id=a,target=/src/target'))]);
+featureCases.push(['a locked registry cache mount derives the same features', sameAsPlain(cacheMount('--mount=type=cache,id=a,target=/usr/local/cargo/registry,sharing=locked'))]);
+featureCases.push(['an unknown cache mount sharing option refuses', deriveFeatures(cacheMount('--mount=type=cache,id=a,target=/usr/local/cargo/registry,sharing=bogus'), cargo) === null]);
 featureCases.push(['a bind mount refuses', deriveFeatures(cacheMount('--mount=type=bind,source=/x,target=/src/bins'), cargo) === null]);
 featureCases.push(['a secret mount refuses', deriveFeatures(cacheMount('--mount=type=secret,id=s,target=/src/s'), cargo) === null]);
 featureCases.push(['a cache mount on another target refuses', deriveFeatures(cacheMount('--mount=type=cache,id=a,target=/out'), cargo) === null]);

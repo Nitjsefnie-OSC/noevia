@@ -99,6 +99,15 @@ test('no network proxy: Reach the network and Install things are off with the re
   });
 });
 
+test('code-egress proxy down (networkState unavailable): shows proxy-down notice and disables network capabilities (#3902)', async () => {
+  const c = codeServer({ network: false, networkState: 'unavailable' });
+  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+    assert.equal(box(d, 'Reach the network').disabled, true);
+    assert.equal(box(d, 'Install dependencies').disabled, true);
+    assert.match(d.text(), /network proxy is not answering right now/i);
+  });
+});
+
 test('no repository: the form says so and nothing can be started', async () => {
   const c = codeServer({ repositories: [] });
   await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {

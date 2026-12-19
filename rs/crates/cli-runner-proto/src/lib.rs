@@ -271,6 +271,19 @@ pub enum Refusal {
     Starting,
 }
 
+/// Why a CLI's own logout did not confirm revoking the sign-in at the provider (#4110).
+/// Never carries CLI stdout/stderr, HTTP bodies, or any token text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevokeFailure {
+    /// The CLI's logout exited non-zero, was killed by signal, or returned an ACP error/EOF.
+    Failed,
+    /// The CLI's logout did not finish within the runner's logout timeout.
+    TimedOut,
+    /// The CLI binary was missing/not executable or could not be spawned (or has no automated logout).
+    Unavailable,
+}
+
 /// The first line the runner writes for every request.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +300,15 @@ pub struct Answer {
     /// `turn`: this turn's id, for a `turn_cancel` that must stop this turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<u64>,
+    /// `logout` / `wipe` (#4110): whether every local CLI sign-in had its remote revoke confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_confirmed: Option<bool>,
+    /// `logout` (#4110): why remote revoke was not confirmed when `revoke_confirmed == Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_failure: Option<RevokeFailure>,
+    /// `wipe` (#4110): which CLIs had local homes whose remote revoke was not confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_revokes: Option<Vec<Cli>>,
 }
 
 impl Answer {

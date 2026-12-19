@@ -821,18 +821,19 @@ async fn login_upstream_inner(
         }))
         .map_err(|_| "encode_error".to_string())?,
     );
-    let stream = tokio::time::timeout(
+    let (mut sender, conn) = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio::net::TcpStream::connect((target.host.as_str(), target.port)),
+        crate::egress::http1_connect_and_handshake(target.host.as_str(), target.port, true),
     )
     .await
     .map_err(|_| "connect_timeout".to_string())?
-    .map_err(|_| "connect_error".to_string())?;
-    let _ = stream.set_nodelay(true);
-    let (mut sender, conn) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
-            .await
-            .map_err(|_| "handshake_error".to_string())?;
+    .map_err(|e| match e {
+        crate::egress::Http1ConnectError::DiaryTainted => {
+            crate::egress::TAINTED_ERR_CODE.to_string()
+        }
+        crate::egress::Http1ConnectError::Connect(_) => "connect_error".to_string(),
+        crate::egress::Http1ConnectError::Handshake(_) => "handshake_error".to_string(),
+    })?;
     let driver = tokio::spawn(conn);
     let _guard = AbortOnDrop::new(driver.abort_handle());
     let req = Request::builder()
@@ -1313,6 +1314,11 @@ pub async fn serve(
             return workspace_token::refuse(app, &parts.headers, peer, ServiceTokenDenied::Invalid)
         }
     };
+    // R5-2: Gate BOTH /app/n8n/* AND /app/hermes/* when the authenticated tenant is Diary-tainted.
+    crate::egress::set_current_tenant(&user_id);
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user_id).await {
+        return refused;
+    }
     let by_token = matches!(holder, Holder::Token(_));
     let asks_status =
         by_token && parts.method == Method::GET && path == workspace_token::STATUS_PATH;
@@ -1749,19 +1755,17 @@ async fn send_upstream(
 ) -> Result<(Response<hyper::body::Incoming>, AbortOnDrop), (StatusCode, &'static str)> {
     const UNAVAILABLE: (StatusCode, &str) =
         (StatusCode::BAD_GATEWAY, "the workspace is not answering");
-    let Ok(Ok(stream)) = tokio::time::timeout(
+    let (mut sender, conn) = match tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio::net::TcpStream::connect((target.host.as_str(), target.port)),
+        crate::egress::http1_connect_and_handshake(target.host.as_str(), target.port, true),
     )
     .await
-    else {
-        return Err(UNAVAILABLE);
-    };
-    let _ = stream.set_nodelay(true);
-    let Ok((mut sender, conn)) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await
-    else {
-        return Err(UNAVAILABLE);
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(crate::egress::Http1ConnectError::DiaryTainted)) => {
+            return Err((StatusCode::FORBIDDEN, crate::egress::TAINTED_ERR_CODE));
+        }
+        _ => return Err(UNAVAILABLE),
     };
     let driver = if ws {
         tokio::spawn(conn.with_upgrades())

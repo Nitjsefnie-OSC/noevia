@@ -93,15 +93,29 @@ fn qwen3() -> Option<&'static Regex> {
         .as_ref()
 }
 
+fn mistral5_effort() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_-])(?:nemochonk|mistral[-_]?5)").ok())
+        .as_ref()
+}
+
 /// The local engine's documented Qwen3 templates (machines are not native-executor turns yet).
 pub fn native_thinking(provider: &Provider, model: &str) -> bool {
     provider.local_engine && qwen3().is_some_and(|re| re.is_match(model))
 }
 
+/// Local llama.cpp templates that natively accept top-level `reasoning_effort` (e.g. Mistral 5 /
+/// NemoChonk), so Noevia's Low/High choices send a real parameter instead of a prompt hint.
+pub fn native_reasoning_effort(provider: &Provider, model: &str) -> bool {
+    provider.local_engine && mistral5_effort().is_some_and(|re| re.is_match(model))
+}
+
 pub fn mode_for(provider: &Provider, model: &str, effort: &str, rejected: &Rejected) -> Mode {
     if effort == "default" {
         Mode::Off
-    } else if (documented(provider, model) || native_thinking(provider, model))
+    } else if (documented(provider, model)
+        || native_thinking(provider, model)
+        || native_reasoning_effort(provider, model))
         && !rejected.effort.contains(&key(provider, model))
     {
         Mode::Real
@@ -434,5 +448,30 @@ mod tests {
         let built = build(&with_tools, &local(), "m", "default", Some(0), &r);
         assert!(!built.answer_directly);
         assert_eq!(built.thinking_cap, None);
+    }
+
+    #[test]
+    fn nemochonk_and_mistral5_use_real_reasoning_effort_on_local_engine() {
+        let local = Provider {
+            id: "default".into(),
+            local_engine: true,
+            capabilities: js::obj(Vec::<(String, JValue)>::new()),
+        };
+        let remote = Provider {
+            local_engine: false,
+            ..local.clone()
+        };
+        let rejected = Rejected::default();
+        let model = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE";
+        assert!(native_reasoning_effort(&local, model));
+        assert!(!native_reasoning_effort(&remote, model));
+        assert_eq!(mode_for(&local, model, "high", &rejected), Mode::Real);
+        assert_eq!(mode_for(&local, model, "low", &rejected), Mode::Real);
+        assert_eq!(mode_for(&local, model, "default", &rejected), Mode::Off);
+
+        let body = js::obj([("model", js::s(model)), ("messages", JValue::Arr(vec![]))]);
+        let high = request_body(&body, "high", Mode::Real, &local);
+        assert_eq!(high.get("reasoning_effort").as_str(), Some("high"));
+        assert!(!high.get("chat_template_kwargs").truthy());
     }
 }

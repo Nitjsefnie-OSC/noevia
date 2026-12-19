@@ -126,9 +126,7 @@ async fn only_a_read_category_can_be_saved_as_always() {
     let (status, saved) = write(rig.front.addr, "PUT", ROUTE, ADMIN, ok).await;
     assert_eq!(status, 200, "{saved}");
     assert_eq!(saved["policy"]["read_outside_workspace"], "always");
-    for table in ["tool_policies"] {
-        rig.db.execute(&format!("DELETE FROM {table}"), []).unwrap();
-    }
+    rig.db.execute("DELETE FROM tool_policies", []).unwrap();
     for write_category in [
         "edit_workspace",
         "shell",

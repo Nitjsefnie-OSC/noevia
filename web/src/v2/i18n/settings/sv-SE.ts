@@ -204,6 +204,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.effortAuto": "Auto",
   "settings.engine.effortLow": "Låg",
   "settings.engine.effortHigh": "Hög",
+  "settings.engine.maxEffort": "Max för medlemmar",
+  "settings.engine.maxEffortHint": "Högsta tänkenivå som medlemmar kan välja för en chatt.",
   "settings.engine.sampling": "Sampling",
   "settings.engine.samplingLabel": "Använd varje modells rekommenderade sampling",
   "settings.engine.samplingHint": "Temperatur och top-p från modellkortet.",

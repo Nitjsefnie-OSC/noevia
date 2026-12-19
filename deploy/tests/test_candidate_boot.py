@@ -22,8 +22,39 @@ STUB = r'''#!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/calls"
 case "$1" in
   run) echo "stubcontainer"; exit 0 ;;
-  inspect) echo "${STUB_RUNNING:-true}"; exit 0 ;;
-  exec) cat "$STUB_DIR/ready" 2>/dev/null; exit "${STUB_EXEC_RC:-0}" ;;
+  image)
+    if [ "${2:-}" = "inspect" ]; then
+      printf '%s\n' "${STUB_IMAGE_USER-10001:10001}"
+      exit "${STUB_IMAGE_INSPECT_RC:-0}"
+    fi
+    exit 1
+    ;;
+  inspect)
+    if [[ "$*" == *"HostConfig.CapDrop"* ]]; then printf '%s\n' "${STUB_CAP_DROP-ALL }"
+    elif [[ "$*" == *"HostConfig.CapAdd"* ]]; then printf '%s\n' "${STUB_CAP_ADD-CHOWN DAC_OVERRIDE FOWNER }"
+    elif [[ "$*" == *"HostConfig.SecurityOpt"* ]]; then printf '%s\n' "${STUB_SEC_OPT-no-new-privileges:true }"
+    elif [[ "$*" == *"Config.Cmd"* ]]; then printf '%s\n' "${STUB_CMD-bash /app/web-supervisor.sh --require-hardened --root b }"
+    elif [[ "$*" == *"Config.User"* ]]; then printf '%s\n' "${STUB_CTR_USER-10001:10001}"
+    else echo "${STUB_RUNNING:-true}"
+    fi
+    exit 0
+    ;;
+  exec)
+    if [[ "$*" == *"cat /proc/1/status"* ]]; then
+      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n}"
+      exit 0
+    fi
+    if [[ "$*" == *" ps "* ]]; then
+      if [ -f "$STUB_DIR/ps" ]; then
+        cat "$STUB_DIR/ps"
+      else
+        printf '1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n'
+      fi
+      exit "${STUB_PS_RC:-0}"
+    fi
+    cat "$STUB_DIR/ready" 2>/dev/null
+    exit "${STUB_EXEC_RC:-0}"
+    ;;
   logs) cat "$STUB_DIR/logs" 2>/dev/null; exit 0 ;;
   rm|network) exit 0 ;;
   *) exit 1 ;;
@@ -105,8 +136,11 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(self.env_value(web, 'CODE_EGRESS_RUST_HOST'), 'egress-rs-code')
         self.assertEqual(self.env_value(web, 'CODE_EGRESS_KEY_GID'), '1006')
         self.assertNotEqual(web[web.index('--network') + 1], 'none')
-        self.assertEqual(web[web.index('--cap-add') + 1], 'CHOWN')
-        self.assertIn('-m 0750 -o 0 -g 1006', (self.dir / 'install').read_text())
+        self.assertNotIn('--cap-add', web)
+        self.assertEqual(web[web.index('--group-add') + 1], '1006')
+        self.assertEqual(self.env_value(web, 'CODE_EGRESS_KEY_UID'), '10001')
+        self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '10001')
+        self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
         mount = next(a for a in native if a.endswith(':ro'))
         self.assertFalse(pathlib.Path(mount.split(':')[0]).parent.exists(), 'the key directory is removed afterwards')
         self.assertTrue(any(c.startswith('network rm ') for c in calls))
@@ -212,6 +246,78 @@ class CandidateBootTests(unittest.TestCase):
             self.assertGreaterEqual(len(value), 32)
             self.assertNotIn(value, result.stdout + result.stderr)
 
+
+    def test_refuses_empty_or_root_config_user(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        for bad_user in ('', '0', '0:0', 'root', 'Root', '+0', ':10001', '10001:0', '10001:root', '100 01:10001', '10001:10001:extra'):
+            res_img = self.run_script(SHA, STUB_IMAGE_USER=bad_user)
+            self.assertEqual(res_img.returncode, 1, f'image user {bad_user!r} should fail')
+            self.assertIn('web_nonroot_fail=', res_img.stderr)
+            res_ctr = self.run_script(SHA, STUB_CTR_USER=bad_user)
+            self.assertEqual(res_ctr.returncode, 1, f'container user {bad_user!r} should fail')
+            self.assertIn('web_nonroot_fail=', res_ctr.stderr)
+
+    def test_refuses_root_process_other_than_docker_init(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        # Root node process rejected
+        (self.dir / 'ps').write_text('1 0 0 0 0 docker-init\n10 0 0 0 0 node\n11 10001 10001 10001 10001 noevia-server\n')
+        res = self.run_script(SHA)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('disallowed_process', res.stderr)
+        # Spoofed docker-init at PID != 1 rejected (M1)
+        (self.dir / 'ps').write_text('42 0 0 0 0 docker-init\n11 10001 10001 10001 10001 noevia-server\n')
+        res_spoof = self.run_script(SHA)
+        self.assertEqual(res_spoof.returncode, 1)
+        self.assertIn('disallowed_process', res_spoof.stderr)
+        # GID 0 process rejected (M1)
+        (self.dir / 'ps').write_text('1 0 0 0 0 docker-init\n11 10001 10001 10001 0 noevia-server\n')
+        res_gid0 = self.run_script(SHA)
+        self.assertEqual(res_gid0.returncode, 1)
+        # Only docker-init at pid 1 + expected 10001:10001 procs passes
+        (self.dir / 'ps').write_text('1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n')
+        res_ok = self.run_script(SHA)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_reduced_root_code_mode_candidate_boot_and_egress(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+        res = self.run_script(
+            SHA,
+            CANDIDATE_EGRESS='',
+            CANDIDATE_EGRESS_IMAGE='egress:test',
+            CANDIDATE_HARDENING_MODE='reduced-root',
+            STUB_CTR_USER='0:0',
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('mode=reduced-root', res.stdout)
+        runs = [shlex.split(c) for c in self.calls() if c.startswith('run ')]
+        self.assertEqual(len(runs), 2)
+        native, web = runs
+        self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '0')
+        self.assertEqual(self.env_value(web, 'CODE_EGRESS_KEY_UID'), '0')
+        self.assertEqual(self.env_value(web, 'NOEVIA_FEATURE_CODE_HARNESS'), 'true')
+        self.assertEqual(self.env_value(web, 'CODE_EXECUTOR'), 'rust')
+        self.assertIn('--require-hardened', web)
+        self.assertIn('CHOWN', web)
+        self.assertIn('DAC_OVERRIDE', web)
+        self.assertIn('FOWNER', web)
+        self.assertIn('/srv/noevia-home:size=64m,uid=0,gid=0,mode=0700', web)
+
+    def test_invalid_hardening_mode_fails_closed(self):
+        res = self.run_script(SHA, CANDIDATE_HARDENING_MODE='bogus-mode')
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('CANDIDATE_HARDENING_MODE must be unprivileged or reduced-root', res.stderr)
+
+    def test_reduced_root_fails_when_proc1_caps_exceed_0x0b(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(
+            SHA,
+            CANDIDATE_HARDENING_MODE='reduced-root',
+            STUB_CTR_USER='0:0',
+            STUB_PROC1=r'CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n',
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('reduced_root_proc1_status_mismatch', res.stderr)
 
 if __name__ == '__main__':
     unittest.main()

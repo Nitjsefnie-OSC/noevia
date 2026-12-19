@@ -364,6 +364,7 @@ impl<'a> Writes<'a> {
 
 #[cfg(test)]
 mod writes_tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]

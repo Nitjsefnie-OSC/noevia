@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { readCappedText, discardBody } = require('./http.cjs');
 const thinkingBudget = require('./thinking-budget.cjs');
+const { heuristicWantsReasoning } = require('./auto-router.cjs');
 // Only the start of a provider's 4xx body is checked for the rejected parameter (#903).
 const ERROR_BODY_CAP = 64 * 1024;
 const EFFORTS = ['default', 'low', 'high'];
@@ -15,20 +16,34 @@ const rejectedBudget = new Set();
 const HINTS = Object.freeze({ low: 'Answer directly and concisely; skip step-by-step reasoning.',
   high: 'Work this out carefully and check it before you reply. Then give the final answer only: do not show your working, a "Reasoning:" section, or corrections such as "Wait, let me re-calculate".' });
 function validEffort(value) { return EFFORTS.includes(value); }
+const EFFORT_RANK = Object.freeze({ low: 0, default: 1, high: 2 });
 function resolveEffort(project, globalDefault) {
   return validEffort(project?.reasoningEffort) ? project.reasoningEffort : validEffort(globalDefault) ? globalDefault : 'default';
+}
+/** Clamps a requested effort to at most `maxAllowed` (unknown/empty `maxAllowed` defaults to 'high'). */
+// Clamp member effort against admin maxAllowed (`low` < `default` < `high`).
+// By design, a missing or invalid maxAllowed row defaults to `'high'` (no cap) for backwards
+// compatibility with older databases; only validated admin PUT writes `reasoning_effort_max`.
+function capEffort(requested, maxAllowed) {
+  const req = validEffort(requested) ? requested : 'default';
+  const cap = validEffort(maxAllowed) ? maxAllowed : 'high';
+  return EFFORT_RANK[req] > EFFORT_RANK[cap] ? cap : req;
 }
 // #1788 (after #1475): the decision service routes a turn Fast when it judges it simple ("Say hello"). The account's
 // default effort used to apply anyway, so a greeting got the High hint and its thinking cap and thought for ~19 s.
 // An Automatic turn routed Fast runs at Low (its hint and its cap); Smart, Code and non-Automatic turns keep theirs.
 // It only ever lowers.
-function effortForRoute(effort, routedRole) {
+function effortForRoute(effort, routedRole, message) {
+  // #3635: an explicit think/reason request keeps the resolved effort instead of lowering to Low
+  // (Low injects the "skip step-by-step reasoning" hint and disables Qwen3 native thinking).
+  if (routedRole === 'fast' && heuristicWantsReasoning(message)) return effort;
   return routedRole === 'fast' && effort !== 'low' ? 'low' : effort;
 }
-// #1788 reopen: an Automatic turn routed Fast whose effort is the account default (no explicit project effort) runs
-// with thinking off, not only at Low: Low's hint and cap still left ~28 s of thinking on a greeting.
-function fastRouteThinkingOff({ auto, routedRole, projectEffort }) {
-  return auto === true && routedRole === 'fast' && !validEffort(projectEffort);
+// #1788 reopen + #3635: an Automatic turn routed Fast whose effort is the account default (no explicit project effort) runs
+// with thinking off, not only at Low: Low's hint and cap still left ~28 s of thinking on a greeting — unless the user
+// explicitly asked to think/reason (#3635).
+function fastRouteThinkingOff({ auto, routedRole, projectEffort, message }) {
+  return auto === true && routedRole === 'fast' && !validEffort(projectEffort) && !heuristicWantsReasoning(message);
 }
 function capabilityKey(provider, model) {
   // Credential digest prevents one tenant's rejection from changing another's
@@ -58,11 +73,16 @@ function machineThinkingSwitch(provider) {
   return provider?.machine?.thinkingSwitch === true;
 }
 function nativeThinking(provider, model) {
-  // Only the configured local llama.cpp/Lemonade endpoint and documented Qwen3 templates, or a machine that has the switch.
-  return (localEngine(provider) && /(?:^|[/_])qwen3(?:\.5)?[-_]/i.test(model)) || machineThinkingSwitch(provider);
+  // Only the configured local llama.cpp/Lemonade endpoint and documented Qwen3.x/Qwen4+ templates (#4031/#4096),
+  // or a machine that has the switch.
+  return (localEngine(provider) && /(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]/i.test(model)) || machineThinkingSwitch(provider);
+}
+function nativeReasoningEffort(provider, model) {
+  // Local Mistral 5 / NemoChonk templates accept top-level `reasoning_effort` natively.
+  return localEngine(provider) && /(?:^|[/_-])(?:nemochonk|mistral[-_]?5)/i.test(String(model || ''));
 }
 function modeFor(provider, model, effort) {
-  return effort === 'default' ? 'off' : (documented(provider, model) || nativeThinking(provider, model)) && !rejected.has(capabilityKey(provider, model)) ? 'real' : 'hint';
+  return effort === 'default' ? 'off' : (documented(provider, model) || nativeThinking(provider, model) || nativeReasoningEffort(provider, model)) && !rejected.has(capabilityKey(provider, model)) ? 'real' : 'hint';
 }
 function requestBody(body, effort, mode, provider) {
   if (mode === 'off') return body;
@@ -143,4 +163,4 @@ async function requestWithEffort(fetcher, url, options, body, provider, model, e
   return capped;
 }
 
-module.exports = { HINTS, localEngine, machineThinkingSwitch, nativeThinking, validEffort, resolveEffort, effortForRoute, fastRouteThinkingOff, modeFor, requestBody, requestWithEffort, forcedAnswerBody };
+module.exports = { HINTS, localEngine, machineThinkingSwitch, nativeThinking, validEffort, resolveEffort, capEffort, effortForRoute, fastRouteThinkingOff, modeFor, requestBody, requestWithEffort, forcedAnswerBody };

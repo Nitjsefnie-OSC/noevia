@@ -129,6 +129,8 @@ services:
       COWORK_DECISION_URL: ${COWORK_DECISION_URL:-}
       COWORK_DECISION_MODEL: ${COWORK_DECISION_MODEL:-}
       COWORK_DECISION_API_KEY: ${COWORK_DECISION_API_KEY:-}
+      # #3547: System One route deadline in ms (50..2000; empty refuses startup). Default 1200 fits CPU Kev (~650 ms).
+      NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: ${NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS:-1200}
       COWORK_SENSITIVITY_DECISION_URL: ${COWORK_SENSITIVITY_DECISION_URL:-}
       COWORK_SENSITIVITY_DECISION_MODEL: ${COWORK_SENSITIVITY_DECISION_MODEL:-}
       COWORK_SENSITIVITY_DECISION_API_KEY: ${COWORK_SENSITIVITY_DECISION_API_KEY:-}
@@ -249,11 +251,25 @@ services:
       #   noevia|http://127.0.0.1:8022/mcp|internal
       MCP_INTERNAL_PORT: ${MCP_INTERNAL_PORT:-0}
       UI_DATA_DIR: /app/server/ui-data
+      # Rust web pair supervisor cutover (#4205, default OFF; distinct from NOEVIA_RUST_SUPERVISOR).
+      # Set to 1 (after canary + owner GO) to exec /usr/local/bin/noevia-web-supervisor.
+      NOEVIA_WEB_SUPERVISOR_RUST: ${NOEVIA_WEB_SUPERVISOR_RUST:-}
+      # Calibrated NPU web/tool gate (#4313, default OFF; zero NPU calls when OFF).
+      NOEVIA_NPU_TOOL_GATE_V1: ${NOEVIA_NPU_TOOL_GATE_V1:-}
+      NOEVIA_NPU_S1_URL: ${NOEVIA_NPU_S1_URL:-}
+      NOEVIA_NPU_S1_ALLOWED_CIDRS: ${NOEVIA_NPU_S1_ALLOWED_CIDRS:-}
+      # Owner-explicit read-only Hermes Diary bridge (default OFF, held until Opus review + owner GO;
+      # docs/spec-hermes-diary-bridge.md). Requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS when 1.
+      NOEVIA_HERMES_DIARY_BRIDGE: ${NOEVIA_HERMES_DIARY_BRIDGE:-}
+      NOEVIA_HERMES_DIARY_ALLOWED_IPS: ${NOEVIA_HERMES_DIARY_ALLOWED_IPS:-}
+      NOEVIA_HERMES_DIARY_BIND: ${NOEVIA_HERMES_DIARY_BIND:-}
+      NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK: ${NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
       # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
       # NOEVIA_OWNER_LOOP: "1"
       # NOEVIA_OWNER_LOOP_USER: "<admin-user-uuid>"
       # NOEVIA_OWNER_LOOP_STATE_DIR: /var/lib/noevia-owner-loop
+      # NOEVIA_BACKUP_WINDOW_TZ: "<IANA zone of the 04:10 backup, e.g. America/New_York>"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

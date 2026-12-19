@@ -27,7 +27,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, Stat
 use axum::response::IntoResponse;
 use cli_runner_proto::{
     Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
-    TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
+    RevokeFailure, TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -39,6 +39,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub const PREFIX: &str = "/api/cli-providers";
 /// The runner's answer limit (contract §9: 504 `runner_timeout`).
 const RUNNER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Logout answer limit: above cli-runner's 20 s logout timeout so a timed-out provider revoke still
+/// deletes the local home and returns `revokeConfirmed: false` rather than 504 (#4110).
+const LOGOUT_RUNNER_TIMEOUT: Duration = Duration::from_secs(25);
+/// Account wipe answer limit: covers up to three signed-in CLIs each timing out at 20 s (#4110).
+const WIPE_RUNNER_TIMEOUT: Duration = Duration::from_secs(70);
 /// SSE keep-alive (contract §5.1).
 const PING: Duration = Duration::from_secs(20);
 /// A capability's life: long enough for one request.
@@ -387,6 +392,39 @@ pub fn provider(f: &Facts) -> Value {
     })
 }
 
+/// Static plain-English revoke warning for `POST /api/cli-providers/{cli}/logout` when the runner
+/// could not confirm remote revocation (#4110). Never includes CLI stdout/stderr or token text.
+pub fn revoke_warning_text(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => "Signed out on this device; the provider did not confirm the revoke. Claude may still have access until you revoke it in your Claude account settings (claude.ai).",
+        Cli::Codex => "Signed out on this device; the provider did not confirm the revoke. OpenAI may still have access until you revoke it in your OpenAI account settings (chatgpt.com).",
+        Cli::Agy => "Signed out on this device; the provider did not confirm the revoke. Google may still have access until you revoke it in your Google Account security settings (myaccount.google.com).",
+        Cli::Freebuff => "Signed out on this device; the provider did not confirm the revoke. The provider may still have access until you revoke this app in your provider account settings.",
+    }
+}
+
+/// Attaches `#4110` revoke confirmation metadata to a logout response. Fails closed (`false`) if an
+/// older runner answer omitted `revoke_confirmed`.
+pub fn apply_logout_revoke(v: &mut Value, cli: Cli, answer: &Answer) {
+    let confirmed = answer.revoke_confirmed.unwrap_or(false);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("revokeConfirmed".into(), Value::Bool(confirmed));
+        if !confirmed {
+            let reason = answer.revoke_failure.unwrap_or(RevokeFailure::Failed);
+            let reason_str = match reason {
+                RevokeFailure::Failed => "failed",
+                RevokeFailure::TimedOut => "timed_out",
+                RevokeFailure::Unavailable => "unavailable",
+            };
+            o.insert("revokeFailure".into(), Value::String(reason_str.into()));
+            o.insert(
+                "revokeWarning".into(),
+                Value::String(revoke_warning_text(cli).into()),
+            );
+        }
+    }
+}
+
 #[cfg(feature = "rust-chatgpt-status")]
 fn mask(email: &str) -> Option<String> {
     server_chatgpt_status::mask_email(&js_json::JValue::from(email))
@@ -552,6 +590,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
+    if matches!(
+        target,
+        Target::Turn(_) | Target::Login(_) | Target::Input(..) | Target::Refresh(_)
+    ) {
+        if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &id.user.id).await {
+            return refused;
+        }
+    }
     // A subscription sign-in needs a person at a browser: a session, never a device token or the legacy shared
     // token (which skips CSRF; T2 #4006 M1).
     if !crate::provider_routes::is_browser(&id.credential) {
@@ -592,18 +638,31 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if let Err(res) = json_body(body).await {
                 return *res;
             }
-            let op = if matches!(target, Target::Refresh(_)) {
-                Op::Refresh
+            let is_logout = matches!(target, Target::Logout(_));
+            let (op, limit) = if is_logout {
+                (Op::Logout, LOGOUT_RUNNER_TIMEOUT)
             } else {
-                Op::Logout
+                (Op::Refresh, RUNNER_TIMEOUT)
             };
-            match call(&paths, &user, op, Some(cli), RunnerRequest::default()).await {
+            match call_within(
+                limit,
+                &paths,
+                &user,
+                op,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
                 Ok(c) if c.answer.ok => {
                     match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
-                        Some(f) => ok_json(
-                            StatusCode::OK,
-                            with_enabled(provider(f), &switches(app, &user)),
-                        ),
+                        Some(f) => {
+                            let mut v = with_enabled(provider(f), &switches(app, &user));
+                            if is_logout {
+                                apply_logout_revoke(&mut v, cli, &c.answer);
+                            }
+                            ok_json(StatusCode::OK, v)
+                        }
                         None => refused(Refusal::Internal),
                     }
                 }
@@ -716,6 +775,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
         }
         Target::Turn(cli) => {
+            // R3-1: Refuse frontier cloud CLI turns while this tenant is Diary-tainted.
+            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
             let v = match json_body_within(body, TURN_BODY_LIMIT).await {
                 Ok(v) => v,
                 Err(res) => return *res,
@@ -723,10 +786,16 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             let Ok(t) = serde_json::from_value::<TurnBody>(v) else {
                 return refused(Refusal::BadRequest);
             };
+            let capped_effort = if id.user.role == server_auth::Role::Admin {
+                t.effort
+            } else {
+                let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+                cap_cli_effort(id.user.role, t.effort, &max_effort)
+            };
             let turn = TurnRequest {
                 prompt: t.prompt,
                 model: t.model,
-                effort: t.effort,
+                effort: capped_effort,
             };
             if !turn.is_valid() {
                 return refused(Refusal::BadRequest);
@@ -776,7 +845,7 @@ async fn turn_stream(
     let turn_id = conn.answer.turn_id;
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
     let (paths, user) = (paths.clone(), user.to_owned());
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let how = relay(&mut lines, &tx, TURN_LIMITS).await;
         drop(lines);
@@ -960,7 +1029,7 @@ async fn events(
         Err(e) => return call_failed(e),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
         let mut ping = tokio::time::interval(PING);
         ping.tick().await;
@@ -1020,9 +1089,6 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
     }
-    let Some(paths) = app.config.cli_runner.clone() else {
-        return unavailable();
-    };
     if raw.len() > TURN_BODY_LIMIT {
         return too_large();
     }
@@ -1032,21 +1098,38 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
         return refused(Refusal::BadRequest);
     }
+    // R5-2: Refuse CLI subscription turns for Diary-tainted tenants before touching the runner.
+    if app
+        .egress_source
+        .is_tainted_async(Some(b.user_id.clone()))
+        .await
+    {
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
     // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
     // only when that is a browser session of exactly this account. A device or service token's turn carries none.
-    if !browser_session_of(app, headers, &b.user_id).await {
+    let Some(role) = browser_session_of(app, headers, &b.user_id).await else {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
-    }
+    };
     let cli = match b.cli.as_deref() {
         None | Some("claude") => Cli::Claude,
         Some("codex") => Cli::Codex,
         Some("agy") => Cli::Agy,
         Some(_) => return refused(Refusal::BadRequest),
     };
+    let capped_effort = if role == server_auth::Role::Admin {
+        b.effort
+    } else {
+        let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
+        cap_cli_effort(role, b.effort, &max_effort)
+    };
     let turn = TurnRequest {
         prompt: b.prompt,
         model: b.model,
-        effort: b.effort,
+        effort: capped_effort,
     };
     if !turn.is_valid() {
         return refused(Refusal::BadRequest);
@@ -1059,14 +1142,61 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
 
 /// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
 /// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
-async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool {
+/// Enforces the admin-configured member thinking cap for CLI turns (#4202 MED-1, LOW-2).
+/// - Admins keep their requested effort untouched.
+/// - Non-admins who omit `effort` (`None`) under a `low` cap get `Some("low")`, and under a
+///   `default` cap get `Some("medium")`, so the CLI never falls back to an uncapped provider
+///   default. Under `high` (or missing/corrupt row = uncapped by design), `None` stays `None`.
+/// - Non-admins who send a valid effort above the cap are clamped explicitly to `"low"` or
+///   `"medium"` (never `None`). Invalid effort strings pass through so `TurnRequest::is_valid()`
+///   still rejects them with 400 Bad Request.
+fn cap_cli_effort(
+    role: server_auth::Role,
+    effort: Option<String>,
+    max_effort: &str,
+) -> Option<String> {
+    if role == server_auth::Role::Admin {
+        return effort;
+    }
+    match effort {
+        None => match server_reasoning_settings::cap_effort("high", max_effort) {
+            "low" => Some("low".to_owned()),
+            "default" => Some("medium".to_owned()),
+            _ => None,
+        },
+        Some(raw) => {
+            if !matches!(raw.as_str(), "low" | "medium" | "high" | "xhigh" | "max") {
+                return Some(raw);
+            }
+            let mapped = match raw.as_str() {
+                "low" => "low",
+                "medium" => "default",
+                _ => "high",
+            };
+            let clamped = server_reasoning_settings::cap_effort(mapped, max_effort);
+            if clamped == mapped {
+                Some(raw)
+            } else if clamped == "default" {
+                Some("medium".to_owned())
+            } else {
+                Some("low".to_owned())
+            }
+        }
+    }
+}
+
+async fn browser_session_of(
+    app: &App,
+    headers: &HeaderMap,
+    user: &str,
+) -> Option<server_auth::Role> {
     let cookies: Vec<Vec<u8>> = headers
         .get_all(header::COOKIE)
         .iter()
         .map(|v| v.as_bytes().to_vec())
         .collect();
     if cookies.is_empty() {
-        return false;
+        return None;
     }
     let creds = server_auth::request::Creds::from_headers(
         "GET",
@@ -1076,7 +1206,8 @@ async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool 
     tokio::task::spawn_blocking(move || {
         layer
             .gate_blocking(&creds, BROWSER_TURN_PATH, identity::now_ms())
-            .is_ok_and(|id| {
+            .ok()
+            .filter(|id| {
                 !id.is_device()
                     && matches!(
                         id.credential,
@@ -1084,9 +1215,11 @@ async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool 
                     )
                     && id.user.id == user
             })
+            .map(|id| id.user.role)
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 /// The browser turn path (the session check above reads as a request to it).
@@ -1168,15 +1301,43 @@ pub(crate) async fn signed_in_clis(app: &App, user: &str) -> Vec<Cli> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;
 
+/// Result of a completed CLI account wipe (#4110): local homes are always deleted and the uid is
+/// retired, while `revoke_confirmed` / `unconfirmed_revokes` report whether any provider logout failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WipeOutcome {
+    pub revoke_confirmed: bool,
+    pub unconfirmed_revokes: Vec<Cli>,
+}
+
 /// Account deletion (admin_user_routes.rs `cleanup`): every login cancelled, every CLI's own logout,
 /// the account's homes deleted and its uid retired. Runs whenever a runner is configured, flag or
 /// not, so a flag turned off later cannot leave a deleted account's sign-ins behind.
-pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
+pub async fn wipe(app: &App, user: &str) -> Result<WipeOutcome, WipeFailed> {
     let Some(paths) = app.config.cli_runner.as_ref() else {
-        return Ok(());
+        return Ok(WipeOutcome {
+            revoke_confirmed: true,
+            unconfirmed_revokes: Vec::new(),
+        });
     };
-    match call(paths, user, Op::Wipe, None, RunnerRequest::default()).await {
-        Ok(c) if c.answer.ok => Ok(()),
+    match call_within(
+        WIPE_RUNNER_TIMEOUT,
+        paths,
+        user,
+        Op::Wipe,
+        None,
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => {
+            let unconfirmed_revokes = c.answer.unconfirmed_revokes.unwrap_or_default();
+            let revoke_confirmed =
+                c.answer.revoke_confirmed.unwrap_or(false) && unconfirmed_revokes.is_empty();
+            Ok(WipeOutcome {
+                revoke_confirmed,
+                unconfirmed_revokes,
+            })
+        }
         _ => Err(WipeFailed),
     }
 }
@@ -1401,5 +1562,68 @@ mod tests {
         })
         .unwrap();
         assert!(s.contains("\"replay\":true"));
+    }
+
+    #[test]
+    fn apply_logout_revoke_maps_ok_failures_and_fails_closed_when_omitted_4110() {
+        let facts = Facts {
+            cli: Cli::Claude,
+            installed: true,
+            version: Some("9.9.9".into()),
+            state: "signed_out".into(),
+            plan: None,
+            email: None,
+            checked_at: Some(1),
+            login_id: None,
+            turns: true,
+        };
+        // Confirmed -> revokeConfirmed=true, no warning/failure keys.
+        let mut ok_v = provider(&facts);
+        apply_logout_revoke(
+            &mut ok_v,
+            Cli::Claude,
+            &Answer {
+                revoke_confirmed: Some(true),
+                ..Answer::ok()
+            },
+        );
+        assert_eq!(ok_v["revokeConfirmed"], json!(true));
+        assert!(ok_v.get("revokeWarning").is_none());
+        assert!(ok_v.get("revokeFailure").is_none());
+
+        // Each failure kind -> revokeConfirmed=false, exact revokeFailure, plain warning with revoke hint.
+        for (kind, expect) in [
+            (RevokeFailure::Failed, "failed"),
+            (RevokeFailure::TimedOut, "timed_out"),
+            (RevokeFailure::Unavailable, "unavailable"),
+        ] {
+            let mut v = provider(&facts);
+            apply_logout_revoke(
+                &mut v,
+                Cli::Claude,
+                &Answer {
+                    revoke_confirmed: Some(false),
+                    revoke_failure: Some(kind),
+                    ..Answer::ok()
+                },
+            );
+            assert_eq!(v["revokeConfirmed"], json!(false));
+            assert_eq!(v["revokeFailure"], json!(expect));
+            let warn = v["revokeWarning"].as_str().expect("warning string");
+            assert!(
+                warn.contains("Signed out on this device; the provider did not confirm the revoke")
+            );
+            assert!(warn.contains("claude.ai"));
+        }
+
+        // Legacy runner answer omitting revoke_confirmed -> fails closed to false.
+        let mut legacy = provider(&facts);
+        apply_logout_revoke(&mut legacy, Cli::Codex, &Answer::ok());
+        assert_eq!(legacy["revokeConfirmed"], json!(false));
+        assert_eq!(legacy["revokeFailure"], json!("failed"));
+        assert!(legacy["revokeWarning"]
+            .as_str()
+            .unwrap()
+            .contains("chatgpt.com"));
     }
 }

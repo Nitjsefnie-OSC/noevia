@@ -68,13 +68,13 @@ impl Drop for Counted {
     }
 }
 
-fn client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+fn client() -> Option<&'static crate::egress::Client> {
+    static CLIENT: OnceLock<Option<crate::egress::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
                 .ok()
         })
@@ -181,7 +181,7 @@ async fn egress_up(target: String) -> bool {
     matches!(
         tokio::time::timeout(
             Duration::from_secs(2),
-            tokio::net::TcpStream::connect(target)
+            crate::egress::tcp_connect_host_port_checked(&target)
         )
         .await,
         Ok(Ok(_))
@@ -226,7 +226,7 @@ pub async fn serve(
         let app = Arc::clone(app);
         (
             None,
-            Some(tokio::spawn(async move {
+            Some(crate::egress::spawn_in_context(async move {
                 crate::retrieval_health::status(&app).await
             })),
         )
@@ -240,11 +240,12 @@ pub async fn serve(
         )
     };
     let (url, bearer) = default_provider_probe(&|k| std::env::var(k).ok());
-    let inference = tokio::spawn(provider_up(url, bearer));
-    let egress = egress_target(&|k| std::env::var(k).ok()).map(|t| tokio::spawn(egress_up(t)));
+    let inference = crate::egress::spawn_in_context(provider_up(url, bearer));
+    let egress = egress_target(&|k| std::env::var(k).ok())
+        .map(|t| crate::egress::spawn_in_context(egress_up(t)));
     let diary = if diary_on {
         let sidecar = app.diary.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::egress::spawn_in_context(async move {
             let _counted = Counted::new();
             let Some(diary) = sidecar else {
                 return false;
@@ -281,11 +282,16 @@ pub async fn serve(
         (None, Some(alone)) => alone.await.unwrap_or((false, "unavailable")),
         (None, None) => (false, "unavailable"),
     };
-    reply::json_text(StatusCode::OK, body(inference, diary, rag, retrieval, egress), true)
+    reply::json_text(
+        StatusCode::OK,
+        body(inference, diary, rag, retrieval, egress),
+        true,
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use std::collections::HashMap;
 

@@ -1432,6 +1432,22 @@ async fn a_gemini_subscription_shows_its_row_and_runs_a_turn() {
     assert!(done.contains("\"state\":\"signed_in\""), "{done}");
     let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
     assert!(listed.contains(r#""id":"gemini-cli""#), "{listed}");
+    // Like the Claude and ChatGPT rows: pickable in a chat only where a chat's `model` is read (`perChatModel`).
+    assert!(!listed.contains("chatSource"), "{listed}");
+    let per_chat = front_env(
+        &w,
+        true,
+        true,
+        &[("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())],
+    )
+    .await;
+    let listed = call(per_chat, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body;
+    assert!(
+        listed.contains(r#""chatSource":"cli:gemini-cli""#),
+        "{listed}"
+    );
     let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
     assert!(!listed.contains("gemini-cli"), "another account: {listed}");
     let r = call(on, "POST", PATH, MEMBER, PICK).await;
@@ -2031,4 +2047,136 @@ async fn a_down_runner_leaves_the_registry_readable_with_nobody_signed_in() {
     let rows = harness_rows(down, MEMBER).await;
     assert!(rows.iter().all(|h| h["signedIn"] == false), "{rows:?}");
     assert_eq!(rows.len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_and_account_delete_report_unconfirmed_provider_revoke_without_token_leak_4110() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+
+    // 1. Normal sign-out: revokeConfirmed=true, no warning, home removed.
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let r_ok = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/logout",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r_ok.status, 200, "{}", r_ok.body);
+    let ok_json = r_ok.json();
+    assert_eq!(ok_json["state"], "signed_out");
+    assert_eq!(ok_json["revokeConfirmed"], true);
+    assert!(ok_json.get("revokeWarning").is_none());
+    assert!(ok_json.get("revokeFailure").is_none());
+    assert!(!w.homes.join(format!("{FIRST_UID}/claude")).exists());
+
+    // 2. Failed provider logout: revokeConfirmed=false + revokeWarning + home deleted + no token leak.
+    let (login2, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done2) = sse(
+        addr,
+        &events_path("claude", &login2),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done2.contains("\"state\":\"signed_in\""), "{done2}");
+    let canary = w.token(FIRST_UID, "claude");
+    std::fs::write(w.homes.join(format!("{FIRST_UID}/fail-logout")), b"").unwrap();
+    let r_fail = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/logout",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r_fail.status, 200, "{}", r_fail.body);
+    let fail_json = r_fail.json();
+    assert_eq!(fail_json["state"], "signed_out");
+    assert_eq!(fail_json["revokeConfirmed"], false);
+    assert_eq!(fail_json["revokeFailure"], "failed");
+    let warn = fail_json["revokeWarning"]
+        .as_str()
+        .expect("revokeWarning present");
+    assert!(
+        warn.contains("Signed out on this device; the provider did not confirm the revoke"),
+        "{warn}"
+    );
+    assert!(warn.contains("claude.ai"), "{warn}");
+    assert!(
+        !r_fail.body.contains(&canary),
+        "canary token leaked in logout body"
+    );
+    assert!(
+        !r_fail.body.contains("SECRETTOKEN4110"),
+        "CLI stdout/stderr token leaked in logout body"
+    );
+    assert!(
+        !w.homes.join(format!("{FIRST_UID}/claude")).exists(),
+        "local home must still be deleted"
+    );
+
+    // 3. Account deletion while provider logout fails: HTTP 200 with ok=true + revokeConfirmed=false + unconfirmedRevokes=["claude"].
+    let _ = std::fs::remove_file(w.homes.join(format!("{FIRST_UID}/fail-logout")));
+    let (login3, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done3) = sse(
+        addr,
+        &events_path("claude", &login3),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done3.contains("\"state\":\"signed_in\""), "{done3}");
+    let canary3 = w.token(FIRST_UID, "claude");
+    std::fs::write(w.homes.join(format!("{FIRST_UID}/fail-logout")), b"").unwrap();
+    let body = serde_json::json!({ "username": B }).to_string();
+    let r_del = call(
+        addr,
+        "DELETE",
+        &format!("/api/admin/users/{B}"),
+        ADMIN,
+        &body,
+    )
+    .await;
+    assert_eq!(r_del.status, 200, "{}", r_del.body);
+    let del_json = r_del.json();
+    assert_eq!(del_json["ok"], true);
+    assert_eq!(del_json["revokeConfirmed"], false);
+    assert_eq!(
+        del_json["unconfirmedRevokes"],
+        serde_json::json!(["claude"])
+    );
+    assert!(del_json["revokeWarning"]
+        .as_str()
+        .unwrap_or("")
+        .contains("did not confirm the revoke"));
+    assert!(
+        !r_del.body.contains(&canary3),
+        "canary token leaked in account delete body"
+    );
+    assert!(
+        !r_del.body.contains("SECRETTOKEN4110"),
+        "CLI token leaked in account delete body"
+    );
+    assert!(
+        !w.homes.join(FIRST_UID.to_string()).exists(),
+        "account homes must still be deleted"
+    );
 }

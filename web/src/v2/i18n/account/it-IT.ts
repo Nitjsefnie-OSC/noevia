@@ -288,6 +288,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.switchOffBody": "{name} (@{username}) verrà disconnesso e non potrà accedere finché non lo riattivi. Non viene eliminato nulla di suo.",
   "account.admin.typeToConfirm": "Digita {username} per confermare",
   "account.admin.removed": "{name} è stato rimosso.",
+  "account.admin.removedRevokeUnconfirmed": "{name} rimosso su questo dispositivo; il provider non ha confermato la revoca ({providers}). Revoca l’accesso nelle impostazioni di quegli account.",
   "account.admin.removeFailed": "Non è stato possibile rimuovere quella persona. Riprova.",
   "account.admin.isOff": "{name} è disattivato.",
   "account.admin.removeForGood": "Rimuovi definitivamente",

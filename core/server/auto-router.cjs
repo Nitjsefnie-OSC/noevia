@@ -15,6 +15,51 @@
 // the on-this-network fetch with no redirects. A machine that is not answering, or serves another model, skips the
 // classifier as an over-budget engine does: the rules default to fast, and the Fast turn then says what is wrong.
 // Fast here (or no `machine`): exactly as before.
+// Smart-route effort phrases (pre-#3635): route to Smart when available, without overriding
+// Auto->Fast thinking-off on their own unless paired with an explicit think/reason request.
+const SMART_EFFORT_RE = /\b(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive)\b/i;
+
+// Explicit think/reason phrases for the #3635 Auto->Fast thinking-off override.
+// Narrowed to think/reason intents only; casual phrasing ("what do you think?", "let's think of
+// a name") and negated phrasing ("don't think it through", "no need to think hard", "without
+// thinking") stay on the Fast path. Apostrophes are normalized (curly -> straight) before match.
+const EXPLICIT_THINKING_RE = /\b(think\s+(?:(?:it|this|that|things)\s+)?through|think\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|hard|critically)|think\s+(?:out\s+loud|step[- ]by[- ]step|before\s+(?:you\s+)?answer(?:ing)?)|let'?s\s+think|reason\s+(?:(?:it|this|that)\s+)?through|reason\s+(?:about\s+(?:it|this|that)\s+)?(?:carefully|deeply|critically)|reason\s+(?:out\s+loud|step[- ]by[- ]step)|(?:show|explain|walk\s+(?:me\s+)?through|use)\s+(?:your\s+)?(?:thinking|reasoning))\b/gi;
+
+const NEGATION_LEAD_RE = /(?:^|\s)(?:(?:please\s+)?(?:don't|do\s+not|dont|cannot|(?:can|could|should|would|wo|does|did|must|need)n't)|never|no\s+need(?:\s+(?:to|for))?|without|skip|stop|avoid|not|no)(?:\s+(?:even|really))?(?:\s+(?:need|have|having|bother|bothering|try|trying|want|attempt|attempting|rush|start|begin))?(?:\s+(?:to|for))?\s+$/i;
+const THINK_OF_TAIL_RE = /^\s+of\b/i;
+
+function heuristicWantsReasoning(message) {
+  if (typeof message !== 'string') return false;
+  const norm = message.replace(/[\u2018\u2019]/g, "'");
+  EXPLICIT_THINKING_RE.lastIndex = 0;
+  let m;
+  while ((m = EXPLICIT_THINKING_RE.exec(norm)) !== null) {
+    const matched = m[0];
+    const start = m.index;
+    const end = start + matched.length;
+    // "let's think of a name" / "let’s think of ideas" is brainstorming, not reasoning.
+    if (/^let'?s\s+think$/i.test(matched) && THINK_OF_TAIL_RE.test(norm.slice(end))) {
+      continue;
+    }
+    // Check clause-local prefix immediately before the match for explicit negation.
+    const before = norm.slice(0, start);
+    const clauseBreak = Math.max(
+      before.lastIndexOf(','),
+      before.lastIndexOf(';'),
+      before.lastIndexOf('.'),
+      before.lastIndexOf('!'),
+      before.lastIndexOf('?'),
+      before.lastIndexOf('\n'),
+    );
+    const clausePrefix = clauseBreak >= 0 ? before.slice(clauseBreak + 1) : before;
+    if (NEGATION_LEAD_RE.test(clausePrefix)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function createAutoRouter({ roles, provider, headers, fetchJson, log = console, admit = null, record = () => {}, machine = null }) {
 
   function heuristicWantsSmart(message) {
@@ -30,7 +75,7 @@ function createAutoRouter({ roles, provider, headers, fetchJson, log = console, 
     if (numbers && numbers.length >= 3) return true;
     // Explicit effort/length requests ("600 words", "step by step", ...).
     if (/\b\d{2,}\s*(words?|paragraphs?|pages?|sentences?)\b/i.test(m)) return true;
-    if (/\b(step[- ]by[- ]step|in detail|detailed|thoroughly|comprehensive|deep dive|prove|derive)\b/i.test(m)) return true;
+    if (SMART_EFFORT_RE.test(m) || heuristicWantsReasoning(m)) return true;
     return false;
   }
 
@@ -174,7 +219,7 @@ function createAutoRouter({ roles, provider, headers, fetchJson, log = console, 
     }
   }
 
-  return { classify: classifyFastOrSmart, heuristicWantsSmart, heuristicWantsCode, classifierVerdict, classifierBody, CLASSIFIER_MAX_TOKENS };
+  return { classify: classifyFastOrSmart, heuristicWantsSmart, heuristicWantsReasoning, heuristicWantsCode, classifierVerdict, classifierBody, CLASSIFIER_MAX_TOKENS };
 }
 
-module.exports = { createAutoRouter };
+module.exports = { createAutoRouter, heuristicWantsReasoning };

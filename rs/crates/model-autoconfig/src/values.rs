@@ -323,6 +323,7 @@ pub fn values_json(v: &Values) -> String {
 
 #[cfg(test)]
 mod effort_tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use model_files::json;
 

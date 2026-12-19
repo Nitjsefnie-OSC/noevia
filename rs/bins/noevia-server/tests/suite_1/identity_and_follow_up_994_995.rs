@@ -37,6 +37,7 @@ async fn gate_with(message: &str, offered: &[JValue], web_chip: bool) -> Option<
         timeout_ms: &timeout,
         bias: None,
         web_chip,
+        connector_ranks: None,
     };
     native::gate_evaluate(message, offered, &|_: &str| true, &cfg)
         .await
@@ -173,6 +174,7 @@ fn the_identity_block_states_the_served_model_and_machine() {
             machine: label.as_deref(),
         },
         tools_offered: true,
+        bound_tools: &[],
     });
     assert!(
         text.contains("`qa-served-model`, running locally on the owner's own computer (QA Box)"),

@@ -36,6 +36,235 @@ use std::task::{Context, Poll};
 pub const BODY_CAP: u64 = 33 * 1024 * 1024;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Single top-level explicit allowlist of strictly local-only routes permitted while a tenant is
+/// Diary-tainted (or for unbound/legacy callers while any tenant is tainted), enforced by BOTH
+/// `lib.rs::handle_request` (covering Rust and Node routes alike regardless of `NOEVIA_RUST_*`
+/// switches) and `LegacyProxy::forward_with` (R9, R8-1, R8-2).
+///
+/// DENY-BY-DEFAULT: every route NOT listed here (including `/api/chat`, `/api/model-manager/*`,
+/// `/api/models/pull`, `/api/models/mtp-artifact`, `/api/models/machines`, `/api/projects/*/browser`,
+/// `/api/web-search`, `/api/providers`, `/api/mcp`, `/api/research`, `/api/flows`, `/api/agents`,
+/// `/api/code`, `/app/n8n/*`, `/app/hermes/*`, and any newly added route) is refused with
+/// `403 diary_tainted_external_refused`. Each entry MUST carry a one-line non-egress reason.
+pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
+    // Owner-explicit Diary bridge control/grant/clear/status endpoints (loopback Diary reader & local SQLite only; required to clear taint).
+    (
+        "/api/diary/hermes-bridge",
+        "Local Diary bridge policy/status/revoke/clear endpoints; loopback SQLite/Diary only",
+    ),
+    // Auth/session/passkey/CSRF status: reads/writes local SQLite auth tables only; zero outbound network calls.
+    (
+        "/api/auth",
+        "Local SQLite session/WebAuthn/CSRF auth endpoints; never initiates outbound requests",
+    ),
+    // Process liveness/readiness/version/config/feature probes: answered purely from local in-memory state.
+    (
+        "/api/health",
+        "In-memory process health probe; zero outbound network I/O",
+    ),
+    (
+        "/api/ready",
+        "In-memory process readiness probe; zero outbound network I/O",
+    ),
+    (
+        "/api/version",
+        "Static local build version metadata; zero outbound network I/O",
+    ),
+    (
+        "/api/config",
+        "Local client-visible config flags from in-memory env; zero outbound network I/O",
+    ),
+    (
+        "/api/features",
+        "Local feature-flag read from in-memory config/SQLite; zero outbound network I/O",
+    ),
+    // Workspace metadata and local user/UI settings: SQLite/filesystem state only; zero external egress.
+    (
+        "/api/workspace",
+        "Local SQLite/filesystem workspace metadata; never performs external egress",
+    ),
+    (
+        "/api/account",
+        "Local SQLite user account profile/preferences; zero outbound network calls",
+    ),
+    (
+        "/api/preferences",
+        "Local SQLite UI preference reads/writes; zero outbound network calls",
+    ),
+    (
+        "/api/settings/ui",
+        "Local SQLite UI appearance settings; zero outbound network calls",
+    ),
+    // Local chat history CRUD, audit log, and usage/stats: local SQLite queries only; zero external egress.
+    (
+        "/api/chats",
+        "Local SQLite chat transcript CRUD; zero outbound network calls",
+    ),
+    (
+        "/api/conversations",
+        "Local SQLite conversation list CRUD; zero outbound network calls",
+    ),
+    (
+        "/api/audit",
+        "Local SQLite audit log queries; zero outbound network calls",
+    ),
+    (
+        "/api/usage",
+        "Local SQLite token/tool usage queries; zero outbound network calls",
+    ),
+    (
+        "/api/stats",
+        "Local SQLite/engine telemetry reads; zero outbound network calls",
+    ),
+    // Static SPA shell & bundled v2/classic frontend assets served from local dist/; zero outbound network I/O (R9-2).
+    ("/", "Static SPA index from local dist/; zero outbound network I/O"),
+    ("/index.html", "Static SPA index HTML from local dist/; zero outbound network I/O"),
+    ("/ui-v2.html", "Static v2 SPA shell HTML from local dist/; zero outbound network I/O"),
+    ("/v2-boot.js", "Static v2 SPA boot script from local dist/; zero outbound network I/O"),
+    ("/layout-mode.js", "Static layout-mode script from local dist/; zero outbound network I/O"),
+    ("/version.json", "Static build version JSON from local dist/; zero outbound network I/O"),
+    ("/v2-assets/", "Static compiled v2 JS/CSS/font bundles from local dist/v2-assets/; zero outbound network I/O"),
+    ("/assets/", "Static compiled classic JS/CSS/font assets from local dist/; zero outbound network I/O"),
+    ("/favicon.ico", "Static favicon from local dist/; zero outbound network I/O"),
+    ("/manifest.webmanifest", "Static web manifest from local dist/; zero outbound network I/O"),
+    ("/sw.js", "Static service worker script from local dist/; zero outbound network I/O"),
+];
+
+/// Conditional routes that CAN egress depending on caller-selected model/provider, NOT on
+/// `TAINTED_LOCAL_ONLY_ALLOWLIST` (R9). Admitted ONLY at `lib.rs::handle_request` when owned by
+/// Rust's `gateway::serve`, which performs a mandatory per-request model locality check and refuses
+/// any cloud/external model with `403 diary_tainted_external_refused`. Never forwarded to Node.
+pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
+    ("/v1/chat/completions", "OpenAI-compatible gateway; Rust gateway::serve checks requested model and refuses external/cloud models"),
+    ("/v1/completions", "OpenAI-compatible gateway; Rust gateway::serve checks requested model and refuses external/cloud models"),
+    ("/v1/responses", "OpenAI-compatible gateway; Rust gateway::serve checks requested model and refuses external/cloud models"),
+    ("/v1/embeddings", "OpenAI-compatible gateway; Rust gateway::serve checks active embedding target and refuses external URLs"),
+    ("/v1/models", "OpenAI-compatible gateway; Rust gateway::serve filters out external/cloud models for tainted tenants"),
+    ("/api/providers/test", "Rust provider_probe::serve validates baseUrl per-request via egress::Client, allowing local-only probes and refusing external URLs"),
+    ("/api/diary/today", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary view (R9-1)"),
+    ("/api/diary/source", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary month list (R9-1)"),
+    ("/api/diary/files", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary file list (R9-1)"),
+    ("/api/diary/on-this-day", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary lookup (R9-1)"),
+    ("/api/diary/storage-status", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status (R9-1)"),
+];
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Canonicalizes a request path for deny-by-default allowlist matching (R7-1, R8-2):
+/// 1. Percent-decodes `%XX` escapes (failing closed on malformed escapes, NUL/control bytes, or
+///    backslashes).
+/// 2. Rejects double-encoded `%` sequences.
+/// 3. Collapses repeated slashes (`//` -> `/`).
+/// 4. Resolves `.` and `..` dot segments (failing closed if `..` climbs above root).
+/// 5. Preserves exact segment case (R9-2) so mixed-case dynamic segments (e.g. Vite asset hashes
+///    or model IDs) match while uppercase static prefixes remain refused by exact allowlist checks.
+///
+/// Returns `None` on any malformed or non-canonicalisable input (caller MUST treat `None` as denied).
+pub fn normalize_legacy_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || !raw.starts_with('/') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1)?)?;
+            let lo = hex_nibble(*bytes.get(i + 2)?)?;
+            let ch = (hi << 4) | lo;
+            if ch < 0x20 || ch == 0x7f || ch == b'\\' {
+                return None;
+            }
+            decoded.push(ch);
+            i += 3;
+        } else {
+            if b < 0x20 || b == 0x7f || b == b'\\' {
+                return None;
+            }
+            decoded.push(b);
+            i += 1;
+        }
+    }
+    let decoded_str = String::from_utf8(decoded).ok()?;
+    if decoded_str.contains('%') {
+        return None;
+    }
+    let trailing_slash = decoded_str.len() > 1 && decoded_str.ends_with('/');
+    let mut segments: Vec<String> = Vec::new();
+    for seg in decoded_str.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            segments.pop()?;
+            continue;
+        }
+        segments.push(seg.to_owned());
+    }
+    if segments.is_empty() {
+        return Some("/".to_owned());
+    }
+    let mut out = format!("/{}", segments.join("/"));
+    if trailing_slash {
+        out.push('/');
+    }
+    Some(out)
+}
+
+fn matches_allowlist_entry(norm: &str, trimmed: &str, allowed: &str) -> bool {
+    if allowed == "/" {
+        norm == "/"
+    } else if allowed.ends_with('/') {
+        norm.starts_with(allowed)
+    } else {
+        trimmed == allowed
+            || trimmed
+                .strip_prefix(allowed)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Returns `true` ONLY when `raw_path` is ALREADY strictly canonical (`normalize_legacy_path(raw_path) == Some(raw_path)`)
+/// AND matches `TAINTED_LOCAL_ONLY_ALLOWLIST` (or `TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES` when
+/// `allow_conditional_gateway` is `true`, used exclusively by `lib.rs::handle_request`).
+///
+/// R8-2: Refusing whenever `raw_path != norm` eliminates all Rust-vs-Node parser differentials
+/// (`%2f%2e%2e`, leading `//`, `/./`, `/../`, and mixed-case tricks).
+pub fn is_canonical_tainted_path_allowed(raw_path: &str, allow_conditional_gateway: bool) -> bool {
+    let Some(norm) = normalize_legacy_path(raw_path) else {
+        return false;
+    };
+    if raw_path != norm {
+        return false;
+    }
+    let trimmed = if norm.len() > 1 {
+        norm.trim_end_matches('/')
+    } else {
+        norm.as_str()
+    };
+    if TAINTED_LOCAL_ONLY_ALLOWLIST
+        .iter()
+        .any(|(allowed, _reason)| matches_allowlist_entry(&norm, trimmed, allowed))
+    {
+        return true;
+    }
+    if allow_conditional_gateway
+        && TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES
+            .iter()
+            .any(|(allowed, _reason)| matches_allowlist_entry(&norm, trimmed, allowed))
+    {
+        return true;
+    }
+    false
+}
+
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -267,7 +496,17 @@ impl LegacyProxy {
                 .unwrap_or(peer.ip());
             return native(SocketAddr::new(address, peer.port()), req).await;
         }
-        let api = req.uri().path().starts_with("/api/");
+        let req_path = req.uri().path();
+        let api = req_path.starts_with("/api/");
+        // R8-2/R9: Deny-by-default on Node-forwarded paths while Diary-tainted; refuse any
+        // non-canonical path (raw != norm) and any path outside TAINTED_LOCAL_ONLY_ALLOWLIST.
+        if !is_canonical_tainted_path_allowed(req_path, false)
+            && crate::egress::check_external_egress_allowed_async()
+                .await
+                .is_err()
+        {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
         let too_large = || {
             reply::error(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -342,14 +581,15 @@ impl LegacyProxy {
     where
         B: HttpBody<Data = Bytes, Error = BoxError> + Send + 'static,
     {
-        let Ok(stream) =
-            tokio::net::TcpStream::connect((self.upstream.ip, self.upstream.port)).await
-        else {
+        if !self.upstream.ip.is_loopback() {
             return Err(());
-        };
-        let _ = stream.set_nodelay(true);
-        let Ok((mut sender, conn)) =
-            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await
+        }
+        let Ok((mut sender, conn)) = crate::egress::http1_connect_and_handshake(
+            &self.upstream.ip.to_string(),
+            self.upstream.port,
+            false,
+        )
+        .await
         else {
             return Err(());
         };
@@ -592,5 +832,121 @@ mod tests {
         strip_hop_by_hop(&mut h);
         assert_eq!(h.len(), 2);
         assert_eq!(h.get_all("set-cookie").iter().count(), 2);
+    }
+
+    #[test]
+    fn r7_legacy_proxy_deny_by_default_and_path_normalization() {
+        // Every allowlist & conditional-route entry must carry a non-empty justification.
+        for (path, reason) in TAINTED_LOCAL_ONLY_ALLOWLIST
+            .iter()
+            .chain(TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES.iter())
+        {
+            assert!(!reason.trim().is_empty(), "missing reason for {path}");
+        }
+
+        // Explicitly allowlisted strictly canonical local-only routes pass.
+        for ok_path in [
+            "/api/diary/hermes-bridge/status",
+            "/api/auth/status",
+            "/api/workspace",
+            "/api/health",
+            "/api/ready",
+            "/",
+            "/ui-v2.html",
+            "/v2-boot.js",
+            "/layout-mode.js",
+            "/version.json",
+            "/v2-assets/v2-Bx9K2a.js",
+            "/assets/AppHash-Z9.js",
+        ] {
+            assert!(
+                is_canonical_tainted_path_allowed(ok_path, false),
+                "expected canonical local-only path to be allowed: {ok_path}"
+            );
+        }
+
+        // Conditional gateway routes are allowed ONLY when allow_conditional_gateway == true
+        // (never forwarded to Node via legacy_proxy).
+        assert!(!is_canonical_tainted_path_allowed(
+            "/v1/chat/completions",
+            false
+        ));
+        assert!(is_canonical_tainted_path_allowed(
+            "/v1/chat/completions",
+            true
+        ));
+        assert!(is_canonical_tainted_path_allowed("/v1/models", true));
+        // R9-2: Mixed-case dynamic segments (model IDs, asset hashes) MUST remain allowed!
+        assert!(is_canonical_tainted_path_allowed(
+            "/v1/models/local:Qwen3",
+            true
+        ));
+        // R9-1: Blanket /api/diary writes & storage-import are DENIED; read-only /api/diary/today
+        // is conditional on Rust diary_routes (never allowed on legacy_proxy).
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/today",
+            false
+        ));
+        assert!(is_canonical_tainted_path_allowed("/api/diary/today", true));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/storage-import",
+            true
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/entries/edit",
+            true
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/api/diary/exchanges",
+            true
+        ));
+        // R9-2: Uppercase static prefixes remain DENIED.
+        assert!(!is_canonical_tainted_path_allowed(
+            "/V2-ASSETS/v2-Bx9K2a.js",
+            false
+        ));
+        assert!(!is_canonical_tainted_path_allowed(
+            "/V1/models/local:Qwen3",
+            true
+        ));
+
+        // Deny-by-default & R8-2 strict canonicality: /api/chat, model-manager, pull, mtp-artifact,
+        // browser, AND EVERY non-canonical spelling (//, /./, %2f%2e%2e, uppercase, etc.) MUST be refused!
+        for denied_path in [
+            "/api/chat",
+            "/api/chat/history",
+            "/api/./workspace",
+            "//api/workspace",
+            "/API/Workspace",
+            "/api/models/x%2f%2e%2e%2f%2e%2e%2fworkspace",
+            "/api/model-manager/status%2f%2e%2e%2f%2e%2e%2fauth",
+            "/api/models/x%2f%2e%2e%2f%2e%2e%2fchat",
+            "/api/projects/p1/browser",
+            "/api/projects/p1/browser/t1/act",
+            "/api/models/mtp-artifact",
+            "/api/models/pull",
+            "/api/models/machines",
+            "/api/model-manager/status",
+            "/api/model-manager/card",
+            "/api/web-search",
+            "/api/providers",
+            "/api/mcp/servers",
+            "/api/unported-future-route",
+            "/api/./models/mtp-artifact",
+            "//api/models/mtp-artifact",
+            "/api/workspace/../models/mtp-artifact",
+            "/api/workspace/%2e%2e/models/mtp-artifact",
+            "/api/workspace%2F..%2Fmodels%2Fmtp-artifact",
+            "/API/MODELS/MTP-ARTIFACT",
+            "/api/workspace/%252e%252e/models/mtp-artifact",
+            "/api/workspace%00/evil",
+            r"/api/workspace\..\models",
+            "/api/workspace/%ZZ",
+        ] {
+            assert!(
+                !is_canonical_tainted_path_allowed(denied_path, true),
+                "expected non-allowlisted or non-canonical path to be DENIED: {denied_path}"
+            );
+        }
     }
 }

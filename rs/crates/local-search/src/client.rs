@@ -51,6 +51,10 @@ impl DnsResolver for SystemDnsResolver {
     }
 }
 
+/// Structural egress guard callback invoked before every outbound HTTP call (R5-2).
+/// Returning `false` aborts the call with [`SearchError::EgressRefused`] before DNS/TCP.
+pub type EgressGuard = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Provider adapter for the self-hosted SearXNG + Crawl4AI + CPU reranker stack.
 ///
 /// Build once and reuse across requests so the internal `reqwest::Client` connection pool is shared.
@@ -59,6 +63,7 @@ pub struct LocalSearchProvider {
     config: Config,
     http: reqwest::Client,
     resolver: Arc<dyn DnsResolver>,
+    egress_guard: Option<EgressGuard>,
 }
 
 impl std::fmt::Debug for LocalSearchProvider {
@@ -189,6 +194,7 @@ impl LocalSearchProvider {
         resolver: Arc<dyn DnsResolver>,
     ) -> Result<Self, SearchError> {
         let http = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(config.user_agent.clone())
             .build()
@@ -197,7 +203,23 @@ impl LocalSearchProvider {
             config,
             http,
             resolver,
+            egress_guard: None,
         })
+    }
+
+    /// Installs a structural egress guard checked before every outbound request (R5-2).
+    pub fn with_egress_guard(mut self, guard: EgressGuard) -> Self {
+        self.egress_guard = Some(guard);
+        self
+    }
+
+    fn check_egress(&self, url: &str) -> Result<(), SearchError> {
+        if let Some(guard) = &self.egress_guard {
+            if !guard(url) {
+                return Err(SearchError::EgressRefused);
+            }
+        }
+        Ok(())
     }
 
     /// Borrow the active configuration.
@@ -216,6 +238,7 @@ impl LocalSearchProvider {
             .searxng_url
             .as_deref()
             .ok_or(SearchError::Unconfigured)?;
+        self.check_egress(searxng_base)?;
 
         let clean_query = truncate_chars(req.query.trim(), MAX_QUERY_CHARS);
         if clean_query.is_empty() {
@@ -333,7 +356,7 @@ impl LocalSearchProvider {
 
         // Rerank on CPU via TEI if configured; fall back cleanly to deterministic lexical CPU scoring.
         let scores = match self.config.rerank_url.as_deref() {
-            Some(rerank_base) => match tei_rerank(
+            Some(rerank_base) if self.check_egress(rerank_base).is_ok() => match tei_rerank(
                 &self.http,
                 rerank_base,
                 &clean_query,
@@ -348,7 +371,7 @@ impl LocalSearchProvider {
                     lexical_rerank_scores(&clean_query, &rerank_docs)
                 }
             },
-            None => lexical_rerank_scores(&clean_query, &rerank_docs),
+            _ => lexical_rerank_scores(&clean_query, &rerank_docs),
         };
 
         let mut ranked: Vec<(usize, SearchResult)> = prepared
@@ -410,7 +433,9 @@ impl LocalSearchProvider {
             .crawl4ai_url
             .as_deref()
             .ok_or(SearchError::Unconfigured)?;
+        self.check_egress(crawl_base)?;
         let target = raw_url.trim();
+        self.check_egress(target)?;
         if !validate_public_url_with_dns(target, self.resolver.as_ref()).await {
             return Err(SearchError::InvalidUrl);
         }
@@ -432,6 +457,7 @@ impl LocalSearchProvider {
         query: &str,
     ) -> Result<Vec<SearxngItem>, SearchError> {
         let endpoint = format!("{}/search", base_url.trim_end_matches('/'));
+        self.check_egress(&endpoint)?;
         let form_body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("q", query)
             .append_pair("format", "json")
@@ -466,6 +492,7 @@ impl LocalSearchProvider {
             return Ok(HashMap::new());
         }
         let endpoint = format!("{}/crawl", base_url.trim_end_matches('/'));
+        self.check_egress(&endpoint)?;
         let page_timeout = u64::try_from(self.config.crawl_timeout.as_millis())
             .unwrap_or(8_000)
             .clamp(500, 15_000);

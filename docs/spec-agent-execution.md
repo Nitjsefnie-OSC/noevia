@@ -798,7 +798,9 @@ which one applies depends on the harness and the category:
 
 "Asks, else backstop" means the harness asks in the pinned config, so it is refused before it runs; a call it
 runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, which answers `ask` for every tool
-except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). Not measured against live
+except its to-do and goal bookkeeping and plain reads inside the working directory (a read that names a path
+outside it, by `file_path`, `path` or a glob pattern, asks like any other tool; a path with a `..` segment counts as outside, because the harness resolves `..` on the real filesystem after following a link, so folding it away as text would let `link/../x` through; so Never and Ask for reading
+outside the project hold; when reading is Never, every read asks and noevia refuses it without a card). Not measured against live
 harnesses: the Claude Code and Qwen Code rows are from their configuration and packages, not a run.
 How a call is told: by the tool's name (`_meta.toolName` for Qwen Code, `_meta.claudeCode.toolName`, else the
 title the call was announced with). `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools. A
@@ -806,16 +808,34 @@ name the harness itself says (`_meta`) is trusted for any kind, and a connected 
 connected tool *and* whatever its kind says (a command is also a command). A name read from a title is
 trusted only for kinds `other`, `read` and `search`: OpenCode titles a bash call by its command, which the
 model writes, so `mcp_=1 curl ...` stays a command and a network call. The agent's own tools (`todowrite`,
-`task`, `agent`, `skill`, `lsp`, `invalid`, `todo_write`, `record_source`, ...) are no category; `webfetch`,
+`task`, `agent`, `skill`, `lsp`, `invalid`, `todo_write`, `record_source`, ...) are no category; DeepSeek's
+`write`, `edit` and `str_replace_editor` (kind `other`, no path announced) are `edit_workspace` for DeepSeek only;
+from another harness those names are unknown and count as every category; `webfetch`,
 `websearch`, `codesearch`, `web_fetch`, `web_search`, `image_gen` are the network; OpenCode's `list`, Qwen's
 `zoom_image` and the like are reads of the path they name. OpenCode names an MCP tool `<server>_<tool>`
 with no marker, so for OpenCode an underscored name counts as a built-in only if it is one of OpenCode's own
 (`plan_enter`, `plan_exit`, `apply_patch`); a name like `task_list` or `read_file` is told like an unknown
 tool. Any other name of kind `other`, and any call with a missing or unrecognised kind, is not told apart
-and counts as a command, the network and a connected tool at once, so a Never on any of them stops it (a
-false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
-here because they can change files or run commands).
+and counts as all seven categories at once (reading in and outside the project, editing, commands, the
+network, connected tools, installs and computer use), so a Never on any of them stops it without a card
+(#4220; a false stop is the price of not letting an unknown tool through; Qwen's worktree and workflow tools stay
+here because they can change files or run commands). ACP kind `think` (which `code-actions` maps to `Action::None`,
+"Read-only.") counts as `read_workspace`: allowed with no card under the default profile (`read_workspace` defaults
+to Always), and refused without a card — and stopped in the backstop — when reading project files or all categories
+are set to Never (#4227).
 A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
+A read is plain, in the pi and DeepSeek gates, only when the file the harness will open is inside the
+workspace, judged the way that harness spells a path. pi (0.87.0, `utils/paths.js`) turns unusual spaces into
+spaces, drops one leading `@`, reads `~` as the home directory and a `file://` URL as the file it names
+(percent-decoded), then folds `..` as text; for a file that is missing, its `read` tool also tries the name with a narrow
+no-break space before `AM.`/`PM.`, the NFD form, `'` as the curly apostrophe, and NFD with the curly apostrophe, and opens
+the first that exists, so the gate requires every one of those spellings to stay inside (a link planted under one of
+them would lead out). The pi gate does exactly that before the check (a value it cannot
+turn into a path counts as outside), so `@/etc/passwd`, `@../x` and `file:///etc/passwd` ask or are refused
+like `/etc/passwd` (#4226). DeepSeek reads none of those specially (an `@` or `file:` is a file name under the
+workspace) but follows a link first and then goes up a `..`, so the DeepSeek gate sends any `..` to the ask.
+Both gates are run by Node in a unit test (a real link tree, and for pi the same spellings pi's own path code
+accepts); the test fails, rather than skips, where there is no `node`.
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen
@@ -917,3 +937,43 @@ the project route's administrator check), through a session or a device token. `
   with `signedIn: false` and the runner is not asked. A login the account switched off (its per-CLI switch) is `false` too: the
   sign-in stays, but the Agents chooser does not offer it as ready.
 - Not yet in the registry: goose and gemini-cli (the plan's PR4 adds them with their pins).
+
+
+## Agents tab task tools & approval semantics (#4238)
+
+Free-text Agents tab task runs (`POST /api/agents/runs` / `POST /api/agents/feed/reply`, `kind: "task"`,
+`harness: "auto"`) receive a governed read-only tool set via `agents_tools.rs` when the admin switch
+`taskToolsEnabled` (`GET`/`PUT /api/admin/agents`, default **ON**, admin-toggleable) is enabled.
+
+- **Task approval setting (`ask` vs `auto`):** intended behaviour is the same as chat — read-only reads
+  follow their Code policy / `tool_policies` category defaults (`read_workspace` is allowed unless set
+  to `ask`/`never`; `network` always asks unless `never`), and `auto` never skips a required approval.
+- **Approval cards:** every approval card (`needs-input`, answered via `POST /api/agents/approvals/{id}`)
+  sends the full pretty-printed call arguments (`arguments` field and `detail`) checked against Diary
+  guards, a strict visibly-printable Unicode allowlist (`L`/`M`/`N`/`P`/`S` + ASCII printable/newline,
+  rejecting all `Default_Ignorable_Code_Point`, variation selectors, Hangul fillers, and `Cf`/`Co`/`Cn`/
+  `Zl`/`Zp`/non-ASCII `Zs`), and a 2,048-character cap. Every approval UI surface renders `arguments` in
+  an unclamped, wrapping `<pre>` next to Approve/Deny. If arguments cannot be displayed in full, the call
+  is denied without opening a card; run logs and steps stay redacted.
+- **Unreadable preferences:** if an account's `account-preferences.json` exists but cannot be read or parsed,
+  the run fails closed with `web-search` and `storage-files` OFF.
+- **Full live re-check:** admin switch, per-tool `tool_policies` (fail-closed on store read errors),
+  Code policy, account `ToolPrefs`, storage switch, and search-service credential readiness are checked
+  before every tool call and re-checked after Approve before execution.
+- **On-demand tool loading (`find_tools`, decision 10b):** Each task run starts with only the small
+  `core` tool set (`get_current_time`, `read_project_file`) plus the built-in `find_tools` discovery
+  tool. `find_tools` searches by keyword (name/description) strictly over that run's resolved allowlist
+  re-filtered through the live policy snapshot (never Diary, never write/unlisted tools, never
+  `prefs.off` boxes, never `web-search`/`storage-files` when `account-preferences.json` is unreadable;
+  empty, wildcard, Diary, and non-printable queries return 0 matches). Matched tools are appended to
+  the active tool list for the remainder of the run (preserving Seam 3 prompt-prefix order), and every
+  call to an added tool still goes through the full live policy check, printable-text approval card,
+  and post-approve re-check.
+- **Diary isolation:** Diary tools, Diary spaces/projects, and Diary/Brain paths remain unreachable using
+  the shared tool-bridge guards (`chat_graph::is_diary_tool`, `chat_graph::is_diary_space`,
+  `chat_prepare::retrieval::diary_project`, `brain_path_deny::brain_path_refusal`,
+  `storage_tools_call::answer` `corpus_root` skip).
+- **Rollback note:** `agent_admin.task_tools_enabled` is an additive column (keeping `SCHEMA = 4`).
+  Rolling back to an older binary and then rolling forward again preserves the stored column value; if
+  the intent of a rollback is to keep task tools disabled, set `PUT /api/admin/agents {"taskToolsEnabled": false}`
+  explicitly during rollback/rollforward.

@@ -8,11 +8,32 @@ const { createToolboxes } = require('./toolboxes.cjs');
 
 const tmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-scope-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
+test('shared parity table (Node + Rust): space, chatId and tool vectors (#4222)', () => {
+  const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/diary-scope-parity.v1.vectors.json'), 'utf8'));
+  assert.ok(vectors.space.length >= 50, `expected full space table, got ${vectors.space.length}`);
+  for (const { input, want } of vectors.space) {
+    assert.equal(scope.isDiarySpace(input), want, `space ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: input }), want, `isDiaryScope(space) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.chatId) {
+    assert.equal(scope.isDiaryChatId(input), want, `chatId ${JSON.stringify(input)}`);
+    assert.equal(scope.isDiaryScope({ spaceId: 'free', chatId: input }), want, `isDiaryScope(chatId) ${JSON.stringify(input)}`);
+  }
+  for (const { input, want } of vectors.tool) {
+    assert.equal(scope.isDiaryTool(input), want, `tool ${JSON.stringify(input)}`);
+  }
+  for (const bad of [null, undefined, 7, {}, []]) {
+    assert.equal(scope.isDiarySpace(bad), false, `non-string space ${JSON.stringify(bad)}`);
+    assert.equal(scope.isDiaryChatId(bad), false, `non-string chatId ${JSON.stringify(bad)}`);
+  }
+});
+
 test('isDiaryScope: the space, the Diary project by either name, or a diary chat id', () => {
   const { PROJECT_ID } = require('./diary-extras.cjs');
-  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
+  for (const yes of [{ spaceId: 'diary' }, { spaceId: 'diary-extras' }, { spaceId: 'Diary' }, { spaceId: 'DIARY' }, { spaceId: 'Diary-notes' },
+    { spaceId: '  Diary-notes  ' }, { spaceId: '\uFEFFDiary' }, { spaceId: 'D\u0130ARY' }, { projectId: PROJECT_ID }, { projectId: 'cowork-chat-context-diary-x' },
     { projectId: 'cowork-chat-context-DIARY_x' }, { spaceId: 'free', chatId: 'diary-abc' }, { chatId: 'Diary_abc' }]) assert.equal(scope.isDiaryScope(yes), true, JSON.stringify(yes));
-  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
+  for (const no of [{}, { spaceId: 'free', chatId: 'chat-1' }, { spaceId: 'work-notes', chatId: 'chat-1' }, { spaceId: 'free', chatId: 'diaries-1' }, { projectId: 'cowork-chat-context-diaries-x' },
     { projectId: 'cowork-chat-context-chat-1' }, { projectId: 'p-diary' }, { spaceId: 7, chatId: null, projectId: 3 }]) assert.equal(scope.isDiaryScope(no), false, JSON.stringify(no));
 });
 
@@ -71,4 +92,38 @@ test('a Diary tool run with no chat id is marked under the space, or under no ke
   await run(null);
   assert.equal(await touched({}), true, 'a call with no key at all');
   assert.equal(await scope.diaryTouched({ workspace: {}, history: [], chatId: 'chat-9' }), true, 'no folder to read the mark from fails closed');
+});
+
+test('invisible strip matches full Unicode Default_Ignorable_Code_Point over every scalar value (#4249)', () => {
+  const re = /^\p{Default_Ignorable_Code_Point}$/u;
+  let stripped = 0;
+  for (let cp = 0; cp <= 0x10FFFF; cp++) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const ch = String.fromCodePoint(cp);
+    const want = re.test(ch);
+    const got = scope.normaliseDiaryId(`d${ch}iary`) === 'diary';
+    assert.equal(got, want, `U+${cp.toString(16).toUpperCase()}`);
+    if (got) stripped++;
+  }
+  assert.equal(stripped, 4174, 'exact Default_Ignorable_Code_Point count');
+});
+
+test('tools-mode.cjs routes diary_ checks through shared isDiaryTool helper (#4249)', () => {
+  const tm = require('./tools-mode.cjs');
+  const variants = [
+    'Diary_search',
+    '\u202Adiary_read',
+    '\u2066diary_search',
+    'D\uFE0Fiary_read',
+    '\u061Cdiary_read',
+    '\u{E0001}diary_search',
+    '\u3164diary_read',
+    '\u17B4diary_read',
+    'mcp__noevia_diary__search',
+  ];
+  for (const name of variants) {
+    assert.equal(tm.webOpenOnNode('auto', 'tell me more', ['search the web for news', { tool: name }], false, () => 'public'), false, `webOpenOnNode stops on ${JSON.stringify(name)}`);
+    assert.deepEqual(tm.carriedPublicBoxes({ history: [{ role: 'tool', name }], boxes: [] }), ['diary'], `carriedPublicBoxes marks diary for ${JSON.stringify(name)}`);
+  }
+  assert.equal(tm.webOpenOnNode('auto', 'tell me more', ['search the web for news', { tool: 'wikipedia_search' }], false, () => 'public'), true, 'control: public tool carries web');
 });

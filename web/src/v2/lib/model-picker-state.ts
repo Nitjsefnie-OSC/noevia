@@ -414,3 +414,26 @@ export function modelSupportsEffort(args: {
   }
   return args.reasoningMode !== 'off';
 }
+
+
+export type EffortLevel = 'default' | 'low' | 'high';
+
+const EFFORT_RANK: Record<EffortLevel, number> = { low: 0, default: 1, high: 2 };
+
+export function validEffortLevel(raw: unknown): EffortLevel {
+  return raw === 'low' || raw === 'high' || raw === 'default' ? raw : 'default';
+}
+
+export function effortRank(level: EffortLevel): number {
+  return EFFORT_RANK[level];
+}
+
+/** True when `level` is within the admin-configured allowed maximum (`low < default/Auto < high`). */
+export function effortAllowed(level: EffortLevel, maxEffort: EffortLevel): boolean {
+  return EFFORT_RANK[level] <= EFFORT_RANK[maxEffort];
+}
+
+/** Clamps `level` to at most `maxEffort`. */
+export function clampEffort(level: EffortLevel, maxEffort: EffortLevel): EffortLevel {
+  return EFFORT_RANK[level] > EFFORT_RANK[maxEffort] ? maxEffort : level;
+}

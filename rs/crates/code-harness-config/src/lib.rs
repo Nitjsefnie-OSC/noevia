@@ -860,6 +860,7 @@ pub fn cwd_pin_paths(harness: Option<&str>) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic, clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -1080,6 +1081,220 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_gate_asks_for_a_read_outside_the_workspace() {
+        // #4220: a plain read is only plain inside the working directory.
+        assert!(DSH_GATE.contains(
+            "if (NO_ASK.has(exec.name) && (!READ.has(exec.name) || readConfined(exec))) return next();"
+        ));
+        assert!(DSH_GATE.contains("const READ = new Set([\"read\",\"read_image\",\"glob\",\"grep\"]);"));
+        // Every variant keeps the confinement, so a read the person left on Ask still asks outside.
+        for denied in [["read_workspace"], ["read_outside_workspace"]] {
+            assert!(dsh_gate_for(&denied).contains("readConfined(exec)"));
+        }
+    }
+
+    /// Runs a gate with Node against a real directory tree (a link that leads out of the workspace
+    /// included) and a driver that asks it about calls. There is no skipping: without `node` the test
+    /// fails, so a green run always means the gate was run.
+    fn run_gate_in_node(name: &str, gate: &str, driver: &str) {
+        let node = ["node", "/usr/bin/node", "/usr/local/bin/node"]
+            .into_iter()
+            .find(|n| {
+                std::process::Command::new(n)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+            .unwrap_or_else(|| panic!("the {name} gate test needs `node` on the PATH and found none"));
+        let dir = std::env::temp_dir().join(format!(
+            "noevia-{name}-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gate.mjs"), gate).unwrap();
+        std::fs::write(dir.join("driver.mjs"), driver).unwrap();
+        let out = std::process::Command::new(node)
+            .arg("driver.mjs")
+            .arg(&dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success() && said.trim() == "ok",
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The DeepSeek gate, run: every read that can leave the workspace asks, a plain read inside does
+    /// not (#4220).
+    #[test]
+    fn the_deepseek_gate_run_in_node_asks_for_every_read_that_can_leave_the_workspace() {
+        run_gate_in_node("deepseek", DSH_GATE, DSH_GATE_DRIVER);
+    }
+
+    /// The pi gate, run: every read that pi would open outside the workspace asks, spelled any way pi
+    /// accepts (a leading `@`, a `file://` URL, `~`, a link), and one inside does not (#4226).
+    #[test]
+    fn the_pi_gate_run_in_node_asks_for_every_read_that_can_leave_the_workspace() {
+        run_gate_in_node("pi", PI_GATE, PI_GATE_DRIVER);
+    }
+
+    const DSH_GATE_DRIVER: &str = r##"
+import fs from 'node:fs';
+import path from 'node:path';
+import * as g from './gate.mjs';
+const root = fs.realpathSync(process.argv[2]);
+const ws = path.join(root, 'ws');
+fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
+fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
+fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+let handler;
+g.apply({ on: (_, fn) => { handler = fn; } });
+const run = async (name, args) => handler({ name, arguments: args, agent: { session: { header: { cwd: ws } } } }, async () => 'pass');
+const cases = [
+  ['read', { file_path: 'a.txt' }, 'pass'],
+  ['read', { file_path: path.join(ws, 'src', 'x') }, 'pass'],
+  ['read', { file_path: '/etc/hosts' }, 'ask'],
+  ['read', { file_path: '../outside/secret.txt' }, 'ask'],
+  ['read', { file_path: '~/x' }, 'ask'],
+  ['read', { file_path: 'out/x' }, 'ask'],
+  // The link is followed first, then `..` goes up from where it leads: text-folding would have called this inside.
+  ['read', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['read_image', { file_path: 'out/../secret.txt' }, 'ask'],
+  ['grep', { pattern: 'x', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: '*', path: 'out/..' }, 'ask'],
+  ['glob', { pattern: 'out/../*' }, 'ask'],
+  ['glob', { pattern: '{/etc,src}/*' }, 'ask'],
+  ['grep', { pattern: 'x', include: '../*' }, 'ask'],
+  ['grep', { pattern: '/etc/passwd' }, 'pass'],
+  ['grep', { pattern: 'x', path: 'src' }, 'pass'],
+  ['glob', { pattern: '**/*.js' }, 'pass'],
+  ['read', { file_path: 5 }, 'ask'],
+  ['write', { file_path: 'a.txt', content: 'x' }, 'ask'],
+  ['mystery', {}, 'ask'],
+  ['todo_write', {}, 'pass'],
+  // DeepSeek's file backend does not read `@` or `file:` as anything: they are file names under the workspace.
+  ['read', { file_path: '@/etc/passwd' }, 'pass'],
+  ['read', { file_path: 'file:///etc/passwd' }, 'pass'],
+];
+let bad = 0;
+for (const [name, args, want] of cases) {
+  const r = await run(name, args);
+  const got = r === 'pass' ? 'pass' : r.kind;
+  if (got !== want) { bad += 1; console.log('BAD', name, JSON.stringify(args), 'got', got, 'wanted', want); }
+}
+console.log(bad ? 'FAILED' : 'ok');
+"##;
+
+    /// pi's own spelling of a path (`utils/paths.js` in pi 0.87.0: a leading `@` is dropped, `~` is the home
+    /// directory, a `file://` URL is the file it names, unusual spaces are spaces) is what the gate must
+    /// judge. `..` is folded as text by pi, so the gate folds it as text too.
+    const PI_GATE_DRIVER: &str = r##"
+import fs from 'node:fs';
+import path from 'node:path';
+const root = fs.realpathSync(process.argv[2]);
+const ws = path.join(root, 'ws');
+fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+fs.mkdirSync(path.join(root, 'outside', 'inner'), { recursive: true });
+fs.writeFileSync(path.join(root, 'outside', 'secret.txt'), 'x');
+fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, 'out'));
+// Links planted under the other names pi's read tool tries when a file is missing (path-utils.js resolveReadPath).
+for (const name of ['a\u2019b', 'shot\u202fPM.d', 'e\u0301', 'e\u0301\u2019']) {
+  fs.symlinkSync(path.join(root, 'outside', 'inner'), path.join(ws, name));
+}
+process.chdir(ws);
+const g = await import('./gate.mjs');
+let handler;
+g.default({ on: (_, fn) => { handler = fn; } });
+const run = async (toolName, input) => {
+  let asked = false;
+  const ctx = { hasUI: true, ui: { confirm: async () => { asked = true; return false; }, input: async () => '' } };
+  const r = await handler({ toolName, toolCallId: 'c', input }, ctx);
+  return asked ? 'ask' : (r === undefined ? 'pass' : 'block');
+};
+const out = path.join(root, 'outside', 'secret.txt');
+const cases = [
+  ['read', { path: 'a.txt' }, 'pass'],
+  ['read', { path: 'src/x' }, 'pass'],
+  ['read', { path: path.join(ws, 'a.txt') }, 'pass'],
+  ['read', { path: '/etc/hosts' }, 'ask'],
+  ['read', { path: '../outside/secret.txt' }, 'ask'],
+  ['read', { path: '~/x' }, 'ask'],
+  ['read', { path: '~' }, 'ask'],
+  ['read', { path: 'out/x' }, 'ask'],
+  // pi folds a `..` as text before it opens anything, so this is the workspace's own file; the gate agrees.
+  ['read', { path: 'out/../a.txt' }, 'pass'],
+  // A leading @ is dropped by pi.
+  ['read', { path: '@/etc/passwd' }, 'ask'],
+  ['read', { path: '@' + out }, 'ask'],
+  ['read', { path: '@../outside/secret.txt' }, 'ask'],
+  ['read', { path: '@~/x' }, 'ask'],
+  ['read', { path: '@out/x' }, 'ask'],
+  ['read', { path: '@a.txt' }, 'pass'],
+  ['read', { path: '@src/x' }, 'pass'],
+  // Only one @ is dropped: the rest is a file name under the workspace.
+  ['read', { path: '@@/etc/passwd' }, 'pass'],
+  // A file:// URL is the file it names, percent-decoded.
+  ['read', { path: 'file:///etc/passwd' }, 'ask'],
+  ['read', { path: 'file://localhost/etc/passwd' }, 'ask'],
+  ['read', { path: 'file:///%65tc/passwd' }, 'ask'],
+  ['read', { path: '@file:///etc/passwd' }, 'ask'],
+  ['read', { path: 'file://' + out }, 'ask'],
+  ['read', { path: 'file://' + ws + '/%2e%2e/outside/secret.txt' }, 'ask'],
+  ['read', { path: 'file://' + ws + '/out/x' }, 'ask'],
+  ['read', { path: 'file://' + path.join(ws, 'a.txt') }, 'pass'],
+  ['read', { path: 'file://' + ws + '/src/%61.txt' }, 'pass'],
+  // A URL that cannot be turned into a path (encoded slash, a host) is not told, so it asks.
+  ['read', { path: 'file:///%2Fetc%2Fpasswd' }, 'ask'],
+  ['read', { path: 'file://example.com/etc/passwd' }, 'ask'],
+  ['read', { path: 'file://' }, 'ask'],
+  // pi's test for a URL is case-sensitive: this is a file name.
+  ['read', { path: 'FILE:///etc/passwd' }, 'pass'],
+  // Unusual spaces are spaces to pi, and a file name after that.
+  ['read', { path: '\u00a0/etc/passwd' }, 'pass'],
+  ['read', { path: '\u3000@/etc/passwd' }, 'pass'],
+  // pi opens the first of these that exists: the plain name, then ' AM.'/' PM.' with a narrow no-break space,
+  // NFD, the curly apostrophe, NFD with the curly apostrophe. A link under any of them leads out.
+  ['read', { path: "a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'file://' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: '@' + ws + "/a'b/secret.txt" }, 'ask'],
+  ['read', { path: 'shot PM.d/secret.txt' }, 'ask'],
+  ['read', { path: '\u00e9/secret.txt' }, 'ask'],
+  ['read', { path: "\u00e9'/secret.txt" }, 'ask'],
+  ['read', { path: "e\u0301'/secret.txt" }, 'ask'],
+  ['read', { path: "a'c/x" }, 'pass'],
+  ['read', { path: 'shot PM.dd/x' }, 'pass'],
+  ['read', { path: "src/it's.txt" }, 'pass'],
+  ['grep', { pattern: 'x', path: '@/etc' }, 'ask'],
+  ['find', { pattern: '*', path: 'file:///etc' }, 'ask'],
+  ['ls', { path: '@' + root }, 'ask'],
+  ['ls', { path: '@src' }, 'pass'],
+  ['grep', { pattern: 'x', path: 'src' }, 'pass'],
+  ['find', { pattern: '/etc/*' }, 'ask'],
+  ['find', { pattern: '../*' }, 'ask'],
+  ['read', { path: 5 }, 'ask'],
+  ['write', { path: 'a.txt', content: 'x' }, 'ask'],
+  ['bash', { command: 'ls' }, 'ask'],
+  ['mystery', {}, 'ask'],
+];
+let bad = 0;
+for (const [name, args, want] of cases) {
+  const got = await run(name, args);
+  if (got !== want) { bad += 1; console.log('BAD', name, JSON.stringify(args), 'got', got, 'wanted', want); }
+}
+console.log(bad ? 'FAILED' : 'ok');
+"##;
+
+    #[test]
     fn deepseek_gate_is_left_alone_unless_a_read_is_never() {
         // Commands, edits and the network already ask in its gate.
         assert_eq!(
@@ -1093,12 +1308,8 @@ mod tests {
                 gate.contains("const NO_ASK = new Set([\"todo_write\",\"get_goal\"]);"),
                 "{gate}"
             );
-            for tool in ["read", "read_image", "glob", "grep"] {
-                assert!(
-                    !gate.contains(&format!("\"{tool}\"")),
-                    "{tool} still skips asking"
-                );
-            }
+            // The read tools stay named in the gate (its confinement list) but no longer skip asking.
+            assert!(!gate.contains("const NO_ASK = new Set([\"read\""), "{gate}");
             assert_ne!(
                 pinned_with("deepseek", &denied),
                 pinned_with("deepseek", &[])

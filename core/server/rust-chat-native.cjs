@@ -562,6 +562,7 @@ function preparedTurn(t) {
     type: 'prepared', v: PREPARED_VERSION,
     // When this process began the turn (Date.now()): the reply's time to first token counts from it.
     startedAt: t.startedAt,
+    ...(typeof t.timeZone === 'string' && t.timeZone ? { timeZone: t.timeZone } : {}),
     model: t.model, role: t.role || null, auto: t.auto === true,
     // Who chose the role (system-one-router.cjs routeSource): the native front uses its own pick only for the two
     // decision_model_* sources. Text-free.
@@ -831,7 +832,19 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     }
     const title = text(body?.title, 400);
     if (!title) return json(res, 400, { error: 'title is required.' });
-    try { chatTitles.save(list, chat, title, first); } catch { /* the client saves it too */ }
+    // #3546: await async title persistence (bounded to 2 s, matching Rust TITLE_SAVE_WAIT) before
+    // answering 204 so a reload right after stream close reads the persisted title.
+    try {
+      const saveFn = typeof chatTitles.saveAsync === 'function' ? chatTitles.saveAsync : chatTitles.save;
+      const pending = saveFn(list, chat, title, first);
+      if (pending && typeof pending.then === 'function') {
+        let timer;
+        await Promise.race([
+          pending.catch(() => undefined),
+          new Promise((resolve) => { timer = setTimeout(resolve, 2000); timer.unref?.(); }),
+        ]).finally(() => clearTimeout(timer));
+      }
+    } catch { /* the client saves it too */ }
     return noContent(res);
   }
   // The skill bridges: a list of {file, hash, name} as the prepared frame carries them, or null.
@@ -1134,8 +1147,9 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           const outcome = { failed: false };
           let out;
           try {
+            const turnTimeZone = typeof body.timeZone === 'string' && body.timeZone.trim() && body.timeZone.trim().length <= 64 ? body.timeZone.trim() : null;
             out = await executeToolCall(project, name, args, allowed, signal, outcome,
-              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}) });
+              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}), ...(turnTimeZone ? { timeZone: turnTimeZone } : {}) });
           } finally { fence?.started(); }
           const reply = { text: String(out ?? ''), failed: outcome.failed === true };
           // Refused at its outbound write (a closed fence): not run, so not counted (chat.cjs).

@@ -70,9 +70,10 @@ pub fn route(turn: &RouteTurn<'_>) -> Route {
     let effort = if effort::valid_effort(project_effort) {
         resolved_effort
     } else {
-        effort::effort_for_route(
+        effort::effort_for_route_with_message(
             resolved_effort,
             turn.routed_role.filter(|_| turn.wants_auto),
+            turn.message,
         )
     };
     let on_engine = || {
@@ -80,9 +81,12 @@ pub fn route(turn: &RouteTurn<'_>) -> Route {
             && effort::local_engine(turn.provider, &turn.engine))
             || turn.provider.get("machine").truthy()
     };
-    let thinking_off =
-        effort::fast_route_thinking_off(turn.wants_auto, turn.routed_role, project_effort)
-            && on_engine();
+    let thinking_off = effort::fast_route_thinking_off_for_message(
+        turn.wants_auto,
+        turn.routed_role,
+        project_effort,
+        turn.message,
+    ) && on_engine();
     let sampling_auto = sampling_auto_enabled(turn.sampling_presets);
     let sampling = sampling::select(
         turn.routed_role,

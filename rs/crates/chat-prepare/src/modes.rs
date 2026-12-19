@@ -465,10 +465,12 @@ impl<'a> Modes<'a> {
             && strict_eq(&prop(&self.row, "id")?, &id)
             && cloud_model(&cloud, "smart")?.truthy();
         let space = self.t.space_id.as_str();
-        self.hard_local = space.is_some_and(is_diary_head)
-            || self.t.chat_id.as_str().is_some_and(|c| {
-                is_diary_head(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_'))
-            })
+        self.hard_local = space.is_some_and(crate::retrieval::is_diary_space)
+            || self
+                .t
+                .chat_id
+                .as_str()
+                .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
             || (self.t.project.truthy()
                 && self.t.project.get("id").as_str() == Some(self.t.diary_project_id))
             || has_diary_content(self.t.history)?;
@@ -680,16 +682,8 @@ pub fn cloud_model(cloud: &JValue, role: &str) -> Result<JValue, Halt> {
     Ok(JValue::from(""))
 }
 
-/// Whether `s` starts with "diary" in any case: `diary-scope.cjs` `isDiaryScope`'s rule for a space, `/^diary/i` (and, with a
-/// `-` or `_` after it, for a chat id, `/^diary[-_]/i`).
-fn is_diary_head(s: &str) -> bool {
-    s.as_bytes()
-        .get(..5)
-        .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
-}
-
-/// `hasDiaryContent(history)`: a Diary tool's result in the history (`/^diary[_-]/i`, whose
-/// case folding without the `u` flag never maps a non-ASCII letter to an ASCII one). `String()`
+/// `hasDiaryContent(history)`: a Diary tool's result in the history (via the shared
+/// `policy_leaves::diary_scope::is_diary_tool` normaliser, noevia#4249). `String()`
 /// of a name with its own `toString` throws.
 pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
     let JValue::Arr(items) = history else {
@@ -706,9 +700,7 @@ pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
         } else {
             String::new()
         };
-        let b = name.as_bytes();
-        let head = b.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(b"diary"));
-        if head && matches!(b.get(5), Some(b'_' | b'-')) {
+        if policy_leaves::diary_scope::is_diary_tool(&name) {
             return Ok(true);
         }
     }

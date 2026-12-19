@@ -40,6 +40,7 @@ fn tool(name: &str, description: &str) -> Tool {
         truthy: 0,
         any_props: true,
         required: Vec::new(),
+        connector_rank: None,
     }
 }
 

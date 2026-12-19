@@ -52,7 +52,7 @@ use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
-use stream::StreamEnd;
+use stream::{RepetitionSource, StreamEnd};
 pub use text::*;
 
 /// State the executor keeps per process, as Node keeps it per module (see rust-chat-native.cjs).
@@ -335,6 +335,8 @@ struct Rounds {
     tools_off: bool,
     final_pass: bool,
     announced_retried: bool,
+    /// #3567: one retry per reply when the model echoes the user's message word for word.
+    echo_retried: bool,
     paused: bool,
     applied: Vec<(String, Option<String>)>,
     gathered: Vec<String>,
@@ -629,6 +631,7 @@ impl<H: Host> Turn<'_, H> {
         let tool = self.p.gate_tool.as_deref()?;
         (!s.prefetched
             && !s.tools_off
+            && !s.echo_retried
             && round == 0
             && s.tools
                 .iter()
@@ -644,6 +647,7 @@ impl<H: Host> Turn<'_, H> {
                 narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -676,6 +680,7 @@ impl<H: Host> Turn<'_, H> {
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
+        crate::identity::sync_capability_in_body(&mut body);
         body
     }
 
@@ -721,6 +726,7 @@ impl<H: Host> Turn<'_, H> {
             tools_off: false,
             final_pass: false,
             announced_retried: false,
+            echo_retried: false,
             paused: false,
             applied: Vec::new(),
             gathered: Vec::new(),
@@ -901,8 +907,9 @@ impl<H: Host> Turn<'_, H> {
                 Err(e) => {
                     if !host.left() {
                         host.emit(&unreachable(&e));
+                        return Ended::Error;
                     }
-                    break;
+                    return Ended::Left;
                 }
             };
             // #1002: the engine refused the tools for the model's template: once more without them.
@@ -930,8 +937,9 @@ impl<H: Host> Turn<'_, H> {
                     Err(e) => {
                         if !host.left() {
                             host.emit(&unreachable(&e));
+                            return Ended::Error;
                         }
-                        break;
+                        return Ended::Left;
                     }
                 };
                 // #1015: remembered only when dropping the tools is what fixed it.
@@ -973,7 +981,7 @@ impl<H: Host> Turn<'_, H> {
                             .into_event(),
                     );
                 }
-                break;
+                return Ended::Error;
             };
             let mut current = Round::new(started);
             match self
@@ -1009,10 +1017,17 @@ impl<H: Host> Turn<'_, H> {
                 // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
                 // error (so detached/Diary turns are not saved as complete and no title is generated),
                 // and return Ended::Error without running retries/needs_final or close().
-                StreamEnd::Repetition => {
+                StreamEnd::Repetition(source) => {
                     self.settle_markup(&mut current);
-                    current.content = crate::repetition::trim_repeated_tail(&current.content);
-                    current.has_content = js::has_text(&current.content);
+                    let source_tag = match source {
+                        RepetitionSource::Content => {
+                            current.content =
+                                crate::repetition::trim_repeated_content_tail(&current.content);
+                            current.has_content = js::has_text(&current.content);
+                            "content"
+                        }
+                        RepetitionSource::Reasoning => "reasoning",
+                    };
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -1029,13 +1044,15 @@ impl<H: Host> Turn<'_, H> {
                             ],
                         ));
                     }
-                    host.emit(&event(
-                        "error",
-                        vec![
-                            ("text", js::s(REPETITION_STOP_WARNING)),
-                            ("code", js::s("repetition_loop")),
-                        ],
-                    ));
+                    let mut fields = vec![
+                        ("text", js::s(REPETITION_STOP_WARNING)),
+                        ("code", js::s("repetition_loop")),
+                        ("repetitionSource", js::s(source_tag)),
+                    ];
+                    if source == RepetitionSource::Content {
+                        fields.push(("trimmedContent", js::s(current.content.clone())));
+                    }
+                    host.emit(&event("error", fields));
                     return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,
@@ -1063,26 +1080,29 @@ impl<H: Host> Turn<'_, H> {
                         text
                     };
                     host.emit(&event("error", vec![("text", js::s(notice))]));
-                    s.last = current;
-                    break;
+                    return Ended::Error;
                 }
             }
             if !current.saw_anything && !current.finish_reason_length {
+                // #4031 r3: match chat.cjs:2686 — never re-attach tools on a final_pass fallback.
                 // #4108: if an empty forced answer armed self.markup on a round whose fallback
                 // re-offers tools, disarm it so fallback is not guarded while tools are active.
-                let fallback_tools = self.offers_tools(&s).then_some(s.tools.as_slice());
+                let fallback_tools =
+                    (!s.final_pass && self.offers_tools(&s)).then_some(s.tools.as_slice());
                 if fallback_tools.is_some() {
                     self.markup = None;
                 }
-                // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
-                // on the final pass too, as there).
-                let forced = self.forced(&s, round);
-                self.fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
-                    .await;
+                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
+                if self
+                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .await
+                {
+                    return Ended::Error;
+                }
             }
             let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
-            s.spent_chars += js::len(&current.reasoning) as u64;
+            s.spent_chars = s.spent_chars.saturating_add(current.budget_reasoning_chars);
             if let Some(first) = current.first_token_ms {
                 self.stages.add(&format!("round{round}.first"), first);
             }
@@ -1216,6 +1236,32 @@ impl<H: Host> Turn<'_, H> {
                 }
                 self.exchange.tool_offset += next_offset(&current.tool_calls);
                 current.tool_calls.clear();
+            }
+            // #3567: never return a reply that repeats the user's message word for word (seen on
+            // Auto after a decision-model timeout). Move the echoed stream into narration, ask once
+            // for a direct answer, and if the retry still echoes, replace it with a plain retry notice.
+            if current.tool_calls.is_empty()
+                && current.saw_anything
+                && !host.left()
+                && crate::echo::is_user_message_echo(&current.content, &p.message)
+            {
+                host.emit(&event(
+                    "preamble",
+                    vec![("text", js::s(current.content.clone()))],
+                ));
+                if !s.echo_retried {
+                    s.echo_retried = true;
+                    with_user_note(&mut s.messages, crate::echo::ECHO_RETRY_NOTE);
+                    s.changed = true;
+                    s.last = Round::new(host.now_ms());
+                    continue;
+                }
+                let note = crate::echo::ECHO_FALLBACK_NOTE.to_string();
+                host.emit(&event("delta", vec![("text", js::s(note.clone()))]));
+                current.content = note;
+                current.has_content = true;
+                s.last = current;
+                break;
             }
             let calls = current.tool_calls.len();
             if calls > 0 {

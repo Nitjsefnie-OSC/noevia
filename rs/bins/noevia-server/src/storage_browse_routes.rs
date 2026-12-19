@@ -199,6 +199,9 @@ pub async fn serve(
     let Some(program) = app.storage_child.clone() else {
         return unavailable();
     };
+    let diary_tainted =
+        crate::hermes_diary_bridge::diary_egress_tainted(app, id.user.id.as_str()).await;
+    let egress_source = Arc::clone(&app.egress_source);
     let data_dir = app.config.data_dir.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = CancelOnDrop(Arc::clone(&cancelled));
@@ -244,6 +247,14 @@ pub async fn serve(
             if !protocol::endpoint_approved(&connection.base_url, admin, &members) {
                 return failure_reply(400, &Failure::new(400, protocol::ENDPOINT_REFUSAL));
             }
+            // R5-1: Diary-tainted tenant cannot reach external connected storage via ChildTransport.
+            if !crate::egress::url_allowed_for_source(
+                &egress_source,
+                Some(id.user.id.as_str()),
+                &connection.base_url,
+            ) {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
         }
         let units = match requested {
             Ok(units) => units,
@@ -257,7 +268,8 @@ pub async fn serve(
             program,
             &[server_storage_reads::transport::CHILD_ARG],
             &cancelled,
-        );
+        )
+        .with_external_egress(!diary_tainted);
         match protocol::execute(connection, &units, operation, &mut transport) {
             Ok(body) => {
                 let body = if operation == protocol::Operation::List {

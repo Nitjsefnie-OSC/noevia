@@ -26,7 +26,7 @@ const SIDECAR_MODEL_DELETE_REASON: &str =
     "A running sidecar (embedding or reranking) depends on this model — not deleted";
 const PRESETS_BUSY: &str = "Models are busy, so nothing was changed. Try again shortly.";
 const NOT_CONFIRMED: &str = "Could not confirm this is not a system model. Try again.";
-const GATE_CODES: [&str; 11] = [
+const GATE_CODES: [&str; 12] = [
     "inference_queue_full",
     "inference_queue_timeout",
     "engine_unavailable",
@@ -38,6 +38,7 @@ const GATE_CODES: [&str; 11] = [
     "model_not_found",
     "admin_required",
     "maintenance_held",
+    "automated_load_denied",
 ];
 const ENGINE_WAIT: Duration = Duration::from_secs(60);
 

@@ -503,7 +503,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus BROWSER (held until the exfiltration test clears it, #3754); CLI_SIGN_IN released at the L40 GO" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus BROWSER (#3754) and WEB_SUPERVISOR_RUST (#4205, held until live canary + owner GO); CLI_SIGN_IN released at the L40 GO" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE NOEVIA_WEB_SUPERVISOR_RUST " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -1935,6 +1935,83 @@ printf 'NOEVIA_RUST_INFERENCE_BUDGET=1\n' >>"$A/config/.env"; run env DRY=1 bash
 check "#3504: with the native budget on, switch.sh plans BUDGET_AUTO=shadow (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_BUDGET_AUTO=\[shadow\]" <<<"$out"'
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_BUDGET_AUTO on -
 check "#3504: a value outside shadow|1 is refused" '[ $rc != 0 ] && ! grep -q "^DRY: compose resolves web NOEVIA_RUST_BUDGET_AUTO" <<<"$out"'
+
+# noevia#4205: NOEVIA_WEB_SUPERVISOR_RUST is declared as a supervisor switch (^1$) and held until owner GO.
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST has its ^1$ supervisor row once and is held in held-switches.txt" \
+  '[ "$(grep -cxF "NOEVIA_WEB_SUPERVISOR_RUST ^1\$ supervisor" "$kit/web-switches.txt")" = 1 ] && grep -qx NOEVIA_WEB_SUPERVISOR_RUST "$kit/held-switches.txt"'
+
+# noevia#4317 H2: switch.sh enforces check-web-nonroot.sh by default (10001), fails closed on root, and logs loud WARN on CHECK_WEB_NONROOT=0.
+setup nr_pass
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh passes by default (10001:10001) even when NOEVIA_WEB_UID is omitted from kit.conf" \
+  '[ $rc = 0 ] && grep -q "^switch=verified " <<<"$out"'
+
+setup nr_fail_root
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh fails closed and restores when web runs as root (0:0)" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+
+setup nr_fail_ps
+printf '1 0 0 0 0 docker-init\n10 0 0 0 0 node\n' >"$FAKE/c/cowork-web-1/ps"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: switch.sh fails closed when ps shows root node process" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out"'
+
+setup nr_optout
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" CHECK_WEB_NONROOT=0 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 H2: explicit CHECK_WEB_NONROOT=0 opt-out logs loud WARN and exits 3 (verified_with_warnings)" \
+  '[ $rc = 3 ] && grep -q "WARN web_nonroot_check_skipped" <<<"$out" && grep -q "^switch=verified_with_warnings " <<<"$out"'
+
+# noevia#4317 Phase 2 (H4): switch.sh WEB_HARDENING_MODE=reduced-root (explicit opt-in, fail-closed, no silent fallback)
+setup nr_rr_pass
+printf 'WEB_HARDENING_MODE=reduced-root\n' >>"$K/kit.conf"
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh passes with explicit WEB_HARDENING_MODE=reduced-root and CapEff=0x0b" \
+  '[ $rc = 0 ] && grep -q "^switch=verified " <<<"$out"'
+
+setup nr_rr_fail_extra_cap
+printf 'WEB_HARDENING_MODE=reduced-root\n' >>"$K/kit.conf"
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER SETUID \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh reduced-root fails closed and restores on extra cap (SETUID)" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+
+setup nr_rr_no_silent_fallback
+printf '0:0\n' >"$FAKE/c/cowork-web-1/User"
+printf 'ALL \n' >"$FAKE/c/cowork-web-1/CapDrop"
+printf 'CHOWN DAC_OVERRIDE FOWNER \n' >"$FAKE/c/cowork-web-1/CapAdd"
+printf 'no-new-privileges:true \n' >"$FAKE/c/cowork-web-1/SecurityOpt"
+printf 'bash /app/web-supervisor.sh --require-hardened --root b \n' >"$FAKE/c/cowork-web-1/Cmd"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#4317 Phase 2: switch.sh refuses silent fallback to reduced-root without WEB_HARDENING_MODE=reduced-root" \
+  '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out"'
 
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

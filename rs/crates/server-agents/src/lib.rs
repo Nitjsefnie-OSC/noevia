@@ -11,6 +11,13 @@
 //!
 //! [`brief`]: the daily brief's strict JSON check (reject, never repair) and its facts-only fallback.
 pub mod brief;
+pub mod memory_identity;
+pub mod waiting_room;
+pub use memory_identity::{
+    MemoryStoreError, NightConsolidationCommit, StoredLearnedTraitRow, StoredLiminalRow,
+    StoredMemoryMeta, StoredMemorySnapshot, StoredMemoryTierRow, StoredSelfBeliefRow,
+    TraitDecisionOutcome,
+};
 
 use rand_core::RngCore;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -105,6 +112,8 @@ pub enum Refusal {
     Cap,
     /// The run names a channel that does not exist (deleted meanwhile).
     ChannelGone,
+    /// Task tools are turned off by the administrator (checked atomically inside admission).
+    TaskToolsDisabled,
 }
 
 impl Refusal {
@@ -115,9 +124,19 @@ impl Refusal {
             Refusal::Cap => "cap",
             Refusal::NotAllowed => "not_allowed",
             Refusal::ChannelGone => "channel_missing",
+            Refusal::TaskToolsDisabled => "task_tools_disabled",
         }
     }
 }
+
+pub const DEFAULT_QUIET_START_HOUR: u8 = 22;
+pub const DEFAULT_QUIET_END_HOUR: u8 = 7;
+pub const DEFAULT_MAX_PROACTIVE_PER_DAY: u8 = 3;
+pub const DEFAULT_MIN_PROACTIVE_GAP_SECS: i64 = 7_200;
+pub const DEFAULT_QUIET_START_MIN: u16 = 1_350; // 22:30 local
+pub const DEFAULT_QUIET_END_MIN: u16 = 480; // 08:00 local
+pub const DEFAULT_WAITING_FADE_HOURS: u16 = 72;
+pub const DEFAULT_MAX_PROMISES: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -125,6 +144,23 @@ pub struct Settings {
     pub full_auto: bool,
     pub daily_token_cap: i64,
     pub max_run_secs: i64,
+    /// Owner-configured quiet-hours start (0..=23 local hour; half-open `[start, end)`).
+    /// When `quiet_start_hour == quiet_end_hour`, quiet-hours deferral is disabled.
+    pub quiet_start_hour: u8,
+    /// Owner-configured quiet-hours end (0..=23 local hour; exclusive).
+    pub quiet_end_hour: u8,
+    /// Wave 4 Mechanic 3: max non-urgent proactive interruptions per rolling 24h (`1..=24`, default `3`).
+    pub max_proactive_per_day: u8,
+    /// Wave 4 Mechanic 3: min gap in seconds between proactive interruptions (`60..=86400`, default `7200`).
+    pub min_proactive_gap_secs: i64,
+    /// Wave 4 Mechanic 3: quiet-hours start in local minutes since midnight (`0..=1439`, default `1350` = 22:30).
+    pub quiet_start_min: u16,
+    /// Wave 4 Mechanic 3: quiet-hours end in local minutes since midnight (`0..=1439`, default `480` = 08:00).
+    pub quiet_end_min: u16,
+    /// Wave 4 Mechanic 3: hours before untouched Waiting Room items auto-fade (`1..=720`, default `72`).
+    pub waiting_fade_hours: u16,
+    /// Wave 4 Mechanic 3: separate cognitive promise cap (`1..=10`, default `4`).
+    pub max_promises: u8,
 }
 
 impl Default for Settings {
@@ -134,6 +170,33 @@ impl Default for Settings {
             full_auto: false,
             daily_token_cap: DEFAULT_DAILY_TOKEN_CAP,
             max_run_secs: DEFAULT_MAX_RUN_SECS,
+            quiet_start_hour: DEFAULT_QUIET_START_HOUR,
+            quiet_end_hour: DEFAULT_QUIET_END_HOUR,
+            max_proactive_per_day: DEFAULT_MAX_PROACTIVE_PER_DAY,
+            min_proactive_gap_secs: DEFAULT_MIN_PROACTIVE_GAP_SECS,
+            quiet_start_min: DEFAULT_QUIET_START_MIN,
+            quiet_end_min: DEFAULT_QUIET_END_MIN,
+            waiting_fade_hours: DEFAULT_WAITING_FADE_HOURS,
+            max_promises: DEFAULT_MAX_PROMISES,
+        }
+    }
+}
+
+impl Settings {
+    /// Returns `true` when `local_hour` (0..=23) falls inside the owner's configured half-open
+    /// quiet-hours window `[quiet_start_hour, quiet_end_hour)`. Equal start/end disables deferral.
+    #[must_use]
+    pub fn is_quiet_hour(&self, local_hour: u8) -> bool {
+        let h = local_hour % 24;
+        let start = self.quiet_start_hour % 24;
+        let end = self.quiet_end_hour % 24;
+        if start == end {
+            return false;
+        }
+        if start > end {
+            h >= start || h < end
+        } else {
+            h >= start && h < end
         }
     }
 }
@@ -143,15 +206,20 @@ pub struct Admin {
     pub enabled: bool,
     pub global_token_cap: i64,
     pub allowed_users: Vec<String>,
+    /// Admin switch (default ON per owner decision on #4245; admin can disable): whether
+    /// free-text task runs receive governed chat tool schemas and execute tool calls (noevia#4238).
+    pub task_tools_enabled: bool,
 }
 
 impl Default for Admin {
-    /// Off for everybody until an administrator turns it on and names the accounts.
+    /// Off for everybody until an administrator turns it on and names the accounts; governed task
+    /// tools default ON once an account is allowed.
     fn default() -> Self {
         Admin {
             enabled: false,
             global_token_cap: DEFAULT_GLOBAL_TOKEN_CAP,
             allowed_users: Vec::new(),
+            task_tools_enabled: true,
         }
     }
 }
@@ -163,6 +231,7 @@ impl Admin {
     pub fn json(&self) -> Value {
         json!({
             "enabled": self.enabled,
+            "taskToolsEnabled": self.task_tools_enabled,
             "maxConcurrentRuns": 1,
             "globalTokenCapPerDay": self.global_token_cap,
             "allowedUsers": self.allowed_users,
@@ -351,7 +420,7 @@ CREATE TABLE IF NOT EXISTS agent_settings(
   full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_admin(
   id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
-  allowed_users TEXT NOT NULL);
+  allowed_users TEXT NOT NULL, task_tools_enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS agent_channels(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
   project_id TEXT NOT NULL DEFAULT '', memory_namespace TEXT NOT NULL DEFAULT '',
@@ -446,6 +515,7 @@ impl Store {
                 migrate_agent_channels_v3(&tx)?;
                 tx.pragma_update(None, "user_version", SCHEMA)?;
             }
+            ensure_agent_admin_task_tools(&tx)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -483,6 +553,16 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // An unfinished run whose channel is gone is cancelled, never kept or resumed.
+            let orphaned_ids: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT user_id, id FROM runs WHERE state IN {ACTIVE} \
+                     AND channel NOT IN ('brief','tasks') \
+                     AND NOT EXISTS(SELECT 1 FROM agent_channels c \
+                     WHERE c.user_id=runs.user_id AND lower(c.name)=lower(runs.channel))"
+                ))?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
             let orphaned = tx.execute(
                 &format!(
                     "UPDATE runs SET state='cancelled', error_code='channel-deleted', ended_at=?1, \
@@ -492,7 +572,10 @@ impl Store {
                 ),
                 [now],
             )?;
-            let active: Vec<(String, String, bool, bool, i64)> = {
+            for (u, rid) in &orphaned_ids {
+                expire_run_approvals_in(&tx, u, rid)?;
+            }
+            let active: Vec<(String, String, bool, bool, i64, String)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
                      (r.tool_calls > 0 OR EXISTS( \
@@ -500,7 +583,7 @@ impl Store {
                          WHERE e.run_id = r.id AND e.user_id = r.user_id \
                            AND e.event IN ('tool.started', 'tool.completed') \
                      )) AS had_tool, \
-                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at \
+                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at, r.trig \
                      FROM runs r WHERE r.state IN {ACTIVE}"
                 ))?;
                 let rows = stmt.query_map([], |r| {
@@ -510,22 +593,27 @@ impl Store {
                         r.get::<_, i64>(2)? != 0,
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
                     ))
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut count = orphaned;
-            // The one run that keeps waiting: the newest queued run that never started and did nothing.
+            // The one run that keeps waiting: the newest non-rhythm_tick queued run that never
+            // started and did nothing. `rhythm_tick` rows (pre-CAS staged or post-CAS queued) are
+            // NEVER kept or resumed across a restart (R8-1).
             let kept: Option<(String, String)> = if resume {
                 active
                     .iter()
-                    .filter(|(_, _, had_tool, waiting, _)| *waiting && !*had_tool)
-                    .max_by_key(|(_, _, _, _, created)| *created)
-                    .map(|(id, user, _, _, _)| (user.clone(), id.clone()))
+                    .filter(|(_, _, had_tool, waiting, _, trig)| {
+                        *waiting && !*had_tool && trig != "rhythm_tick"
+                    })
+                    .max_by_key(|(_, _, _, _, created, _)| *created)
+                    .map(|(id, user, _, _, _, _)| (user.clone(), id.clone()))
             } else {
                 None
             };
-            for (id, user, had_tool, _, _) in active {
+            for (id, user, had_tool, waiting, _, trig) in active {
                 if kept.as_ref().is_some_and(|(u, i)| *u == user && *i == id) {
                     continue;
                 }
@@ -539,14 +627,20 @@ impl Store {
                 } else {
                     "restart"
                 };
+                let next_state = if trig == "rhythm_tick" && waiting && !had_tool {
+                    "cancelled"
+                } else {
+                    "interrupted"
+                };
                 let changed = tx.execute(
                     &format!(
-                        "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=?2 \
+                        "UPDATE runs SET state=?5, ended_at=?1, error_code='restart', reason=?2 \
                          WHERE id=?3 AND user_id=?4 AND state IN {ACTIVE}"
                     ),
-                    params![now, reason, id, user],
+                    params![now, reason, id, user, next_state],
                 )?;
                 if changed > 0 {
+                    expire_run_approvals_in(&tx, &user, &id)?;
                     tx.execute(
                         "INSERT INTO audit(user_id,at,run_id,actor,action,target,outcome,detail_code) \
                          VALUES(?1,?2,?3,'system','reconcile',NULL,'held',?4)",
@@ -562,6 +656,190 @@ impl Store {
             )?;
             tx.commit()?;
             Ok((count, kept))
+        })
+    }
+
+    /// Look up the persisted `rhythm_tick` action family recorded in `audit.target` at dispatch time
+    /// so outcome/rejection setbacks survive even if the in-memory `tick_families` map is empty (R8-1).
+    pub fn tick_dispatch_family(&self, user: &str, run_id: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT target FROM audit WHERE user_id=?1 AND run_id=?2                  AND actor='rhythm_tick' AND action='tick.dispatch' AND outcome='accepted'                  ORDER BY at DESC, id DESC LIMIT 1",
+                params![user, run_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|o| o.flatten())
+        })
+    }
+
+    // ---- Wave 4 Mechanic 2: Decide-Then-Speak ledger & hashes-only repetition ring ----
+
+    /// Records a structured Decide-Then-Speak audit event (codes & SHA-256 hashes ONLY; zero raw
+    /// prompts or Diary text) and enforces the per-user rolling retention bound (`limits`).
+    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
+    pub fn record_decision_event(
+        &self,
+        ev: &NewDecisionEvent<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<i64> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let row_id = insert_decision_event_in(&tx, ev, limits)?;
+            tx.commit()?;
+            Ok(row_id)
+        })
+    }
+
+    /// Reads non-expired per-user decision ledger rows newest first (strictly isolated by `user_id`
+    /// and filtered by `at >= now_ms - limits.ledger_ttl_ms` per `L4`). Executes zero DDL on read.
+    pub fn decision_events(
+        &self,
+        user: &str,
+        channel: Option<&str>,
+        now_ms: i64,
+        limits: DecideSpeakRetentionLimits,
+        limit: i64,
+    ) -> Result<Vec<DecisionEventRecord>> {
+        let cutoff = now_ms.saturating_sub(limits.ledger_ttl_ms.max(0));
+        self.with(|c| {
+            if !decide_table_exists(c, "agent_decision_events")? {
+                return Ok(Vec::new());
+            }
+            let mut stmt = c.prepare(
+                "SELECT id, user_id, channel, run_id, at, tier, decision, reason_code,                  world_state_hash, latency_ms, tokens_out, suppressed_by                  FROM agent_decision_events                  WHERE user_id = ?1 AND (?2 IS NULL OR channel = ?2) AND at >= ?3                  ORDER BY at DESC, id DESC LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(params![user, channel, cutoff, limit.clamp(1, 500)], |r| {
+                Ok(DecisionEventRecord {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    channel: r.get(2)?,
+                    run_id: r.get(3)?,
+                    at: r.get(4)?,
+                    tier: r.get(5)?,
+                    decision: r.get(6)?,
+                    reason_code: r.get(7)?,
+                    world_state_hash: r.get(8)?,
+                    latency_ms: r.get(9)?,
+                    tokens_out: r.get(10)?,
+                    suppressed_by: r.get(11)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Records a hashes-only anti-repetition ring entry (zero raw prose) and enforces the
+    /// per-`(user_id, channel)` TTL and max-entries retention bound (`limits`).
+    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
+    pub fn record_repetition_entry(
+        &self,
+        entry: &NewRepetitionRingEntry<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<i64> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let row_id = insert_repetition_entry_in(&tx, entry, limits)?;
+            tx.commit()?;
+            Ok(row_id)
+        })
+    }
+
+    /// Loads non-expired anti-repetition ring entries for `(user, channel)` newest first.
+    /// Executes zero DDL on read (`L3`).
+    pub fn load_repetition_ring(
+        &self,
+        user: &str,
+        channel: &str,
+        now_ms: i64,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<Vec<RepetitionRingRow>> {
+        let cutoff = now_ms.saturating_sub(limits.ring_ttl_ms.max(0));
+        let max_entries = limits.ring_max_entries_per_channel.max(1);
+        self.with(|c| {
+            if !decide_table_exists(c, "agent_repetition_ring")? {
+                return Ok(Vec::new());
+            }
+            let mut stmt = c.prepare(
+                "SELECT id, family, target_id, signature, world_state_hash, rationale_hash,                  ngram_fp_json, count, last_at                  FROM agent_repetition_ring                  WHERE user_id = ?1 AND channel = ?2 AND last_at >= ?3                  ORDER BY last_at DESC, id DESC LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(params![user, channel, cutoff, max_entries], |r| {
+                let fp_raw: String = r.get(6)?;
+                let ngram_fp: Vec<u64> = serde_json::from_str(&fp_raw).unwrap_or_default();
+                Ok(RepetitionRingRow {
+                    id: r.get(0)?,
+                    family: r.get(1)?,
+                    target_id: r.get(2)?,
+                    signature: r.get(3)?,
+                    world_state_hash: r.get(4)?,
+                    rationale_hash: r.get(5)?,
+                    ngram_fp,
+                    count: r.get(7)?,
+                    last_at: r.get(8)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Atomically commits a Decide-Then-Speak emission in ONE SQLite `IMMEDIATE` transaction (`H5`):
+    /// - inserts and prunes `agent_repetition_ring`
+    /// - optionally inserts the user-visible `feed_items` row
+    /// - inserts and per-user prunes `agent_decision_events`
+    ///
+    /// If any step fails, the entire transaction rolls back so no partial ring/feed/ledger row is
+    /// persisted.
+    pub fn commit_decide_speak_emission(
+        &self,
+        ring_entry: &NewRepetitionRingEntry<'_>,
+        feed_item: Option<(&str, NewFeed<'_>, i64)>,
+        decision_event: &NewDecisionEvent<'_>,
+        limits: DecideSpeakRetentionLimits,
+    ) -> Result<DecideSpeakCommitResult> {
+        if ring_entry.user_id != decision_event.user_id {
+            return Err(Error::Conflict);
+        }
+        if let Some((feed_user, _, _)) = &feed_item {
+            if *feed_user != ring_entry.user_id {
+                return Err(Error::Conflict);
+            }
+        }
+        let prepared_feed = feed_item.map(|(user, item, now)| {
+            (
+                new_id(),
+                user,
+                item.run_id,
+                item.kind,
+                item.channel,
+                now,
+                item.title,
+                item.body.to_string(),
+            )
+        });
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_decide_speak_tables_tx(&tx)?;
+            let ring_row_id = insert_repetition_entry_in(&tx, ring_entry, limits)?;
+            let feed_id = if let Some((id, user, run_id, kind, channel, now, title, body)) =
+                prepared_feed
+            {
+                tx.execute(
+                    "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json)                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![id, user, run_id, kind, channel, now, title, body],
+                )?;
+                Some(id)
+            } else {
+                None
+            };
+            let decision_event_id = insert_decision_event_in(&tx, decision_event, limits)?;
+            tx.commit()?;
+            Ok(DecideSpeakCommitResult {
+                ring_row_id,
+                feed_id,
+                decision_event_id,
+            })
         })
     }
 
@@ -625,7 +903,43 @@ impl Store {
     }
 
     pub fn put_settings(&self, user: &str, s: &Settings) -> Result<()> {
-        self.with(|c| put_settings_in(c, user, s))
+        let non_default_quiet = s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
+            || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR;
+        self.with(|c| put_settings_in(c, user, s, non_default_quiet, false))
+    }
+
+    /// Persist user settings, running additive quiet-hours DDL only when `allow_quiet_ddl` is true
+    /// (i.e. `NOEVIA_DECIDE_SPEAK_V1` is ON) and quiet hours differ from defaults (`r3-MED-2`).
+    pub fn put_settings_with_quiet(
+        &self,
+        user: &str,
+        s: &Settings,
+        allow_quiet_ddl: bool,
+    ) -> Result<()> {
+        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl, false))
+    }
+
+    /// Persist user settings with explicit feature-flag DDL gating for both Decide-Then-Speak
+    /// (`allow_quiet_ddl`) and Attention Budget & Waiting Room (`allow_attention_ddl`).
+    /// Performs ZERO DDL for any feature whose flag is OFF.
+    pub fn put_settings_with_flags(
+        &self,
+        user: &str,
+        s: &Settings,
+        allow_quiet_ddl: bool,
+        allow_attention_ddl: bool,
+    ) -> Result<()> {
+        self.with(|c| put_settings_in(c, user, s, allow_quiet_ddl, allow_attention_ddl))
+    }
+
+    /// Read-only check for whether additive `quiet_start_hour`/`quiet_end_hour` columns exist.
+    pub fn has_quiet_hour_columns(&self) -> Result<bool> {
+        self.with(|c| agent_settings_has_quiet_cols(c))
+    }
+
+    /// Read-only check for whether additive Wave 4 Mechanic 3 attention-budget columns exist.
+    pub fn has_attention_budget_columns(&self) -> Result<bool> {
+        self.with(|c| agent_settings_has_attention_cols(c))
     }
 
     // ---- runs ----
@@ -663,12 +977,97 @@ impl Store {
         supersede: bool,
         check_allowed: bool,
     ) -> Result<std::result::Result<Created, Refusal>> {
+        self.create_run_checked(
+            user,
+            kind,
+            trigger,
+            channel,
+            title,
+            now,
+            supersede,
+            check_allowed,
+            false,
+        )
+    }
+
+    /// Read-only dry admission check matching [`Store::create_run_checked`] (without inserting
+    /// a run or superseding anything). Checks `admin.allows(user)`, `admin.task_tools_enabled`,
+    /// `settings.paused`, active-run busy state, and daily/global token caps.
+    pub fn check_run_admission(
+        &self,
+        user: &str,
+        now: i64,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<(), Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
+            }
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            let active: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM runs                  WHERE state IN ('queued','running') OR (user_id = ?1 AND state = 'needs-input')",
+                [user],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            Ok(Ok(()))
+        })
+    }
+
+    /// Like [`Store::create_run_with`], and with `require_task_tools` checks
+    /// `admin.task_tools_enabled` inside the same IMMEDIATE transaction (`TaskToolsDisabled`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_run_checked(
+        &self,
+        user: &str,
+        kind: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+        supersede: bool,
+        check_allowed: bool,
+        require_task_tools: bool,
+    ) -> Result<std::result::Result<Created, Refusal>> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read in the same transaction as the insert and the supersede: a stop or a removal that
             // committed while the request was in flight admits nothing and ends nobody's run.
-            if check_allowed && !admin_in(&tx)?.allows(user) {
-                return Ok(Err(Refusal::NotAllowed));
+            if check_allowed || require_task_tools {
+                let adm = admin_in(&tx)?;
+                if check_allowed && !adm.allows(user) {
+                    return Ok(Err(Refusal::NotAllowed));
+                }
+                if require_task_tools && !adm.task_tools_enabled {
+                    return Ok(Err(Refusal::TaskToolsDisabled));
+                }
             }
             let settings = settings_in(&tx, user)?;
             if settings.paused {
@@ -688,8 +1087,8 @@ impl Store {
             }
             let active_count = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<i64> {
                 tx.query_row(
-                    &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
-                    [],
+                    "SELECT COUNT(*) FROM runs                      WHERE state IN ('queued','running') OR (user_id = ?1 AND state = 'needs-input')",
+                    [user],
                     |r| r.get(0),
                 )
             };
@@ -723,6 +1122,72 @@ impl Store {
             )?;
             tx.commit()?;
             Ok(Ok((id, superseded)))
+        })
+    }
+
+    /// Creates a `queued` Decide-Then-Speak approval run for `user` with a strictly **user-scoped**
+    /// active-run/Busy check (`WHERE user_id = ?1 AND state IN ACTIVE`, `r2-HIGH-1`), so one
+    /// user's `needs-input` approval run never blocks another user and finishes cleanly on decide.
+    pub fn create_decide_approval_run(
+        &self,
+        user: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<std::result::Result<String, Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let adm = admin_in(&tx)?;
+            if !adm.allows(user) {
+                return Ok(Err(Refusal::NotAllowed));
+            }
+            if !adm.task_tools_enabled {
+                return Ok(Err(Refusal::TaskToolsDisabled));
+            }
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            if !BUILT_IN_CHANNELS.contains(&channel) {
+                let known: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM agent_channels WHERE user_id=?1 AND lower(name)=lower(?2)",
+                    params![user, channel],
+                    |r| r.get(0),
+                )?;
+                if known == 0 {
+                    return Ok(Err(Refusal::ChannelGone));
+                }
+            }
+            let active: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM runs WHERE user_id = ?1 AND state IN {ACTIVE}"),
+                [user],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)                  VALUES(?1,?2,?3,?4,'task','queued',?5,?6,?7)",
+                params![id, user, AGENT_ID, trigger, channel, title, now],
+            )?;
+            tx.commit()?;
+            Ok(Ok(id))
         })
     }
 
@@ -1085,6 +1550,83 @@ impl Store {
         Ok(id)
     }
 
+    /// Inserts a feed approval card linked to `approval_id` (noevia#4238).
+    pub fn add_approval_feed(
+        &self,
+        user: &str,
+        item: NewFeed<'_>,
+        approval_id: &str,
+        now: i64,
+    ) -> Result<String> {
+        let id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json,approval_id)                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    id,
+                    user,
+                    item.run_id,
+                    item.kind,
+                    item.channel,
+                    now,
+                    item.title,
+                    body,
+                    approval_id
+                ],
+            )
+        })?;
+        Ok(id)
+    }
+
+    /// Updates the persisted `approval.state` on `user`'s feed card for `approval_id`.
+    pub fn set_feed_approval_state(
+        &self,
+        user: &str,
+        approval_id: &str,
+        state: &str,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, body_json FROM feed_items WHERE user_id=?1 AND approval_id=?2 LIMIT 1",
+                    params![user, approval_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((id, raw)) = row else {
+                return Ok(false);
+            };
+            let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+            if let Some(o) = body.as_object_mut() {
+                let entry = o
+                    .entry("approval")
+                    .or_insert_with(|| json!({"id": approval_id, "state": state}));
+                if let Some(ao) = entry.as_object_mut() {
+                    ao.insert("id".into(), json!(approval_id));
+                    ao.insert("state".into(), json!(state));
+                }
+            }
+            let updated = tx.execute(
+                "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
+                params![user, id, body.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(updated > 0)
+        })
+    }
+
+    /// Marks any still-open approval feed cards belonging to `(user, run_id)` as `expired`.
+    pub fn expire_run_approvals(&self, user: &str, run_id: &str) -> Result<usize> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = expire_run_approvals_in(&tx, user, run_id)?;
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
     /// The user's feed, newest first, without dismissed items. `before` is a `createdAt` cursor.
     pub fn feed(
         &self,
@@ -1258,9 +1800,47 @@ fn supersede_in(
     Ok(rows)
 }
 
+
+fn expire_run_approvals_in(
+    tx: &rusqlite::Transaction<'_>,
+    user: &str,
+    run_id: &str,
+) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, approval_id, body_json FROM feed_items \
+             WHERE user_id=?1 AND run_id=?2 AND approval_id IS NOT NULL",
+        )?;
+        let mapped = stmt.query_map(params![user, run_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    let mut changed = 0usize;
+    for (id, aid, raw) in rows {
+        let mut body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let is_open = body
+            .pointer("/approval/state")
+            .and_then(Value::as_str)
+            == Some("open");
+        if !is_open {
+            continue;
+        }
+        if let Some(ao) = body.get_mut("approval").and_then(Value::as_object_mut) {
+            ao.insert("id".into(), json!(aid));
+            ao.insert("state".into(), json!("expired"));
+        }
+        changed += tx.execute(
+            "UPDATE feed_items SET body_json=?3 WHERE user_id=?1 AND id=?2",
+            params![user, id, body.to_string()],
+        )?;
+    }
+    Ok(changed)
+}
+
 fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
     c.query_row(
-        "SELECT enabled,global_token_cap,allowed_users FROM agent_admin WHERE id=1",
+        "SELECT enabled,global_token_cap,allowed_users,task_tools_enabled FROM agent_admin WHERE id=1",
         [],
         |r| {
             let users: String = r.get(2)?;
@@ -1268,6 +1848,7 @@ fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
                 enabled: r.get::<_, i64>(0)? != 0,
                 global_token_cap: r.get(1)?,
                 allowed_users: serde_json::from_str(&users).unwrap_or_default(),
+                task_tools_enabled: r.get::<_, i64>(3)? != 0,
             })
         },
     )
@@ -1278,43 +1859,252 @@ fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
 fn put_admin_in(c: &Connection, a: &Admin) -> rusqlite::Result<()> {
     let users = serde_json::to_string(&a.allowed_users).unwrap_or_else(|_| "[]".to_owned());
     c.execute(
-        "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users) VALUES(1,?1,?2,?3) \
-         ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3",
-        params![i64::from(a.enabled), a.global_token_cap, users],
-    )
-    .map(|_| ())
-}
-
-fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
-    c.query_row(
-        "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
-        [user],
-        |r| {
-            Ok(Settings {
-                paused: r.get::<_, i64>(0)? != 0,
-                full_auto: r.get::<_, i64>(1)? != 0,
-                daily_token_cap: r.get(2)?,
-                max_run_secs: r.get(3)?,
-            })
-        },
-    )
-    .optional()
-    .map(Option::unwrap_or_default)
-}
-
-fn put_settings_in(c: &Connection, user: &str, s: &Settings) -> rusqlite::Result<()> {
-    c.execute(
-        "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs) VALUES(?1,?2,?3,?4,?5) \
-         ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
+        "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users,task_tools_enabled) VALUES(1,?1,?2,?3,?4) \
+         ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3, task_tools_enabled=?4",
         params![
-            user,
-            i64::from(s.paused),
-            i64::from(s.full_auto),
-            s.daily_token_cap,
-            s.max_run_secs
+            i64::from(a.enabled),
+            a.global_token_cap,
+            users,
+            i64::from(a.task_tools_enabled)
         ],
     )
     .map(|_| ())
+}
+
+fn agent_settings_col_set(c: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut st = c.prepare("PRAGMA table_info(agent_settings)")?;
+    let cols: std::collections::HashSet<String> = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(cols)
+}
+
+fn agent_settings_has_quiet_cols(c: &Connection) -> rusqlite::Result<bool> {
+    let cols = agent_settings_col_set(c)?;
+    Ok(cols.contains("quiet_start_hour") && cols.contains("quiet_end_hour"))
+}
+
+fn agent_settings_has_attention_cols(c: &Connection) -> rusqlite::Result<bool> {
+    let cols = agent_settings_col_set(c)?;
+    Ok(cols.contains("max_proactive_per_day")
+        && cols.contains("min_proactive_gap_secs")
+        && cols.contains("quiet_start_min")
+        && cols.contains("quiet_end_min")
+        && cols.contains("waiting_fade_hours")
+        && cols.contains("max_promises"))
+}
+
+fn ensure_agent_settings_quiet_cols(c: &Connection) -> rusqlite::Result<()> {
+    let cols = agent_settings_col_set(c)?;
+    if !cols.contains("quiet_start_hour") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_start_hour INTEGER NOT NULL DEFAULT 22",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_end_hour") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_end_hour INTEGER NOT NULL DEFAULT 7",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn ensure_agent_settings_attention_cols(c: &Connection) -> rusqlite::Result<()> {
+    let cols = agent_settings_col_set(c)?;
+    if !cols.contains("max_proactive_per_day") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN max_proactive_per_day INTEGER NOT NULL DEFAULT 3",
+            [],
+        )?;
+    }
+    if !cols.contains("min_proactive_gap_secs") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN min_proactive_gap_secs INTEGER NOT NULL DEFAULT 7200",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_start_min") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_start_min INTEGER NOT NULL DEFAULT 1350",
+            [],
+        )?;
+    }
+    if !cols.contains("quiet_end_min") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN quiet_end_min INTEGER NOT NULL DEFAULT 480",
+            [],
+        )?;
+    }
+    if !cols.contains("waiting_fade_hours") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN waiting_fade_hours INTEGER NOT NULL DEFAULT 72",
+            [],
+        )?;
+    }
+    if !cols.contains("max_promises") {
+        c.execute(
+            "ALTER TABLE agent_settings ADD COLUMN max_promises INTEGER NOT NULL DEFAULT 4",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn settings_has_non_default_attention(s: &Settings) -> bool {
+    s.max_proactive_per_day != DEFAULT_MAX_PROACTIVE_PER_DAY
+        || s.min_proactive_gap_secs != DEFAULT_MIN_PROACTIVE_GAP_SECS
+        || s.quiet_start_min != DEFAULT_QUIET_START_MIN
+        || s.quiet_end_min != DEFAULT_QUIET_END_MIN
+        || s.waiting_fade_hours != DEFAULT_WAITING_FADE_HOURS
+        || s.max_promises != DEFAULT_MAX_PROMISES
+}
+
+fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
+    let has_quiet = agent_settings_has_quiet_cols(c)?;
+    let has_attn = agent_settings_has_attention_cols(c)?;
+    let mut s = if has_quiet {
+        c.query_row(
+            "SELECT paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour              FROM agent_settings WHERE user_id=?1",
+            [user],
+            |r| {
+                let qs: i64 = r.get(4)?;
+                let qe: i64 = r.get(5)?;
+                Ok(Settings {
+                    paused: r.get::<_, i64>(0)? != 0,
+                    full_auto: r.get::<_, i64>(1)? != 0,
+                    daily_token_cap: r.get(2)?,
+                    max_run_secs: r.get(3)?,
+                    quiet_start_hour: u8::try_from(qs.clamp(0, 23))
+                        .unwrap_or(DEFAULT_QUIET_START_HOUR),
+                    quiet_end_hour: u8::try_from(qe.clamp(0, 23))
+                        .unwrap_or(DEFAULT_QUIET_END_HOUR),
+                    ..Settings::default()
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default()
+    } else {
+        c.query_row(
+            "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
+            [user],
+            |r| {
+                Ok(Settings {
+                    paused: r.get::<_, i64>(0)? != 0,
+                    full_auto: r.get::<_, i64>(1)? != 0,
+                    daily_token_cap: r.get(2)?,
+                    max_run_secs: r.get(3)?,
+                    ..Settings::default()
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default()
+    };
+    if has_attn {
+        if let Some((mpd, gap, qsm, qem, fade, mp)) = c
+            .query_row(
+                "SELECT max_proactive_per_day,min_proactive_gap_secs,quiet_start_min,quiet_end_min,waiting_fade_hours,max_promises                  FROM agent_settings WHERE user_id=?1",
+                [user],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            s.max_proactive_per_day = u8::try_from(mpd.clamp(1, 24)).unwrap_or(DEFAULT_MAX_PROACTIVE_PER_DAY);
+            s.min_proactive_gap_secs = gap.clamp(60, 86_400);
+            s.quiet_start_min = u16::try_from(qsm.clamp(0, 1_439)).unwrap_or(DEFAULT_QUIET_START_MIN);
+            s.quiet_end_min = u16::try_from(qem.clamp(0, 1_439)).unwrap_or(DEFAULT_QUIET_END_MIN);
+            s.waiting_fade_hours = u16::try_from(fade.clamp(1, 720)).unwrap_or(DEFAULT_WAITING_FADE_HOURS);
+            s.max_promises = u8::try_from(mp.clamp(1, 10)).unwrap_or(DEFAULT_MAX_PROMISES);
+        }
+    }
+    Ok(s)
+}
+
+fn put_settings_in(
+    c: &Connection,
+    user: &str,
+    s: &Settings,
+    allow_quiet_ddl: bool,
+    allow_attention_ddl: bool,
+) -> rusqlite::Result<()> {
+    let has_quiet = agent_settings_has_quiet_cols(c)?;
+    let write_quiet = if has_quiet {
+        true
+    } else if allow_quiet_ddl
+        && (s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
+            || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR)
+    {
+        ensure_agent_settings_quiet_cols(c)?;
+        true
+    } else {
+        false
+    };
+
+    if write_quiet {
+        let qs = i64::from(s.quiet_start_hour % 24);
+        let qe = i64::from(s.quiet_end_hour % 24);
+        c.execute(
+            "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs,quiet_start_hour,quiet_end_hour)              VALUES(?1,?2,?3,?4,?5,?6,?7)              ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5, quiet_start_hour=?6, quiet_end_hour=?7",
+            params![
+                user,
+                i64::from(s.paused),
+                i64::from(s.full_auto),
+                s.daily_token_cap,
+                s.max_run_secs,
+                qs,
+                qe
+            ],
+        )?;
+    } else {
+        c.execute(
+            "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs)              VALUES(?1,?2,?3,?4,?5)              ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
+            params![
+                user,
+                i64::from(s.paused),
+                i64::from(s.full_auto),
+                s.daily_token_cap,
+                s.max_run_secs
+            ],
+        )?;
+    }
+
+    let has_attn = agent_settings_has_attention_cols(c)?;
+    let write_attn = if has_attn {
+        true
+    } else if allow_attention_ddl && settings_has_non_default_attention(s) {
+        ensure_agent_settings_attention_cols(c)?;
+        true
+    } else {
+        false
+    };
+
+    if write_attn {
+        c.execute(
+            "UPDATE agent_settings              SET max_proactive_per_day=?2, min_proactive_gap_secs=?3, quiet_start_min=?4,                  quiet_end_min=?5, waiting_fade_hours=?6, max_promises=?7              WHERE user_id=?1",
+            params![
+                user,
+                i64::from(s.max_proactive_per_day.clamp(1, 24)),
+                s.min_proactive_gap_secs.clamp(60, 86_400),
+                i64::from(s.quiet_start_min.min(1_439)),
+                i64::from(s.quiet_end_min.min(1_439)),
+                i64::from(s.waiting_fade_hours.clamp(1, 720)),
+                i64::from(s.max_promises.clamp(1, 10)),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn tokens_since(c: &Connection, user: Option<&str>, since: i64) -> rusqlite::Result<i64> {
@@ -1339,6 +2129,238 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 #[cfg(test)]
 mod tests;
 
+
+/// Additive, rollback-safe migration: adds `task_tools_enabled` (default 1 / ON) to `agent_admin`
+/// without bumping `SCHEMA`, so older binaries that SELECT only the original 3 columns keep working.
+/// Structured Decide-Then-Speak ledger row (codes and hashes only; never raw prompts or Diary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionEventRecord {
+    pub id: i64,
+    pub user_id: String,
+    pub channel: String,
+    pub run_id: Option<String>,
+    pub at: i64,
+    pub tier: i64,
+    pub decision: String,
+    pub reason_code: String,
+    pub world_state_hash: String,
+    pub latency_ms: i64,
+    pub tokens_out: i64,
+    pub suppressed_by: Option<String>,
+}
+
+/// Insert payload for [`Store::record_decision_event`].
+#[derive(Debug, Clone)]
+pub struct NewDecisionEvent<'a> {
+    pub user_id: &'a str,
+    pub channel: &'a str,
+    pub run_id: Option<&'a str>,
+    pub at: i64,
+    pub tier: i64,
+    pub decision: &'a str,
+    pub reason_code: &'a str,
+    pub world_state_hash: &'a str,
+    pub latency_ms: i64,
+    pub tokens_out: i64,
+    pub suppressed_by: Option<&'a str>,
+}
+
+/// Hashes-only anti-repetition ring row (zero raw prose).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepetitionRingRow {
+    pub id: i64,
+    pub family: String,
+    pub target_id: String,
+    pub signature: String,
+    pub world_state_hash: String,
+    pub rationale_hash: String,
+    pub ngram_fp: Vec<u64>,
+    pub count: i64,
+    pub last_at: i64,
+}
+
+/// Insert payload for [`Store::record_repetition_entry`].
+#[derive(Debug, Clone)]
+pub struct NewRepetitionRingEntry<'a> {
+    pub user_id: &'a str,
+    pub channel: &'a str,
+    pub family: &'a str,
+    pub target_id: &'a str,
+    pub signature: &'a str,
+    pub world_state_hash: &'a str,
+    pub rationale_hash: &'a str,
+    pub ngram_fp: &'a [u64],
+    pub count: i64,
+    pub last_at: i64,
+}
+
+/// Retention limits for Decide-Then-Speak storage, passed from the canonical contract (`M5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecideSpeakRetentionLimits {
+    pub ring_max_entries_per_channel: i64,
+    pub ring_ttl_ms: i64,
+    pub ledger_max_rows: i64,
+    pub ledger_ttl_ms: i64,
+}
+
+impl Default for DecideSpeakRetentionLimits {
+    fn default() -> Self {
+        Self {
+            ring_max_entries_per_channel: 64,
+            ring_ttl_ms: 1_209_600_000,
+            ledger_max_rows: 10_000,
+            ledger_ttl_ms: 2_592_000_000,
+        }
+    }
+}
+
+/// Output of [`Store::commit_decide_speak_emission`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecideSpeakCommitResult {
+    pub ring_row_id: i64,
+    pub feed_id: Option<String>,
+    pub decision_event_id: i64,
+}
+
+fn decide_table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+            [table],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Lazy, additive, rollback-safe migration creating `agent_decision_events` and
+/// `agent_repetition_ring` inside the first Decide-Then-Speak write transaction (zero DDL when
+/// `NOEVIA_DECIDE_SPEAK_V1` is OFF, and no `SCHEMA` bump so older v4 binaries stay compatible).
+fn ensure_decide_speak_tables_tx(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_decision_events(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             user_id TEXT NOT NULL,
+             channel TEXT NOT NULL,
+             run_id TEXT,
+             at INTEGER NOT NULL,
+             tier INTEGER NOT NULL,
+             decision TEXT NOT NULL,
+             reason_code TEXT NOT NULL,
+             world_state_hash TEXT NOT NULL,
+             latency_ms INTEGER NOT NULL,
+             tokens_out INTEGER NOT NULL,
+             suppressed_by TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_decision_events_user_at
+             ON agent_decision_events(user_id, at DESC, id DESC);
+         CREATE TABLE IF NOT EXISTS agent_repetition_ring(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             user_id TEXT NOT NULL,
+             channel TEXT NOT NULL,
+             family TEXT NOT NULL,
+             target_id TEXT NOT NULL,
+             signature TEXT NOT NULL,
+             world_state_hash TEXT NOT NULL,
+             rationale_hash TEXT NOT NULL,
+             ngram_fp_json TEXT NOT NULL,
+             count INTEGER NOT NULL DEFAULT 1,
+             last_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_rep_ring_user_chan
+             ON agent_repetition_ring(user_id, channel, last_at DESC, id DESC);",
+    )
+}
+
+fn insert_decision_event_in(
+    tx: &Connection,
+    ev: &NewDecisionEvent<'_>,
+    limits: DecideSpeakRetentionLimits,
+) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO agent_decision_events          (user_id, channel, run_id, at, tier, decision, reason_code, world_state_hash,           latency_ms, tokens_out, suppressed_by)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            ev.user_id,
+            ev.channel,
+            ev.run_id,
+            ev.at,
+            ev.tier,
+            ev.decision,
+            ev.reason_code,
+            ev.world_state_hash,
+            ev.latency_ms,
+            ev.tokens_out,
+            ev.suppressed_by,
+        ],
+    )?;
+    let row_id = tx.last_insert_rowid();
+    let cutoff = ev.at.saturating_sub(limits.ledger_ttl_ms.max(0));
+    let max_rows = limits.ledger_max_rows.max(1);
+    // M3: BOTH retention DELETEs are strictly scoped by `user_id` so one user can never prune
+    // another user's decision ledger.
+    tx.execute(
+        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND at < ?2",
+        params![ev.user_id, cutoff],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND id NOT IN          (SELECT id FROM agent_decision_events WHERE user_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2)",
+        params![ev.user_id, max_rows],
+    )?;
+    Ok(row_id)
+}
+
+fn insert_repetition_entry_in(
+    tx: &Connection,
+    entry: &NewRepetitionRingEntry<'_>,
+    limits: DecideSpeakRetentionLimits,
+) -> rusqlite::Result<i64> {
+    let ngram_json = serde_json::to_string(entry.ngram_fp).unwrap_or_else(|_| "[]".to_owned());
+    tx.execute(
+        "INSERT INTO agent_repetition_ring          (user_id, channel, family, target_id, signature, world_state_hash,           rationale_hash, ngram_fp_json, count, last_at)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            entry.user_id,
+            entry.channel,
+            entry.family,
+            entry.target_id,
+            entry.signature,
+            entry.world_state_hash,
+            entry.rationale_hash,
+            ngram_json,
+            entry.count,
+            entry.last_at,
+        ],
+    )?;
+    let row_id = tx.last_insert_rowid();
+    let cutoff = entry.last_at.saturating_sub(limits.ring_ttl_ms.max(0));
+    let max_entries = limits.ring_max_entries_per_channel.max(1);
+    tx.execute(
+        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND last_at < ?3",
+        params![entry.user_id, entry.channel, cutoff],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND id NOT IN          (SELECT id FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2           ORDER BY last_at DESC, id DESC LIMIT ?3)",
+        params![entry.user_id, entry.channel, max_entries],
+    )?;
+    Ok(row_id)
+}
+
+fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut st = conn.prepare("PRAGMA table_info(agent_admin)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    if !existing.contains("task_tools_enabled") {
+        conn.execute(
+            "ALTER TABLE agent_admin ADD COLUMN task_tools_enabled INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 fn migrate_agent_channels_v3(conn: &Connection) -> Result<()> {
     let mut existing = std::collections::HashSet::new();
@@ -2800,3 +3822,4 @@ mod channel_migration_tests {
         );
     }
 }
+

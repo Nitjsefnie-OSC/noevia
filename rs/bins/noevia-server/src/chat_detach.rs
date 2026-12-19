@@ -346,7 +346,7 @@ pub async fn keep_running<T: Send + 'static>(
 ) -> Option<T> {
     DRAINS.fetch_add(1, Ordering::SeqCst);
     let counted = Counted;
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let _counted = counted;
         work.await
     })
@@ -371,6 +371,19 @@ impl http_body::Body for Client {
 /// `res` read to its end by a task of its own, whatever the client does (see the module docs). `completed` is
 /// chat_wire.rs's: set once the turn's `done` went out. A turn already kept carries [`KEPT_HEADER`].
 pub fn drain(res: Response<Body>, d: Arc<Detach>, completed: Arc<AtomicBool>) -> Response<Body> {
+    drain_with_error(res, d, completed, Arc::new(AtomicBool::new(false)))
+}
+
+/// [`drain`], also watching `errored` (chat_wire.rs): once the final chunk of a terminal `error`
+/// event has been forwarded to the client, the client HTTP body closes immediately while this drain
+/// task keeps its `DRAINS` guard and the admission lease alive until `drive_prepared` finishes
+/// persisting and closes the upstream body (#3627).
+pub fn drain_with_error(
+    res: Response<Body>,
+    d: Arc<Detach>,
+    completed: Arc<AtomicBool>,
+    errored: Arc<AtomicBool>,
+) -> Response<Body> {
     let _ = d.completed.set(completed);
     let (mut parts, body) = res.into_parts();
     if d.kept() {
@@ -380,8 +393,14 @@ pub fn drain(res: Response<Body>, d: Arc<Detach>, completed: Arc<AtomicBool>) ->
     }
     let (tx, rx) = mpsc::channel(CLIENT_FRAMES);
     DRAINS.fetch_add(1, Ordering::SeqCst);
-    tokio::spawn(run(body, tx, d));
+    crate::egress::spawn_in_context(run(body, tx, d, errored));
     Response::from_parts(parts, Body::new(Client(rx)))
+}
+
+/// Number of active drain tasks (used by tests verifying graceful shutdown holds until persistence).
+#[cfg(test)]
+pub fn active_drains() -> usize {
+    DRAINS.load(Ordering::SeqCst)
 }
 
 /// Ends a drain's count, however its task ends.
@@ -406,19 +425,23 @@ pub async fn idle() {
     }
 }
 
-async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>) {
+async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Arc<AtomicBool>) {
     let _counted = Counted;
     let mut state = d.state.subscribe();
     let mut client = Some(tx);
     loop {
         let now = *state.borrow_and_update();
-        // A Stop after the turn's `done` went out comes too late (the reply is whole).
-        if now == State::Stopped && !d.done() {
+        // A Stop after the turn's `done` or terminal `error` went out comes too late.
+        if now == State::Stopped && !d.done() && !errored.load(Ordering::Acquire) {
             break;
         }
         // Not (or not yet) the front's turn: its client leaving ends it, as before. A named turn not yet settled
-        // goes on (noevia-rs#1034): it is kept or disowned in a moment.
-        if client.is_none() && (now == State::Disowned || (now == State::Pending && !d.named())) {
+        // goes on (noevia-rs#1034): it is kept or disowned in a moment. After a terminal `error` frame closed the
+        // client body, keep draining until upstream EOF so persistence finishes before DRAINS drops (#3627).
+        if client.is_none()
+            && !errored.load(Ordering::Acquire)
+            && (now == State::Disowned || (now == State::Pending && !d.named()))
+        {
             break;
         }
         let frame = tokio::select! {
@@ -454,6 +477,10 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>) {
         if lost {
             client = None;
             d.gone.send_replace(true);
+        } else if errored.load(Ordering::Acquire) {
+            // #3627: close the client HTTP response immediately after the terminal error frame;
+            // keep draining `body` (holding DRAINS + admission lease + Wire(rx)) until upstream EOF.
+            client = None;
         }
     }
     // Dropping the answer ends the turn as a client leaving did (chat_native.rs), and gives the lease back.
@@ -784,5 +811,67 @@ mod tests {
             body,
             Bytes::from_static(b"{\"type\":\"detach\",\"kept\":false}\n{\"type\":\"meta\"}\n")
         );
+    }
+
+    /// #3627: on a terminal error on a detached turn, `drain_with_error` closes the client body
+    /// immediately after forwarding the error frame, while keeping `DRAINS > 0` and holding the
+    /// upstream body (admission lease + `Wire(rx)`) until upstream finishes saving and closes.
+    #[tokio::test]
+    async fn drain_with_error_closes_client_at_once_but_holds_drains_and_upstream_until_eof_3627() {
+        use crate::chat_wire::{stream_with_signals, NDJSON_TYPE};
+        let (mut up_tx, up_body) =
+            http_body_util::channel::Channel::<Bytes, std::io::Error>::new(4);
+        let ndjson = Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, NDJSON_TYPE)
+            .body(Body::new(up_body))
+            .unwrap();
+        up_tx
+            .send_data(Bytes::from_static(
+                b"{\"type\":\"detach\",\"kept\":true}\n{\"type\":\"error\",\"code\":\"message_too_long\",\"text\":\"too long\"}\n",
+            ))
+            .await
+            .unwrap();
+
+        let (sse_res, signals) = stream_with_signals(ndjson, false).await;
+        let d = Detach::start("u-3627-drain", br#"{"chatId":"c-3627-drain"}"#).unwrap();
+        assert!(d.keep());
+        let drained = drain_with_error(sse_res, Arc::clone(&d), signals.completed, signals.errored);
+
+        // Client receives both frames and then EOF immediately even though `up_tx` stays open!
+        let collected = tokio::time::timeout(Duration::from_secs(1), drained.into_body().collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes();
+        let text = String::from_utf8(collected.to_vec()).unwrap();
+        assert!(text.contains(r#""code":"message_too_long""#), "{text}");
+        assert!(!text.contains(": keep-alive"), "{text}");
+
+        // DRAINS must still be > 0 and `idle()` must still wait while upstream is persisting.
+        assert!(
+            active_drains() > 0,
+            "drain guard must remain held while upstream persists"
+        );
+        assert!(
+            up_tx
+                .send_data(Bytes::from_static(
+                    b"{\"type\":\"status\",\"text\":\"persisting\"}\n"
+                ))
+                .await
+                .is_ok(),
+            "upstream Wire(rx) and admission lease must remain held until persistence finishes"
+        );
+        let idle_early = tokio::time::timeout(Duration::from_millis(80), idle()).await;
+        assert!(
+            idle_early.is_err(),
+            "idle()/shutdown must wait while persistence is still running"
+        );
+
+        // Now simulate `drive_prepared` finishing `journal.finish()` + `saving.finish()` and dropping tx.
+        drop(up_tx);
+        tokio::time::timeout(Duration::from_secs(1), idle())
+            .await
+            .unwrap();
     }
 }

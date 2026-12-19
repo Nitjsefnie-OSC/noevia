@@ -26,9 +26,6 @@ use tokio::sync::mpsc;
 /// Strict environment flag enabling shadow mode (`"1"` = on, absent/`"0"` = off).
 pub const SWITCH: &str = "NOEVIA_AUTOROUTER_V2_SHADOW";
 
-/// Production Diary extras project identifier (`retrieval::DIARY_EXTRAS_PROJECT`).
-const DIARY_EXTRAS_PROJECT_ID: &str = "cowork-diary-extras";
-
 /// Bounded shadow queue capacity; excess turns are dropped immediately without blocking.
 const CHANNEL_CAPACITY: usize = 64;
 
@@ -205,13 +202,11 @@ pub fn dropped_full_total() -> u64 {
 }
 
 fn str_is_diary_or_journal(val: &JValue) -> bool {
-    val.as_str().is_some_and(|s| {
-        let low = s.to_lowercase();
-        low.starts_with("diary") || low.starts_with("journal") || low == DIARY_EXTRAS_PROJECT_ID
-    })
+    val.as_str()
+        .is_some_and(policy_leaves::diary_scope::is_diary_or_journal_marker)
 }
 
-fn is_diary_or_journal_frame(frame: &JValue, features: &MessageFeatures) -> bool {
+pub(crate) fn is_diary_or_journal_frame(frame: &JValue, features: &MessageFeatures) -> bool {
     if features.has_diary_mention {
         return true;
     }
@@ -427,6 +422,30 @@ mod tests {
                 ],
                 vec![("record", JValue::Bool(true))],
                 "Summarize my week",
+            ),
+            // NEL / invisible / full-width Diary and journal look-alikes (#4222)
+            prod_frame(
+                vec![("spaceId", JValue::from("\u{0085}Diary-notes"))],
+                vec![("record", JValue::Bool(true))],
+                "Summarize my week",
+            ),
+            prod_frame(
+                vec![("spaceId", JValue::from("\u{200B}Diary"))],
+                vec![("record", JValue::Bool(true))],
+                "Summarize my week",
+            ),
+            prod_frame(
+                vec![(
+                    "spaceId",
+                    JValue::from("\u{FF24}\u{FF29}\u{FF21}\u{FF32}\u{FF39}"),
+                )],
+                vec![("record", JValue::Bool(true))],
+                "Summarize my week",
+            ),
+            prod_frame(
+                vec![("spaceId", JValue::from("\u{0085}Journal-2026"))],
+                vec![("record", JValue::Bool(true))],
+                "Evening notes",
             ),
             // Production journal spaceId with neutral message
             prod_frame(

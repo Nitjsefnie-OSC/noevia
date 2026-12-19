@@ -1044,7 +1044,7 @@ fn mcp_configured_in_env() -> bool {
 }
 
 #[cfg(feature = "rust-storage-reads")]
-async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
     let handle = crate::mcp_discovery_backend::handle(app);
     let facts = if crate::chat_facts_native::native() || app.config.chat_prepare_native {
         match crate::chat_facts_native::facts(app).await {
@@ -1158,7 +1158,7 @@ pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
+pub(crate) async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
     None
 }
 
@@ -1429,8 +1429,8 @@ pub fn prepare_project_files_with(
     }))
 }
 
-/// Reads SQLite settings rows `reasoning_effort_default` and `auto_sampling_presets_enabled` fresh.
-fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
+/// Reads SQLite settings rows `reasoning_effort_default`, `reasoning_effort_max`, and `auto_sampling_presets_enabled` fresh.
+fn settings_rows(app: &App) -> Option<(JValue, JValue, JValue)> {
     let read = |key: &str| -> Option<JValue> {
         let row = app
             .writes
@@ -1456,6 +1456,7 @@ fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
     };
     Some((
         read("reasoning_effort_default")?,
+        read("reasoning_effort_max")?,
         read("auto_sampling_presets_enabled")?,
     ))
 }
@@ -2083,6 +2084,9 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return Outcome::Response(refused);
+    }
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
@@ -2221,7 +2225,7 @@ async fn serve(
     let Ok(Some((
         (chat_framing, step_supervision, tool_gate, routing_modes, system_one, provenance),
         multimodal_enabled,
-        (effort_default, sampling_presets),
+        (effort_default, effort_max, sampling_presets),
     ))) = flags_and_settings
     else {
         return Outcome::Defer("flags");
@@ -2803,7 +2807,20 @@ async fn serve(
                 Role::Fast
             };
         }
-        classified_role_for_thinking = Some(classified_role);
+        // #3635: an explicit think/reason request overrides Auto->Fast routing when Smart is
+        // configured (and fast_route_thinking_off_for_message below also keeps thinking on if no
+        // Smart role is configured).
+        let promoted_for_thinking = role == Role::Fast
+            && router::wants_explicit_thinking(message)
+            && roles.get("smart").truthy();
+        if promoted_for_thinking {
+            role = Role::Smart;
+        }
+        classified_role_for_thinking = Some(if promoted_for_thinking {
+            Role::Smart
+        } else {
+            classified_role
+        });
         // #4104 / #4118: prefer the already-loaded local chat model over a cold swap unless the
         // prompt clearly needs the colder role or capability/context gates forbid the warm option.
         let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
@@ -2988,13 +3005,25 @@ async fn serve(
     );
     // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
     let tool_prefs = server_account::tool_prefs(&user_dir);
+    let has_web_box = cat.boxes.iter().any(|b| {
+        b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX
+            && b.tools.iter().any(|tool| {
+                tool.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(|name| {
+                        let write = chat_prepare::toolboxes::never_standing(name)
+                            || cat.writes.contains(name);
+                        crate::connector_routes::mode_of(app, &authn.user.id, name, write)
+                            != "block"
+                    })
+            })
+    });
     let wiring = TurnToolWiring::new(
         &body,
         project_for_prep,
         &tool_prefs,
-        cat.boxes
-            .iter()
-            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        has_web_box,
         compact,
         // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
         wants_auto || template_allows_tools(&model),
@@ -3126,19 +3155,29 @@ async fn serve(
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
         // noevia-rs#920: the Diary grounding line, kept unless the gate runs a Diary tool on this turn.
         let grounding = offered.diary_grounding(&tool_turn);
+        // #3550: deterministic provenance ranks for user-enabled external connectors (no text scoring).
+        let boxed_names = crate::chat_decision_native::boxed_tool_names();
+        let connector_ranks = offer::connector_ranks(&tool_turn, &sel, &boxed_names);
         Ok::<_, &'static str>((
             offered,
             route_note_none,
             route_note_some,
             write_turn,
             grounding,
+            connector_ranks,
         ))
     };
-    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn, mut grounding) =
-        match offer_for(&model) {
-            Ok(o) => o,
-            Err(r) => return Outcome::Defer(r),
-        };
+    let (
+        mut offered,
+        mut route_note_none,
+        mut route_note_some,
+        mut write_turn,
+        mut grounding,
+        connector_ranks,
+    ) = match offer_for(&model) {
+        Ok(o) => o,
+        Err(r) => return Outcome::Defer(r),
+    };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
@@ -3163,12 +3202,14 @@ async fn serve(
                 return Outcome::Defer("decision-read");
             };
             let read_only = |n: &str| !is_write(n) && !offered.writes.iter().any(|w| w == n);
+
             let cfg = crate::chat_decision_native::GateConfig {
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
                 // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
                 web_chip: offer::web_chip_on(web_chip, body.get("turnToolboxes")),
+                connector_ranks: (!connector_ranks.is_empty()).then_some(&connector_ranks),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -3253,6 +3294,7 @@ async fn serve(
                                 route_note_some,
                                 write_turn,
                                 grounding,
+                                _,
                             ) = match offer_for(&model) {
                                 Ok(o) => o,
                                 Err(r) => return Outcome::Defer(r),
@@ -3299,6 +3341,7 @@ async fn serve(
             HashMap::new(),
         );
         let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        let bound_tools = chat_prepare::identity::bound_tools_from_schemas(&offered.resolved.tools);
         trailing.push((
             PartKind::Other("runtimeIdentity"),
             chat_prepare::identity::part(&chat_prepare::identity::Runtime {
@@ -3307,6 +3350,7 @@ async fn serve(
                     machine: machine.as_deref(),
                 },
                 tools_offered: !offered.resolved.tools.is_empty(),
+                bound_tools: &bound_tools,
             }),
         ));
     }
@@ -3381,8 +3425,17 @@ async fn serve(
     let chosen_effort = if effort::valid_effort(project_effort) {
         resolved_effort
     } else {
-        effort::effort_for_route(resolved_effort, role_str.filter(|_| wants_auto))
+        effort::effort_for_route_with_message(
+            resolved_effort,
+            role_str.filter(|_| wants_auto),
+            message,
+        )
     };
+    // #4202: enforce admin-configured maximum thinking level for non-admin members on the server.
+    // A missing or non-text `reasoning_effort_max` row intentionally means no cap ("high") for
+    // backwards compatibility with older databases; only validated admin PUT writes the row.
+    let max_effort = effort_max.as_str().unwrap_or("high");
+    let chosen_effort = enforce_effort_cap(authn.user.role, chosen_effort, max_effort);
     let kind_env = std::env::var("MODEL_MANAGER_KIND")
         .ok()
         .or_else(|| dep.manager_enabled.then(|| dep.kind.clone()));
@@ -3433,10 +3486,13 @@ async fn serve(
     } else {
         role_str
     };
-    let thinking_off =
-        (effort::fast_route_thinking_off(wants_auto, thinking_role_str, project_effort)
-            || explicit_role_off)
-            && local_engine;
+    let thinking_off = (effort::fast_route_thinking_off_for_message(
+        wants_auto,
+        thinking_role_str,
+        project_effort,
+        message,
+    ) || explicit_role_off)
+        && local_engine;
     let sampling_res = crate::chat_sampling::apply(
         sampling::select(
             role_str,
@@ -5143,6 +5199,56 @@ mod explicit_role_thinking_tests {
             !template_allows_tools(model),
             "template_allows_tools must consult chat_tool_move_native::gate() cached verdicts"
         );
+    }
+
+    #[test]
+    fn enforce_effort_cap_caps_members_not_admins_4202() {
+        use chat_prepare::effort::Effort;
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Default, "low"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "default"),
+            Effort::Default
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::Low, "default"),
+            Effort::Low
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Member, Effort::High, "high"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::High, "low"),
+            Effort::High
+        );
+        assert_eq!(
+            enforce_effort_cap(server_auth::Role::Admin, Effort::Default, "low"),
+            Effort::Default
+        );
+    }
+}
+
+/// Enforces the admin-configured member thinking cap (#4202). Admins keep their chosen effort;
+/// non-admin members are clamped to `max_effort` on the server regardless of client payload.
+fn enforce_effort_cap(
+    role: server_auth::Role,
+    chosen: chat_prepare::effort::Effort,
+    max_effort: &str,
+) -> chat_prepare::effort::Effort {
+    if role == server_auth::Role::Admin {
+        return chosen;
+    }
+    match server_reasoning_settings::cap_effort(chosen.as_str(), max_effort) {
+        "low" => chat_prepare::effort::Effort::Low,
+        "high" => chat_prepare::effort::Effort::High,
+        _ => chat_prepare::effort::Effort::Default,
     }
 }
 

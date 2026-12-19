@@ -945,6 +945,9 @@ async fn start_run(
     spec_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return refused;
+    }
     let req: StartRunRequest = match json_body(body, 256 * 1024).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -1047,7 +1050,7 @@ async fn start_run(
             let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
             match reservation.commit(cancel_tx) {
                 crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
-                    tokio::spawn(crate::specialist_runs::drive_run(
+                    crate::egress::spawn_in_context(crate::specialist_runs::drive_run(
                         handle,
                         res.into_body(),
                         cancel_rx,
@@ -1541,6 +1544,9 @@ async fn interrupt_run(
     run_id: String,
     body: Body,
 ) -> Response<Body> {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, user_id).await {
+        return refused;
+    }
     let req: InterruptRequest = match json_body(body, SMALL_BODY).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -1654,6 +1660,7 @@ use axum::response::IntoResponse;
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
     use super::*;
 
     #[test]

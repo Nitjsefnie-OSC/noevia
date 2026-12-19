@@ -1,6 +1,8 @@
 //! Grouped integration test binary for chat-prepare to reduce link overhead.
 
+mod auto_think_override_3635;
 mod auto_web_tools_l38_f8;
+mod chat_grounding_4031;
 mod diary_follow_up_894;
 mod diary_grounding_920;
 mod nextcloud_ready;
@@ -23,3 +25,4 @@ mod web_chip_912;
 mod web_chip_924;
 mod web_chip_963;
 mod web_chip_972;
+mod web_mode_footer_3992;

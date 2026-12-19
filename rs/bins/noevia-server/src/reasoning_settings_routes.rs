@@ -12,6 +12,29 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use std::{sync::Arc, time::Duration};
+/// Reads `reasoning_effort_max` from SQLite for non-admin enforcement (#4202).
+/// Fails closed to `"low"` when the store cannot be opened or queried so store errors never
+/// silently lift a member cap. Returns `"high"` (no cap) only when the store read succeeds and
+/// the row is genuinely missing, non-text, or invalid (backwards compatibility with older DBs).
+pub(crate) fn read_member_max_effort(app: &App) -> String {
+    let Ok(st) = app.identity.store_blocking() else {
+        return "low".into();
+    };
+    let Ok(row) = st.read(|r| {
+        r.row(
+            "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
+            [server_reasoning_settings::MAX_KEY],
+            |row| row.get::<_, Option<String>>(0),
+        )
+    }) else {
+        return "low".into();
+    };
+    match row.flatten() {
+        Some(v) if server_reasoning_settings::Effort::from_value(&v).is_some() => v,
+        _ => "high".into(),
+    }
+}
+
 fn error(status: StatusCode, msg: &str) -> Response<Body> {
     reply::error(status, msg, true)
 }
@@ -78,8 +101,8 @@ pub async fn serve(
         Ok(bytes) => bytes,
         Err(()) => return error(StatusCode::BAD_REQUEST, "invalid JSON"),
     };
-    let effort = match server_reasoning_settings::input::parse(&bytes) {
-        Ok(effort) => effort,
+    let update = match server_reasoning_settings::input::parse_update(&bytes) {
+        Ok(update) => update,
         Err(server_reasoning_settings::input::Error::Json) => {
             return error(StatusCode::BAD_REQUEST, "invalid JSON")
         }
@@ -87,6 +110,12 @@ pub async fn serve(
             return error(
                 StatusCode::BAD_REQUEST,
                 "default must be default, low or high",
+            )
+        }
+        Err(server_reasoning_settings::input::Error::MaxEffort) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "maxEffort must be default, low or high",
             )
         }
         Err(server_reasoning_settings::input::Error::Null) => {
@@ -101,11 +130,11 @@ pub async fn serve(
                 .config
                 .rust_reasoning_settings
                 .ok_or_else(|| server_store::StoreError::NotOwned("reasoning settings".into()))?;
-            server_reasoning_settings::put(
+            server_reasoning_settings::put_update(
                 app.writes.writer()?.as_ref(),
                 token,
                 &id.user.id,
-                effort,
+                update,
                 now,
             )
         },
@@ -161,16 +190,26 @@ async fn get(
         };
         // `db.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value || 'default'`;
         // only the native PUT writes the row, always as text.
-        let Ok(stored) = store.read(|r| {
-            r.row(
+        let Ok((stored, stored_max)) = store.read(|r| {
+            let def = r.row(
                 "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
                 [server_reasoning_settings::KEY],
                 |row| row.get::<_, Option<String>>(0),
-            )
+            )?;
+            let max = r.row(
+                "SELECT CASE WHEN typeof(value)='text' THEN value ELSE NULL END FROM settings WHERE key=?1",
+                [server_reasoning_settings::MAX_KEY],
+                |row| row.get::<_, Option<String>>(0),
+            )?;
+            Ok((def, max))
         }) else {
             return unavailable();
         };
         let global = stored.flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "default".into());
+        let max_effort = stored_max
+            .flatten()
+            .filter(|v| server_reasoning_settings::Effort::from_value(v).is_some())
+            .unwrap_or_else(|| "high".into());
         let project = match project_id {
             None => None,
             Some(pid) => {
@@ -209,7 +248,13 @@ async fn get(
         let Ok(provider) = read::provider(defaults, &shared, &private, &wanted, app.config.ai_providers) else {
             return unavailable();
         };
-        let effort = read::resolve_effort(project.as_ref(), &global);
+        let admin = id.user.role == server_auth::Role::Admin;
+        let raw_effort = read::resolve_effort(project.as_ref(), &global);
+        let effort = if admin {
+            raw_effort
+        } else {
+            server_reasoning_settings::cap_effort(&raw_effort, &max_effort).to_owned()
+        };
         // A project on Auto holds no manual pick: the model its picker left behind is not read.
         let model = project
             .as_ref()
@@ -221,10 +266,9 @@ async fn get(
         let Ok(mode) = read::mode_for(provider.as_ref(), &model, &effort, defaults) else {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
         };
-        let admin = id.user.role == server_auth::Role::Admin;
         reply::json_text(
             StatusCode::OK,
-            read::answer(&global, &effort, mode, admin),
+            read::answer_with_max(&global, &effort, mode, admin, &max_effort),
             true,
         )
     })

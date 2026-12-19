@@ -105,3 +105,71 @@ test('a failing git is "could not be read", never the command text', () => {
   failDiff = true;
   assert.throws(() => ws.change(ids(1)), (e) => e.code === 'unreadable' && e.message === 'The change could not be read.');
 });
+
+test('#3535: bytecode and cache dirs are excluded from task diffs in clone and worktree modes', () => {
+  for (const mode of ['clone', 'worktree']) {
+    const repo = repoWith({ 'README.md': 'scratch\n' });
+    const ws = createCodeWorkspaces({
+      dir: temp('noevia-cws-'),
+      ...(mode === 'clone' ? { treeRoot: temp('noevia-cshared-'), mode: 'clone' } : {}),
+      epoch: 'test',
+    });
+    const claim = ws.claim({ taskId: ids(1), repoPath: repo });
+    const files = {
+      'add.py': 'def add(a, b):\n    return a + b\n',
+      'test_add.py': 'from add import add\nassert add(1, 2) == 3\n',
+      '__pycache__/add.cpython-311.pyc': 'bytecode',
+      '__pycache__/test_add.cpython-311.pyc': 'bytecode',
+      'pkg/sub/__pycache__/mod.cpython-311.pyc': 'nested bytecode',
+      'loose.pyc': 'bc',
+      'loose.pyo': 'bc',
+      'loose.pyd': 'bc',
+      '.pytest_cache/v/cache/lastfailed': '{}',
+      '.mypy_cache/3.11/add.data.json': '{}',
+      '.ruff_cache/0.5.0/state': 'x',
+      '.tox/py311/log.txt': 'x',
+      '.hypothesis/examples/abc': 'x',
+      '.coverage': 'cov',
+      'pkg.egg-info/PKG-INFO': 'info',
+      '.eslintcache': '[]',
+      'tsconfig.tsbuildinfo': '{}',
+      '.parcel-cache/a': 'x',
+      '.turbo/runs/1': 'x',
+      '.DS_Store': 'ds',
+    };
+    if (mode === 'worktree') {
+      commitIn(claim.path, files);
+    } else {
+      for (const [name, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(claim.path, name)), { recursive: true });
+        fs.writeFileSync(path.join(claim.path, name), body);
+      }
+    }
+    const released = ws.release({ taskId: ids(1) });
+    assert.equal(released.status, 'released', mode);
+    const change = ws.change(ids(1));
+    assert.deepEqual(change.files.map((f) => f.path), ['add.py', 'test_add.py'], mode);
+  }
+});
+
+test('#3535: gitignore semantics keep tracked bytecode and .gitignore negations while ignoring bytecode-only runs', () => {
+  const repo = repoWith({ 'tracked.pyc': 'old\n', '.gitignore': '!keep.pyc\n' });
+  const ws = createCodeWorkspaces({ dir: temp('noevia-cws-'), treeRoot: temp('noevia-cshared-'), mode: 'clone', epoch: 'test' });
+
+  // 1. Tracked .pyc edits and .gitignore-negated files stay in the diff; __pycache__ stays out.
+  const c1 = ws.claim({ taskId: ids(1), repoPath: repo });
+  fs.mkdirSync(path.join(c1.path, '__pycache__'), { recursive: true });
+  fs.writeFileSync(path.join(c1.path, '__pycache__/x.cpython-311.pyc'), 'noise');
+  fs.writeFileSync(path.join(c1.path, 'tracked.pyc'), 'updated\n');
+  fs.writeFileSync(path.join(c1.path, 'keep.pyc'), 'explicitly unignored\n');
+  fs.writeFileSync(path.join(c1.path, 'ignored.pyc'), 'noise');
+  ws.release({ taskId: ids(1) });
+  assert.deepEqual(ws.change(ids(1)).files.map((f) => f.path), ['keep.pyc', 'tracked.pyc']);
+
+  // 2. A run that creates only __pycache__/.pyc leaves no change to review.
+  const c2 = ws.claim({ taskId: ids(2), repoPath: repo });
+  fs.mkdirSync(path.join(c2.path, '__pycache__'), { recursive: true });
+  fs.writeFileSync(path.join(c2.path, '__pycache__/only.cpython-311.pyc'), 'noise');
+  ws.release({ taskId: ids(2) });
+  assert.throws(() => ws.change(ids(2)), (e) => e.code === 'no_change');
+});

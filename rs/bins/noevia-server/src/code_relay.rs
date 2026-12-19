@@ -117,10 +117,10 @@ pub struct Unsent(pub ConnectWhy);
 
 /// What the relay needs of the machines, as chat-machines.cjs answers it.
 pub struct FrontMachines {
-    client: reqwest::Client,
+    client: crate::egress::Client,
     /// For this machine's engine (the operator's own address, which may be any host): no proxy, no
     /// redirect, so the key goes to that address and nowhere else. `None`: it could not be built.
-    local: Option<reqwest::Client>,
+    local: Option<crate::egress::Client>,
     turns: MachineTurns<NetFetch>,
     /// target key -> the role it was found for.
     roles: Mutex<HashMap<String, String>>,
@@ -133,18 +133,18 @@ impl FrontMachines {
     /// Over the on-this-network client.
     pub fn new() -> Result<FrontMachines, String> {
         Ok(FrontMachines::with(
-            model_stream::net::this_network_client()?,
+            crate::egress::Client::this_network()?,
             NetFetch::new()?,
         ))
     }
 
     /// With given clients (tests reach a loopback machine).
-    pub fn with(client: reqwest::Client, fetch: NetFetch) -> FrontMachines {
+    pub fn with(client: crate::egress::Client, fetch: NetFetch) -> FrontMachines {
         FrontMachines {
             client,
-            local: reqwest::Client::builder()
+            local: crate::egress::Client::builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .connect_timeout(LOCAL_CONNECT)
                 .build()
                 .ok(),
@@ -546,10 +546,11 @@ pub fn local_v6(listing: &str) -> Vec<String> {
 }
 
 async fn lookup(host: &str) -> Result<String, String> {
-    let found = tokio::net::lookup_host((host, 0))
+    let found = crate::egress::lookup_host(host, 0)
         .await
         .map_err(|e| e.to_string())?;
     found
+        .into_iter()
         .map(|a| a.ip().to_string())
         .next()
         .ok_or_else(|| format!("getaddrinfo ENOTFOUND {host}"))
@@ -1010,7 +1011,7 @@ connection: close
             tokio::runtime::Handle::current(),
             "qa-u".into(),
         );
-        let client = reqwest::Client::new();
+        let client = crate::egress::Client::new();
 
         // 1. Cancel hook revokes immediately even while the lease guard has not been dropped yet.
         let opened = tokio::task::spawn_blocking({
@@ -1227,7 +1228,7 @@ connection: close
 
         // #3222: while a relayed completion streams, native_turns("qa-m") is 1; after it finishes, 0.
         assert_eq!(service.native_turns("qa-m"), 0);
-        let client = reqwest::Client::new();
+        let client = crate::egress::Client::new();
         let resp_task = tokio::spawn(async move {
             let resp = client
                 .post(format!("{base}/chat/completions"))
