@@ -564,7 +564,7 @@ async fn version_read_enforces_role_cookie_and_hash_pinning() {
     .await;
     assert_eq!(st, 200);
 
-    // Anon -> 401, member -> 403, admin cookie + bearer token -> 403.
+    // Anon -> 401, member -> 403, bearer-only -> 401/403, admin cookie + bearer token -> 403.
     let (st, _) = send(
         front,
         "GET",
@@ -585,6 +585,16 @@ async fn version_read_enforces_role_cookie_and_hash_pinning() {
     )
     .await;
     assert_eq!(st, 403);
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/versions/1",
+        None,
+        Some(SERVICE_BEARER),
+        None,
+    )
+    .await;
+    assert!(st == 401 || st == 403, "expected 401/403 for bearer-only, got {st}");
     let (st, _) = send(
         front,
         "GET",
@@ -610,7 +620,16 @@ async fn version_read_enforces_role_cookie_and_hash_pinning() {
         matches!(st, 405 | 502),
         "POST must be refused by route table or handler, got {st}"
     );
-    for bad in ["0", "abc", "-1"] {
+    for bad in [
+        "0",
+        "00",
+        "001",
+        "+1",
+        "abc",
+        "-1",
+        "18446744073709551616",
+        "..%2Findex.json",
+    ] {
         let (st, _) = send(
             front,
             "GET",

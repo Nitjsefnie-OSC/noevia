@@ -414,7 +414,7 @@ test('a stuck account can still be signed out, while an unchecked (unknown) acco
   }
 });
 
-test('all 25 legacy category hashes redirect in DOM and land on their target section (0 settings lost) + single archive list', async () => {
+test('all 26 legacy category hashes redirect in DOM and land on their target section (0 settings lost) + single archive list', async () => {
   const { SETTINGS_PAGE_LIST, resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
   assert.equal(SETTINGS_PAGE_LIST.length, 26, 'all 26 settings categories accounted for');
 

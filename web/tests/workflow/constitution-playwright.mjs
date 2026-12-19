@@ -108,7 +108,7 @@ async function startVite() {
   return proc;
 }
 
-async function stubRoutes(page, role, store) {
+async function stubRoutes(page, role, store, mode = 'ok') {
   await page.route('**/version.json*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ version: 'dev' }) }));
   await page.route('**/favicon.ico', (r) => r.fulfill({ status: 204 }));
   await page.route('**/api/**', async (route) => {
@@ -150,6 +150,12 @@ async function stubRoutes(page, role, store) {
       });
     }
     if (path === '/api/constitution' && method === 'GET') {
+      if (mode === 'hash-mismatch') {
+        return sendJson({ error: 'constitution integrity mismatch', code: 'HASH_MISMATCH' }, 500);
+      }
+      if (mode === 'load-error') {
+        return sendJson({ error: 'constitution storage unavailable' }, 503);
+      }
       const entry = store.versions.find((v) => v.seq === store.activeSeq) || null;
       return sendJson({ active: entry ? { ...entry } : null, readOnly: role !== 'admin' });
     }
@@ -368,10 +374,36 @@ async function main() {
       await ctx.close();
     }
 
+    // 5 & 6. Fail-closed error states (HASH_MISMATCH and 503 load failure) at 1440px & 390px
+    for (const errCase of [
+      { mode: 'hash-mismatch', label: 'hash-mismatch', vp: { width: 1440, height: 900 }, isMobile: false },
+      { mode: 'hash-mismatch', label: 'hash-mismatch', vp: { width: 390, height: 844 }, isMobile: true },
+      { mode: 'load-error', label: 'load-error', vp: { width: 1440, height: 900 }, isMobile: false },
+      { mode: 'load-error', label: 'load-error', vp: { width: 390, height: 844 }, isMobile: true },
+    ]) {
+      const ctx = await browser.newContext({ viewport: errCase.vp, colorScheme: 'dark', isMobile: errCase.isMobile });
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => errors.push(`${errCase.label}-${errCase.vp.width} pageerror: ${e.message}`));
+      page.on('console', (m) => {
+        if (m.type() === 'error' && !m.text().includes('Failed to load resource')) {
+          errors.push(`${errCase.label}-${errCase.vp.width} console: ${m.text()}`);
+        }
+      });
+      await stubRoutes(page, 'admin', store, errCase.mode);
+      await page.goto(`${BASE_URL}/ui-v2.html#/settings/constitution`, { waitUntil: 'networkidle' });
+      await page.locator('[data-constitution-error]').waitFor({ timeout: 15_000 });
+      if (await page.locator('[data-constitution-editor]').count()) throw new Error(`${errCase.label}: editor must be blocked`);
+      if (await page.locator('[data-constitution-tier1]').count()) throw new Error(`${errCase.label}: Tier 1 panel must be hidden`);
+      if (await page.locator('[data-constitution-history]').count()) throw new Error(`${errCase.label}: history card must be hidden`);
+      await assertNoHorizontalOverflow(page, `${errCase.label}-${errCase.vp.width}`);
+      await captureClippedScroll(page, `${outDir}/${errCase.label}-${errCase.vp.width}.png`, false);
+      await ctx.close();
+    }
+
     if (errors.length > 0) {
       throw new Error(`Console/page errors:\n${errors.join('\n')}`);
     }
-    console.log(`PASS constitution-playwright (${round}): 4 contexts checked, 0 errors, screenshots saved to ${outDir}`);
+    console.log(`PASS constitution-playwright (${round}): 8 contexts checked, 0 errors, screenshots saved to ${outDir}`);
   } finally {
     await browser?.close();
     vite.kill('SIGTERM');

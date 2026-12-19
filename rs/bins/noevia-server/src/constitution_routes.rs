@@ -268,6 +268,9 @@ pub async fn serve(
         if parts.method != Method::GET {
             return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         }
+        if raw_seq.starts_with('0') || !raw_seq.bytes().all(|b| b.is_ascii_digit()) {
+            return err(StatusCode::BAD_REQUEST, "invalid version sequence");
+        }
         let Ok(target_seq) = raw_seq.parse::<u64>() else {
             return err(StatusCode::BAD_REQUEST, "invalid version sequence");
         };

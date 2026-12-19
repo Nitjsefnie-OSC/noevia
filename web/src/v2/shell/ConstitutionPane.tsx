@@ -155,8 +155,9 @@ export function ConstitutionPane() {
   const [tier2Notice, setTier2Notice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadToken = useRef(0);
+  const inspectToken = useRef(0);
   const noticeRef = useRef<HTMLDivElement | null>(null);
-  const canEdit = sessionIsAdmin && !serverReadOnly && !tier1Error?.hashMismatch;
+  const canEdit = sessionIsAdmin && !serverReadOnly && !tier1Error && !(tier1Loading && !active);
 
   const loadHistory = useCallback(async () => {
     if (!sessionIsAdmin) return;
@@ -199,6 +200,13 @@ export function ConstitutionPane() {
           : plainError(e, t('settings.constitution.loadFailed')),
       });
       setActive(null);
+      setHistory(null);
+      setHistoryError('');
+      inspectToken.current += 1;
+      setInspectedSeq(null);
+      setInspectedDetail(null);
+      setInspectedError('');
+      setInspectedLoading(false);
     } finally {
       if (token === loadToken.current) setTier1Loading(false);
     }
@@ -206,7 +214,7 @@ export function ConstitutionPane() {
 
   useEffect(() => {
     if (tier1Notice && noticeRef.current) {
-      noticeRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      noticeRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
   }, [tier1Notice]);
 
@@ -230,6 +238,7 @@ export function ConstitutionPane() {
     void loadTier2();
     return () => {
       loadToken.current += 1;
+      inspectToken.current += 1;
     };
   }, [loadTier1, loadTier2]);
 
@@ -248,10 +257,12 @@ export function ConstitutionPane() {
   );
 
   const inspectVersion = async (seq: number) => {
+    const token = ++inspectToken.current;
     if (inspectedSeq === seq) {
       setInspectedSeq(null);
       setInspectedDetail(null);
       setInspectedError('');
+      setInspectedLoading(false);
       return;
     }
     setInspectedSeq(seq);
@@ -261,8 +272,10 @@ export function ConstitutionPane() {
     setInspectedLoading(true);
     try {
       const detail = await fetchConstitutionVersion(seq);
+      if (token !== inspectToken.current) return;
       setInspectedDetail(detail);
     } catch (e) {
+      if (token !== inspectToken.current) return;
       const mismatch = e instanceof ConstitutionApiError && e.code === 'HASH_MISMATCH';
       setInspectedError(
         mismatch
@@ -270,7 +283,7 @@ export function ConstitutionPane() {
           : plainError(e, t('settings.constitution.versionLoadFailed')),
       );
     } finally {
-      setInspectedLoading(false);
+      if (token === inspectToken.current) setInspectedLoading(false);
     }
   };
 
@@ -290,8 +303,11 @@ export function ConstitutionPane() {
         ok: true,
         text: t('settings.constitution.savedBanner', { seq: saved.seq, hash: shortHash(saved.sha256) }),
       });
+      inspectToken.current += 1;
       setInspectedSeq(null);
       setInspectedDetail(null);
+      setInspectedError('');
+      setInspectedLoading(false);
       await loadTier1(true);
     } catch (e) {
       setTier1Notice({
@@ -315,8 +331,11 @@ export function ConstitutionPane() {
         ok: true,
         text: t('settings.constitution.rolledBackBanner', { seq: res.seq, hash: shortHash(res.sha256) }),
       });
+      inspectToken.current += 1;
       setInspectedSeq(null);
       setInspectedDetail(null);
+      setInspectedError('');
+      setInspectedLoading(false);
       await loadTier1(true);
     } catch (e) {
       const mismatch = e instanceof ConstitutionApiError && e.code === 'HASH_MISMATCH';
@@ -380,7 +399,7 @@ export function ConstitutionPane() {
             <p className="text-xs leading-relaxed text-fg-muted">{t('settings.constitution.introBody')}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {canEdit ? (
+            {!tier1Error && !(tier1Loading && !active) && (canEdit ? (
               <span
                 data-constitution-role-badge="admin"
                 className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand"
@@ -396,7 +415,7 @@ export function ConstitutionPane() {
                 <Lock aria-hidden className="size-3.5" strokeWidth={2} />
                 {t('settings.constitution.badgeReadOnly')}
               </span>
-            )}
+            ))}
             {active ? (
               <span
                 data-constitution-active-version=""
@@ -462,7 +481,7 @@ export function ConstitutionPane() {
             </div>
           </div>
           <div>
-            <Button type="button" variant="secondary" size="sm" className="max-sm:min-h-touch" onClick={() => void loadTier1(true)}>
+            <Button type="button" variant="secondary" size="sm" data-constitution-retry="" className="max-sm:min-h-touch" onClick={() => void loadTier1(true)}>
               <RotateCcw aria-hidden className="size-3.5" strokeWidth={1.75} />
               {t('settings.constitution.retry')}
             </Button>
@@ -471,6 +490,7 @@ export function ConstitutionPane() {
       )}
 
       {/* Tier 1: Core Constitution */}
+      {!tier1Error && (
       <section data-constitution-tier1="" className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
@@ -670,9 +690,10 @@ export function ConstitutionPane() {
           </div>
         )}
       </section>
+      )}
 
       {/* Admin-only version history & rollback */}
-      {sessionIsAdmin && !serverReadOnly && (
+      {sessionIsAdmin && !serverReadOnly && !tier1Error && (
         <section data-constitution-history="" className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">

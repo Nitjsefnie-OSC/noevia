@@ -270,12 +270,138 @@ test('server readOnly=true forces read-only UI even for admin role', async () =>
   });
 });
 
-test('HASH_MISMATCH fails closed with an error alert and blocks editing', async () => {
+function assertFailClosedErrorState(d, label) {
+  assert.equal(d.q('[data-constitution-editor]'), null, `${label}: editor blocked`);
+  assert.equal(d.q('[data-constitution-save]'), null, `${label}: save button blocked`);
+  assert.equal(d.q('[data-constitution-summary]'), null, `${label}: summary input blocked`);
+  assert.equal(d.q('[data-constitution-tab="edit"]'), null, `${label}: edit tab hidden`);
+  assert.equal(d.q('[data-constitution-tab="diff"]'), null, `${label}: diff tab hidden`);
+  assert.equal(d.q('[data-constitution-tier1]'), null, `${label}: Tier 1 panel hidden`);
+  assert.equal(d.q('[data-constitution-readonly]'), null, `${label}: member read-only fallback hidden`);
+  assert.equal(d.q('[data-constitution-history]'), null, `${label}: empty history card hidden`);
+  assert.equal(d.text().includes('No Core Constitution has been published yet.'), false, `${label}: no unpublished copy`);
+  assert.equal(d.text().includes('No saved revisions yet.'), false, `${label}: no empty history copy`);
+  assert.ok(d.q('[data-constitution-retry]'), `${label}: retry button rendered`);
+}
+
+test('HASH_MISMATCH fails closed with integrity alert only and blocks editing', async () => {
   const { handler } = makeConstitutionBackend({ role: 'admin', hashMismatch: true });
   await withDom(server, { role: 'admin', hash: '#/settings/constitution', handler }, async (d) => {
     await mountPane(d);
     await d.waitFor(() => d.q('[data-constitution-error]'), { what: 'integrity error alert shown' });
-    assert.equal(d.q('[data-constitution-editor]'), null, 'editor blocked on hash mismatch');
-    assert.equal(d.q('[data-constitution-save]'), null, 'save blocked on hash mismatch');
+    const alertText = d.q('[data-constitution-error]').textContent;
+    assert.ok(alertText.includes('Integrity check failed'), 'shows integrity alert title');
+    assert.ok(alertText.includes('does not match its pinned SHA-256 hash'), 'shows integrity alert body');
+    assert.equal(d.qa('[data-constitution-error]').length, 1, 'shows single integrity alert');
+    assert.equal(d.text().includes('only administrators can edit'), false, 'no member read-only explanation');
+    assertFailClosedErrorState(d, 'HASH_MISMATCH');
+  });
+});
+
+for (const tc of [
+  {
+    name: 'HTTP 500 load failure blocks editing and recovers on retry',
+    makeError: () => ({ status: 500, body: { error: 'corrupt constitution index' } }),
+    expectedBody: 'Could not load the Core Constitution. Try again.',
+    testRetry: true,
+  },
+  {
+    name: 'HTTP 503 load failure blocks editing and shows load error state',
+    makeError: () => ({ status: 503, body: { error: 'constitution storage unavailable' } }),
+    expectedBody: 'Could not load the Core Constitution. Try again.',
+    testRetry: false,
+  },
+  {
+    name: 'network error on Tier 1 load blocks editing and shows load error state',
+    makeError: () => new TypeError('Failed to fetch'),
+    expectedBody: 'Could not load the Core Constitution. Try again.',
+    testRetry: false,
+  },
+]) {
+  test(tc.name, async () => {
+    let fail = true;
+    const base = makeConstitutionBackend({ role: 'admin' });
+    const err = tc.makeError();
+    const handler = (rel, method = 'GET', body = null) => {
+      if (rel === '/api/constitution' && method === 'GET' && fail) {
+        if (err instanceof Error) return Promise.reject(err);
+        return json(err.body, err.status);
+      }
+      return base.handler(rel, method, body);
+    };
+    await withDom(server, { role: 'admin', hash: '#/settings/constitution', handler }, async (d) => {
+      await mountPane(d);
+      await d.waitFor(() => d.q('[data-constitution-error]'), { what: 'load error alert shown' });
+      const alertText = d.q('[data-constitution-error]').textContent;
+      assert.ok(alertText.includes('Could not load Core Constitution'), `${tc.name}: shows load failed title`);
+      assert.ok(alertText.includes(tc.expectedBody), `${tc.name}: shows load failed copy`);
+      assert.equal(alertText.includes('Integrity check failed'), false, `${tc.name}: distinct from HASH_MISMATCH`);
+      assertFailClosedErrorState(d, tc.name);
+
+      if (tc.testRetry) {
+        fail = false;
+        await d.click(d.q('[data-constitution-retry]'));
+        await d.waitFor(() => d.q('[data-constitution-editor]'), { what: 'editor appears after retry' });
+        assert.equal(d.q('[data-constitution-error]'), null, 'error clears after retry');
+        assert.ok(d.q('[data-constitution-editor]').value.includes('Rule 2: Cite evidence honestly.'), 'loaded real content after retry');
+      }
+    });
+  });
+}
+
+test('inspectVersion ignores out-of-order stale response when switching versions', async () => {
+  const { handler, state } = makeConstitutionBackend({ role: 'admin' });
+  await withDom(server, { role: 'admin', hash: '#/settings/constitution', handler }, async (d) => {
+    const origFetch = global.fetch;
+    let releaseV1;
+    let releaseV2;
+    const v1Pending = new Promise((resolve) => { releaseV1 = resolve; });
+    const v2Pending = new Promise((resolve) => { releaseV2 = resolve; });
+
+    global.fetch = async (url, init = {}) => {
+      const s = String(url);
+      if (s === '/api/admin/constitution/versions/1') {
+        await v1Pending;
+        const entry = state.versions.find((v) => v.seq === 1);
+        return json({ ...entry, content: `${entry.content}
+STALE_V1_MARKER`, active: false }, 200);
+      }
+      if (s === '/api/admin/constitution/versions/2') {
+        await v2Pending;
+        const entry = state.versions.find((v) => v.seq === 2);
+        return json({ ...entry, active: true }, 200);
+      }
+      return origFetch(url, init);
+    };
+
+    try {
+      await mountPane(d);
+      await d.waitFor(() => d.q('[data-constitution-history] [data-constitution-version="2"]'), { what: 'history loaded' });
+
+      // Start slow inspect of v1, then switch to v2 before v1 resolves.
+      await d.click(d.q('[data-constitution-inspect="1"]'));
+      await d.click(d.q('[data-constitution-inspect="2"]'));
+      await d.waitFor(() => d.q('[data-constitution-version-panel="2"]'), { what: 'v2 panel open' });
+
+      // Resolve v2 first and verify its content appears.
+      releaseV2();
+      await d.waitFor(
+        () => d.q('[data-constitution-version-panel="2"]')?.textContent.includes('Rule 2: Cite evidence honestly.'),
+        { what: 'v2 content rendered' },
+      );
+
+      // Now resolve the stale v1 request and ensure it does not overwrite v2.
+      releaseV1();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const panel2 = d.q('[data-constitution-version-panel="2"]');
+      assert.ok(panel2, 'v2 panel remains open');
+      assert.equal(d.q('[data-constitution-version-panel="1"]'), null, 'v1 panel is closed');
+      assert.ok(panel2.textContent.includes('Rule 2: Cite evidence honestly.'), 'v2 content preserved');
+      assert.equal(panel2.textContent.includes('STALE_V1_MARKER'), false, 'stale v1 response ignored');
+    } finally {
+      releaseV1?.();
+      releaseV2?.();
+      global.fetch = origFetch;
+    }
   });
 });
