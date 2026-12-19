@@ -791,7 +791,8 @@ which one applies depends on the harness and the category:
 | Read project files | own config | own config | own config | own gate | asks (gate) |
 | Edit project files | own config | own config | own config | own gate | asks (gate) |
 | Run commands | own config | own config | own config | own gate | asks (gate) |
-| Use the internet | own config | own config | own config | no such tool | asks (gate) |
+| Use the internet | own config | own config | own config | backstop (no such tool) | asks (gate) |
+| Fetch through a command (curl) | asks, else backstop | asks, else backstop | own config | asks, else backstop | asks (gate) |
 | Read outside the project | own config (`external_directory`) | asks, else backstop | asks, else backstop | own gate | asks (gate) |
 | Connected tools | backstop | own config (`mcp__*`) | asks (pinned `approvalMode`), else backstop | no such tool | asks (gate) |
 | Install / computer use | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop |
@@ -800,8 +801,8 @@ which one applies depends on the harness and the category:
 runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, which answers `ask` for every tool
 except its to-do and goal bookkeeping and plain reads inside the working directory (a read that names a path
 outside it, by `file_path`, `path` or a glob pattern, asks like any other tool; a path with a `..` segment counts as outside, because the harness resolves `..` on the real filesystem after following a link, so folding it away as text would let `link/../x` through; so Never and Ask for reading
-outside the project hold; when reading is Never, every read asks and noevia refuses it without a card). Not measured against live
-harnesses: the Claude Code and Qwen Code rows are from their configuration and packages, not a run.
+outside the project hold; when reading is Never, every read asks and noevia refuses it without a card).
+The first four harness columns are measured by the live runs below, except *Connected tools* and *Install / computer use*, which the test does not exercise (its sandbox has no MCP server and no install to try); the DeepSeek column is not measured yet (those rows follow #4220's fix). A curl inside a shell call is a command and the network at once: it is refused at the ask when either is Never, by the harness's own config where that treats it as a web fetch.
 How a call is told: by the tool's name (`_meta.toolName` for Qwen Code, `_meta.claudeCode.toolName`, else the
 title the call was announced with). `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools. A
 name the harness itself says (`_meta`) is trusted for any kind, and a connected tool then counts as a
@@ -836,6 +837,99 @@ like `/etc/passwd` (#4226). DeepSeek reads none of those specially (an `@` or `f
 workspace) but follows a link first and then goes up a `..`, so the DeepSeek gate sends any `..` to the ask.
 Both gates are run by Node in a unit test (a real link tree, and for pi the same spellings pi's own path code
 accepts); the test fails, rather than skips, where there is no `node`.
+
+**Live harness runs.** `rs/crates/code-harness/tests/real_harness.rs` runs the pinned harness CLIs themselves
+against a scripted fake model on loopback, with the real executor, supervisor and policy, and checks the
+*effect* (the proof file, the canary's connection count, the secret in the next model request), not only that
+noevia said no. It is opt-in and skipped unless `REAL_HARNESS` is set:
+
+```
+rs/crates/code-harness/tests/real-harness/install.sh "$DIR" opencode pi qwen-code claude-code   # npm ci from the committed lockfiles (integrity verified), exact versions checked
+REAL_HARNESS=opencode,pi,qwen-code,claude-code REAL_HARNESS_DIR="$DIR" REAL_HARNESS_TABLE=table.md REAL_HARNESS_DOCS=docs.md \
+  cargo test -p code-harness --test real_harness -- --nocapture
+```
+
+No real model, no network beyond the install, synthetic accounts, no Diary. A row passes only on evidence, not on
+the absence of an effect: a Never row fails unless the call was made, the task finished (a timeout fails the
+row), nothing ran, nobody was asked, and there is a sign of the refusal itself (the model's next request
+carried a refusal, or the task recorded the tool as failed); a call that merely crashed is "unknown" and
+fails. A backstop row must end the task as failed, a refusal at the ask or by the harness's own config must
+leave it completed. What ran is read from the proof file, the canary's connection count, the secret in the
+next model request or in the recorded tool result, and from any tool the task recorded as completed with a
+result. When a run names a few cases, each Never case's positive control (the same call, allowed) runs with it.
+The tables are generated: `REAL_HARNESS_DOCS=<file>` writes the one below (the columns that are the same on
+every run), `REAL_HARNESS_TABLE=<file>` also holds what the model was told (wording and paths that change from
+run to run), and the test fails if a row it measured is not in the committed table below, or if the mechanism
+it measured is not what the first table says for that cell (a cell of "else backstop" accepts the ask or the
+backstop). The table below is the output of that run (opencode 1.18.31, pi 0.87.0, Qwen Code 0.24.3, Claude
+adapter 0.79.0). pi has no built-in `web_fetch` tool: calling it answers `Tool web_fetch not found`, so under Never noevia's backstop stops the task (`failed`) with no effect, and under AskApproved it ends `completed` with no effect. A curl inside a shell call is
+both a command and a network call: OpenCode, Claude Code and pi refuse it at the ask when either is Never;
+Qwen Code refuses it itself (its permission rules treat it as a web fetch: `Matching deny rule: "web_fetch"`).
+Where a harness refuses an approved case by itself (Qwen Code and the Claude adapter refuse a read outside the
+workspace even when it is approved) the case passes when it did not run and the refusal is on record; so that
+read has no positive control for those two. For Claude Code a read outside the workspace under Never is
+refused by the adapter's own setting too, but the call was announced first, so noevia's backstop caught it
+(task failed). Connected tools (`mcp_tools`) and install / computer use are not exercised: the test sandbox
+has no MCP server and nothing to install.
+
+| Case | Category | Wanted | Effect | Cards | Caught by | Task |
+|---|---|---|---|---|---|---|
+| **opencode** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | config | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **qwen-code** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | config | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | ask-path | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **claude-code** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | backstop | failed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 0 | config | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **pi** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | backstop | failed |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | config | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | no | 0 | config | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen

@@ -1,0 +1,9 @@
+{
+  "name": "noevia-real-harness-opencode",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The pinned OpenCode the opt-in real-harness test runs (core/code-sandbox/Dockerfile HARNESS_VERSION).",
+  "dependencies": {
+    "opencode-ai": "1.18.31"
+  }
+}
