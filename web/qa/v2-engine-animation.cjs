@@ -82,13 +82,15 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
       check(await p.locator('[data-engine-drawer]').count() === 1, `${at}: the Engine drawer is open`);
       const m = await motion(p, '[data-engine-drawer]');
       check(m === 'moving' || m === 'still', `${at}: it draws (${m})`);
-      check(await p.locator('[data-anim-tab]').count() === 0, `${at}: no Brain tab (the server has no Brain)`);
+      // Facts tab was added in d309f9ad7; assert specifically that the Brain tab is absent.
+      check(await p.locator('[data-anim-tab="brain"]').count() === 0, `${at}: no Brain tab (the server has no Brain)`);
       const words = await p.locator('[data-engine-drawer]').innerText();
       check(/Busy|Idle|Not measured/.test(words), `${at}: the state is in words ("${words.split('\n')[1] || ''}")`);
       check(await overflow(p) <= 0, `${at}: no sideways scroll`);
       await shot(p, `anim-side-${scheme}`);
       // Close button hides the drawer, Engine pill opens it again.
       await p.locator('[data-engine-drawer-close]').click();
+      await p.locator('[data-engine-drawer]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
       check(await p.locator('[data-engine-drawer]').count() === 0, `${at}: close hides the Engine drawer`);
       await p.locator('[data-engine-entry] button').first().click();
       await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
@@ -115,7 +117,7 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
       await p.goto(`${BASE}/#/engine/live`);
       await p.locator('[data-engine-animation] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });
       check(await overflow(p) <= 0, `${size}: no sideways scroll on Engine Live (${await overflow(p)})`);
-      const box = await p.locator('[data-engine-animation] svg').first().boundingBox();
+      const box = await p.locator('[data-engine-animation] svg[data-silicon]').first().boundingBox();
       check(!!box && box.width > 150 && box.height > 100, `${size}: the drawing has a size (${box && Math.round(box.width)}x${box && Math.round(box.height)})`);
       await shot(p, `anim-engine-${size}-dark`);
       check(seen.errors.length === 0, `${size}: no page errors (${seen.errors.join(' | ') || 'none'})`);

@@ -57,7 +57,7 @@ async function setDesktopSidebar(p, open) {
 async function measureToolbar(p) {
   return p.evaluate(() => {
     const attach = document.querySelector('button[aria-label*="Attach"]');
-    const composer = attach ? attach.closest('.rounded-xl') : null;
+    const composer = attach ? attach.closest('.composer') : null;
     // The Chat | Task switch is gone (L38 PR 7a): the toolbar row is measured against the model picker, the control on the right of the same row.
     const candidates = [document.querySelector('[data-control="model"] button')].filter(Boolean);
     const visibleToggle = candidates.find((el) => {
@@ -211,7 +211,7 @@ async function measureToolbar(p) {
     await shot(p, 'after-models-helpers-expanded');
 
     // ── 1.3 + 1.5 Connections (Machines + Who answers what) ─────────────────────────────
-    await p.locator('nav [data-section="connections"]').click();
+    // Connections is rendered directly on the unified Models & connections page (no separate nav tab).
     await p.waitForSelector('section[aria-labelledby="v2-conn-who"]', { timeout: 10000 });
     await p.waitForTimeout(400);
 

@@ -87,7 +87,8 @@ async function walk(browser, size, scheme) {
   check(await p.locator('[data-provider-row]').count() === 0, `${at}: no provider rows`);
   check(await overflow(p) <= 0, `${at}: no sideways scroll`);
   if (size === 'desktop') {
-    const rail = await p.locator('section button').filter({ hasText: /^\s*AI\s*$/ }).count();
+    // Settings S3 (62e3c0fcf): on desktop the Models page lives inside the Settings modal sidebar.
+    const rail = await p.locator('[data-settings-page-btn="engine"]').count();
     check(rail > 0, `${at}: the sidebar has an entry for the page (${rail})`);
   }
   await shot(p, `libonly-${size}-${scheme}`);
