@@ -1420,11 +1420,11 @@ http.createServer(async (req, res) => {
       });
     }
     if (p === '/api/admin/service-tokens' && req.method === 'POST') {
-      const validScopes = new Set(['chat', 'agent', 'brain_read', 'inference', 'inference:local', 'inference:owner', 'inference:swap', 'workspace:hermes']);
+      const validScopes = new Set(['chat', 'agent', 'brain_read', 'web_search', 'inference', 'inference:local', 'inference:owner', 'inference:swap', 'workspace:hermes']);
       const label = typeof b.label === 'string' ? b.label : '';
       if (!/^[a-z0-9-]{1,32}$/.test(label)) return json({ error: 'label must be 1 to 32 characters: a-z, 0-9 and -' }, 400);
       if (!Array.isArray(b.scopes) || b.scopes.length === 0 || b.scopes.some((x) => typeof x !== 'string' || !validScopes.has(x))) {
-        return json({ error: 'scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap' }, 400);
+        return json({ error: 'scopes must be a non-empty list of: chat, agent, brain_read, web_search, inference, inference:local, inference:owner, inference:swap' }, 400);
       }
       const scopes = [...new Set(b.scopes)].sort();
       const ownerClass = scopes.includes('inference:owner');

@@ -172,9 +172,10 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
                             ]
                         }
                         ("expiresAt", _) => {
-                            let never = v.as_num().is_some_and(|n| {
-                                n.is_finite() && n >= service::NEVER_EXPIRES_AT as f64
-                            });
+                            let never = v
+                                .as_num()
+                                .filter(|n| n.is_finite())
+                                .is_some_and(|n| service::is_never_expiring(n as i64));
                             if never {
                                 vec![
                                     ("expiresAt".to_string(), JValue::Null),

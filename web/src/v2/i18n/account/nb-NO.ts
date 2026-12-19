@@ -655,6 +655,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.serviceTokens.namePlaceholder": "hermes-gateway",
   "account.serviceTokens.nameHint": "1 til 32 tegn: små bokstaver, sifre og bindestreker (a-z, 0-9, -).",
   "account.serviceTokens.scopesLabel": "Tilgangsområder",
+  "account.serviceTokens.presetDiaryBridge": "Dagbok-bro (kun inference:local)",
   "account.serviceTokens.scope.chat": "Send chatforespørsler (POST /api/chat).",
   "account.serviceTokens.scope.agent": "Start agentkjøringer og les køtall.",
   "account.serviceTokens.scope.brainRead": "Les Brain-sider (GET /api/brain/pages).",

@@ -362,6 +362,22 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
             <legend className="pb-1 text-xs font-medium text-fg-muted">
               {t('account.serviceTokens.scopesLabel')}
             </legend>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-service-token-preset="diary-bridge"
+                aria-pressed={selectedScopes.size === 1 && selectedScopes.has('inference:local')}
+                disabled={busy || atLimit}
+                onClick={() => {
+                  setSelectedScopes(new Set<ServiceTokenScope>(['inference:local']));
+                  setFormError('');
+                }}
+              >
+                {t('account.serviceTokens.presetDiaryBridge')}
+              </Button>
+            </div>
             <div className="flex flex-col gap-2">
               {SERVICE_TOKEN_SCOPES.map((scope) => {
                 const checked = selectedScopes.has(scope);

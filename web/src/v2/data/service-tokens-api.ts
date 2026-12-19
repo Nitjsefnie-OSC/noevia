@@ -71,7 +71,7 @@ function parseToken(raw: RawServiceToken): ServiceToken | null {
   if (typeof raw?.id !== 'string' || typeof raw?.label !== 'string') return null;
   const scopes = asScopes(raw.scopes);
   const ownerClass = typeof raw.ownerClass === 'boolean' ? raw.ownerClass : scopes.includes('inference:owner');
-  const never = raw.never === true || raw.expiresAt === null;
+  const never = raw.never === true;
   return {
     id: raw.id,
     label: raw.label,
@@ -112,7 +112,7 @@ export async function createServiceToken(input: CreateServiceTokenInput): Promis
   );
   const scopes = asScopes(data.scopes);
   const ownerClass = typeof data.ownerClass === 'boolean' ? data.ownerClass : scopes.includes('inference:owner');
-  const never = data.never === true || data.expiresAt === null;
+  const never = data.never === true;
   return {
     id: data.id,
     label: data.label,

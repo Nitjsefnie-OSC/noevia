@@ -654,6 +654,7 @@ export const EN_GB_ACCOUNT = {
   "account.serviceTokens.namePlaceholder": "hermes-gateway",
   "account.serviceTokens.nameHint": "1 to 32 characters: lowercase letters, digits, and hyphens (a-z, 0-9, -).",
   "account.serviceTokens.scopesLabel": "Scopes",
+  "account.serviceTokens.presetDiaryBridge": "Diary bridge (inference:local only)",
   "account.serviceTokens.scope.chat": "Send chat requests (POST /api/chat).",
   "account.serviceTokens.scope.agent": "Start agent runs and read inference queue counts.",
   "account.serviceTokens.scope.brainRead": "Read Brain pages (GET /api/brain/pages).",

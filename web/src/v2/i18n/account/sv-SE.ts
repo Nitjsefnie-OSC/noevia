@@ -655,6 +655,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.serviceTokens.namePlaceholder": "hermes-gateway",
   "account.serviceTokens.nameHint": "1 till 32 tecken: gemener, siffror och bindestreck (a-z, 0-9, -).",
   "account.serviceTokens.scopesLabel": "Behörigheter",
+  "account.serviceTokens.presetDiaryBridge": "Dagboksbro (endast inference:local)",
   "account.serviceTokens.scope.chat": "Skicka chattförfrågningar (POST /api/chat).",
   "account.serviceTokens.scope.agent": "Starta agentkörningar och läs köantal.",
   "account.serviceTokens.scope.brainRead": "Läsa Brain-sidor (GET /api/brain/pages).",

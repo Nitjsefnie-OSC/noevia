@@ -90,7 +90,7 @@ What a scope does and does not cover:
 - **List.** `GET /api/admin/service-tokens`: `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt`
   (`null` for non-expiring tokens), `never`.
 - **Revoke.** `DELETE /api/admin/service-tokens/<id>`; the next call is `401`.
-- **Rotate every 90 days.** Make a new token, replace it in the n8n credential, revoke the old one.
+- **Rotate day-based tokens before expiry.** Make a new token, replace it in the n8n credential, and revoke the old one. Non-expiring tokens (`"days": "never"`) stay active until revoked.
 - It works whether or not the **nativeClientAuth** switch is on. Its calls count against the account that made it.
 
 This credential is separate from the owner's `/app/n8n/` session above: the session lets the owner use the

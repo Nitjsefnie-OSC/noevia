@@ -655,6 +655,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.serviceTokens.namePlaceholder": "hermes-gateway",
   "account.serviceTokens.nameHint": "1 bis 32 Zeichen: Kleinbuchstaben, Ziffern und Bindestriche (a-z, 0-9, -).",
   "account.serviceTokens.scopesLabel": "Berechtigungen",
+  "account.serviceTokens.presetDiaryBridge": "Tagebuch-Brücke (nur inference:local)",
   "account.serviceTokens.scope.chat": "Chat-Anfragen senden (POST /api/chat).",
   "account.serviceTokens.scope.agent": "Agentenläufe starten und Warteschlangenzahlen lesen.",
   "account.serviceTokens.scope.brainRead": "Brain-Seiten lesen (GET /api/brain/pages).",

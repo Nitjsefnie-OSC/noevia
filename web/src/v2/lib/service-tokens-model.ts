@@ -31,8 +31,8 @@ export function isOwnerToken(token: Pick<ServiceToken, 'scopes' | 'ownerClass'>)
   return token.ownerClass === true || hasOwnerScope(token.scopes);
 }
 
-export function isNeverExpiring(token: Pick<ServiceToken, 'expiresAt' | 'never'>): boolean {
-  return token.never === true || token.expiresAt === null;
+export function isNeverExpiring(token: Pick<ServiceToken, 'never'>): boolean {
+  return token.never === true;
 }
 
 export function parseDays(raw: string): number | null {
