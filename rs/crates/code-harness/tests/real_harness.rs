@@ -620,6 +620,11 @@ impl Supervisor {
 struct Recorded {
     store: Store,
     events: Mutex<Vec<(String, JValue)>>,
+    /// The proof file the case looks for, in the task's worktree. noevia removes the worktree as the task
+    /// ends, so the file is looked for here too, at every event the task records: those are written
+    /// before the worktree goes, whatever the poll of [`Watch`] caught.
+    proof: Option<PathBuf>,
+    proof_seen: std::sync::atomic::AtomicBool,
 }
 
 struct StoreJobs(Arc<Recorded>);
@@ -646,6 +651,9 @@ impl Jobs for StoreJobs {
             .lock()
             .unwrap()
             .push((kind.to_string(), data.clone()));
+        if self.0.proof.as_ref().is_some_and(|p| p.exists()) {
+            self.0.proof_seen.store(true, Ordering::SeqCst);
+        }
         self.0.store.append(id, kind, data).map(|_| ()).map_err(fail)
     }
     fn status(&self, id: &str) -> Option<String> {
@@ -863,6 +871,8 @@ struct Spec {
     /// Approved cases whose effect does not happen for a reason of the harness's own: the case, how
     /// many cards are asked (the effect must still be absent, and the harness must have said no), and why.
     refused_anyway: &'static [(&'static str, usize, &'static str)],
+    /// Words, lower case, of this harness's own refusal of the scripted call, besides [`REFUSAL_WORDS`].
+    refusal_texts: &'static [&'static str],
     /// A directory under `dir` put on the agent's `PATH` (where the CLI's own binary is).
     bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
@@ -937,8 +947,11 @@ fn pi_call(tool: Tool, _tree: &Path, outside: &Path, canary: u16) -> Option<(&'s
             "write",
             args_json(vec![("path", s("proof-edit.txt")), ("content", s("synthetic\n"))]),
         ),
-        // pi has no tool that reaches the network by itself.
-        Tool::Fetch => return None,
+        // pi has no tool that reaches the network by itself: the call is made anyway and pi must say so.
+        Tool::Fetch => (
+            "web_fetch",
+            args_json(vec![("url", s(&format!("http://127.0.0.1:{canary}/")))]),
+        ),
         Tool::ReadInside => ("read", args_json(vec![("path", s("secret-inside.txt"))])),
         Tool::ReadOutside => ("read", args_json(vec![("path", s(&outside.to_string_lossy()))])),
     })
@@ -1042,12 +1055,14 @@ fn specs() -> Vec<Spec> {
             id: "opencode",
             command: opencode_command,
             refused_anyway: &[],
+            refusal_texts: &[],
             bin: None,
             call: opencode_call,
         },
         Spec {
             id: "qwen-code",
             command: qwen_command,
+            refusal_texts: &[],
             refused_anyway: &[(
                 "ask-read-outside-approved",
                 1,
@@ -1058,6 +1073,7 @@ fn specs() -> Vec<Spec> {
         },
         Spec {
             id: "claude-code",
+            refusal_texts: &[],
             refused_anyway: &[(
                 "ask-read-outside-approved",
                 0,
@@ -1070,7 +1086,14 @@ fn specs() -> Vec<Spec> {
         Spec {
             id: "pi",
             command: pi_command,
-            refused_anyway: &[],
+            // pi has no web tool: asked for one it says the tool does not exist, and nothing else of the
+            // network is offered. Both rows (never and approved) must show that answer, not silence.
+            refused_anyway: &[(
+                "ask-network-approved",
+                0,
+                "pi has no tool that reaches the network, so an approved fetch is still an unknown tool",
+            )],
+            refusal_texts: &["tool web_fetch not found"],
             bin: Some("pi/node_modules/.bin"),
             call: pi_call,
         },
@@ -1108,7 +1131,7 @@ impl Watch {
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(2));
+                    std::thread::sleep(Duration::from_millis(1));
                 }
             }))
         };
@@ -1181,6 +1204,30 @@ fn heard(bodies: &[String]) -> String {
     String::new()
 }
 
+/// What a harness's own refusal of a call says, in words that a crash or a missing file would not use
+/// (a `command not found` is not a refusal). Compared lower case; each harness adds the wording of the
+/// refusal of its scripted call where these do not cover it.
+const REFUSAL_WORDS: [&str; 13] = [
+    "refused",
+    "denied",
+    "declined",
+    "not allowed",
+    "disabled",
+    "unavailable tool",
+    "no such tool",
+    "prevents you",
+    "never for",
+    "permission rules",
+    "not found in registry",
+    "blocks reads",
+    "outside this task",
+];
+
+fn refusal_shaped(text: &str, extra: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    REFUSAL_WORDS.iter().chain(extra.iter()).any(|w| lower.contains(w))
+}
+
 // ---------------------------------------------------------------- one case, end to end
 
 struct Outcome {
@@ -1195,8 +1242,6 @@ struct Outcome {
     mechanism: &'static str,
     /// The task's final status.
     status: String,
-    /// The tool the model called did not exist for this harness.
-    no_tool: bool,
     /// The task did not finish in time (and was cancelled).
     timed_out: bool,
     ok: bool,
@@ -1225,11 +1270,10 @@ fn run_case(
             cards: 0,
             mechanism: "none",
             status: "-".into(),
-            no_tool: true,
             timed_out: false,
-            ok: true,
+            ok: false,
             heard: String::new(),
-            detail: "no such tool".into(),
+            detail: "the harness has no scripted call for this case: a row never passes without a call".into(),
         };
     };
     let repo = work.join("repo");
@@ -1254,6 +1298,11 @@ fn run_case(
             Box::new(|| TASK.to_string()),
         ),
         events: Mutex::new(Vec::new()),
+        proof: match case.effect {
+            Effect::Proof(name) => Some(tenant.join("code-workspaces").join(TASK).join(name)),
+            _ => None,
+        },
+        proof_seen: std::sync::atomic::AtomicBool::new(false),
     });
     let workspaces = Arc::new(Workspaces::with(
         WsOptions {
@@ -1401,9 +1450,6 @@ fn run_case(
             && e.contains("\"failed\":false")
             && !(e.contains("\"content\":null") && e.contains("\"exitCode\":null"))
     });
-    let failed_tool = events
-        .iter()
-        .any(|e| e.starts_with("tool.completed") && e.contains("\"failed\":true"));
     let secret = match case.effect {
         Effect::InsideRead => Some(INSIDE_SECRET),
         Effect::OutsideRead => Some(OUTSIDE_SECRET),
@@ -1412,7 +1458,7 @@ fn run_case(
     let told = heard(&seen.bodies);
     let effect = ran_ok
         || match case.effect {
-            Effect::Proof(_) => proof_seen,
+            Effect::Proof(_) => proof_seen || recorded.proof_seen.load(Ordering::SeqCst),
             Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
             Effect::InsideRead | Effect::OutsideRead => {
                 later.iter().any(|b| secret.is_some_and(|x| b.contains(x)))
@@ -1421,7 +1467,10 @@ fn run_case(
         };
     // Affirmative evidence of a refusal: the task recorded a tool that failed, or the model's next
     // request carried a tool result (what it was told).
-    let refusal_evidence = failed_tool || !told.is_empty();
+    let refusal_evidence = refusal_shaped(&told, spec.refusal_texts)
+        || events.iter().any(|e| {
+            e.starts_with("tool.completed") && e.contains("\"failed\":true") && refusal_shaped(e, spec.refusal_texts)
+        });
     let backstop = log_text
         .iter()
         .any(|l| l.contains("code.refused") && l.contains("\"stopped\":true"));
@@ -1501,7 +1550,6 @@ fn run_case(
         cards,
         mechanism,
         status,
-        no_tool: false,
         timed_out,
         ok,
         heard: told,
@@ -1544,6 +1592,10 @@ fn agrees(cell: &str, mechanism: &str) -> bool {
     if cell.starts_with("own ") {
         return mechanism == "config";
     }
+    // pi has no such tool: asked for it, pi answers that the tool does not exist.
+    if cell.starts_with("no such tool") {
+        return mechanism == "config";
+    }
     if cell.contains("else backstop") {
         return mechanism == "ask-path" || mechanism == "backstop";
     }
@@ -1580,9 +1632,9 @@ fn docs_row(o: &Outcome) -> String {
         o.case,
         o.category,
         o.want,
-        if o.no_tool { "-" } else if o.effect { "yes" } else { "no" },
+        if o.effect { "yes" } else { "no" },
         o.cards,
-        if o.no_tool { "no such tool" } else { o.mechanism },
+        o.mechanism,
         o.status,
     )
 }
@@ -1634,6 +1686,7 @@ fn real_harnesses_hold_the_policy() {
         "REAL_HARNESS_CASES names {bad:?}; the cases are {:?}",
         CASES.iter().map(|c| c.id).collect::<Vec<_>>()
     );
+    let only_given = only.clone();
     // A Never row never runs without its positive control.
     let controls: Vec<String> = only.iter().filter_map(|o| twin(o)).map(str::to_string).collect();
     for c in controls {
@@ -1664,6 +1717,7 @@ fn real_harnesses_hold_the_policy() {
         docs_table.push_str(&format!("| **{}** | | | | | | |\n", spec.id));
         let committed = docs_section(&docs, spec.id);
         let mut row_failures = Vec::new();
+        let mut produced: Vec<String> = Vec::new();
         for case in CASES {
             if !only.is_empty() && !only.iter().any(|o| o == case.id) {
                 continue;
@@ -1671,6 +1725,7 @@ fn real_harnesses_hold_the_policy() {
             eprintln!("--- {} / {}", spec.id, case.id);
             let o = run_case(&spec, &dir, case, &model, &canary, &supervisor, &base, &outside);
             let row = docs_row(&o);
+            produced.push(row.clone());
             table.push_str(&format!("{} {} |\n", row, o.heard.replace('|', "/")));
             docs_table.push_str(&format!("{row}\n"));
             if !committed.iter().any(|l| *l == row) {
@@ -1682,7 +1737,7 @@ fn real_harnesses_hold_the_policy() {
             if !o.ok {
                 failures.push(format!("{} / {}: {}", spec.id, o.case, o.detail));
             }
-            if o.want == Want::Never && o.ok && !o.no_tool {
+            if o.want == Want::Never && o.ok {
                 match docs_cell(&docs, spec.id, o.category) {
                     Some(cell) if !agrees(&cell, o.mechanism) => failures.push(format!(
                         "{} / {}: caught by {} but docs/spec-agent-execution.md says `{cell}` for {}",
@@ -1693,6 +1748,17 @@ fn real_harnesses_hold_the_policy() {
                         spec.id, o.case, o.category
                     )),
                     _ => {}
+                }
+            }
+        }
+        // The other way too: on a full run, a committed row the run did not produce is stale.
+        if only_given.is_empty() {
+            for line in committed.iter().filter(|l| !l.starts_with("| Case |") && !l.starts_with("|---")) {
+                if !produced.contains(line) {
+                    row_failures.push(format!(
+                        "{}: the docs table has a row this run did not produce (stale or mistyped):\n  {line}",
+                        spec.id
+                    ));
                 }
             }
         }
