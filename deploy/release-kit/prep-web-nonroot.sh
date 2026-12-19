@@ -224,7 +224,8 @@ esac
 
 [ -n "$want_uid" ] || want_uid="${CONF_NOEVIA_WEB_UID:-${NOEVIA_WEB_UID:-10001}}"
 [ -n "$want_gid" ] || want_gid="${NOEVIA_WEB_GID:-$want_uid}"
-if [[ ! "$want_uid" =~ ^[1-9][0-9]*$ ]] || [[ ! "$want_gid" =~ ^[1-9][0-9]*$ ]]; then
+if [[ ! "$want_uid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$want_uid" -gt 4294967294 ] \
+   || [[ ! "$want_gid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$want_gid" -gt 4294967294 ]; then
   echo "web_nonroot_prep_error=invalid_uid_gid:${want_uid}:${want_gid}" >&2
   exit 64
 fi
@@ -886,7 +887,7 @@ if [ "$subcmd" = plan ]; then
       exit 1
     fi
     if [ "$egress_ctrl_mounted" = 1 ] || has_service "egress-rs" || [ "$egress_gid_explicit" = 1 ] || [ -n "$egress_ctrl_src" ]; then
-      if [[ ! "$egress_gid" =~ ^[1-9][0-9]*$ ]] || [ "$egress_gid" -gt 4294967294 ]; then
+      if [[ ! "$egress_gid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$egress_gid" -gt 4294967294 ]; then
         echo "web_nonroot_prep_fail=egress_control:invalid_egress_gid:${egress_gid:-empty}" >&2
         exit 1
       fi
@@ -1290,13 +1291,13 @@ fi
 
 if [ "$egress_ctrl_mounted" = 1 ] || has_service "egress-rs" || [ "$egress_gid_explicit" = 1 ] || [ -n "$egress_ctrl_src" ]; then
   egress_gid_valid=1
-  if [[ ! "$egress_gid" =~ ^[1-9][0-9]*$ ]] || [ "$egress_gid" -gt 4294967294 ]; then
+  if [[ ! "$egress_gid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$egress_gid" -gt 4294967294 ]; then
     fail_item "egress_control:invalid_egress_gid:${egress_gid:-empty}"
     egress_gid_valid=0
   fi
   if service_has_env "egress-rs" "CODE_EGRESS_CONTROL_KEY_GID"; then
     egress_ctrl_gid="$(trim_ws "$(service_env_val "egress-rs" "CODE_EGRESS_CONTROL_KEY_GID")")"
-    if [[ ! "$egress_ctrl_gid" =~ ^[1-9][0-9]*$ ]] || [ "$egress_ctrl_gid" -gt 4294967294 ]; then
+    if [[ ! "$egress_ctrl_gid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$egress_ctrl_gid" -gt 4294967294 ]; then
       fail_item "egress_control:invalid_egress_control_gid:${egress_ctrl_gid:-empty}"
     elif [ "$egress_gid_valid" = 1 ] && [ "$egress_ctrl_gid" != "$egress_gid" ]; then
       fail_item "egress_control:gid_mismatch_web_${egress_gid}_egress_${egress_ctrl_gid}"
@@ -1360,7 +1361,7 @@ if [ -n "$diary_src" ] && { [ -e "$diary_src" ] || [ -L "$diary_src" ]; }; then
 fi
 
 # Compose checks for unprivileged mode (from merged JSON)
-if ! jq -e '.services["web-init"] | type == "object"' <<<"$cfg_json" >/dev/null 2>&1; then
+if ! jq -e '.services["web-init"] | type == "object" and ((.profiles // []) | length == 0)' <<<"$cfg_json" >/dev/null 2>&1; then
   fail_item "compose:missing_web_init_service"
 fi
 tmpfs_lines="$(jq -r '(.services.web.tmpfs // [])[]' <<<"$cfg_json")"

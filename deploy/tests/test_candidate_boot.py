@@ -21,7 +21,13 @@ STUB = r'''#!/usr/bin/env bash
 # Records every docker call; answers from files in $STUB_DIR.
 echo "$*" >> "$STUB_DIR/calls"
 case "$1" in
-  run) echo "stubcontainer"; exit 0 ;;
+  run)
+    if [[ "$*" == *" -i "* ]]; then
+      cat > "$STUB_DIR/stdin"
+    fi
+    echo "stubcontainer"
+    exit 0
+    ;;
   image)
     if [ "${2:-}" = "inspect" ]; then
       printf '%s\n' "${STUB_IMAGE_USER-10001:10001}"
@@ -29,7 +35,23 @@ case "$1" in
     fi
     exit 1
     ;;
+  volume) exit 0 ;;
   inspect)
+    if [[ "$*" == *"-worktree-helper"* ]]; then
+      case "$*" in
+        *'Config.User'*) printf '%s\n' "${STUB_HELPER_USER-0:10001}" ;;
+        *'Config.Env'*) printf '%b' "${STUB_HELPER_ENV-WORKTREE_HELPER_PEER_UID=10001\n}" ;;
+        *'NetworkMode'*) printf '%s\n' "${STUB_HELPER_NET-none}" ;;
+        *'ReadonlyRootfs'*) printf '%s\n' "${STUB_HELPER_RO-true}" ;;
+        *'CapDrop'*) printf '%s\n' "${STUB_HELPER_CAP_DROP-ALL }" ;;
+        *'CapAdd'*) printf '%s\n' "${STUB_HELPER_CAP_ADD-CHOWN DAC_OVERRIDE FOWNER }" ;;
+        *'SecurityOpt'*) printf '%s\n' "${STUB_HELPER_SEC_OPT-no-new-privileges:true }" ;;
+        *'PortBindings'*) printf '%s\n' "${STUB_HELPER_PORTS-}" ;;
+        *'.Mounts'*) printf '%b' "${STUB_HELPER_MOUNTS-volume|/workspaces|true|/vol/ws\nvolume|/run/code-worktree-helper|true|/vol/sock\nbind|/run/code-worktree-helper-secrets/token|false|/secrets/helper.token\n}" ;;
+        *) echo "${STUB_HELPER_RUNNING:-true}" ;;
+      esac
+      exit 0
+    fi
     if [[ "$*" == *"HostConfig.CapDrop"* ]]; then printf '%s\n' "${STUB_CAP_DROP-ALL }"
     elif [[ "$*" == *"HostConfig.CapAdd"* ]]; then printf '%s\n' "${STUB_CAP_ADD-CHOWN DAC_OVERRIDE FOWNER }"
     elif [[ "$*" == *"HostConfig.SecurityOpt"* ]]; then printf '%s\n' "${STUB_SEC_OPT-no-new-privileges:true }"
@@ -89,6 +111,7 @@ class CandidateBootTests(unittest.TestCase):
         full_env.pop('CANDIDATE_FRONT', None)
         full_env.pop('CANDIDATE_WAIT_SECONDS', None)
         full_env.pop('CANDIDATE_EGRESS_IMAGE', None)
+        full_env.pop('CANDIDATE_WORKTREE_HELPER_IMAGE', None)
         full_env['CANDIDATE_EGRESS'] = 'off'
         full_env.update(env)
         return subprocess.run(['bash', str(SCRIPT), *args], capture_output=True, text=True, env=full_env, timeout=60)
@@ -97,7 +120,7 @@ class CandidateBootTests(unittest.TestCase):
         return (self.dir / 'calls').read_text().splitlines()
 
     def run_argv(self):
-        runs = [c for c in self.calls() if c.startswith('run ')]
+        runs = [c for c in self.calls() if c.startswith('run -d ')]
         self.assertEqual(len(runs), 1, f'expected one docker run, got {runs}')
         return shlex.split(runs[0])
 
@@ -126,7 +149,9 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertTrue(any(c.startswith('network create --internal ') for c in calls))
-        runs = [shlex.split(c) for c in calls if c.startswith('run ')]
+        all_runs = [shlex.split(c) for c in calls if c.startswith('run ')]
+        runs = [r for r in all_runs if len(r) > 1 and r[1] == '-d']
+        setup_runs = [r for r in all_runs if '--rm' in r]
         self.assertEqual(len(runs), 2)
         native, web = runs
         self.assertIn('egress:test', native)
@@ -140,7 +165,15 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(web[web.index('--group-add') + 1], '1006')
         self.assertEqual(self.env_value(web, 'CODE_EGRESS_KEY_UID'), '10001')
         self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '10001')
-        self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
+        if os.geteuid() == 0:
+            self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
+        else:
+            self.assertEqual(len(setup_runs), 1, f'expected one throwaway install container, got {setup_runs}')
+            inst_cmd = ' '.join(setup_runs[0])
+            self.assertIn('--user 0:0', inst_cmd)
+            self.assertIn('--entrypoint install', inst_cmd)
+            self.assertIn('-d -m 0750 -o 10001 -g 1006 /d/key', inst_cmd)
+            self.assertFalse((self.dir / 'install').exists(), 'non-root must not call host install')
         mount = next(a for a in native if a.endswith(':ro'))
         self.assertFalse(pathlib.Path(mount.split(':')[0]).parent.exists(), 'the key directory is removed afterwards')
         self.assertTrue(any(c.startswith('network rm ') for c in calls))
@@ -290,7 +323,7 @@ class CandidateBootTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('mode=reduced-root', res.stdout)
-        runs = [shlex.split(c) for c in self.calls() if c.startswith('run ')]
+        runs = [shlex.split(c) for c in self.calls() if c.startswith('run -d ')]
         self.assertEqual(len(runs), 2)
         native, web = runs
         self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '0')
@@ -318,6 +351,69 @@ class CandidateBootTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 1)
         self.assertIn('reduced_root_proc1_status_mismatch', res.stderr)
+
+    def test_egress_image_root_uses_host_install_and_nonroot_uses_container(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+        fake_id = self.dir / 'bin' / 'id'
+        fake_id.write_text('#!/usr/bin/env bash\necho "${STUB_ID_UID:-0}"\n')
+        fake_id.chmod(0o755)
+        res_root = self.run_script(SHA, CANDIDATE_EGRESS='', CANDIDATE_EGRESS_IMAGE='egress:test', STUB_ID_UID='0')
+        self.assertEqual(res_root.returncode, 0, res_root.stderr)
+        self.assertIn('-m 0750 -o 10001 -g 1006', (self.dir / 'install').read_text())
+        self.assertFalse(any('--entrypoint install' in c for c in self.calls()))
+        (self.dir / 'calls').write_text('')
+        (self.dir / 'install').unlink()
+        res_nonroot = self.run_script(SHA, CANDIDATE_EGRESS='', CANDIDATE_EGRESS_IMAGE='egress:test', STUB_ID_UID='1000')
+        self.assertEqual(res_nonroot.returncode, 0, res_nonroot.stderr)
+        self.assertFalse((self.dir / 'install').exists())
+        self.assertTrue(any('--entrypoint install' in c and '-d -m 0750 -o 10001 -g 1006 /d/key' in c for c in self.calls()))
+
+    def test_worktree_helper_image_boots_sealed_sidecar_and_cleans_up(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('helper qualified beside helper:test', res.stdout)
+        calls = self.calls()
+        self.assertEqual(len([c for c in calls if c.startswith('volume create ')]), 2)
+        self.assertTrue(any(c.startswith('volume rm ') for c in calls))
+        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        self.assertEqual(len(detached), 2)
+        helper, web = detached
+        self.assertIn('helper:test', helper)
+        self.assertEqual(helper[helper.index('--user') + 1], '0:10001')
+        self.assertEqual(helper[helper.index('--network') + 1], 'none')
+        self.assertIn('--read-only', helper)
+        self.assertIn('CHOWN', helper)
+        self.assertIn('DAC_OVERRIDE', helper)
+        self.assertIn('FOWNER', helper)
+        self.assertEqual(self.env_value(helper, 'WORKTREE_HELPER_PEER_UID'), '10001')
+        self.assertEqual(self.env_value(web, 'NOEVIA_CODE_WORKTREE_HELPER_SOCKET'), '/run/code-worktree-helper/helper.sock')
+        self.assertEqual(self.env_value(web, 'NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE'), '/run/code-worktree-helper-secrets/token')
+        self.assertTrue(any(a.endswith(':/run/code-worktree-helper:ro') for a in web))
+        self.assertTrue(any(a.endswith(':/run/code-worktree-helper-secrets/token:ro') for a in web))
+        if (self.dir / 'stdin').exists():
+            tok = (self.dir / 'stdin').read_text().strip()
+            self.assertGreaterEqual(len(tok), 32)
+            self.assertNotIn(tok, res.stdout + res.stderr)
+            self.assertNotIn(tok, '\n'.join(calls))
+        tok_mount = next(a for a in helper if a.endswith(':/run/code-worktree-helper-secrets/token:ro'))
+        self.assertFalse(pathlib.Path(tok_mount.split(':')[0]).parent.exists(), 'helper temp dir removed afterwards')
+        self.assertEqual(len([c for c in calls if c.startswith('rm -f ')]), 2)
+
+    def test_worktree_helper_image_rejects_reduced_root_before_docker(self):
+        res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', CANDIDATE_HARDENING_MODE='reduced-root')
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('CANDIDATE_WORKTREE_HELPER_IMAGE requires CANDIDATE_HARDENING_MODE=unprivileged', res.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_worktree_helper_image_fails_when_helper_stopped(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        res = self.run_script(SHA, CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test', STUB_HELPER_RUNNING='false')
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('not running', res.stderr)
+        self.assertTrue(any(c.startswith('volume rm ') for c in self.calls()))
+        self.assertEqual(len([c for c in self.calls() if c.startswith('rm -f ')]), 2)
 
 if __name__ == '__main__':
     unittest.main()
