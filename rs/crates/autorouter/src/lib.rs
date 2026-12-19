@@ -408,6 +408,7 @@ impl Autorouter {
             npu_signals,
             message,
             is_diary_or_local_only,
+            req.caller_class,
         );
         (plan, decision)
     }

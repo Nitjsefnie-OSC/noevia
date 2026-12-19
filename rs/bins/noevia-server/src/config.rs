@@ -420,6 +420,7 @@ pub struct Config {
     /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
     pub npu_attention_hook_v1: bool,
     /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
+    /// Parsed at startup and reserved for live server routing wiring into `autorouter::Autorouter::route_with_npu_tool_gate`.
     pub npu_tool_gate_v1: bool,
     /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
     /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
@@ -2889,14 +2890,22 @@ mod export_tests {
         let parsed_npu = lookup(&attn_ok).unwrap();
         assert!(parsed_npu.attention_waiting_room_v1);
         assert!(parsed_npu.npu_attention_hook_v1);
-        // Calibrated NPU web/tool gate (#4308): strict default-OFF flag
+        // Calibrated NPU web/tool gate (#4308): strict default-OFF flag ("", "0", "1", non-echoing Err)
         assert!(!base_cfg.npu_tool_gate_v1);
+        let mut tg_empty = base.to_vec();
+        tg_empty.push((NPU_TOOL_GATE_V1, ""));
+        assert!(!lookup(&tg_empty).unwrap().npu_tool_gate_v1);
+        let mut tg_zero = base.to_vec();
+        tg_zero.push((NPU_TOOL_GATE_V1, "0"));
+        assert!(!lookup(&tg_zero).unwrap().npu_tool_gate_v1);
         let mut tg_on = base.to_vec();
         tg_on.push((NPU_TOOL_GATE_V1, "1"));
         assert!(lookup(&tg_on).unwrap().npu_tool_gate_v1);
         let mut tg_bad = base.to_vec();
-        tg_bad.push((NPU_TOOL_GATE_V1, "yes"));
-        assert!(lookup(&tg_bad).is_err());
+        tg_bad.push((NPU_TOOL_GATE_V1, "secret-tool-gate-val"));
+        let err_tg = lookup(&tg_bad).unwrap_err();
+        assert!(err_tg.contains(NPU_TOOL_GATE_V1));
+        assert!(!err_tg.contains("secret-tool-gate-val"));
 
         // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
         // and never echoes invalid values in startup errors.

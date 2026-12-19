@@ -4,17 +4,21 @@
 //! Hard invariants (`docs/spec-npu-decision-brain.md`):
 //! 1. Default OFF (`enabled == false`) -> returns `None` / `FlagOff` without mutating a single
 //!    byte of `TurnPlan` (byte-identical legacy path).
-//! 2. Permanently resident NPU router (`resident == true`, `autoload == false`,
-//!    `latency_ms <= 150`) — background/gating calls NEVER load or evict a GPU model.
-//! 3. Rung-0 Diary / local-only privacy seal is evaluated **first** and fails closed:
-//!    URL, recency, price, news, or tool cues can NEVER override Diary/local isolation.
-//! 4. Zero-cost deterministic linear-scan cues (no regex backtracking, zero extra deps)
-//!    combined with `#4308` calibrated NPU thresholds (`0.60` tools, `0.50` vision).
-//! 5. Never mutates thinking depth, role, category, or `local_only`.
+//! 2. Narrow-only ceiling: `apply_npu_tool_gate_to_plan` may ONLY narrow `plan.tools.allowed_groups`,
+//!    never widen it, and never add `ToolGroup::Web` when `plan.local_only`,
+//!    `plan.audit.privacy_locked_local`, `CallerClass::BackgroundJob`, or local-only cues apply.
+//! 3. Permanently resident NPU router (`resident == true`, `autoload == false`,
+//!    `latency_ms <= 150`, probabilities strictly in `0.0..=1.0`) — background/gating calls NEVER
+//!    load or evict a GPU model.
+//! 4. Rung-0 Diary / local-only privacy seal reuses `crate::decider::extract_features` and is
+//!    evaluated **first** (fail-closed): URL, recency, price, news, or tool cues can NEVER
+//!    override Diary/local isolation.
+//! 5. Never weakens `local_only`, thinking depth, role, or category.
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Category, ToolGroup, ToolsPlan, TurnPlan};
+use crate::decider::extract_features;
+use crate::types::{CallerClass, Capability, Category, ToolGroup, ToolsPlan, TurnPlan};
 
 /// Strict environment variable enabling the calibrated NPU web/tool gate (default OFF).
 pub const NPU_TOOL_GATE_V1_ENV: &str = "NOEVIA_NPU_TOOL_GATE_V1";
@@ -42,9 +46,9 @@ pub struct NpuToolGateSignals {
     pub latency_ms: u64,
     /// Predicted S1 category string (e.g. `"tool_use"`, `"coding"`, `"general"`).
     pub category: String,
-    /// Sigmoid probability for `flags.needs_tools` (`0.0..=1.0`).
+    /// Sigmoid probability for `flags.needs_tools` (strictly in `0.0..=1.0`).
     pub needs_tools: f32,
-    /// Sigmoid probability for `flags.needs_vision` (`0.0..=1.0`).
+    /// Sigmoid probability for `flags.needs_vision` (strictly in `0.0..=1.0`).
     pub needs_vision: f32,
 }
 
@@ -79,9 +83,32 @@ pub struct NpuToolGateDecision {
     pub p_tools_milli: u16,
 }
 
+/// Returns `true` if `message` triggers the canonical Rung-0 Diary/privacy detector
+/// (`crate::decider::extract_features`) or an explicit local-only/offline instruction.
+#[must_use]
+pub fn is_privacy_locked_message(message: &str) -> bool {
+    if extract_features(message).has_diary_mention {
+        return true;
+    }
+    let norm = normalize_ws(&message.to_ascii_lowercase());
+    const LOCAL_ONLY_PHRASES: &[&str] = &[
+        "local only",
+        "local-only",
+        "stay local",
+        "no cloud",
+        "no-cloud",
+        "offline only",
+        "offline-only",
+        "without using the internet",
+    ];
+    LOCAL_ONLY_PHRASES.iter().any(|p| contains_phrase(&norm, p))
+}
+
 /// Evaluate the `#4308` calibrated NPU web/tool gate policy.
 ///
 /// Enforces all binding invariants before inspecting any deterministic cues or NPU scores.
+/// Local-only tool cues (`run pytest`, `query local sqlite`, `use <x> tool`, `check if port`,
+/// `DeterministicBgWorkerCue`, `NpuVisionGate`, and `coding` category) never enable web egress.
 #[must_use]
 pub fn decide_npu_web_tool_gate(
     enabled: bool,
@@ -101,9 +128,8 @@ pub fn decide_npu_web_tool_gate(
         };
     }
 
-    // Rung 0: fail-closed Diary / local-only privacy lock — NEVER bypassed by URL/recency cues.
-    let lower = message.to_ascii_lowercase();
-    if is_diary_or_local_only || matches_diary_local_lock(&lower) {
+    // Rung 0: fail-closed Diary / local-only privacy lock — reuses canonical decider::extract_features.
+    if is_diary_or_local_only || is_privacy_locked_message(message) {
         return NpuToolGateDecision {
             applied: true,
             enable_tools: false,
@@ -123,7 +149,7 @@ pub fn decide_npu_web_tool_gate(
         };
     }
 
-    // Hard residency / never-evict / deadline guards.
+    // Hard residency / never-evict / deadline / range guards (fail-closed).
     let Some(sig) = signals else {
         return NpuToolGateDecision {
             applied: false,
@@ -151,7 +177,11 @@ pub fn decide_npu_web_tool_gate(
             p_tools_milli: 0,
         };
     }
-    if !sig.needs_tools.is_finite() || !sig.needs_vision.is_finite() {
+    if !sig.needs_tools.is_finite()
+        || !sig.needs_vision.is_finite()
+        || !(0.0..=1.0).contains(&sig.needs_tools)
+        || !(0.0..=1.0).contains(&sig.needs_vision)
+    {
         return NpuToolGateDecision {
             applied: false,
             enable_tools: false,
@@ -161,30 +191,34 @@ pub fn decide_npu_web_tool_gate(
         };
     }
 
-    let p_tools = sig.needs_tools.clamp(0.0, 1.0);
-    let p_vision = sig.needs_vision.clamp(0.0, 1.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let p_tools_milli = (p_tools * 1000.0).round() as u16;
+    let p_tools_milli = (sig.needs_tools * 1000.0).round() as u16;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let p_vision_milli = (p_vision * 1000.0).round() as u16;
+    let p_vision_milli = (sig.needs_vision * 1000.0).round() as u16;
+    let lower = message.to_ascii_lowercase();
 
-    let (enable_tools, reason) = if matches_url_cue(&lower) {
-        (true, NpuToolGateReason::DeterministicUrlCue)
+    // Tuple: (enable_tools, web_eligible, reason)
+    // Purely local cues (local tests/db/port/tool, bg-worker, vision, coding) never enable web.
+    let (enable_tools, web_eligible, reason) = if matches_url_cue(&lower) {
+        (true, true, NpuToolGateReason::DeterministicUrlCue)
     } else if matches_recency_cue(&lower) {
-        (true, NpuToolGateReason::DeterministicRecencyCue)
-    } else if matches_tool_cue(&lower) {
-        (true, NpuToolGateReason::DeterministicToolCue)
+        (true, true, NpuToolGateReason::DeterministicRecencyCue)
+    } else if matches_web_search_cue(&lower) {
+        (true, true, NpuToolGateReason::DeterministicToolCue)
+    } else if matches_local_tool_cue(&lower) {
+        (true, false, NpuToolGateReason::DeterministicToolCue)
     } else if matches_bg_worker_cue(&lower) {
-        (true, NpuToolGateReason::DeterministicBgWorkerCue)
+        (true, false, NpuToolGateReason::DeterministicBgWorkerCue)
     } else if p_vision_milli >= VISION_TOOL_THRESHOLD_MILLI {
-        (true, NpuToolGateReason::NpuVisionGate)
+        (true, false, NpuToolGateReason::NpuVisionGate)
     } else if p_tools_milli >= TOOL_GATE_THRESHOLD_MILLI || sig.category == "tool_use" {
-        (true, NpuToolGateReason::NpuToolGate)
+        let web_ok = sig.category != "coding";
+        (true, web_ok, NpuToolGateReason::NpuToolGate)
     } else {
-        (false, NpuToolGateReason::NpuNoTools)
+        (false, false, NpuToolGateReason::NpuNoTools)
     };
 
-    let enable_web = enable_tools && web_toolbox_selected;
+    let enable_web = enable_tools && web_eligible && web_toolbox_selected;
     NpuToolGateDecision {
         applied: true,
         enable_tools,
@@ -194,53 +228,93 @@ pub fn decide_npu_web_tool_gate(
     }
 }
 
-/// Apply the calibrated NPU web/tool gate to a routed `TurnPlan`.
+/// Apply the calibrated NPU web/tool gate to a routed `TurnPlan` (narrow-only ceiling).
 ///
 /// - When `enabled == false`, returns `None` immediately without touching `plan`
 ///   (byte-identical OFF path).
-/// - When `enabled == true` and the decision applies, updates `plan.tools` only,
-///   preserving `category`, `role`, `thinking`, `local_only`, and `DiaryOnly` isolation.
+/// - Treats `plan.tools.allowed_groups` as a strict ceiling: NEVER adds any `ToolGroup` that
+///   was not already granted by `RouteTable`, and NEVER adds `ToolGroup::Web` when
+///   `plan.local_only`, `plan.audit.privacy_locked_local`, or `CallerClass::BackgroundJob` applies.
+/// - On a Rung-0 privacy lock triggered by `message`, enforces fail-closed `plan.local_only = true`
+///   and `plan.audit.privacy_locked_local = true`.
+/// - On non-Diary `local_only_policy` / privacy-locked turns, strips only `Web` and `Full`
+///   (preserving local `Code`/`Rag`/`DiaryOnly`/`FileShell` groups, matching legacy `route()`).
 pub fn apply_npu_tool_gate_to_plan(
     plan: &mut TurnPlan,
     enabled: bool,
     signals: Option<&NpuToolGateSignals>,
     message: &str,
     is_diary_or_local_only: bool,
+    caller_class: CallerClass,
 ) -> Option<NpuToolGateDecision> {
     if !enabled {
         return None;
     }
 
-    let privacy_locked = is_diary_or_local_only || plan.category == Category::DiaryPrivate;
+    let msg_privacy_locked = is_privacy_locked_message(message);
+    let privacy_locked = is_diary_or_local_only
+        || plan.category == Category::DiaryPrivate
+        || plan.audit.privacy_locked_local
+        || msg_privacy_locked;
+
+    // Fail-closed: if message triggered Rung-0 privacy lock, enforce local_only on the plan.
+    if privacy_locked {
+        plan.local_only = true;
+        plan.audit.privacy_locked_local = true;
+        if !plan.capability_req.contains(&Capability::LocalOnly) {
+            plan.capability_req.push(Capability::LocalOnly);
+        }
+    }
+
+    // Strict ceiling derived from plan.tools.allowed_groups & caller/privacy context.
+    let any_toolbox_selected = plan.tools.enabled && !plan.tools.allowed_groups.is_empty();
+    let plan_allows_web = plan
+        .tools
+        .allowed_groups
+        .iter()
+        .any(|g| matches!(g, ToolGroup::Web | ToolGroup::Full));
+    let web_toolbox_selected = plan_allows_web
+        && !privacy_locked
+        && !plan.local_only
+        && caller_class != CallerClass::BackgroundJob;
+
     let decision = decide_npu_web_tool_gate(
         true,
         signals,
         message,
         privacy_locked,
-        !privacy_locked,
-        true,
+        web_toolbox_selected,
+        any_toolbox_selected,
     );
+
+    // Always strip Web/Full when privacy_locked (preserving local tools on non-Diary turns).
+    if plan.category == Category::DiaryPrivate {
+        plan.tools = ToolsPlan::scoped(vec![ToolGroup::DiaryOnly]);
+        return Some(decision);
+    }
+    if privacy_locked {
+        plan.tools.allowed_groups.retain(|g| {
+            matches!(
+                g,
+                ToolGroup::Code | ToolGroup::Rag | ToolGroup::DiaryOnly | ToolGroup::FileShell
+            )
+        });
+        plan.tools.enabled = !plan.tools.allowed_groups.is_empty();
+        return Some(decision);
+    }
 
     if !decision.applied {
         return Some(decision);
     }
 
-    // Preserve DiaryOnly fence on DiaryPrivate turns unconditionally.
-    if plan.category == Category::DiaryPrivate {
-        plan.tools = ToolsPlan::scoped(vec![ToolGroup::DiaryOnly]);
-        return Some(decision);
-    }
-
+    // Narrow-only: never add groups not already in plan.tools.allowed_groups.
     if !decision.enable_tools {
         plan.tools = ToolsPlan::off();
-    } else {
-        plan.tools.enabled = true;
-        if decision.enable_web && !plan.tools.allowed_groups.contains(&ToolGroup::Web) {
-            plan.tools.allowed_groups.push(ToolGroup::Web);
-        }
-        if plan.tools.allowed_groups.is_empty() {
-            plan.tools.allowed_groups.push(ToolGroup::Code);
-        }
+    } else if !decision.enable_web {
+        plan.tools
+            .allowed_groups
+            .retain(|g| !matches!(g, ToolGroup::Web | ToolGroup::Full));
+        plan.tools.enabled = !plan.tools.allowed_groups.is_empty();
     }
 
     Some(decision)
@@ -310,27 +384,6 @@ fn normalize_ws(lower: &str) -> String {
     out
 }
 
-fn matches_diary_local_lock(lower: &str) -> bool {
-    let norm = normalize_ws(lower);
-    const PHRASES: &[&str] = &[
-        "my diary",
-        "my private diary",
-        "my personal diary",
-        "my journal",
-        "my private journal",
-        "my personal journal",
-        "sealed diary",
-        "in my journal",
-        "diary entry",
-        "local only",
-        "stay local",
-        "no cloud",
-        "offline only",
-        "without using the internet",
-    ];
-    PHRASES.iter().any(|p| contains_phrase(&norm, p))
-}
-
 fn matches_url_cue(lower: &str) -> bool {
     for scheme in ["https://", "http://"] {
         let mut start = 0;
@@ -350,7 +403,6 @@ fn matches_url_cue(lower: &str) -> bool {
 fn matches_recency_cue(lower: &str) -> bool {
     let norm = normalize_ws(lower);
 
-    // "today's <live noun>" / "todays <live noun>"
     const TODAY_NOUNS: &[&str] = &[
         "weather",
         "news",
@@ -372,7 +424,6 @@ fn matches_recency_cue(lower: &str) -> bool {
         }
     }
 
-    // "(current|live) <live noun>"
     const CURRENT_LIVE_NOUNS: &[&str] = &[
         "stock price",
         "price",
@@ -396,7 +447,6 @@ fn matches_recency_cue(lower: &str) -> bool {
         }
     }
 
-    // "latest <live noun>"
     const LATEST_NOUNS: &[&str] = &[
         "news",
         "breaking news",
@@ -419,7 +469,6 @@ fn matches_recency_cue(lower: &str) -> bool {
         }
     }
 
-    // Direct live-data phrases
     const DIRECT: &[&str] = &[
         "breaking news",
         "stock price of",
@@ -431,7 +480,6 @@ fn matches_recency_cue(lower: &str) -> bool {
         return true;
     }
 
-    // "weather [forecast] (in|for) <letter>"
     for pat in [
         "weather in ",
         "weather for ",
@@ -455,8 +503,10 @@ fn matches_recency_cue(lower: &str) -> bool {
         }
     }
 
-    // "(price|weather|score|status) ... right now" within 24 chars
-    if let Some(rn_pos) = norm.find("right now") {
+    // Check EVERY occurrence of "right now" (LOW-2).
+    let mut rn_start = 0;
+    while let Some(rel) = norm.get(rn_start..).and_then(|sl| sl.find("right now")) {
+        let rn_pos = rn_start + rel;
         let rn_ok =
             left_boundary(norm.as_bytes(), rn_pos) && right_boundary(norm.as_bytes(), rn_pos + 9);
         if rn_ok {
@@ -474,34 +524,26 @@ fn matches_recency_cue(lower: &str) -> bool {
                 }
             }
         }
+        rn_start = rn_pos + 1;
     }
 
     false
 }
 
-fn matches_tool_cue(lower: &str) -> bool {
+/// Web/remote search & live-lookup cues (web-eligible).
+fn matches_web_search_cue(lower: &str) -> bool {
     let norm = normalize_ws(lower);
 
-    const DIRECT: &[&str] = &[
+    const WEB_DIRECT: &[&str] = &[
         "search the web",
         "search online",
         "search github",
         "search the internet",
-        "run pytest",
-        "run cargo test",
-        "run npm test",
-        "run the unit test",
-        "run the unit tests",
-        "run the test",
-        "run the tests",
-        "run the test suite",
-        "run the unit test suite",
     ];
-    if DIRECT.iter().any(|p| contains_phrase(&norm, p)) {
+    if WEB_DIRECT.iter().any(|p| contains_phrase(&norm, p)) {
         return true;
     }
 
-    // "look up [the] (current|latest|today's|live|price|weather|exchange|status)"
     const LOOKUP_NOUNS: &[&str] = &[
         "current", "latest", "today's", "todays", "live", "price", "weather", "exchange", "status",
     ];
@@ -514,22 +556,52 @@ fn matches_tool_cue(lower: &str) -> bool {
         }
     }
 
-    // "use [the] <word> tool"
+    false
+}
+
+/// Local-only tool invocation cues (never grant `ToolGroup::Web`).
+fn matches_local_tool_cue(lower: &str) -> bool {
+    let norm = normalize_ws(lower);
+
+    const LOCAL_DIRECT: &[&str] = &[
+        "run pytest",
+        "run cargo test",
+        "run npm test",
+        "run the unit test",
+        "run the unit tests",
+        "run the test",
+        "run the tests",
+        "run the test suite",
+        "run the unit test suite",
+    ];
+    if LOCAL_DIRECT.iter().any(|p| contains_phrase(&norm, p)) {
+        return true;
+    }
+
+    // Negation-aware "use [the] <tool_name> tool" (LOW-3).
+    const NEGATORS: &[&str] = &[
+        "not ", "never ", "don't ", "dont ", "do not ", "cannot ", "can't ", "cant ", "avoid ",
+        "without ",
+    ];
+    const STOP_WORDS: &[&str] = &["any", "a", "an", "no", "some", "this", "that", "every"];
     for prefix in ["use the ", "use "] {
         let mut start = 0;
         while let Some(pos) = norm.get(start..).and_then(|sl| sl.find(prefix)) {
             let abs = start + pos;
             let left_ok = left_boundary(norm.as_bytes(), abs);
+            let before = norm.get(..abs).unwrap_or("");
+            let negated = NEGATORS.iter().any(|neg| before.ends_with(neg));
             let Some(rest) = norm.get(abs + prefix.len()..) else {
                 break;
             };
-            if left_ok {
+            if left_ok && !negated {
                 if let Some(sp) = rest.find(' ') {
                     let (Some(word), Some(after)) = (rest.get(..sp), rest.get(sp + 1..)) else {
                         start = abs + 1;
                         continue;
                     };
                     let word_ok = !word.is_empty()
+                        && !STOP_WORDS.contains(&word)
                         && word
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
