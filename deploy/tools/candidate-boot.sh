@@ -30,6 +30,11 @@ case "$front" in
   node) echo "candidate-boot: the node front is gone (sbstndalton/noevia#1071); the web supervisor refuses it" >&2; exit 2 ;;
   *) echo "candidate-boot: CANDIDATE_FRONT must be rust" >&2; exit 2 ;;
 esac
+hardening_mode="${CANDIDATE_HARDENING_MODE:-unprivileged}"
+case "$hardening_mode" in
+  unprivileged|reduced-root) ;;
+  *) echo "candidate-boot: CANDIDATE_HARDENING_MODE must be unprivileged or reduced-root" >&2; exit 2 ;;
+esac
 wait_s="${CANDIDATE_WAIT_SECONDS:-120}"
 if [[ ! "$wait_s" =~ ^[0-9]{1,6}$ ]]; then
   echo "candidate-boot: CANDIDATE_WAIT_SECONDS must be a whole number of seconds" >&2
@@ -66,9 +71,11 @@ trap cleanup EXIT
 
 web_net=(--network none); egress_args=()
 if [ -n "$egress_image" ]; then
-  # #4317: web runs as uid 10001; key dir is owned by 10001:1006 and web joins group 1006 (no CHOWN cap needed).
+  # #4317: unprivileged web runs as 10001:1006 (--group-add 1006); explicit reduced-root Code mode runs as 0:0 with CHOWN/DAC_OVERRIDE/FOWNER.
+  eg_uid=10001
+  if [ "$hardening_mode" = "reduced-root" ]; then eg_uid=0; fi
   key_dir="$(mktemp -d)"
-  install -d -m 0750 -o 10001 -g 1006 "$key_dir/key"
+  install -d -m 0750 -o "$eg_uid" -g 1006 "$key_dir/key"
   docker network create --internal "$net_name" >/dev/null
   key_mount=/run/noevia-egress-control
   docker run -d --name "$egress_name" --network "$net_name" --network-alias egress-rs-code \
@@ -76,12 +83,15 @@ if [ -n "$egress_image" ]; then
     -v "$key_dir/key:$key_mount:ro" \
     -e CODE_EGRESS_BIND=egress-rs-code -e CODE_EGRESS_PORT=8040 \
     -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" \
-    -e CODE_EGRESS_CONTROL_KEY_UID=10001 -e CODE_EGRESS_CONTROL_KEY_GID=1006 \
+    -e CODE_EGRESS_CONTROL_KEY_UID="$eg_uid" -e CODE_EGRESS_CONTROL_KEY_GID=1006 \
     "$egress_image" --native-control-v1 >/dev/null
   web_net=(--network "$net_name")
-  egress_args=(--group-add 1006 -v "$key_dir/key:$key_mount"
+  egress_args=(-v "$key_dir/key:$key_mount"
     -e CODE_EGRESS_PORT=8040 -e CODE_EGRESS_IMPL=rust -e CODE_EGRESS_RUST_HOST=egress-rs-code
-    -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" -e CODE_EGRESS_KEY_UID=10001 -e CODE_EGRESS_KEY_GID=1006)
+    -e CODE_EGRESS_CONTROL_KEY_FILE="$key_mount/current.key" -e CODE_EGRESS_KEY_UID="$eg_uid" -e CODE_EGRESS_KEY_GID=1006)
+  if [ "$hardening_mode" = "unprivileged" ]; then
+    egress_args=(--group-add 1006 "${egress_args[@]}")
+  fi
 fi
 
 # sbstndalton/noevia#4317: shared non-root check (deploy/release-kit/check-web-nonroot.sh).
@@ -92,6 +102,18 @@ if [ ! -f "$NONROOT_CHECK" ]; then
   exit 1
 fi
 bash "$NONROOT_CHECK" "$image" >/dev/null || exit 1
+
+mode_args=()
+mode_cmd=()
+if [ "$hardening_mode" = "reduced-root" ]; then
+  mode_args=(
+    --user 0:0
+    --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER
+    -e NOEVIA_FEATURE_CODE_HARNESS=true
+    -e CODE_EXECUTOR=rust
+  )
+  mode_cmd=(bash /app/web-supervisor.sh --require-hardened --root b)
+fi
 
 docker run -d --name "$name" \
   "${web_net[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges \
@@ -105,8 +127,9 @@ docker run -d --name "$name" \
   -e LEGACY_AUTH_COMPAT=false \
   -e DIARY_AUTH_TOKEN="$diary_token" \
   -e UI_AUTH_TOKEN="$ui_token" \
+  ${mode_args[@]+"${mode_args[@]}"} \
   ${egress_args[@]+"${egress_args[@]}"} \
-  "$image" >/dev/null
+  "$image" ${mode_cmd[@]+"${mode_cmd[@]}"} >/dev/null
 
 # The probe runs inside the container (the network is disabled, so the host cannot reach it).
 probe='fetch("http://127.0.0.1:"+(process.env.UI_PORT||8021)+"/api/ready",{signal:AbortSignal.timeout(4000)})'
@@ -146,7 +169,7 @@ fi
 errors="$(docker logs "$name" 2>&1 | grep -Eci 'error|EROFS|FATAL' || true)"
 if [ "$ready" = 1 ]; then
   # sbstndalton/noevia#4317: verify container Config.User and ps processes via shared checker.
-  nonroot_out="$(bash "$NONROOT_CHECK" "$image" "$name")" || exit 1
+  nonroot_out="$(bash "$NONROOT_CHECK" --mode "$hardening_mode" "$image" "$name")" || exit 1
   if [ -n "$egress_image" ]; then egress_said="qualified beside $egress_image"; else egress_said="NOT qualified"; fi
   if [ "$egress_ready" = 1 ]; then echo "ok: $image ready at $sha ($body), $nonroot_out, error lines: $errors (front $front, egress $egress_said)"; else
     echo "error: $image has no authenticated egress Ready beside $egress_image within ${wait_s}s (front $front, error lines: $errors)" >&2; exit 1; fi

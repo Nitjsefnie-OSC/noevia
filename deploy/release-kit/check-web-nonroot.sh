@@ -1,16 +1,19 @@
 #!/bin/bash
-# check-web-nonroot.sh [--conf <kit.conf>] [--expected-uid <uid>] [--expected-gid <gid>] <image> [container] (#4317):
-# Shared, read-only release-kit & candidate check verifying that web runs unprivileged (default 10001:10001).
-#   1. Image Config.User must match the exact allowlist `<expected_uid>:<expected_gid>` (or `noevia`/`noevia:noevia`
-#      ONLY when `/etc/passwd` inside the image maps `noevia` to `<expected_uid>:<expected_gid>`).
-#      Rejects empty, 0, root, Root, +0, :10001, 10001:0, 10001:root, whitespace, and extra fields.
-#   2. If [container] is given:
-#      - Container Config.User must satisfy the same strict allowlist.
-#      - Runs `docker exec <container> ps -eo pid=,uid=,ruid=,suid=,gid=,comm=`:
-#        * Fails if ps errors, is empty, or has malformed numeric IDs.
-#        * Exempts uid/ruid/suid/gid == 0 ONLY for `pid == 1` with `comm == "docker-init"`.
-#        * Fails if any other process has uid/ruid/suid/gid == 0 or != expected uid/gid.
-#        * Requires at least one process running as expected uid/gid.
+# check-web-nonroot.sh [--conf <kit.conf>] [--mode <unprivileged|reduced-root>] [--expected-uid <uid>] [--expected-gid <gid>] <image> [container] (#4317):
+# Shared, read-only release-kit & candidate check verifying web's hardening profile:
+#   - unprivileged (default):
+#     1. Image & container Config.User must match exact `<expected_uid>:<expected_gid>` (default 10001:10001)
+#        or `noevia`/`noevia:noevia` verified against image `/etc/passwd` (and `/etc/group`).
+#     2. `ps -eo pid=,uid=,ruid=,suid=,gid=,comm=` exempts uid 0 ONLY at PID 1 `docker-init` and requires >=1
+#        process running as expected uid:gid.
+#   - reduced-root (EXPLICIT opt-in via `--mode reduced-root` or `WEB_HARDENING_MODE=reduced-root` in kit.conf;
+#     never a silent fallback — used when Code mode is enabled):
+#     1. Image Config.User must still be unprivileged (`10001:10001`).
+#     2. Container Config.User must be `0:0` (or `0`), HostConfig.CapDrop must contain `ALL`,
+#        HostConfig.CapAdd must be EXACTLY `{CHOWN, DAC_OVERRIDE, FOWNER}`, HostConfig.SecurityOpt must
+#        include `no-new-privileges`, and Config.Cmd must include `--require-hardened` and `--root b`.
+#     3. `/proc/1/status` inside the container must show `CapEff`, `CapPrm`, `CapBnd` = `000000000000000b`
+#        and `NoNewPrivs: 1`.
 # Exit 0 on pass, 1 on check failure, 64 on usage/config error. Never prints secrets.
 set -euo pipefail
 
@@ -21,11 +24,13 @@ fi
 
 conf=""
 conf_explicit=0
+mode=""
 expected_uid=""
 expected_gid=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --conf) [ $# -ge 2 ] || { echo "web_nonroot_error=usage" >&2; exit 64; }; conf=$2; conf_explicit=1; shift 2 ;;
+    --mode) [ $# -ge 2 ] || { echo "web_nonroot_error=usage" >&2; exit 64; }; mode=$2; shift 2 ;;
     --expected-uid) [ $# -ge 2 ] || { echo "web_nonroot_error=usage" >&2; exit 64; }; expected_uid=$2; shift 2 ;;
     --expected-gid) [ $# -ge 2 ] || { echo "web_nonroot_error=usage" >&2; exit 64; }; expected_gid=$2; shift 2 ;;
     --) shift; break ;;
@@ -50,6 +55,14 @@ fi
 if [ -n "$conf" ] && [ -f "$conf" ] && declare -F kit_conf >/dev/null 2>&1; then
   kit_conf "$conf" >&2 || exit 1
 fi
+
+if [ -z "$mode" ]; then
+  mode="${CONF_WEB_HARDENING_MODE:-unprivileged}"
+fi
+case "$mode" in
+  unprivileged|reduced-root) ;;
+  *) echo "web_nonroot_error=invalid_mode:$mode" >&2; exit 64 ;;
+esac
 
 if [ -z "$expected_uid" ]; then
   expected_uid="${CONF_NOEVIA_WEB_UID:-${NOEVIA_WEB_UID:-10001}}"
@@ -91,7 +104,6 @@ verify_noevia_passwd_mapping() {
 
 check_user_spec() {
   local label="$1" spec="$2"
-  # Strip only trailing CR (command substitution already strips trailing LF). Never collapse internal whitespace.
   spec="${spec%$'\r'}"
   if [ -z "$spec" ]; then
     echo "web_nonroot_fail=${label}_user_empty" >&2
@@ -117,12 +129,83 @@ check_user_spec() {
   return 1
 }
 
+# Image default must ALWAYS be unprivileged (even when running a reduced-root Code-mode container).
 img_user="$(docker image inspect -f '{{.Config.User}}' "$image" 2>/dev/null)" || {
   echo "web_nonroot_fail=image_inspect_failed" >&2
   exit 1
 }
 check_user_spec "image" "$img_user" || exit 1
 
+if [ "$mode" = "reduced-root" ]; then
+  if [ -z "$container" ]; then
+    echo "web_nonroot=ok mode=reduced-root image_user=$img_user"
+    exit 0
+  fi
+  ctr_user="$(docker inspect -f '{{.Config.User}}' "$container" 2>/dev/null)" || {
+    echo "web_nonroot_fail=container_inspect_failed" >&2
+    exit 1
+  }
+  ctr_user="${ctr_user%$'\r'}"
+  if [ "$ctr_user" != "0:0" ] && [ "$ctr_user" != "0" ]; then
+    echo "web_nonroot_fail=reduced_root_user_expected_0_0_got:${ctr_user}" >&2
+    exit 1
+  fi
+
+  cap_drop="$(docker inspect -f '{{range .HostConfig.CapDrop}}{{.}} {{end}}' "$container" 2>/dev/null)" || {
+    echo "web_nonroot_fail=cap_drop_inspect_failed" >&2
+    exit 1
+  }
+  if ! grep -qw 'ALL' <<<"$cap_drop"; then
+    echo "web_nonroot_fail=reduced_root_missing_cap_drop_ALL" >&2
+    exit 1
+  fi
+
+  cap_add="$(docker inspect -f '{{range .HostConfig.CapAdd}}{{.}} {{end}}' "$container" 2>/dev/null)" || {
+    echo "web_nonroot_fail=cap_add_inspect_failed" >&2
+    exit 1
+  }
+  sorted_caps="$(printf '%s\n' $cap_add | sed -e '/^$/d' -e 's/^CAP_//' | sort -u | paste -sd, -)"
+  if [ "$sorted_caps" != "CHOWN,DAC_OVERRIDE,FOWNER" ]; then
+    echo "web_nonroot_fail=reduced_root_cap_add_mismatch:${sorted_caps}" >&2
+    exit 1
+  fi
+
+  sec_opt="$(docker inspect -f '{{range .HostConfig.SecurityOpt}}{{.}} {{end}}' "$container" 2>/dev/null)" || {
+    echo "web_nonroot_fail=security_opt_inspect_failed" >&2
+    exit 1
+  }
+  if ! grep -qE '(^|[[:space:]])no-new-privileges(:true)?([[:space:]]|$)' <<<"$sec_opt"; then
+    echo "web_nonroot_fail=reduced_root_missing_no_new_privileges" >&2
+    exit 1
+  fi
+
+  ctr_cmd="$(docker inspect -f '{{range .Config.Cmd}}{{.}} {{end}}' "$container" 2>/dev/null)" || {
+    echo "web_nonroot_fail=cmd_inspect_failed" >&2
+    exit 1
+  }
+  if ! grep -q -- '--require-hardened' <<<"$ctr_cmd" || ! grep -qE -- '--root[[:space:]]+b([[:space:]]|$)' <<<"$ctr_cmd"; then
+    echo "web_nonroot_fail=reduced_root_missing_require_hardened_root_b" >&2
+    exit 1
+  fi
+
+  proc_status="$(docker exec "$container" cat /proc/1/status 2>/dev/null)" || {
+    echo "web_nonroot_fail=proc1_status_read_failed" >&2
+    exit 1
+  }
+  cap_eff="$(awk '$1=="CapEff:"{print $2; exit}' <<<"$proc_status")"
+  cap_prm="$(awk '$1=="CapPrm:"{print $2; exit}' <<<"$proc_status")"
+  cap_bnd="$(awk '$1=="CapBnd:"{print $2; exit}' <<<"$proc_status")"
+  nnp="$(awk '$1=="NoNewPrivs:"{print $2; exit}' <<<"$proc_status")"
+  if [ "$cap_eff" != "000000000000000b" ] || [ "$cap_prm" != "000000000000000b" ] || [ "$cap_bnd" != "000000000000000b" ] || [ "$nnp" != "1" ]; then
+    echo "web_nonroot_fail=reduced_root_proc1_status_mismatch:eff=${cap_eff:-}:prm=${cap_prm:-}:bnd=${cap_bnd:-}:nnp=${nnp:-}" >&2
+    exit 1
+  fi
+
+  echo "web_nonroot=ok mode=reduced-root cap_eff=$cap_eff image_user=$img_user container=$container"
+  exit 0
+fi
+
+# Unprivileged mode container checks
 if [ -n "$container" ]; then
   ctr_user="$(docker inspect -f '{{.Config.User}}' "$container" 2>/dev/null)" || {
     echo "web_nonroot_fail=container_inspect_failed" >&2
@@ -171,4 +254,4 @@ if [ -n "$container" ]; then
   fi
 fi
 
-echo "web_nonroot=ok expected_uid=$expected_uid expected_gid=$expected_gid image_user=$img_user${container:+ container=$container}"
+echo "web_nonroot=ok mode=unprivileged expected_uid=$expected_uid expected_gid=$expected_gid image_user=$img_user${container:+ container=$container}"

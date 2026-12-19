@@ -30,14 +30,20 @@ case "$1" in
     exit 1
     ;;
   inspect)
-    if [[ "$*" == *"Config.User"* ]]; then
-      printf '%s\n' "${STUB_CTR_USER-10001:10001}"
-    else
-      echo "${STUB_RUNNING:-true}"
+    if [[ "$*" == *"HostConfig.CapDrop"* ]]; then printf '%s\n' "${STUB_CAP_DROP-ALL }"
+    elif [[ "$*" == *"HostConfig.CapAdd"* ]]; then printf '%s\n' "${STUB_CAP_ADD-CHOWN DAC_OVERRIDE FOWNER }"
+    elif [[ "$*" == *"HostConfig.SecurityOpt"* ]]; then printf '%s\n' "${STUB_SEC_OPT-no-new-privileges:true }"
+    elif [[ "$*" == *"Config.Cmd"* ]]; then printf '%s\n' "${STUB_CMD-bash /app/web-supervisor.sh --require-hardened --root b }"
+    elif [[ "$*" == *"Config.User"* ]]; then printf '%s\n' "${STUB_CTR_USER-10001:10001}"
+    else echo "${STUB_RUNNING:-true}"
     fi
     exit 0
     ;;
   exec)
+    if [[ "$*" == *"cat /proc/1/status"* ]]; then
+      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n}"
+      exit 0
+    fi
     if [[ "$*" == *" ps "* ]]; then
       if [ -f "$STUB_DIR/ps" ]; then
         cat "$STUB_DIR/ps"
@@ -271,6 +277,30 @@ class CandidateBootTests(unittest.TestCase):
         (self.dir / 'ps').write_text('1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n')
         res_ok = self.run_script(SHA)
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_reduced_root_code_mode_candidate_boot_and_egress(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('[egress] {"event":"egress.control_ready","recovered":false}\n')
+        res = self.run_script(
+            SHA,
+            CANDIDATE_EGRESS='',
+            CANDIDATE_EGRESS_IMAGE='egress:test',
+            CANDIDATE_HARDENING_MODE='reduced-root',
+            STUB_CTR_USER='0:0',
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('mode=reduced-root', res.stdout)
+        runs = [shlex.split(c) for c in self.calls() if c.startswith('run ')]
+        self.assertEqual(len(runs), 2)
+        native, web = runs
+        self.assertEqual(self.env_value(native, 'CODE_EGRESS_CONTROL_KEY_UID'), '0')
+        self.assertEqual(self.env_value(web, 'CODE_EGRESS_KEY_UID'), '0')
+        self.assertEqual(self.env_value(web, 'NOEVIA_FEATURE_CODE_HARNESS'), 'true')
+        self.assertEqual(self.env_value(web, 'CODE_EXECUTOR'), 'rust')
+        self.assertIn('--require-hardened', web)
+        self.assertIn('CHOWN', web)
+        self.assertIn('DAC_OVERRIDE', web)
+        self.assertIn('FOWNER', web)
 
 if __name__ == '__main__':
     unittest.main()

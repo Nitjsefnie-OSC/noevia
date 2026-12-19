@@ -33,6 +33,10 @@ render() {  # render <name-or-id> <format>
   f=${f//'{{.Name}}'//$n}; f=${f//'{{.Id}}'/$(rd "$n" Id "id-$n")}; f=${f//'{{.Image}}'/$(rd "$n" Image)}
   f=${f//'{{.Config.Image}}'/$(rd "$n" ConfigImage)}
   f=${f//'{{.Config.User}}'/$(rd "$n" User "10001:10001")}
+  f=${f//'{{range .HostConfig.CapDrop}}{{.}} {{end}}'/$(rd "$n" CapDrop "ALL ")}
+  f=${f//'{{range .HostConfig.CapAdd}}{{.}} {{end}}'/$(rd "$n" CapAdd "")}
+  f=${f//'{{range .HostConfig.SecurityOpt}}{{.}} {{end}}'/$(rd "$n" SecurityOpt "no-new-privileges:true ")}
+  f=${f//'{{range .Config.Cmd}}{{.}} {{end}}'/$(rd "$n" Cmd "")}
   f=${f//'{{.State.StartedAt}}'/$(rd "$n" Started 2026-01-01T00:00:00Z)}
   f=${f//'{{.State.FinishedAt}}'/$(rd "$n" Finished 0001-01-01T00:00:00Z)}
   f=${f//'{{.State.Status}}'/$(rd "$n" Status running)}
@@ -102,7 +106,7 @@ case "$cmd" in
   stop) n=$(resolve "${@: -1}") || exit 1; [ ! -f "$FAKE/stop_fail" ] || { echo "fake stop failure" >&2; exit 1; }; echo exited >"$c/$n/Status"; echo "stop $n" >>"$FAKE/events" ;;
   start) n=$(resolve "${@: -1}") || exit 1; echo running >"$c/$n/Status"; echo 0 >"$c/$n/RC"; echo "start $n" >>"$FAKE/events" ;;
   exec) while [[ "$1" == -* ]]; do case "$1" in -e) shift;; esac; shift; done; n=$(resolve "$1") || exit 1; shift
-        if [[ "$*" == *api/ready* ]]; then cat "$c/$n/ready"; elif [[ "$*" == *api/health* ]]; then exit "$(cat "$FAKE/diary_health_rc" 2>/dev/null || echo 0)"; elif [[ "$*" == *"ps -eo "* ]]; then if [ -f "$c/$n/ps" ]; then cat "$c/$n/ps"; else printf '1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n'; fi; fi ;;
+        if [[ "$*" == *api/ready* ]]; then cat "$c/$n/ready"; elif [[ "$*" == *api/health* ]]; then exit "$(cat "$FAKE/diary_health_rc" 2>/dev/null || echo 0)"; elif [[ "$*" == *"cat /proc/1/status"* ]]; then if [ -f "$c/$n/proc1_status" ]; then cat "$c/$n/proc1_status"; else printf 'CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nNoNewPrivs:\t1\n'; fi; elif [[ "$*" == *"ps -eo "* ]]; then if [ -f "$c/$n/ps" ]; then cat "$c/$n/ps"; else printf '1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n'; fi; fi ;;
   compose)
     envf=; files=(); while [ $# -gt 0 ]; do case "$1" in --env-file) envf=$2; shift;; -f) files+=("$2"); shift;; esac; shift; done
     exec bash "$(dirname "$0")/compose-render" "$envf" "${files[@]}" ;;
