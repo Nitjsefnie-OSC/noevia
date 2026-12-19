@@ -13,6 +13,12 @@ mkdir -p "$dest"
 for id in "$@"; do
   src="$here/$id"
   [ -f "$src/package-lock.json" ] || { echo "install.sh: no lockfile for '$id'" >&2; exit 2; }
+  # Every package in the lockfile must carry an integrity hash, or `npm ci` would not check it.
+  node -e '
+    const lock = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const bare = Object.entries(lock.packages).filter(([k, v]) => k && !v.link && !v.integrity).map(([k]) => k);
+    if (bare.length) { console.error("install.sh: no integrity in the lockfile for " + bare.join(", ")); process.exit(2); }
+  ' "$src/package-lock.json"
   rm -rf "$dest/$id"; mkdir -p "$dest/$id"
   cp "$src/package.json" "$src/package-lock.json" "$dest/$id/"
   # pi is installed without install scripts, as the sandbox image installs it.

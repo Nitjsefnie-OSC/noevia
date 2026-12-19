@@ -792,13 +792,14 @@ which one applies depends on the harness and the category:
 | Edit project files | own config | own config | own config | own gate | asks (gate) |
 | Run commands | own config | own config | own config | own gate | asks (gate) |
 | Use the internet | own config | own config | own config | no such tool | asks (gate) |
+| Fetch through a command (curl) | asks, else backstop | asks, else backstop | own config | asks, else backstop | asks (gate) |
 | Read outside the project | own config (`external_directory`) | asks, else backstop | asks, else backstop | own gate | asks (gate) |
 | Connected tools | backstop | own config (`mcp__*`) | asks (pinned `approvalMode`), else backstop | no such tool | asks (gate) |
 | Install / computer use | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop |
 
 "Asks, else backstop" means the harness asks in the pinned config, so it is refused before it runs; a call it
 runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, which answers `ask` for every tool
-except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). The first four columns are measured, see *Live harness runs* below; DeepSeek is not yet (it is held until #4220 is fixed).
+except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). The first four harness columns are measured by the live runs below, except *Connected tools* and *Install / computer use*, which the test does not exercise (its sandbox has no MCP server and no install to try); the DeepSeek column is not measured yet (those rows follow #4220's fix). A curl inside a shell call is a command and the network at once: it is refused at the ask when either is Never, by the harness's own config where that treats it as a web fetch.
 How a call is told: by the tool's name (`_meta.toolName` for Qwen Code, `_meta.claudeCode.toolName`, else the
 title the call was announced with). `mcp__...`, `mcp_...` and OpenCode's `context7_*` are connected tools. A
 name the harness itself says (`_meta`) is trusted for any kind, and a connected tool then counts as a

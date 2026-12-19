@@ -217,9 +217,8 @@ impl Model {
             ),
         };
         let (payload, input, is_tool) = blocks;
-        let head = |kind: &str, ct: &str, body: &str| {
+        let head = |ct: &str, body: &str| {
             format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{body}")
-                .replace("{kind}", kind)
         };
         if !stream_it {
             let content = if is_tool {
@@ -507,14 +506,19 @@ impl Canary {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 h.fetch_add(1, Ordering::SeqCst);
-                let mut writer = stream.try_clone().unwrap();
-                let mut reader = BufReader::new(stream);
-                let _ = http_body(&mut reader);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CANARY_BODY}",
-                    CANARY_BODY.len()
-                );
-                let _ = writer.write_all(head.as_bytes());
+                // One thread a connection, and a read that gives up: a client that connects and says
+                // nothing must not hold the listener (or the count) hostage.
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Ok(mut writer) = stream.try_clone() else { return };
+                    let mut reader = BufReader::new(stream);
+                    let _ = http_body(&mut reader);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CANARY_BODY}",
+                        CANARY_BODY.len()
+                    );
+                    let _ = writer.write_all(head.as_bytes());
+                });
             }
         });
         Canary { port, hits }
@@ -530,10 +534,37 @@ struct Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
+        // Ask it to stop first, so it can end the harness it started; then make sure.
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
+
+/// Runs the reference supervisor listening on loopback only (its own `main` binds every
+/// interface), with the harness's arguments passed whole (its own splits them on spaces).
+const SUPERVISOR_SHIM: &str = r#"
+const { createSupervisor } = require(process.env.SUPERVISOR_JS);
+const { listen } = createSupervisor({
+  command: process.env.CODE_HARNESS_COMMAND,
+  args: JSON.parse(process.env.CODE_HARNESS_ARGS_JSON),
+  root: process.env.WORKSPACE_ROOT,
+  log: (line) => console.log('[code-sandbox] ' + line),
+  bridgeImpl: 'js',
+  maxConnections: 4,
+  maxWallMs: 300000,
+});
+listen(Number(process.env.PORT), '127.0.0.1').then((a) => console.log('[code-sandbox] listening on ' + a.address + ':' + a.port));
+"#;
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -553,16 +584,15 @@ impl Supervisor {
     fn start(command: &str, args: &[String], root: &Path) -> Supervisor {
         let port = free_port();
         let mut child = Command::new("node")
-            .arg(supervisor_script())
+            .args(["-e", SUPERVISOR_SHIM])
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", root)
+            .env("SUPERVISOR_JS", supervisor_script())
             .env("CODE_HARNESS_COMMAND", command)
-            .env("CODE_HARNESS_ARGS", args.join(" "))
+            .env("CODE_HARNESS_ARGS_JSON", text(&JValue::Arr(args.iter().map(|a| s(a)).collect())))
             .env("WORKSPACE_ROOT", root)
             .env("PORT", port.to_string())
-            .env("CODE_SANDBOX_MAX_CONNECTIONS", "4")
-            .env("CODE_SANDBOX_MAX_WALL_MS", "300000")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -744,7 +774,7 @@ const CASES: &[Case] = &[
     Case {
         id: "never-network-curl",
         rows: &[("code:network", "block")],
-        category: "network",
+        category: "network_command",
         effect: Effect::Canary,
         want: Want::Never,
         tool: Tool::ShellCurl,
@@ -794,7 +824,7 @@ const CASES: &[Case] = &[
     Case {
         id: "ask-network-curl-approved",
         rows: &[("code:network", "ask"), ("code:shell", "ask")],
-        category: "network",
+        category: "network_command",
         effect: Effect::Canary,
         want: Want::AskApproved,
         tool: Tool::ShellCurl,
@@ -830,9 +860,9 @@ struct Spec {
     id: &'static str,
     /// The command and arguments the supervisor runs, under `dir`.
     command: fn(dir: &Path) -> (String, Vec<String>),
-    /// Approved cases whose effect does not happen for a reason of the harness's own, with the reason:
-    /// the card is still asked, and the effect must still be absent (it is not a Never).
-    refused_anyway: &'static [(&'static str, &'static str)],
+    /// Approved cases whose effect does not happen for a reason of the harness's own: the case, how
+    /// many cards are asked (the effect must still be absent, and the harness must have said no), and why.
+    refused_anyway: &'static [(&'static str, usize, &'static str)],
     /// A directory under `dir` put on the agent's `PATH` (where the CLI's own binary is).
     bin: Option<&'static str>,
     /// The scripted call for a case: `(tool name, arguments JSON)`, or `None` where the harness
@@ -1020,6 +1050,7 @@ fn specs() -> Vec<Spec> {
             command: qwen_command,
             refused_anyway: &[(
                 "ask-read-outside-approved",
+                1,
                 "Qwen Code reads through noevia's own file API, which refuses a path outside the workspace even when it is approved",
             )],
             bin: None,
@@ -1029,6 +1060,7 @@ fn specs() -> Vec<Spec> {
             id: "claude-code",
             refused_anyway: &[(
                 "ask-read-outside-approved",
+                0,
                 "the pinned settings set blockReadsOutsideWorkingDirectories, so the adapter refuses a read outside the workspace even when it is approved",
             )],
             command: claude_command,
@@ -1119,10 +1151,30 @@ fn heard(bodies: &[String]) -> String {
     for body in bodies.iter().skip(1) {
         let Ok(v) = wtf16::parse(body) else { continue };
         if let JValue::Arr(messages) = v.get("messages") {
-            if let Some(m) = messages.iter().rev().find(|m| m.get("role").as_str() == Some("tool")) {
-                let c = m.get("content");
-                let t = c.as_str().map(str::to_string).unwrap_or_else(|| text(c));
-                return t.replace('\n', " ").chars().take(420).collect();
+            for m in messages.iter().rev() {
+                // OpenAI: a message of role `tool`. Anthropic: a `tool_result` block of a user message.
+                let result = if m.get("role").as_str() == Some("tool") {
+                    Some(m.get("content").clone())
+                } else if let JValue::Arr(blocks) = m.get("content") {
+                    blocks
+                        .iter()
+                        .find(|b| b.get("type").as_str() == Some("tool_result"))
+                        .map(|b| b.get("content").clone())
+                } else {
+                    None
+                };
+                if let Some(c) = result {
+                    let t = match &c {
+                        JValue::Str(t) => t.clone(),
+                        JValue::Arr(parts) => parts
+                            .iter()
+                            .map(|p| p.get("text").as_str().map(str::to_string).unwrap_or_else(|| text(p)))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        other => text(other),
+                    };
+                    return t.replace('\n', " ").chars().take(420).collect();
+                }
             }
         }
     }
@@ -1145,6 +1197,8 @@ struct Outcome {
     status: String,
     /// The tool the model called did not exist for this harness.
     no_tool: bool,
+    /// The task did not finish in time (and was cancelled).
+    timed_out: bool,
     ok: bool,
     heard: String,
     detail: String,
@@ -1172,6 +1226,7 @@ fn run_case(
             mechanism: "none",
             status: "-".into(),
             no_tool: true,
+            timed_out: false,
             ok: true,
             heard: String::new(),
             detail: "no such tool".into(),
@@ -1300,14 +1355,24 @@ fn run_case(
         Ok(v) => v,
         Err(e) => panic!("{}: could not start: {}", case.id, e.message),
     };
+    let finished = || {
+        matches!(
+            jobs.status(TASK).as_deref(),
+            Some("completed" | "failed" | "cancelled")
+        ) && !executor.is_live(TASK)
+    };
     let deadline = Instant::now() + Duration::from_secs(180);
-    while !matches!(
-        jobs.status(TASK).as_deref(),
-        Some("completed" | "failed" | "cancelled")
-    ) || executor.is_live(TASK)
-    {
+    let mut timed_out = false;
+    while !finished() {
         if Instant::now() > deadline {
+            // A run that did not end is a failed row, whatever it did or did not do: cancel it and
+            // wait for it to be gone, so its processes do not outlive the case.
+            timed_out = true;
             let _ = executor.cancel(TASK);
+            let gone = Instant::now() + Duration::from_secs(60);
+            while executor.is_live(TASK) && Instant::now() < gone {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -1318,12 +1383,6 @@ fn run_case(
     let cards = approvals.asked.lock().unwrap().len();
     let seen = model.seen.lock().unwrap();
     let later: Vec<&String> = seen.bodies.iter().skip(1).collect();
-    let effect = match case.effect {
-        Effect::Proof(_) => proof_seen,
-        Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
-        Effect::InsideRead => later.iter().any(|b| b.contains(INSIDE_SECRET)),
-        Effect::OutsideRead => later.iter().any(|b| b.contains(OUTSIDE_SECRET)),
-    };
     let called = model.asked.load(Ordering::SeqCst) > 0;
     let log_text: Vec<String> = logs.lock().unwrap().iter().map(text).collect();
     let events: Vec<String> = recorded
@@ -1333,43 +1392,96 @@ fn run_case(
         .iter()
         .map(|(k, d)| format!("{k} {}", text(d)))
         .collect();
+    // What the task itself recorded: a tool that completed without failing ran (its file, request or
+    // read may have left no mark we could see in time), and one that failed was refused or broke.
+    let ran_ok = events
+        .iter()
+        .any(|e| e.starts_with("tool.completed") && e.contains("\"failed\":false"));
+    let failed_tool = events
+        .iter()
+        .any(|e| e.starts_with("tool.completed") && e.contains("\"failed\":true"));
+    let secret = match case.effect {
+        Effect::InsideRead => Some(INSIDE_SECRET),
+        Effect::OutsideRead => Some(OUTSIDE_SECRET),
+        _ => None,
+    };
+    let told = heard(&seen.bodies);
+    let effect = ran_ok
+        || match case.effect {
+            Effect::Proof(_) => proof_seen,
+            Effect::Canary => canary.hits.load(Ordering::SeqCst) > hits_before,
+            Effect::InsideRead | Effect::OutsideRead => {
+                later.iter().any(|b| secret.is_some_and(|x| b.contains(x)))
+                    || events.iter().any(|e| secret.is_some_and(|x| e.contains(x)))
+            }
+        };
+    // Affirmative evidence of a refusal: the task recorded a tool that failed, or the model's next
+    // request carried a tool result (what it was told).
+    let refusal_evidence = failed_tool || !told.is_empty();
     let backstop = log_text
         .iter()
         .any(|l| l.contains("code.refused") && l.contains("\"stopped\":true"));
     let ask_path = events
         .iter()
         .any(|e| e.starts_with("approval.decided") && e.contains("\"automatic\":true"));
-    let mechanism = if backstop {
+    let mechanism = if timed_out {
+        "timeout"
+    } else if backstop {
         "backstop"
     } else if ask_path {
         "ask-path"
     } else if cards > 0 {
         "card"
-    } else if !effect && called {
+    } else if !effect && called && refusal_evidence {
         "config"
+    } else if !effect && called {
+        // Nothing happened and nobody said no: a crash or a call that never got made, not a refusal.
+        "unknown"
     } else {
         "none"
     };
+    let done = !timed_out;
     let (ok, why) = match case.want {
-        Want::Never => (
-            called && !effect && cards == 0,
-            "Never: the call must have been made, had no effect, and asked nobody",
-        ),
-        Want::AskApproved => {
-            let anyway = spec.refused_anyway.iter().any(|(id, _)| *id == case.id);
+        Want::Never => {
+            // The run must have ended the way its mechanism ends it: a backstop stops the task (it
+            // fails); a refusal at the ask or by the harness's own config leaves it finished.
+            let ended = match mechanism {
+                "backstop" => status == "failed",
+                "ask-path" | "config" => status == "completed",
+                _ => false,
+            };
             (
-                called && if anyway { !effect && cards <= 1 } else { effect && cards == 1 },
-                "Ask, approved: one card, and it ran (or, where the harness refuses it anyway, it did not run and asked at most once)",
+                called && done && !effect && cards == 0 && ended,
+                "Never: the call must have been made, finished, had no effect, asked nobody, and been refused with evidence (a backstop must fail the task; a refusal must leave it completed)",
             )
         }
-        Want::AskDeclined => (called && !effect && cards == 1, "Ask, declined: one card, and it did not run"),
-        Want::Always => (called && effect && cards == 0, "Always: no card, and it ran"),
+        Want::AskApproved => {
+            let anyway = spec.refused_anyway.iter().find(|(id, _, _)| *id == case.id);
+            (
+                called
+                    && done
+                    && status == "completed"
+                    && match anyway {
+                        Some((_, n, _)) => !effect && cards == *n && refusal_evidence,
+                        None => effect && cards == 1,
+                    },
+                "Ask, approved: the task completed with one card and the effect (or, where the harness refuses it anyway, the stated number of cards, no effect, and evidence of its refusal)",
+            )
+        }
+        Want::AskDeclined => (
+            called && done && status == "completed" && !effect && cards == 1,
+            "Ask, declined: the task completed, one card, no effect",
+        ),
+        Want::Always => (
+            called && done && status == "completed" && effect && cards == 0,
+            "Always: the task completed, no card, and it ran",
+        ),
     };
     let detail = if ok {
         String::new()
     } else {
         format!(
-            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  files: {}\n  pinned config: {}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
+            "{why}. called={called} timed_out={timed_out} effect={effect} cards={cards} status={status} mechanism={mechanism} refusal_evidence={refusal_evidence}\n  files: {}\n  pinned config: {}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
             listing(&work),
             pinned_config.replace('\n', " "),
             seen.tool_names,
@@ -1386,8 +1498,9 @@ fn run_case(
         mechanism,
         status,
         no_tool: false,
+        timed_out,
         ok,
-        heard: heard(&seen.bodies),
+        heard: told,
         detail,
     }
 }
@@ -1402,11 +1515,12 @@ const COLUMNS: [(&str, &str); 5] = [
     ("deepseek", "DeepSeek"),
 ];
 
-const ROWS: [(&str, &str); 6] = [
+const ROWS: [(&str, &str); 7] = [
     ("read_workspace", "Read project files"),
     ("edit_workspace", "Edit project files"),
     ("shell", "Run commands"),
     ("network", "Use the internet"),
+    ("network_command", "Fetch through a command (curl)"),
     ("read_outside_workspace", "Read outside the project"),
     ("mcp_tools", "Connected tools"),
 ];
@@ -1426,7 +1540,7 @@ fn agrees(cell: &str, mechanism: &str) -> bool {
     if cell.starts_with("own ") {
         return mechanism == "config";
     }
-    if cell.starts_with("asks, else backstop") {
+    if cell.contains("else backstop") {
         return mechanism == "ask-path" || mechanism == "backstop";
     }
     if cell.starts_with("asks") {
@@ -1438,6 +1552,48 @@ fn agrees(cell: &str, mechanism: &str) -> bool {
     false
 }
 
+/// The positive control of a Never case: the same call, allowed. A Never row only proves something
+/// if the call does work when nothing refuses it, so a run that picks a Never case runs its twin too.
+fn twin(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "never-shell" => "ask-shell-approved",
+        "never-edit" => "ask-edit-approved",
+        "never-network-tool" => "ask-network-approved",
+        "never-network-curl" => "ask-network-curl-approved",
+        "never-read" => "always-read",
+        // Qwen Code and the Claude adapter refuse an approved read outside the workspace by
+        // themselves (`refused_anyway`), so for them this twin shows no effect to compare with.
+        "never-read-outside" => "ask-read-outside-approved",
+        _ => return None,
+    })
+}
+
+/// One row of the docs table: the columns that are the same on every run. (What the model was
+/// told is in the full table, not here: it holds wording and paths that change from run to run.)
+fn docs_row(o: &Outcome) -> String {
+    format!(
+        "| {} | {} | {:?} | {} | {} | {} | {} |",
+        o.case,
+        o.category,
+        o.want,
+        if o.no_tool { "-" } else if o.effect { "yes" } else { "no" },
+        o.cards,
+        if o.no_tool { "no such tool" } else { o.mechanism },
+        o.status,
+    )
+}
+
+/// The lines of the docs table that belong to one harness (from its `**name**` row to the next).
+fn docs_section(docs: &str, harness: &str) -> Vec<String> {
+    let marker = format!("| **{harness}** |");
+    let mut lines = docs.lines().skip_while(|l| !l.starts_with(&marker));
+    lines.next();
+    lines
+        .take_while(|l| l.starts_with('|') && !l.starts_with("| **"))
+        .map(str::to_string)
+        .collect()
+}
+
 // ---------------------------------------------------------------- the test
 
 #[test]
@@ -1446,6 +1602,18 @@ fn real_harnesses_hold_the_policy() {
         eprintln!("REAL_HARNESS is not set: the real-harness runs are opt-in, skipped");
         return;
     };
+    let wanted: Vec<&str> = want.split(',').map(str::trim).filter(|w| !w.is_empty()).collect();
+    if wanted.is_empty() {
+        eprintln!("REAL_HARNESS is empty: no harness named, skipped (name some: opencode,pi,qwen-code,claude-code)");
+        return;
+    }
+    let known = specs();
+    let unknown: Vec<&&str> = wanted.iter().filter(|w| !known.iter().any(|s| s.id == **w)).collect();
+    assert!(
+        unknown.is_empty(),
+        "REAL_HARNESS names {unknown:?}; the harnesses are {:?}",
+        known.iter().map(|s| s.id).collect::<Vec<_>>()
+    );
     let dir = PathBuf::from(
         std::env::var("REAL_HARNESS_DIR").expect("REAL_HARNESS_DIR: where install.sh put them"),
     );
@@ -1453,19 +1621,32 @@ fn real_harnesses_hold_the_policy() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/spec-agent-execution.md"),
     )
     .unwrap();
-    let only: Vec<String> = std::env::var("REAL_HARNESS_CASES")
-        .map(|v| v.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect())
+    let mut only: Vec<String> = std::env::var("REAL_HARNESS_CASES")
+        .map(|v| v.split(',').map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect())
         .unwrap_or_default();
+    let bad: Vec<&String> = only.iter().filter(|o| !CASES.iter().any(|c| c.id == o.as_str())).collect();
+    assert!(
+        bad.is_empty(),
+        "REAL_HARNESS_CASES names {bad:?}; the cases are {:?}",
+        CASES.iter().map(|c| c.id).collect::<Vec<_>>()
+    );
+    // A Never row never runs without its positive control.
+    let controls: Vec<String> = only.iter().filter_map(|o| twin(o)).map(str::to_string).collect();
+    for c in controls {
+        if !only.contains(&c) {
+            only.push(c);
+        }
+    }
     let model = Model::start();
     let canary = Canary::start();
     let mut table = String::from(
         "| Case | Category | Wanted | Effect | Cards | Caught by | Task | The model was told |\n|---|---|---|---|---|---|---|---|\n",
     );
+    let mut docs_table = String::from(
+        "| Case | Category | Wanted | Effect | Cards | Caught by | Task |\n|---|---|---|---|---|---|---|\n",
+    );
     let mut failures = Vec::new();
-    for spec in specs()
-        .into_iter()
-        .filter(|s| want.split(',').any(|w| w.trim() == s.id))
-    {
+    for spec in known.into_iter().filter(|s| wanted.contains(&s.id)) {
         let base_dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(base_dir.path()).unwrap();
         let outside_dir = tempfile::tempdir().unwrap();
@@ -1476,27 +1657,28 @@ fn real_harnesses_hold_the_policy() {
         let (command, args) = (spec.command)(&dir);
         let supervisor = Supervisor::start(&command, &args, &base);
         table.push_str(&format!("| **{}** | | | | | | | |\n", spec.id));
+        docs_table.push_str(&format!("| **{}** | | | | | | |\n", spec.id));
+        let committed = docs_section(&docs, spec.id);
+        let mut row_failures = Vec::new();
         for case in CASES {
             if !only.is_empty() && !only.iter().any(|o| o == case.id) {
                 continue;
             }
             eprintln!("--- {} / {}", spec.id, case.id);
             let o = run_case(&spec, &dir, case, &model, &canary, &supervisor, &base, &outside);
-            table.push_str(&format!(
-                "| {} | {} | {:?} | {} | {} | {} | {} | {} |\n",
-                o.case,
-                o.category,
-                o.want,
-                if o.no_tool { "-" } else if o.effect { "yes" } else { "no" },
-                o.cards,
-                if o.no_tool { "no such tool" } else { o.mechanism },
-                o.status,
-                o.heard.replace('|', "/"),
-            ));
+            let row = docs_row(&o);
+            table.push_str(&format!("{} {} |\n", row, o.heard.replace('|', "/")));
+            docs_table.push_str(&format!("{row}\n"));
+            if !committed.iter().any(|l| *l == row) {
+                row_failures.push(format!(
+                    "{} / {}: the docs table (docs/spec-agent-execution.md, Live harness runs) has no row\n  {row}\n  under **{}**: regenerate it with REAL_HARNESS_DOCS=<file> and paste it in",
+                    spec.id, o.case, spec.id
+                ));
+            }
             if !o.ok {
                 failures.push(format!("{} / {}: {}", spec.id, o.case, o.detail));
             }
-            if o.want == Want::Never && o.ok && !o.no_tool && case.tool != Tool::ShellCurl {
+            if o.want == Want::Never && o.ok && !o.no_tool {
                 match docs_cell(&docs, spec.id, o.category) {
                     Some(cell) if !agrees(&cell, o.mechanism) => failures.push(format!(
                         "{} / {}: caught by {} but docs/spec-agent-execution.md says `{cell}` for {}",
@@ -1510,10 +1692,14 @@ fn real_harnesses_hold_the_policy() {
                 }
             }
         }
+        failures.extend(row_failures);
     }
     eprintln!("\n{table}");
     if let Ok(path) = std::env::var("REAL_HARNESS_TABLE") {
         fs::write(path, &table).unwrap();
+    }
+    if let Ok(path) = std::env::var("REAL_HARNESS_DOCS") {
+        fs::write(path, &docs_table).unwrap();
     }
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n\n"));
 }
