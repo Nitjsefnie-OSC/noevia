@@ -519,16 +519,99 @@ fi
 # ==============================================================================
 # PART 4: Stage-3 code-worktree-helper parity + peer-UID / egress group_add checks
 # ==============================================================================
-F_S3="$T/f_stage3_helper"; make_fixture "$F_S3"
-sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3/appdata/config/.env"
-mkdir -p "$F_S3/appdata/secrets"
-printf 'helper-tok-data\n' > "$F_S3/appdata/secrets/code-worktree-helper.token"
-chmod 0440 "$F_S3/appdata/secrets/code-worktree-helper.token"
-cat > "$F_S3/compose/docker-compose.override.yml" <<YAML
+
+run_t_match() {
+  local desc="$1" want_rc="$2" want_tok="$3"; shift 3
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -eq "$want_rc" ] && grep -qF "$want_tok" <<<"$out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - $desc (got rc=$rc, want $want_rc + '$want_tok'): $out" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+run_t_exact() {
+  local desc="$1" want_rc="$2" want_out="$3"; shift 3
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -eq "$want_rc" ] && [ "$out" = "$want_out" ]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - $desc (got rc=$rc, want $want_rc; got_out=[$out] want_out=[$want_out])" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+HELPER_SECRET_SENTINEL="HELPER_SECRET_SENTINEL_DO_NOT_LEAK_9876543210AB"
+
+# Build a complete, hardened Stage-3 code-worktree-helper fixture matching deploy/examples/code-worktree-helper.override.yml
+make_valid_helper_fixture() {
+  local base="$1"
+  make_fixture "$base"
+  sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$base/appdata/config/.env"
+  mkdir -p "$base/appdata/secrets"
+  printf '%s\n' "$HELPER_SECRET_SENTINEL" > "$base/appdata/secrets/code-worktree-helper.token"
+  chmod 0440 "$base/appdata/secrets/code-worktree-helper.token"
+  cat > "$base/compose/docker-compose.override.yml" <<YAML
 services:
   code-worktree-helper:
     image: noevia-code-worktree-helper:test
     user: "0:${MY_GID}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    environment:
+      WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+      WORKTREE_HELPER_PEER_UID: "${MY_UID}"
+    volumes:
+      - code-worktree-helper-socket:/run/code-worktree-helper
+      - ${base}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+  web:
+    environment:
+      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+    volumes:
+      - code-worktree-helper-socket:/run/code-worktree-helper:ro
+      - ${base}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+volumes:
+  code-worktree-helper-socket:
+YAML
+}
+
+# 4.1 Plan lists ALL 6 peer/key UIDs (compose wins over .env!) and emits exact CHOWN_CHMOD + RESTORE for code_worktree_helper_token
+F_S3_PLAN="$T/f_stage3_plan"; make_valid_helper_fixture "$F_S3_PLAN"
+chmod 0640 "$F_S3_PLAN/appdata/secrets/code-worktree-helper.token"
+cat >> "$F_S3_PLAN/appdata/config/.env" <<ENVEOF
+CLI_RUNNER_PEER_UID=${MY_UID}
+TICK_EXECUTOR_PEER_UID=${MY_UID}
+CODE_EGRESS_CONTROL_KEY_UID=${MY_UID}
+CODE_EGRESS_KEY_UID=${MY_UID}
+WORKTREE_HELPER_PEER_UID=${MY_UID}
+VERIFY_PEER_UID=${MY_UID}
+ENVEOF
+cat > "$F_S3_PLAN/compose/docker-compose.override.yml" <<YAML
+services:
+  code-worktree-helper:
+    image: noevia-code-worktree-helper:test
+    user: "0:${MY_GID}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    environment:
+      WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
+      WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+      WORKTREE_HELPER_PEER_UID: "0"
+  code-verify:
+    image: noevia-code-verify:test
+    environment:
+      VERIFY_PEER_UID: "0"
   cli-runner:
     image: cowork-cli-runner:test
     environment:
@@ -543,34 +626,184 @@ services:
       CODE_EGRESS_CONTROL_KEY_UID: "0"
   web:
     environment:
+      CODE_EGRESS_KEY_UID: "0"
       NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
       NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
     volumes:
-      - ${F_S3}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+      - code-worktree-helper-socket:/run/code-worktree-helper:ro
+      - ${F_S3_PLAN}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
+volumes:
+  code-worktree-helper-socket:
 YAML
 
-# Plan reads CLI_RUNNER_PEER_UID from cli-runner, TICK_EXECUTOR_PEER_UID from tick-executor, CODE_EGRESS_CONTROL_KEY_UID from egress-rs, and plans helper token
-s3_plan="$(bash "$PREP" plan --mode unprivileged --appdata "$F_S3/appdata" --compose-dir "$F_S3/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1)"
-if grep -q "CLI_RUNNER_PEER_UID=0->${MY_UID}" <<<"$s3_plan" \
-  && grep -q "TICK_EXECUTOR_PEER_UID=0->${MY_UID}" <<<"$s3_plan" \
-  && grep -q "CODE_EGRESS_CONTROL_KEY_UID=0->${MY_UID}" <<<"$s3_plan" \
-  && grep -q "code_worktree_helper_token=" <<<"$s3_plan"; then
+s3_plan_file="$T/s3_plan.tsv"
+s3_restore_file="$T/s3_restore.tsv"
+s3_plan_rc=0
+s3_plan="$(bash "$PREP" plan --mode unprivileged --appdata "$F_S3_PLAN/appdata" --compose-dir "$F_S3_PLAN/compose" --uid "$MY_UID" --gid "$MY_GID" --plan-out "$s3_plan_file" --restore-out "$s3_restore_file" 2>&1)" || s3_plan_rc=$?
+want_plan_row="$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/code-worktree-helper.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_S3_PLAN")"
+want_restore_row="$(printf 'RESTORE\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/code-worktree-helper.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_S3_PLAN")"
+if [ "$s3_plan_rc" -eq 0 ] \
+  && grep -qE "(^| )CLI_RUNNER_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )TICK_EXECUTOR_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )CODE_EGRESS_CONTROL_KEY_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )CODE_EGRESS_KEY_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )WORKTREE_HELPER_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )VERIFY_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
+  && grep -qE "(^| )code_worktree_helper_token=1( |$)" <<<"$s3_plan" \
+  && grep -qFx "$want_plan_row" "$s3_plan_file" \
+  && grep -qFx "$want_restore_row" "$s3_restore_file" \
+  && ! grep -qF "$HELPER_SECRET_SENTINEL" <<<"$s3_plan" \
+  && ! grep -qF "$HELPER_SECRET_SENTINEL" "$s3_plan_file" "$s3_restore_file"; then
   PASS=$((PASS + 1))
 else
-  echo "FAIL - Stage-3 plan peer-UID / helper token headers missing: $s3_plan" >&2
+  echo "FAIL - Stage-3 plan peer-UID / helper token exact assertions failed (rc=$s3_plan_rc): $s3_plan" >&2
   FAIL=$((FAIL + 1))
 fi
 
-# Unprivileged + code_mode=on with helper configured passes code_mode gate (token check expects uid 0 owner, so check error is NOT code_mode)
-s3_chk_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3/appdata" --compose-dir "$F_S3/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
-if ! grep -q "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root" <<<"$s3_chk_out"; then
+# 4.2 Valid helper config with code_mode=on passes all gates (exact output check; no || true crash masking)
+F_S3_OK="$T/f_stage3_ok"; make_valid_helper_fixture "$F_S3_OK"
+if [ "$MY_UID" -ne 0 ]; then
+  want_owner_only="web_nonroot_prep_fail=code_worktree_helper_token:expected_owner_0_${MY_GID}_got_${MY_UID}_${MY_GID}"
+  run_t_exact "Stage-3: valid helper + 0440 token passes code_mode/helper/mode/size gates (owner-0 only)" 1 "$want_owner_only" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  # 0400 is also accepted as an exact valid token mode
+  chmod 0400 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  run_t_exact "Stage-3: valid helper + 0400 token passes mode gate (owner-0 only)" 1 "$want_owner_only" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+  chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+else
+  run_t "Stage-3: valid helper + 0440 token passes check as root" 0 \
+    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+fi
+
+# Secret sentinel must never leak into check stdout/stderr
+s3_leak_rc=0
+s3_leak_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1)" || s3_leak_rc=$?
+if [ "$s3_leak_rc" -le 1 ] && ! grep -qF "$HELPER_SECRET_SENTINEL" <<<"$s3_leak_out"; then
   PASS=$((PASS + 1))
 else
-  echo "FAIL - Stage-3 check still rejected code_mode=on when worktree helper configured: $s3_chk_out" >&2
+  echo "FAIL - Stage-3 check leaked token sentinel or crashed (rc=$s3_leak_rc)" >&2
   FAIL=$((FAIL + 1))
 fi
 
-# Missing code-worktree-helper service still fails closed on code_mode=on
+# 4.3 Wrong token modes (0640, 0660, 0770, 0644, 4440, 2440, 1440, 0040) MUST fail with exact insecure_mode
+for bad_mode in 0640 0660 0770 0644 4440 2440 1440 0040; do
+  chmod "$bad_mode" "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+  run_t_match "Stage-3: token mode ${bad_mode} rejected" 1 "code_worktree_helper_token:insecure_mode_${bad_mode}_expected_0400_or_0440" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+
+# 4.4 Metadata-only size checks: empty (0B), truncated (15B), oversized (4097B) MUST fail
+chmod 0640 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+: > "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+run_t_match "Stage-3: empty 0-byte helper token rejected" 1 "code_worktree_helper_token:invalid_size_0_expected_32_to_4096" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+chmod 0640 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+printf 'short-token-15b' > "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+run_t_match "Stage-3: truncated 15-byte helper token rejected" 1 "code_worktree_helper_token:invalid_size_15_expected_32_to_4096" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+chmod 0640 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+python3 -c 'import sys; sys.stdout.write("A" * 4097)' > "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+chmod 0440 "$F_S3_OK/appdata/secrets/code-worktree-helper.token"
+run_t_match "Stage-3: oversized 4097-byte helper token rejected" 1 "code_worktree_helper_token:invalid_size_4097_expected_32_to_4096" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_OK/appdata" --compose-dir "$F_S3_OK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.5 Symlinked token leaf (valid + dangling) and symlinked parent dir (non-Diary + Diary) MUST fail in both check and plan
+F_S3_SYML="$T/f_stage3_syml"; make_valid_helper_fixture "$F_S3_SYML"
+printf '%s\n' "$HELPER_SECRET_SENTINEL" > "$F_S3_SYML/real_tok"
+chmod 0440 "$F_S3_SYML/real_tok"
+rm -f "$F_S3_SYML/appdata/secrets/code-worktree-helper.token"
+ln -s "$F_S3_SYML/real_tok" "$F_S3_SYML/appdata/secrets/code-worktree-helper.token"
+run_t_match "Stage-3: symlinked helper token leaf rejected by check" 1 "code_worktree_helper_token:symlink_forbidden" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_SYML/appdata" --compose-dir "$F_S3_SYML/compose" --uid "$MY_UID" --gid "$MY_GID"
+run_t_match "Stage-3: symlinked helper token leaf rejected by plan" 1 "code_worktree_helper_token:symlink_forbidden" \
+  bash "$PREP" plan --mode unprivileged --appdata "$F_S3_SYML/appdata" --compose-dir "$F_S3_SYML/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Dangling symlink token must report symlink_forbidden (not obscured as missing_or_unmounted)
+rm -f "$F_S3_SYML/appdata/secrets/code-worktree-helper.token"
+ln -s "$F_S3_SYML/does-not-exist" "$F_S3_SYML/appdata/secrets/code-worktree-helper.token"
+run_t_match "Stage-3: dangling symlink helper token rejected as symlink_forbidden" 1 "code_worktree_helper_token:symlink_forbidden" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_SYML/appdata" --compose-dir "$F_S3_SYML/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Symlinked parent directory (non-Diary target)
+F_S3_SYMP="$T/f_stage3_symp"; make_valid_helper_fixture "$F_S3_SYMP"
+mkdir -p "$F_S3_SYMP/real_secrets"
+mv "$F_S3_SYMP/appdata/secrets/code-worktree-helper.token" "$F_S3_SYMP/real_secrets/code-worktree-helper.token"
+rmdir "$F_S3_SYMP/appdata/secrets"
+ln -s "$F_S3_SYMP/real_secrets" "$F_S3_SYMP/appdata/secrets"
+run_t_match "Stage-3: symlinked parent dir rejected by check" 1 "symlink_parent_forbidden:code_worktree_helper_token" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_SYMP/appdata" --compose-dir "$F_S3_SYMP/compose" --uid "$MY_UID" --gid "$MY_GID"
+run_t_match "Stage-3: symlinked parent dir rejected by plan" 1 "symlink_parent_forbidden:code_worktree_helper_token" \
+  bash "$PREP" plan --mode unprivileged --appdata "$F_S3_SYMP/appdata" --compose-dir "$F_S3_SYMP/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Symlinked parent directory pointing into Diary MUST be blocked by canonicalized Diary guard
+F_S3_SYMD="$T/f_stage3_symd"; make_valid_helper_fixture "$F_S3_SYMD"
+rm -rf "$F_S3_SYMD/appdata/secrets"
+ln -s "$F_S3_SYMD/appdata/state/diary" "$F_S3_SYMD/appdata/secrets"
+run_t_match "Stage-3: symlinked parent into Diary rejected by check" 1 "code_worktree_helper_token:diary_path_forbidden" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_SYMD/appdata" --compose-dir "$F_S3_SYMD/compose" --uid "$MY_UID" --gid "$MY_GID"
+run_t_match "Stage-3: symlinked parent into Diary rejected by plan" 1 "diary_path_forbidden_in_plan:code_worktree_helper_token" \
+  bash "$PREP" plan --mode unprivileged --appdata "$F_S3_SYMD/appdata" --compose-dir "$F_S3_SYMD/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6 Partial / invalid helper env, .env-only helper config, code_mode=unknown, path mismatch, misconfigured service
+# 4.6a Socket-only in services.web.environment
+F_S3_SOCKONLY="$T/f_stage3_sockonly"; make_valid_helper_fixture "$F_S3_SOCKONLY"
+sed -i '/NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE:/d' "$F_S3_SOCKONLY/compose/docker-compose.override.yml"
+run_t_match "Stage-3: socket-only helper env fails closed" 1 "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_SOCKONLY/appdata" --compose-dir "$F_S3_SOCKONLY/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6b Token-only in services.web.environment
+F_S3_TOKONLY="$T/f_stage3_tokonly"; make_valid_helper_fixture "$F_S3_TOKONLY"
+sed -i '/NOEVIA_CODE_WORKTREE_HELPER_SOCKET:/d' "$F_S3_TOKONLY/compose/docker-compose.override.yml"
+run_t_match "Stage-3: token-only helper env fails closed" 1 "code_worktree_helper:invalid_or_missing_web_socket_env" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_TOKONLY/appdata" --compose-dir "$F_S3_TOKONLY/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6c Invalid helper socket path (relative / .. / Diary / bare /)
+for bad_sock in "run/code-worktree-helper/helper.sock" "/run/../tmp/helper.sock" "/var/lib/noevia-diary/helper.sock" "/"; do
+  F_S3_BS="$T/f_stage3_bs_$(printf '%s' "$bad_sock" | tr -cd '[:alnum:]')"; make_valid_helper_fixture "$F_S3_BS"
+  sed -i "s|NOEVIA_CODE_WORKTREE_HELPER_SOCKET: .*|NOEVIA_CODE_WORKTREE_HELPER_SOCKET: \"${bad_sock}\"|" "$F_S3_BS/compose/docker-compose.override.yml"
+  run_t_match "Stage-3: invalid helper socket '${bad_sock}' fails closed" 1 "code_worktree_helper:invalid_or_missing_web_socket_env" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_S3_BS/appdata" --compose-dir "$F_S3_BS/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
+
+# 4.6d .env-only helper config (absent from services.web.environment) MUST fail closed
+F_S3_DOTENV="$T/f_stage3_dotenv"; make_valid_helper_fixture "$F_S3_DOTENV"
+cat >> "$F_S3_DOTENV/appdata/config/.env" <<'ENVEOF'
+NOEVIA_CODE_WORKTREE_HELPER_SOCKET=/run/code-worktree-helper/helper.sock
+NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE=/run/code-worktree-helper-secrets/token
+ENVEOF
+sed -i 's|NOEVIA_CODE_WORKTREE_HELPER_SOCKET: .*|UNRELATED_VAR: "1"|; /NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE:/d' "$F_S3_DOTENV/compose/docker-compose.override.yml"
+run_t_match "Stage-3: .env-only helper config (absent from services.web.environment) fails closed" 1 "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_DOTENV/appdata" --compose-dir "$F_S3_DOTENV/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6e Blanked helper env in services.web.environment while .env has values MUST fail closed
+F_S3_BLANK="$T/f_stage3_blank"; make_valid_helper_fixture "$F_S3_BLANK"
+cat >> "$F_S3_BLANK/appdata/config/.env" <<'ENVEOF'
+NOEVIA_CODE_WORKTREE_HELPER_SOCKET=/run/code-worktree-helper/helper.sock
+NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE=/run/code-worktree-helper-secrets/token
+ENVEOF
+sed -i 's|NOEVIA_CODE_WORKTREE_HELPER_SOCKET: .*|NOEVIA_CODE_WORKTREE_HELPER_SOCKET: ""|; s|NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: .*|NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: ""|' "$F_S3_BLANK/compose/docker-compose.override.yml"
+run_t_match "Stage-3: blanked web helper env with .env fallback still fails closed" 1 "code_mode:on_requires_explicit_WEB_HARDENING_MODE_reduced_root" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_BLANK/appdata" --compose-dir "$F_S3_BLANK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6f code_mode=unknown stays refused even with valid helper configured
+F_S3_UNK="$T/f_stage3_unk"; make_valid_helper_fixture "$F_S3_UNK"
+sed -i '/NOEVIA_FEATURE_CODE_HARNESS=/d' "$F_S3_UNK/appdata/config/.env"
+run_t_match "Stage-3: code_mode=unknown refused even when helper configured" 1 "code_mode:unset_or_unknown_requires_explicit_false_or_reduced_root" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_UNK/appdata" --compose-dir "$F_S3_UNK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6g Token file env path mismatch vs /run/code-worktree-helper-secrets/token bind mount
+F_S3_MISP="$T/f_stage3_misp"; make_valid_helper_fixture "$F_S3_MISP"
+sed -i 's|NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: .*|NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/other-secrets/token|' "$F_S3_MISP/compose/docker-compose.override.yml"
+run_t_match "Stage-3: mismatched NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE rejected" 1 "code_worktree_helper:token_env_path_mismatch:/run/other-secrets/token" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_MISP/appdata" --compose-dir "$F_S3_MISP/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6h Missing code-worktree-helper service fails closed
 F_S3_NOSVC="$T/f_stage3_nosvc"; make_fixture "$F_S3_NOSVC"
 sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3_NOSVC/appdata/config/.env"
 cat > "$F_S3_NOSVC/compose/docker-compose.override.yml" <<YAML
@@ -580,50 +813,158 @@ services:
       NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
       NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
 YAML
-run_t "Stage-3: env vars without code-worktree-helper service still fail closed" 1 \
+run_t_match "Stage-3: env vars without code-worktree-helper service fail closed" 1 "code_worktree_helper:missing_service" \
   bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOSVC/appdata" --compose-dir "$F_S3_NOSVC/compose" --uid "$MY_UID" --gid "$MY_GID"
 
-# Missing helper token mount when helper is configured fails closed
-F_S3_NOTOK="$T/f_stage3_notok"; make_fixture "$F_S3_NOTOK"
-sed -i 's/NOEVIA_FEATURE_CODE_HARNESS=false/NOEVIA_FEATURE_CODE_HARNESS=true/' "$F_S3_NOTOK/appdata/config/.env"
-cat > "$F_S3_NOTOK/compose/docker-compose.override.yml" <<YAML
+# 4.6i Missing helper token mount on web fails closed
+F_S3_NOTOK="$T/f_stage3_notok"; make_valid_helper_fixture "$F_S3_NOTOK"
+sed -i '/code-worktree-helper-secrets\/token/d' "$F_S3_NOTOK/compose/docker-compose.override.yml"
+run_t_match "Stage-3: missing helper token mount fails closed" 1 "code_worktree_helper_token:missing_or_unmounted" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOTOK/appdata" --compose-dir "$F_S3_NOTOK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.6j Misconfigured code-worktree-helper: wrong user, missing socket mount, privileged: true
+F_S3_BADUSR="$T/f_stage3_badusr"; make_valid_helper_fixture "$F_S3_BADUSR"
+sed -i "s|user: \"0:${MY_GID}\"|user: \"0:0\"|" "$F_S3_BADUSR/compose/docker-compose.override.yml"
+run_t_match "Stage-3: helper user 0:0 rejected" 1 "code_worktree_helper:user_expected_0_${MY_GID}_got_0:0" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_BADUSR/appdata" --compose-dir "$F_S3_BADUSR/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+F_S3_NOSOCK="$T/f_stage3_nosock"; make_valid_helper_fixture "$F_S3_NOSOCK"
+sed -i '/code-worktree-helper-socket:\/run\/code-worktree-helper$/d' "$F_S3_NOSOCK/compose/docker-compose.override.yml"
+run_t_match "Stage-3: missing helper socket mount rejected" 1 "code_worktree_helper:helper_missing_socket_mount" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOSOCK/appdata" --compose-dir "$F_S3_NOSOCK/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+F_S3_PRIV="$T/f_stage3_priv"; make_valid_helper_fixture "$F_S3_PRIV"
+sed -i 's|read_only: true|read_only: true\n    privileged: true|' "$F_S3_PRIV/compose/docker-compose.override.yml"
+run_t_match "Stage-3: privileged code-worktree-helper rejected" 1 "code_worktree_helper:privileged_forbidden" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_PRIV/appdata" --compose-dir "$F_S3_PRIV/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# 4.7 Each of the 6 peer UIDs set to 0 MUST BLOCK check --mode unprivileged (and compose overrides .env)
+for spec in \
+  "cli-runner:CLI_RUNNER_PEER_UID" \
+  "tick-executor:TICK_EXECUTOR_PEER_UID" \
+  "egress-rs:CODE_EGRESS_CONTROL_KEY_UID" \
+  "web:CODE_EGRESS_KEY_UID" \
+  "code-worktree-helper:WORKTREE_HELPER_PEER_UID" \
+  "code-verify:VERIFY_PEER_UID"; do
+  p_svc="${spec%%:*}"
+  p_var="${spec#*:}"
+  F_PU="$T/f_pu_${p_var}"; make_fixture "$F_PU"
+  # Set valid non-zero in .env; compose sets "0" -> compose MUST win and block!
+  printf '%s=%s\n' "$p_var" "$MY_UID" >> "$F_PU/appdata/config/.env"
+  if [ "$p_svc" = "web" ]; then
+    cat > "$F_PU/compose/docker-compose.override.yml" <<YAML
 services:
-  code-worktree-helper:
-    image: noevia-code-worktree-helper:test
   web:
     environment:
-      NOEVIA_CODE_WORKTREE_HELPER_SOCKET: /run/code-worktree-helper/helper.sock
-      NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE: /run/code-worktree-helper-secrets/token
+      ${p_var}: "0"
 YAML
-s3_notok_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_NOTOK/appdata" --compose-dir "$F_S3_NOTOK/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
-if grep -q "code_worktree_helper_token:missing_or_unmounted" <<<"$s3_notok_out"; then
-  PASS=$((PASS + 1))
-else
-  echo "FAIL - Stage-3 missing helper token mount did not fail with expected token error: $s3_notok_out" >&2
-  FAIL=$((FAIL + 1))
-fi
+  else
+    cat > "$F_PU/compose/docker-compose.override.yml" <<YAML
+services:
+  ${p_svc}:
+    image: test-sidecar:test
+    environment:
+      ${p_var}: "0"
+YAML
+  fi
+  run_t_match "Stage-3: ${p_var}=0 on ${p_svc} (overriding .env) blocks unprivileged check" 1 "peer_uid:${p_var}:zero_forbidden" \
+    bash "$PREP" check --mode unprivileged --appdata "$F_PU/appdata" --compose-dir "$F_PU/compose" --uid "$MY_UID" --gid "$MY_GID"
+done
 
-# Egress group_add check when CODE_EGRESS_KEY_GID != want_gid
+# 4.8 Egress group_add: missing, quoted, unquoted, block list, override, prefix mismatch, compose-over-.env, GID 0, missing dir
 F_S3_EG="$T/f_stage3_eg"; make_fixture "$F_S3_EG"
 diff_gid=$((MY_GID + 1))
 sed -i "s/CODE_EGRESS_KEY_GID=${MY_GID}/CODE_EGRESS_KEY_GID=${diff_gid}/" "$F_S3_EG/appdata/config/.env"
-s3_eg_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
-if grep -q "egress_control:web_missing_group_add_${diff_gid}" <<<"$s3_eg_out"; then
-  PASS=$((PASS + 1))
-else
-  echo "FAIL - Stage-3 egress missing group_add did not fail: $s3_eg_out" >&2
-  FAIL=$((FAIL + 1))
-fi
+run_t_match "Stage-3: egress missing group_add fails" 1 "egress_control:web_missing_group_add_${diff_gid}" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Prefix GID (e.g. diff_gid*10) must NOT match diff_gid
+cat > "$F_S3_EG/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    group_add: ["${diff_gid}0"]
+YAML
+run_t_match "Stage-3: egress prefix group_add ${diff_gid}0 rejected" 1 "egress_control:web_missing_group_add_${diff_gid}" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Expected exact output when group_add IS satisfied (only host dir + key group ownership differ when running non-root)
+eg_expected_nonroot="$(printf 'web_nonroot_prep_fail=egress_control:expected_%s_%s_got_%s_%s_0750\nweb_nonroot_prep_fail=egress_control_key:expected_%s_%s_nonworld_got_%s_%s_0440' \
+  "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID" "$MY_UID" "$diff_gid" "$MY_UID" "$MY_GID")"
+
+# Quoted flow list
 cat > "$F_S3_EG/compose/docker-compose.override.yml" <<YAML
 services:
   web:
     group_add: ["${diff_gid}"]
 YAML
-s3_eg_ok="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1 || true)"
-if ! grep -q "egress_control:web_missing_group_add_${diff_gid}" <<<"$s3_eg_ok"; then
+run_t_exact "Stage-3: egress quoted group_add accepted (no missing_group_add or crash)" 1 "$eg_expected_nonroot" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Unquoted flow list
+cat > "$F_S3_EG/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    group_add: [${diff_gid}]
+YAML
+run_t_exact "Stage-3: egress unquoted flow group_add accepted" 1 "$eg_expected_nonroot" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Block YAML list + override merge (base has one GID, override adds diff_gid)
+cat >> "$F_S3_EG/compose/docker-compose.yml" <<YAML
+    group_add:
+      - $((diff_gid + 5))
+YAML
+cat > "$F_S3_EG/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    group_add:
+      - ${diff_gid}
+YAML
+run_t_exact "Stage-3: egress block-list override-merged group_add accepted" 1 "$eg_expected_nonroot" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG/appdata" --compose-dir "$F_S3_EG/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Compose-resolved CODE_EGRESS_KEY_GID overrides .env (even when .env == MY_GID!)
+F_S3_EG_OVR="$T/f_stage3_eg_ovr"; make_fixture "$F_S3_EG_OVR"
+cat > "$F_S3_EG_OVR/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      CODE_EGRESS_KEY_GID: "${diff_gid}"
+YAML
+run_t_match "Stage-3: compose CODE_EGRESS_KEY_GID overrides .env and requires group_add" 1 "egress_control:web_missing_group_add_${diff_gid}" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG_OVR/appdata" --compose-dir "$F_S3_EG_OVR/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# CODE_EGRESS_KEY_GID=0 rejected in both check and plan (even with group_add: ["0"])
+F_S3_EG0="$T/f_stage3_eg0"; make_fixture "$F_S3_EG0"
+cat > "$F_S3_EG0/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    group_add: ["0"]
+    environment:
+      CODE_EGRESS_KEY_GID: "0"
+YAML
+run_t_match "Stage-3: CODE_EGRESS_KEY_GID=0 rejected by check" 1 "egress_control:invalid_egress_gid:0" \
+  bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG0/appdata" --compose-dir "$F_S3_EG0/compose" --uid "$MY_UID" --gid "$MY_GID"
+run_t_match "Stage-3: CODE_EGRESS_KEY_GID=0 rejected by plan" 1 "egress_control:invalid_egress_gid:0" \
+  bash "$PREP" plan --mode unprivileged --appdata "$F_S3_EG0/appdata" --compose-dir "$F_S3_EG0/compose" --uid "$MY_UID" --gid "$MY_GID"
+
+# Missing host egress directory MUST be reported as a finding AND must NOT skip group_add check
+F_S3_EG_MISS="$T/f_stage3_eg_miss"; make_fixture "$F_S3_EG_MISS"
+rm -rf "$F_S3_EG_MISS/egress"
+cat > "$F_S3_EG_MISS/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      CODE_EGRESS_KEY_GID: "${diff_gid}"
+YAML
+eg_miss_rc=0
+eg_miss_out="$(bash "$PREP" check --mode unprivileged --appdata "$F_S3_EG_MISS/appdata" --compose-dir "$F_S3_EG_MISS/compose" --uid "$MY_UID" --gid "$MY_GID" 2>&1)" || eg_miss_rc=$?
+if [ "$eg_miss_rc" -eq 1 ] \
+  && grep -qF "egress_control:missing_directory" <<<"$eg_miss_out" \
+  && grep -qF "egress_control:web_missing_group_add_${diff_gid}" <<<"$eg_miss_out"; then
   PASS=$((PASS + 1))
 else
-  echo "FAIL - Stage-3 egress with group_add still reported missing group_add: $s3_eg_ok" >&2
+  echo "FAIL - Stage-3 missing egress dir must fail AND still run group_add check (rc=$eg_miss_rc): $eg_miss_out" >&2
   FAIL=$((FAIL + 1))
 fi
 
