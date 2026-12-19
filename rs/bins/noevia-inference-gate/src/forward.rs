@@ -173,6 +173,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 None
             };
             let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
+            let client = crate::client_label(&parts.headers);
             if lane == crate::queue::Lane::HermesAgent {
                 gate.emit_log(
                     "gate.request",
@@ -288,6 +289,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 body_kib,
                 by_hold,
                 meta.clone(),
+                &client,
             )
             .await
             {
@@ -357,8 +359,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     .map(str::to_owned);
                 inner.sched.attach(model.as_deref())
             });
+            let client = crate::client_label(&parts.headers);
             let guard = ticket.map(|ticket| {
-                let mut guard = InflightGuard::new(Arc::clone(&gate), ticket);
+                let mut guard =
+                    InflightGuard::new(Arc::clone(&gate), ticket).with_client(client.clone());
                 if let Some(conv_id) = conv_id {
                     guard.set_resume_of(conv_id);
                 }
@@ -849,7 +853,12 @@ async fn send_model_request(
     .await
     {
         Ok(u) => u,
-        Err(refusal) => return refuse(gate, refusal),
+        Err(refusal) => {
+            if let Some(mut guard) = guard {
+                guard.mark_upstream_ended();
+            }
+            return refuse(gate, refusal);
+        }
     };
 
     let mut final_resp = if upstream.status().as_u16() == 400 && can_retry_400 {
@@ -923,9 +932,17 @@ async fn send_model_request(
             .await
             {
                 Ok(u2) => respond_with(u2, guard),
-                Err(refusal) => refuse(gate, refusal),
+                Err(refusal) => {
+                    if let Some(mut guard) = guard {
+                        guard.mark_upstream_ended();
+                    }
+                    refuse(gate, refusal)
+                }
             }
         } else {
+            if let Some(mut guard) = guard {
+                guard.mark_upstream_ended();
+            }
             let mut resp = Response::new(Body::from(err_bytes));
             *resp.status_mut() = up_parts.status;
             let listed = connection_listed(&up_parts.headers);
@@ -960,7 +977,12 @@ async fn send(
 ) -> Response {
     match forward(gate, parts, outgoing, permit, gate.cfg.header_timeout).await {
         Ok(upstream) => respond_with(upstream, guard),
-        Err(refusal) => refuse(gate, refusal),
+        Err(refusal) => {
+            if let Some(mut guard) = guard {
+                guard.mark_upstream_ended();
+            }
+            refuse(gate, refusal)
+        }
     }
 }
 
@@ -1092,7 +1114,9 @@ impl HttpBody for GuardedBody {
                 }
             }
             Poll::Ready(Some(Err(_))) => {
-                self.guard.take();
+                if let Some(mut guard) = self.guard.take() {
+                    guard.mark_upstream_ended();
+                }
             }
             _ => {}
         }
