@@ -2278,3 +2278,128 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
         "static asset 304 revalidation must stay intact"
     );
 }
+
+#[tokio::test]
+async fn hermes_parallel_chunk_burst_respects_relay_cap_without_502() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    const RELAY_CAP: usize = 32;
+    const BURST: usize = 48;
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let rejected = Arc::new(AtomicUsize::new(0));
+    let saw_conn_close = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+
+    let (active_s, peak_s, rejected_s, close_s) = (
+        Arc::clone(&active),
+        Arc::clone(&peak),
+        Arc::clone(&rejected),
+        Arc::clone(&saw_conn_close),
+    );
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let now_active = active_s.fetch_add(1, Ordering::SeqCst) + 1;
+            if now_active > RELAY_CAP {
+                active_s.fetch_sub(1, Ordering::SeqCst);
+                rejected_s.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+                continue;
+            }
+            peak_s.fetch_max(now_active, Ordering::SeqCst);
+            let active_c = Arc::clone(&active_s);
+            let close_c = Arc::clone(&close_s);
+            tokio::spawn(async move {
+                struct Dec(Arc<AtomicUsize>);
+                impl Drop for Dec {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _dec = Dec(active_c);
+                let svc = hyper::service::service_fn(move |r: Request<Incoming>| {
+                    let close_c = Arc::clone(&close_c);
+                    async move {
+                        let path = r.uri().path().to_string();
+                        if r.headers()
+                            .get("connection")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.eq_ignore_ascii_case("close"))
+                        {
+                            close_c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let _ = r.into_body().collect().await;
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(200)
+                                .header("content-type", "text/javascript; charset=utf-8")
+                                .body(Full::new(Bytes::from(path)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let front = front_with(data.path(), None, Some(upstream)).await;
+
+    // Member access remains refused.
+    let member = call(
+        front,
+        "GET",
+        "/app/hermes/assets/chunk-0.js",
+        &[("cookie", MEMBER)],
+    )
+    .await;
+    assert_eq!(member.0, 403);
+
+    // Burst of 48 parallel lazy-loaded asset requests as admin must produce zero 502s.
+    let tasks: Vec<_> = (0..BURST)
+        .map(|i| {
+            tokio::spawn(async move {
+                let path = format!("/app/hermes/assets/chunk-{i}.js");
+                let res = call(front, "GET", &path, &[("cookie", ADMIN)]).await;
+                (i, res)
+            })
+        })
+        .collect();
+
+    let mut statuses = Vec::with_capacity(BURST);
+    for t in tasks {
+        let (i, (status, _, body)) = t.await.unwrap();
+        statuses.push(status);
+        assert_eq!(status, 200, "chunk {i} returned status {status}: {body}");
+        assert_eq!(body, format!("/assets/chunk-{i}.js"));
+    }
+
+    assert_eq!(statuses.len(), BURST);
+    assert_eq!(
+        rejected.load(Ordering::SeqCst),
+        0,
+        "stub relay must never reject a connection"
+    );
+    assert!(
+        peak.load(Ordering::SeqCst) <= 12,
+        "peak concurrent upstream connections exceeded bound: {}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        saw_conn_close.load(Ordering::SeqCst),
+        BURST,
+        "non-WS Hermes HTTP requests must send Connection: close"
+    );
+}
