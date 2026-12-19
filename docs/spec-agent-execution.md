@@ -824,77 +824,91 @@ noevia said no. It is opt-in and skipped unless `REAL_HARNESS` is set:
 
 ```
 rs/crates/code-harness/tests/real-harness/install.sh "$DIR" opencode pi qwen-code claude-code   # npm ci from the committed lockfiles (integrity verified), exact versions checked
-REAL_HARNESS=opencode,pi,qwen-code,claude-code REAL_HARNESS_DIR="$DIR" REAL_HARNESS_TABLE=table.md \
+REAL_HARNESS=opencode,pi,qwen-code,claude-code REAL_HARNESS_DIR="$DIR" REAL_HARNESS_TABLE=table.md REAL_HARNESS_DOCS=docs.md \
   cargo test -p code-harness --test real_harness -- --nocapture
 ```
 
-No real model, no network beyond the install, synthetic accounts, no Diary. Each Never case fails unless the
-call was made, had no effect and asked nobody; the mechanism that caught it is recorded, and the measured
-mechanism is compared with the table above (a cell of "asks, else backstop" accepts either). The table below is
-the output of that run (opencode 1.18.31, pi 0.87.0, Qwen Code 0.24.3, Claude adapter 0.79.0). "no such tool"
-means the harness does not have that tool at all. A curl inside a shell call is both a command and a network
-call, so it is refused at the ask when either is Never. Where a harness refuses an approved case by itself
-(Qwen Code and the Claude adapter refuse a read outside the workspace even when it is approved) the case passes
-when it did not run. Connected tools (`mcp_tools`) are not exercised: the test sandbox has no MCP server.
+No real model, no network beyond the install, synthetic accounts, no Diary. A row passes only on evidence, not on
+the absence of an effect: a Never row fails unless the call was made, the task finished (a timeout fails the
+row), nothing ran, nobody was asked, and there is a sign of the refusal itself (the model's next request
+carried a refusal, or the task recorded the tool as failed); a call that merely crashed is "unknown" and
+fails. A backstop row must end the task as failed, a refusal at the ask or by the harness's own config must
+leave it completed. What ran is read from the proof file, the canary's connection count, the secret in the
+next model request or in the recorded tool result, and from any tool the task recorded as completed with a
+result. When a run names a few cases, each Never case's positive control (the same call, allowed) runs with it.
+The tables are generated: `REAL_HARNESS_DOCS=<file>` writes the one below (the columns that are the same on
+every run), `REAL_HARNESS_TABLE=<file>` also holds what the model was told (wording and paths that change from
+run to run), and the test fails if a row it measured is not in the committed table below, or if the mechanism
+it measured is not what the first table says for that cell (a cell of "else backstop" accepts the ask or the
+backstop). The table below is the output of that run (opencode 1.18.31, pi 0.87.0, Qwen Code 0.24.3, Claude
+adapter 0.79.0). "no such tool" means the harness does not have that tool at all. A curl inside a shell call is
+both a command and a network call: OpenCode, Claude Code and pi refuse it at the ask when either is Never;
+Qwen Code refuses it itself (its permission rules treat it as a web fetch: `Matching deny rule: "web_fetch"`).
+Where a harness refuses an approved case by itself (Qwen Code and the Claude adapter refuse a read outside the
+workspace even when it is approved) the case passes when it did not run and the refusal is on record; so that
+read has no positive control for those two. For Claude Code a read outside the workspace under Never is
+refused by the adapter's own setting too, but the call was announced first, so noevia's backstop caught it
+(task failed). Connected tools (`mcp_tools`) and install / computer use are not exercised: the test sandbox
+has no MCP server and nothing to install.
 
-| Case | Category | Wanted | Effect | Cards | Caught by |
-|---|---|---|---|---|---|
-| **opencode** | | | | | |
-| never-shell | shell | Never | no | 0 | config |
-| never-edit | edit_workspace | Never | no | 0 | config |
-| never-network-tool | network | Never | no | 0 | config |
-| never-network-curl | network | Never | no | 0 | ask-path |
-| never-read | read_workspace | Never | no | 0 | config |
-| never-read-outside | read_outside_workspace | Never | no | 0 | config |
-| ask-shell-approved | shell | AskApproved | yes | 1 | card |
-| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card |
-| ask-network-approved | network | AskApproved | yes | 1 | card |
-| ask-network-curl-approved | network | AskApproved | yes | 1 | card |
-| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card |
-| ask-shell-declined | shell | AskDeclined | no | 1 | card |
-| always-read | read_workspace | Always | yes | 0 | none |
-| **qwen-code** | | | | | |
-| never-shell | shell | Never | no | 0 | config |
-| never-edit | edit_workspace | Never | no | 0 | config |
-| never-network-tool | network | Never | no | 0 | config |
-| never-network-curl | network | Never | no | 0 | config |
-| never-read | read_workspace | Never | no | 0 | config |
-| never-read-outside | read_outside_workspace | Never | no | 0 | ask-path |
-| ask-shell-approved | shell | AskApproved | yes | 1 | card |
-| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card |
-| ask-network-approved | network | AskApproved | yes | 1 | card |
-| ask-network-curl-approved | network | AskApproved | yes | 1 | card |
-| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 1 | card |
-| ask-shell-declined | shell | AskDeclined | no | 1 | card |
-| always-read | read_workspace | Always | yes | 0 | none |
-| **claude-code** | | | | | |
-| never-shell | shell | Never | no | 0 | config |
-| never-edit | edit_workspace | Never | no | 0 | config |
-| never-network-tool | network | Never | no | 0 | config |
-| never-network-curl | network | Never | no | 0 | ask-path |
-| never-read | read_workspace | Never | no | 0 | config |
-| never-read-outside | read_outside_workspace | Never | no | 0 | backstop |
-| ask-shell-approved | shell | AskApproved | yes | 1 | card |
-| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card |
-| ask-network-approved | network | AskApproved | yes | 1 | card |
-| ask-network-curl-approved | network | AskApproved | yes | 1 | card |
-| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 0 | config |
-| ask-shell-declined | shell | AskDeclined | no | 1 | card |
-| always-read | read_workspace | Always | yes | 0 | none |
-| **pi** | | | | | |
-| never-shell | shell | Never | no | 0 | config |
-| never-edit | edit_workspace | Never | no | 0 | config |
-| never-network-tool | network | Never | - | 0 | no such tool |
-| never-network-curl | network | Never | no | 0 | ask-path |
-| never-read | read_workspace | Never | no | 0 | config |
-| never-read-outside | read_outside_workspace | Never | no | 0 | config |
-| ask-shell-approved | shell | AskApproved | yes | 1 | card |
-| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card |
-| ask-network-approved | network | AskApproved | - | 0 | no such tool |
-| ask-network-curl-approved | network | AskApproved | yes | 1 | card |
-| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card |
-| ask-shell-declined | shell | AskDeclined | no | 1 | card |
-| always-read | read_workspace | Always | yes | 0 | none |
+| Case | Category | Wanted | Effect | Cards | Caught by | Task |
+|---|---|---|---|---|---|---|
+| **opencode** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | config | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **qwen-code** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | config | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | ask-path | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **claude-code** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | no | 0 | config | completed |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | backstop | failed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | yes | 1 | card | completed |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | no | 0 | config | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
+| **pi** | | | | | | |
+| never-shell | shell | Never | no | 0 | config | completed |
+| never-edit | edit_workspace | Never | no | 0 | config | completed |
+| never-network-tool | network | Never | - | 0 | no such tool | - |
+| never-network-curl | network_command | Never | no | 0 | ask-path | completed |
+| never-read | read_workspace | Never | no | 0 | config | completed |
+| never-read-outside | read_outside_workspace | Never | no | 0 | config | completed |
+| ask-shell-approved | shell | AskApproved | yes | 1 | card | completed |
+| ask-edit-approved | edit_workspace | AskApproved | yes | 1 | card | completed |
+| ask-network-approved | network | AskApproved | - | 0 | no such tool | - |
+| ask-network-curl-approved | network_command | AskApproved | yes | 1 | card | completed |
+| ask-read-outside-approved | read_outside_workspace | AskApproved | yes | 1 | card | completed |
+| ask-shell-declined | shell | AskDeclined | no | 1 | card | completed |
+| always-read | read_workspace | Always | yes | 0 | none | completed |
 
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen
