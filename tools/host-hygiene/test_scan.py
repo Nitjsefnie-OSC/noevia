@@ -403,6 +403,84 @@ class GitTests(unittest.TestCase):
         self.assertIn("message", out)
         self.assertNotIn("testhost-alpha", out)
 
+    def _commit_with_meta(self, msg, author_name, author_email, committer_name=None, committer_email=None):
+        env = dict(self.env)
+        env["GIT_AUTHOR_NAME"] = author_name
+        env["GIT_AUTHOR_EMAIL"] = author_email
+        env["GIT_COMMITTER_NAME"] = committer_name if committer_name is not None else author_name
+        env["GIT_COMMITTER_EMAIL"] = committer_email if committer_email is not None else author_email
+        self.git("add", "-A")
+        subprocess.run(
+            ["git", "-C", self.repo, "commit", "-q", "-m", msg, "--no-verify"],
+            check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_diff_commit_metadata_noreply_email_passes(self):
+        self.git("checkout", "-q", "-b", "topic-noreply")
+        self.write("a.txt", "fine\n")
+        self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "123456+example-user@users.noreply.github.com",
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-noreply")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_diff_commit_metadata_ts_net_email_fails(self):
+        self.git("checkout", "-q", "-b", "topic-tsnet")
+        self.write("a.txt", "fine\n")
+        bad_host = dns("laptop", "ts.net")
+        self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "dev@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-tsnet")
+        self.assertEqual(rc, 1)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
+    def test_diff_commit_metadata_host_style_email_fails(self):
+        cases = (
+            ("local", "dev@" + dns("workstation", "local"), "local-hostname"),
+            ("lan", "dev@" + dns("mini-box", "lan"), "local-hostname"),
+            ("priv-ip", "dev@" + ip(192, 168, 1, 20), "private-ipv4"),
+            ("deny", "dev@testhost-alpha", "denylist"),
+        )
+        for label, email, rule in cases:
+            with self.subTest(label=label):
+                branch = "topic-meta-" + label
+                self.git("checkout", "-q", "-b", branch, "main")
+                self.write("a.txt", "fine-%s\n" % label)
+                self._commit_with_meta("clean change", "Example User", email)
+                rc, out, err = self.run_scan("--diff", "main.." + branch)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("author-email", out)
+                self.assertIn(rule, out)
+                self.assertNotIn(email.split("@", 1)[1], out + err)
+
+    def test_diff_commit_metadata_committer_and_name_are_scanned(self):
+        self.git("checkout", "-q", "-b", "topic-committer")
+        self.write("a.txt", "fine\n")
+        bad_host = dns("builder", "ts.net")
+        self._commit_with_meta(
+            "clean change",
+            "Build on testhost-alpha",
+            "123456+example-user@users.noreply.github.com",
+            committer_name="Example Committer",
+            committer_email="bot@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-committer")
+        self.assertEqual(rc, 1)
+        self.assertIn("author-name", out)
+        self.assertIn("denylist", out)
+        self.assertIn("committer-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn("testhost-alpha", out + err)
+        self.assertNotIn(bad_host, out + err)
+
     def test_diff_spec_validation(self):
         for bad in ("main", "main...topic"):
             self.assertEqual(self.run_scan("--diff", bad)[0], 2, bad)

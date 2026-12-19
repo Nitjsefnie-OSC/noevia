@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """host-hygiene: keep private network details out of public repositories.
 
-Standard library only. Blocks, in the lines a change ADDS (and in new paths, ref names
-and commit messages):
+Standard library only. Blocks, in the lines a change ADDS (and in new paths, ref names,
+commit messages and commit metadata):
 
   private-ipv4     RFC1918 addresses (also zero-padded and IPv4-mapped IPv6 forms)
   cgnat-tailnet    the carrier-grade NAT / tailnet range
@@ -597,6 +597,29 @@ def scan_new_paths(git, scanner, report, args, first_seen=None, staged=False, pe
                 report.add("%s:path" % path, rule, tok, commit)
 
 
+def scan_commit_metadata(git, scanner, report, log_args):
+    """Check author and committer name/email for every commit in the range."""
+    out = git.run(
+        "log", "-z", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce", *log_args
+    ).stdout.decode("utf-8", errors="replace")
+    for entry in out.split("\0"):
+        entry = entry.strip("\n")
+        if not entry:
+            continue
+        parts = entry.split("\x1f")
+        if len(parts) != 5:
+            die("cannot parse commit metadata")
+        sha, an, ae, cn, ce = parts
+        for label, value in (
+            ("author-name", an),
+            ("author-email", ae),
+            ("committer-name", cn),
+            ("committer-email", ce),
+        ):
+            for rule, tok in scanner.hits(value):
+                report.add("commit %s %s" % (sha, label), rule, tok)
+
+
 def scan_messages(git, scanner, report, log_args):
     out = git.run("log", "-z", "--format=%H%n%B", *log_args).stdout.decode("utf-8", errors="replace")
     for entry in out.split("\0"):
@@ -644,6 +667,7 @@ def range_scan(git, deny, rng, reveal):
     scanner.allow = []
     scan_new_paths(git, scanner, report, rng)
     scan_messages(git, scanner, report, rng)
+    scan_commit_metadata(git, scanner, report, rng)
     return report, scanner
 
 
