@@ -180,6 +180,38 @@ pub(crate) fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
     Ok(b)
 }
 
+/// Applies permissions BEFORE handing ownership to another UID so the sequence succeeds with
+/// `CAP_CHOWN` alone and never requires `CAP_FOWNER`.
+pub(crate) fn set_mode_then_owner_with<FMode, FChown>(
+    mode: u32,
+    owner: Option<(Option<u32>, Option<u32>)>,
+    set_mode: FMode,
+    set_owner: FChown,
+) -> std::io::Result<()>
+where
+    FMode: FnOnce(u32) -> std::io::Result<()>,
+    FChown: FnOnce(Option<u32>, Option<u32>) -> std::io::Result<()>,
+{
+    set_mode(mode)?;
+    if let Some((uid, gid)) = owner {
+        set_owner(uid, gid)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn set_mode_then_lchown(
+    path: &Path,
+    mode: u32,
+    owner: Option<(Option<u32>, Option<u32>)>,
+) -> std::io::Result<()> {
+    set_mode_then_owner_with(
+        mode,
+        owner,
+        |m| std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)),
+        |uid, gid| std::os::unix::fs::lchown(path, uid, gid),
+    )
+}
+
 fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = cfg.key_file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -195,12 +227,12 @@ fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
         f.write_all(key)?;
         f.sync_all()?;
     }
-    if cfg.privileged {
-        if let Some(uid) = cfg.peer_uid {
-            std::os::unix::fs::lchown(&tmp, Some(uid), Some(uid))?;
-        }
-    }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o400))?;
+    let owner = cfg
+        .privileged
+        .then_some(cfg.peer_uid)
+        .flatten()
+        .map(|uid| (Some(uid), Some(uid)));
+    set_mode_then_lchown(&tmp, 0o400, owner)?;
     std::fs::rename(&tmp, &cfg.key_file)
 }
 
@@ -243,12 +275,12 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     }
     let _ = std::fs::remove_file(&cfg.socket);
     let listener = UnixListener::bind(&cfg.socket)?;
-    if cfg.privileged {
-        if let Some(uid) = cfg.peer_uid {
-            std::os::unix::fs::lchown(&cfg.socket, Some(uid), Some(uid))?;
-        }
-    }
-    std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o600))?;
+    let sock_owner = cfg
+        .privileged
+        .then_some(cfg.peer_uid)
+        .flatten()
+        .map(|uid| (Some(uid), Some(uid)));
+    set_mode_then_lchown(&cfg.socket, 0o600, sock_owner)?;
     let inner = Arc::new(Inner {
         gate: Gate::new(cfg.admission.clone()),
         cfg,
@@ -2207,6 +2239,74 @@ mod tests {
         assert_eq!(ans_ok.revoke_confirmed, Some(true));
         assert_eq!(ans_ok.unconfirmed_revokes, None);
         assert!(!acct_ok.exists());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn chmod_precedes_lchown_so_fowner_is_never_needed() {
+        use std::cell::{Cell, RefCell};
+        for (label, mode) in [("key", 0o400_u32), ("socket", 0o600_u32)] {
+            let owner_uid = Cell::new(0_u32);
+            let log = RefCell::new(Vec::new());
+            let res = set_mode_then_owner_with(
+                mode,
+                Some((Some(10001), Some(10001))),
+                |m| {
+                    // Simulate kernel without CAP_FOWNER: chmod fails EPERM if file is no longer owned by euid 0.
+                    if owner_uid.get() != 0 {
+                        return Err(std::io::Error::from(rustix::io::Errno::PERM));
+                    }
+                    log.borrow_mut().push(format!("chmod:{m:04o}"));
+                    Ok(())
+                },
+                |uid, gid| {
+                    if let Some(u) = uid {
+                        owner_uid.set(u);
+                    }
+                    log.borrow_mut().push(format!("lchown:{uid:?}:{gid:?}"));
+                    Ok(())
+                },
+            );
+            assert!(
+                res.is_ok(),
+                "{label}: expected chmod-before-lchown to succeed without FOWNER: {res:?}"
+            );
+            assert_eq!(
+                log.into_inner(),
+                vec![
+                    format!("chmod:{mode:04o}"),
+                    "lchown:Some(10001):Some(10001)".to_string(),
+                ],
+                "{label}: chmod must execute before lchown"
+            );
+            assert_eq!(owner_uid.get(), 10001);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_sets_key_0400_and_socket_0600_with_privileged_self_uid() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let mut cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        // Exercise the privileged peer_uid lchown branch without CAP_FOWNER by chowning to our own euid.
+        let me = rustix::process::geteuid().as_raw();
+        cfg.privileged = true;
+        cfg.peer_uid = Some(me);
+        let key_path = cfg.key_file.clone();
+        let sock_path = cfg.socket.clone();
+        let runner = start(cfg).await.unwrap();
+        let key_mode = std::fs::symlink_metadata(&key_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        let sock_mode = std::fs::symlink_metadata(&sock_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(key_mode, 0o400, "runner.key must be 0400");
+        assert_eq!(sock_mode, 0o600, "runner.sock must be 0600");
         runner.shutdown();
     }
 }

@@ -123,10 +123,12 @@ pub fn load_or_create(
         .parent()
         .ok_or_else(|| std::io::Error::other("the grants file needs a directory"))?;
     std::fs::create_dir_all(dir)?;
-    if privileged {
-        std::os::unix::fs::chown(dir, Some(0), gid)?;
-    }
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))?;
+    crate::set_mode_then_owner_with(
+        0o750,
+        privileged.then_some((Some(0), gid)),
+        |m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)),
+        |u, g| std::os::unix::fs::chown(dir, u, g),
+    )?;
     if let Some(tokens) = std::fs::read_to_string(path).ok().and_then(|t| parse(&t)) {
         return Ok((tokens, Outcome::Reused));
     }
@@ -151,10 +153,7 @@ pub fn load_or_create(
         f.write_all(render(&tokens).as_bytes())?;
         f.sync_all()?;
     }
-    if privileged {
-        std::os::unix::fs::lchown(&tmp, Some(0), gid)?;
-    }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o640))?;
+    crate::set_mode_then_lchown(&tmp, 0o640, privileged.then_some((Some(0), gid)))?;
     std::fs::rename(&tmp, path)?;
     Ok((tokens, Outcome::Written))
 }

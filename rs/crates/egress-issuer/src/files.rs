@@ -170,8 +170,9 @@ fn write_key_file(
             .open(&temporary)
             .map_err(|_| ControlError(Reason::Publication))?;
         let written = (|| -> std::io::Result<()> {
-            fchown(&out, Some(files.uid), Some(files.gid))?;
+            // Set mode before fchown so publishing to another UID succeeds with CAP_CHOWN without CAP_FOWNER.
             out.set_permissions(std::fs::Permissions::from_mode(0o440))?;
+            fchown(&out, Some(files.uid), Some(files.gid))?;
             out.write_all(format!("{}\n", hex(&key)).as_bytes())?;
             out.sync_all()
         })();
