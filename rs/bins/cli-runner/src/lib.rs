@@ -251,6 +251,13 @@ fn bind_private_socket(
             "the socket parent is not a directory",
         ));
     }
+    let euid = rustix::process::geteuid().as_raw();
+    if parent_st.st_uid != euid || (parent_st.st_mode & 0o022) != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the socket parent directory must be owned by euid and not group/world writable",
+        ));
+    }
 
     let [b0, b1, b2, b3] = random_bytes::<4>()?;
     let stage_name = format!(".b{b0:02x}{b1:02x}{b2:02x}{b3:02x}");
@@ -267,8 +274,9 @@ fn bind_private_socket(
             if !self.armed {
                 return;
             }
-            if let Some(ref sfd) = self.stage_fd {
-                let _ = unlinkat(sfd, "s", AtFlags::empty());
+            if let Some(sfd) = self.stage_fd.take() {
+                let _ = unlinkat(&sfd, "s", AtFlags::empty());
+                drop(sfd);
             }
             let _ = unlinkat(self.parent_fd, &self.stage_name, AtFlags::REMOVEDIR);
         }
@@ -327,13 +335,20 @@ fn bind_private_socket(
         },
     )?;
     let after = statat(sfd, "s", AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+    let owner_ok = match owner {
+        Some((uid, gid)) => {
+            uid.is_none_or(|u| after.st_uid == u) && gid.is_none_or(|g| after.st_gid == g)
+        }
+        None => true,
+    };
     if FileType::from_raw_mode(after.st_mode) != FileType::Socket
         || after.st_dev != before.st_dev
         || after.st_ino != before.st_ino
         || (after.st_mode & 0o7777) != 0o600
+        || !owner_ok
     {
         return Err(std::io::Error::other(
-            "staged socket changed or has unexpected mode before publish",
+            "staged socket changed or has unexpected mode/owner before publish",
         ));
     }
 
@@ -2531,5 +2546,64 @@ mod tests {
             res.is_err(),
             "bind_private_socket must refuse a symlinked parent directory"
         );
+    }
+
+    #[tokio::test]
+    async fn bind_private_socket_replaces_existing_symlink_without_touching_target() {
+        let t = tempfile::tempdir().unwrap();
+        let run_dir = t.path().join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let target = t.path().join("untouched.txt");
+        std::fs::write(&target, b"keep-me").unwrap();
+        let sock_path = run_dir.join("runner.sock");
+        std::os::unix::fs::symlink(&target, &sock_path).unwrap();
+
+        let _listener = bind_private_socket(&sock_path, None).unwrap();
+        use std::os::unix::fs::FileTypeExt;
+        let meta = std::fs::symlink_metadata(&sock_path).unwrap();
+        assert!(
+            !meta.file_type().is_symlink(),
+            "pre-existing symlink must be replaced"
+        );
+        assert!(
+            meta.file_type().is_socket(),
+            "published path must be a Unix socket"
+        );
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"keep-me",
+            "symlink target must remain untouched"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&run_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".b"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn bind_private_socket_fails_closed_on_existing_directory_and_cleans_stage() {
+        let t = tempfile::tempdir().unwrap();
+        let run_dir = t.path().join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock_dir = run_dir.join("runner.sock");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+
+        let res = bind_private_socket(&sock_dir, None);
+        assert!(res.is_err(), "pre-existing directory at socket_path must fail");
+        assert!(
+            sock_dir.is_dir(),
+            "pre-existing directory must remain intact"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&run_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".b"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
     }
 }

@@ -84,7 +84,7 @@ case "$kit_secrets" in
 esac
 kit_py_image="${CANDIDATE_KIT_PYTHON_IMAGE:-}"
 if [ "$kit_secrets" = 1 ] && [ "$(id -u)" -ne 0 ] && [ -z "$kit_py_image" ]; then
-  kit_py_image="${tick_image:-python:3-alpine}"
+  kit_py_image="${tick_image:-python:3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732}"
 fi
 
 validate_image_ref() {
@@ -93,7 +93,7 @@ validate_image_ref() {
     echo "candidate-boot: invalid ${label} image reference" >&2
     exit 2
   fi
-  if [[ ! "$ref" =~ ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?/)?[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]; then
+  if [[ ! "$ref" =~ ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?/)?[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9_-])?(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]; then
     echo "candidate-boot: invalid ${label} image reference" >&2
     exit 2
   fi
@@ -169,7 +169,10 @@ is_forbidden_prod_path() {
 }
 
 dir_uid_mode() {
-  stat -c "%u %a" -- "$1" 2>/dev/null || stat -f "%u %Lp" -- "$1" 2>/dev/null
+  if stat -c "%u %a" -- "$1" 2>/dev/null; then
+    return 0
+  fi
+  stat -f "%u %Mp%Lp" -- "$1" 2>/dev/null | awk '{ sub(/^0+/, "", $2); if ($2 == "") $2 = "0"; print $1, $2 }'
 }
 
 canonical_dir_path() {
@@ -247,6 +250,15 @@ init_tmp_base() {
   fi
   if is_forbidden_prod_path "$real_base"; then
     echo "candidate-boot: refusing to use temp base under forbidden prod path: $real_base" >&2
+    exit 2
+  fi
+  local base_uid="" base_mode=""
+  read -r base_uid base_mode < <(dir_uid_mode "$real_base") || {
+    echo "candidate-boot: failed to stat canonical temp base: $real_base" >&2
+    exit 2
+  }
+  if [ "$base_uid" != "0" ] || [ ! -k "$real_base" ]; then
+    echo "candidate-boot: canonical temp base must be owned by uid 0 with sticky bit set (got uid=${base_uid:-?} mode=${base_mode:-?}): $real_base" >&2
     exit 2
   fi
   tmp_base="$real_base"
@@ -461,17 +473,16 @@ start_detached_container() {
   local fallback_name="$1"
   shift
   local cid=""
-  if cid="$(docker run -d --pull=never "$@")"; then
-    cid="${cid%$'\r'}"
-    created_containers+=("${cid:-$fallback_name}")
-    return 0
-  else
+  if ! cid="$(docker create --pull=never "$@")"; then
     cid="${cid%$'\r'}"
     if [ -n "$cid" ]; then
       created_containers+=("$cid")
     fi
     return 1
   fi
+  cid="${cid%$'\r'}"
+  created_containers+=("${cid:-$fallback_name}")
+  docker start "${cid:-$fallback_name}" >/dev/null
 }
 
 if [ -n "$egress_image" ] || [ -n "$helper_image" ] || [ -n "$cli_runner_image" ] || [ -n "$tick_image" ] || [ "$kit_secrets" = 1 ]; then
@@ -575,6 +586,8 @@ if [ "$kit_secrets" = 1 ]; then
   validate_root_bind_subdir "$kit_stage_dir" || exit 2
   cp -P -- "$KIT_DIR/prep-web-nonroot.sh" "$kit_stage_dir/prep-web-nonroot.sh"
   cp -P -- "$KIT_DIR/prep-web-nonroot-apply.py" "$kit_stage_dir/prep-web-nonroot-apply.py"
+  validate_kit_file "$kit_stage_dir/prep-web-nonroot.sh" "staged prep-web-nonroot.sh" || exit 2
+  validate_kit_file "$kit_stage_dir/prep-web-nonroot-apply.py" "staged prep-web-nonroot-apply.py" || exit 2
   chmod 0500 "$kit_stage_dir/prep-web-nonroot.sh" "$kit_stage_dir/prep-web-nonroot-apply.py"
   PREP_SH="$kit_stage_dir/prep-web-nonroot.sh"
   PREP_PY="$kit_stage_dir/prep-web-nonroot-apply.py"
@@ -967,12 +980,22 @@ if [ "$ready" = 1 ]; then
     if [ -n "$egress_image" ]; then
       extra_grp=(--group-add 1006)
     fi
-    docker run --rm --pull=never --network none --read-only \
-      --user "${probe_uid}:${probe_gid}" "${extra_grp[@]}" \
-      --cap-drop ALL --security-opt no-new-privileges:true \
-      --pids-limit 32 --memory 64m \
-      -v "${sock_vol}:${mount_dir}:ro" \
-      --entrypoint python3 "$probe_img" -c 'import errno,socket,sys,time; p=sys.argv[1]; d=time.monotonic()+3.0; exec("while True:\n s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2.0)\n try: s.connect(p); s.close(); sys.exit(0)\n except PermissionError: s.close(); sys.exit(13)\n except OSError as e:\n  s.close()\n  if e.errno in (errno.ENOENT,errno.ECONNREFUSED) and time.monotonic()<d: time.sleep(0.2); continue\n  sys.exit(1)")' "$sock_path" >/dev/null 2>&1
+    if [ "$probe_img" = "$image" ]; then
+      # Do not assume python3 exists in the web image; use node (same runtime as the readiness probe).
+      docker run --rm --pull=never --network none --read-only \
+        --user "${probe_uid}:${probe_gid}" ${extra_grp[@]+"${extra_grp[@]}"} \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --pids-limit 32 --memory 64m \
+        -v "${sock_vol}:${mount_dir}:ro" \
+        --entrypoint node "$probe_img" -e 'const net=require("net"); const p=process.argv[1]; const d=Date.now()+3000; (function attempt(){ const s=net.createConnection(p); let done=false; const finish=(code)=>{ if(done)return; done=true; s.destroy(); process.exit(code); }; s.setTimeout(2000, ()=>finish(1)); s.on("connect", ()=>finish(0)); s.on("error", (e)=>{ if(done)return; done=true; s.destroy(); if(e.code==="EACCES"||e.code==="EPERM") process.exit(13); if((e.code==="ENOENT"||e.code==="ECONNREFUSED")&&Date.now()<d) return setTimeout(attempt,200); process.exit(1); }); })();' "$sock_path" >/dev/null 2>&1
+    else
+      docker run --rm --pull=never --network none --read-only \
+        --user "${probe_uid}:${probe_gid}" ${extra_grp[@]+"${extra_grp[@]}"} \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --pids-limit 32 --memory 64m \
+        -v "${sock_vol}:${mount_dir}:ro" \
+        --entrypoint python3 "$probe_img" -c 'import errno,socket,sys,time; p=sys.argv[1]; d=time.monotonic()+3.0; exec("while True:\n s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2.0)\n try: s.connect(p); s.close(); sys.exit(0)\n except PermissionError: s.close(); sys.exit(13)\n except OSError as e:\n  s.close()\n  if e.errno in (errno.ENOENT,errno.ECONNREFUSED) and time.monotonic()<d: time.sleep(0.2); continue\n  sys.exit(1)")' "$sock_path" >/dev/null 2>&1
+    fi
   }
 
   if [ -n "$helper_image" ]; then

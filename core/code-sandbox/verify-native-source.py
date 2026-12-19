@@ -39,6 +39,36 @@ def path_ok(name):
     return path
 
 
+MAX_SYMLINK_HOPS = 40
+
+
+def resolve_symlink_chain(entries, start_name):
+    """Resolve a symlink relative to the archive root, dereferencing intermediate archive symlinks."""
+    cur = list(PurePosixPath(start_name).parent.parts)
+    queue = list(entries[start_name][0][1].split('/'))
+    hops = 0
+    while queue:
+        part = queue.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            if not cur:
+                raise ValueError('escaping source link')
+            cur.pop()
+            continue
+        cur.append(part)
+        entry = entries.get('/'.join(cur))
+        if entry is not None and entry[0][0] == 'symlink':
+            hops += 1
+            if hops > MAX_SYMLINK_HOPS:
+                raise ValueError('source link loop or depth limit')
+            link_target = entry[0][1]
+            if PurePosixPath(link_target).is_absolute():
+                raise ValueError('unsafe source link')
+            cur.pop()
+            queue = list(link_target.split('/')) + queue
+
+
 def inspect(data, prefix):
     path_ok(prefix)
     if '/' in prefix:
@@ -120,6 +150,9 @@ def inspect(data, prefix):
         for parent in PurePosixPath(name).parents:
             if str(parent) != '.' and entries.get(str(parent), (None,))[0] != ('directory',):
                 raise ValueError('missing or non-directory source parent')
+    for name, (record, _) in entries.items():
+        if record[0] == 'symlink':
+            resolve_symlink_chain(entries, name)
     records = [[name, *entries[name][0]] for name in sorted(entries, key=lambda s: s.encode('utf-8'))]
     canonical = json.dumps(records, ensure_ascii=True, separators=(',', ':')).encode('ascii')
     return hashlib.sha256(DOMAIN + canonical).hexdigest(), entries

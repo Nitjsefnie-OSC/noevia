@@ -33,11 +33,12 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Mirrors `core/code-sandbox/verify-native-source.py` (monorepo `rs/` export is ~313 MiB uncompressed).
     pub const DEFAULT: Limits = Limits {
-        max_archive: 64 * 1024 * 1024,
-        max_expanded: 128 * 1024 * 1024,
+        max_archive: 256 * 1024 * 1024,
+        max_expanded: 512 * 1024 * 1024,
         max_entries: 20_000,
-        max_content: 128 * 1024 * 1024,
+        max_content: 512 * 1024 * 1024,
     };
 }
 
