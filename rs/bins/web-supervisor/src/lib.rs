@@ -14,6 +14,7 @@
 pub mod env;
 pub mod pairing;
 pub mod plan;
+pub mod profile;
 pub mod supervise;
 
 use std::io::{Read, Write};
