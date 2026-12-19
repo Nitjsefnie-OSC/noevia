@@ -24,7 +24,7 @@
 #                               optional cli-runner image (deploy/cli-runner/Dockerfile). Boots cli-runner
 #                               with exact Stage-3 caps (SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL; NO FOWNER),
 #                               CLI_RUNNER_PEER_UID matching web, and a synthetic /homes marker, and verifies
-#                               web can see runner.key + runner.sock with 0 EPERM/EACCES.
+#                               web can see cap.key + runner.sock with 0 EPERM/EACCES.
 #   CANDIDATE_TICK_EXECUTOR_IMAGE=I
 #                               optional tick-executor image (docker/Dockerfile.tick-executor). Boots sealed
 #                               tick-executor (user 0:10001, cap_drop ALL, network none, read-only,
@@ -890,8 +890,8 @@ if [ "$ready" = 1 ]; then
       echo "error: cli-runner container $cli_runner_name logged $cli_errs permission/startup error(s)" >&2
       exit 1
     fi
-    if ! docker exec "$name" sh -c 'test -r /run/noevia-cli/runner.key && test -S /run/noevia-cli/runner.sock' >/dev/null 2>&1; then
-      echo "error: web candidate cannot access /run/noevia-cli/runner.key or runner.sock" >&2
+    if ! docker exec "$name" sh -c 'test -r /run/noevia-cli/cap.key && test -S /run/noevia-cli/runner.sock' >/dev/null 2>&1; then
+      echo "error: web candidate cannot access /run/noevia-cli/cap.key or runner.sock" >&2
       exit 1
     fi
     cli_said=", cli-runner qualified beside $cli_runner_image"

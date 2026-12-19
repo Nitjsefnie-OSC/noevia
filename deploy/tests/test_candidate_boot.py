@@ -221,7 +221,7 @@ PYCFG
       fi
       exit "${STUB_PS_RC:-0}"
     fi
-    if [[ "$*" == *"/run/noevia-cli/runner.key"* ]]; then
+    if [[ "$*" == *"/run/noevia-cli/cap.key"* ]]; then
       exit "${STUB_CLI_ACCESS_RC:-0}"
     fi
     if [[ "$*" == *"/run/tick-executor-secrets/token"* ]]; then
