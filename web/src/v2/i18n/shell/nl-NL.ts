@@ -229,4 +229,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.make.downloadOutput": "Downloaden",
   "shell.make.saveToSpace": "Opslaan in Ruimte",
   "shell.make.savedToSpace": "Opgeslagen in Ruimte",
+  "settingsPage.constitution": "Grondwet",
 };

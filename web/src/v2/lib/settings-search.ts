@@ -3,10 +3,10 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
 /** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
 export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
-  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Mods', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
+  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Mods', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Constitution', 'Your data'] },
   { id: 'agents', pages: ['Providers', 'Engine', 'Agent', 'Integrations'] },
   { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
   { id: 'admin', pages: ['Members', 'Service tokens', 'Features', 'Backups', 'Advanced'] },
@@ -25,6 +25,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Memory: 'remember forget facts clear delete project memory lines',
   Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
+  Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
   General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
   Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
@@ -100,8 +101,8 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   },
   {
     id: 'privacy-data',
-    keywords: 'privacy data export import archive cloud local routing diary',
-    sections: [sec('Privacy'), sec('Your data'), sec('Archive'), sec('Backups')],
+    keywords: 'privacy constitution rules governance data export import archive cloud local routing diary',
+    sections: [sec('Privacy'), sec('Constitution'), sec('Your data'), sec('Archive'), sec('Backups')],
   },
   {
     id: 'system',

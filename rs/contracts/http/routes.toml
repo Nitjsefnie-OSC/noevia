@@ -1656,6 +1656,11 @@ methods = ["GET"]
 owner = "rust"
 
 [[route]]
+path = "/api/admin/constitution/versions/{seq}"
+methods = ["GET"]
+owner = "rust"
+
+[[route]]
 path = "/api/admin/constitution/rollback"
 methods = ["POST"]
 owner = "rust"

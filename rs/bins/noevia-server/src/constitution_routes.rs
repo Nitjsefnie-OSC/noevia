@@ -2,7 +2,8 @@
 //!
 //!   GET  /api/constitution                 — any signed-in user (members read-only)
 //!   PUT  /api/admin/constitution           — admin cookie session only (audited; a request with an Authorization header is refused)
-//!   GET  /api/admin/constitution/history   — admin only
+//!   GET  /api/admin/constitution/history         — admin only
+//!   GET  /api/admin/constitution/versions/{seq}  — admin cookie session only (hash-verified)
 //!   POST /api/admin/constitution/rollback  — admin cookie session only (audited, hash-verified)
 
 use crate::identity::{self, creds_of, now_ms};
@@ -27,6 +28,13 @@ static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Makes every temp file name unique, so two writers never share one.
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+const VERSIONS_PREFIX: &str = "/api/admin/constitution/versions/";
+
+fn version_segment(path: &str) -> Option<&str> {
+    let seg = path.strip_prefix(VERSIONS_PREFIX)?;
+    (!seg.is_empty() && !seg.contains('/')).then_some(seg)
+}
+
 pub fn owns(path: &str) -> bool {
     matches!(
         path,
@@ -34,7 +42,7 @@ pub fn owns(path: &str) -> bool {
             | "/api/admin/constitution"
             | "/api/admin/constitution/history"
             | "/api/admin/constitution/rollback"
-    )
+    ) || version_segment(path).is_some()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,6 +261,41 @@ pub async fn serve(
         return err(
             StatusCode::FORBIDDEN,
             "These routes need a signed-in cookie session.",
+        );
+    }
+
+    if let Some(raw_seq) = version_segment(path) {
+        if parts.method != Method::GET {
+            return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        }
+        let Ok(target_seq) = raw_seq.parse::<u64>() else {
+            return err(StatusCode::BAD_REQUEST, "invalid version sequence");
+        };
+        if target_seq == 0 {
+            return err(StatusCode::BAD_REQUEST, "invalid version sequence");
+        }
+        let idx = match load_index(&root) {
+            Ok(i) => i,
+            Err(m) => return err(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        };
+        let Some(entry) = idx.versions.iter().find(|v| v.seq == target_seq) else {
+            return err(StatusCode::NOT_FOUND, "constitution version not found");
+        };
+        let Some(bytes) = read_pinned(&root, entry) else {
+            return hash_mismatch();
+        };
+        let content = String::from_utf8_lossy(&bytes).into_owned();
+        return json_resp(
+            StatusCode::OK,
+            &json!({
+                "seq": entry.seq,
+                "sha256": entry.sha256,
+                "content": content,
+                "authorId": entry.author_id,
+                "createdAt": entry.created_at,
+                "summary": entry.summary,
+                "active": idx.active_seq == Some(entry.seq),
+            }),
         );
     }
 
