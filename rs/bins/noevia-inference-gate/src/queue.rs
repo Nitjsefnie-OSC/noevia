@@ -32,7 +32,7 @@ pub(crate) const CLASS_TOKEN_HEADER: &str = "x-noevia-class-token";
 pub(crate) const TICKET_HEADER: &str = "x-noevia-ticket";
 
 /// The one value of header `name`: `None` when absent, repeated or not text.
-fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return None;

@@ -267,9 +267,18 @@ enum Outcome {
     Rejected(Refusal),
 }
 
+/// Per-waiter metadata kept for `gate.grant` log lines.
+pub(crate) struct WaiterLog {
+    pub(crate) class: Priority,
+    pub(crate) client: String,
+    pub(crate) by_hold: bool,
+    pub(crate) owner_hold: bool,
+}
+
 struct Inner {
     sched: Scheduler,
     waiters: HashMap<WaiterKey, oneshot::Sender<Outcome>>,
+    waiter_log: HashMap<WaiterKey, WaiterLog>,
     lease_by_hash: HashMap<[u8; 32], LeaseKey>,
     hash_by_lease: HashMap<LeaseKey, [u8; 32]>,
     gate_refusals: BTreeMap<&'static str, u64>,
@@ -397,6 +406,7 @@ impl Gate {
                     sched
                 },
                 waiters: HashMap::new(),
+                waiter_log: HashMap::new(),
                 lease_by_hash: HashMap::new(),
                 hash_by_lease: HashMap::new(),
                 gate_refusals: BTreeMap::new(),
@@ -470,17 +480,38 @@ impl Gate {
                     grant,
                     waited_ms,
                 } => {
+                    let wlog = inner.waiter_log.remove(&waiter);
                     let model = match &grant {
                         Grant::Request(t) => Some(t.model.clone()),
                         Grant::Lease(k) => inner.sched.lease_model(*k).map(str::to_owned),
                     };
-                    log(
-                        "gate.grant",
-                        &[
-                            ("model", model.unwrap_or_default().into()),
-                            ("waited_ms", waited_ms.into()),
-                        ],
-                    );
+                    let class = match &grant {
+                        Grant::Request(t) => t.class,
+                        Grant::Lease(k) => inner
+                            .sched
+                            .lease_class(*k)
+                            .or_else(|| wlog.as_ref().map(|w| w.class))
+                            .unwrap_or_default(),
+                    };
+                    let (client, owner_hold) = match &wlog {
+                        Some(w) => (w.client.as_str(), w.owner_hold),
+                        None => ("relay", false),
+                    };
+                    let ticket = match &grant {
+                        Grant::Request(t) => t.claimed.as_deref(),
+                        Grant::Lease(k) => inner.sched.lease_ticket(*k),
+                    };
+                    let mut fields: Vec<(&str, serde_json::Value)> = vec![
+                        ("model", model.unwrap_or_default().into()),
+                        ("waited_ms", waited_ms.into()),
+                        ("class", class.as_str().into()),
+                        ("client", client.into()),
+                        ("owner_hold", owner_hold.into()),
+                    ];
+                    if let Some(ticket) = ticket {
+                        fields.push(("ticket", ticket.into()));
+                    }
+                    self.emit_log("gate.grant", &fields);
                     let undeliverable = match inner.waiters.remove(&waiter) {
                         Some(tx) => tx.send(Outcome::Granted(grant, waited_ms)).err(),
                         None => Some(Outcome::Granted(grant, waited_ms)),
@@ -501,6 +532,7 @@ impl Gate {
                     refusal,
                     waited_ms,
                 } => {
+                    inner.waiter_log.remove(&waiter);
                     log(
                         "gate.refuse",
                         &[
@@ -528,6 +560,13 @@ impl Gate {
                         inner.hold = None;
                     }
                     self.hold_ended.notify_waiters();
+                }
+            }
+        }
+        if inner.sched.owner_hold_active(now) {
+            for entry in inner.waiter_log.values_mut() {
+                if !entry.by_hold && entry.class != Priority::User {
+                    entry.owner_hold = true;
                 }
             }
         }
@@ -1093,18 +1132,29 @@ impl Gate {
 /// A session request (one with a conversation id) whose client left before its answer ended may
 /// go on generating in the router for a later resume, so its model is then held for the session
 /// hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FinishKind {
+    /// Dropped before the response ended (client went away).
+    ClientGone,
+    /// Response body reached its end.
+    Completed,
+    /// Upstream failed or answered with a buffered error before streaming.
+    UpstreamEnded,
+}
+
 pub(crate) struct InflightGuard {
     gate: Arc<Gate>,
     ticket: Option<Ticket>,
-    /// The request's class and ticket id, and when it was admitted (the gate's clock).
+    /// The request's class, client label and ticket id, and when it was admitted (the gate's clock).
     class: Priority,
+    client: String,
     ticket_id: Option<String>,
     admitted_at: u64,
     /// The conversation id of a session generation.
     session: Option<String>,
     /// The conversation id of a resume: its end means the generation ended.
     resume_of: Option<String>,
-    completed: bool,
+    finish: FinishKind,
 }
 
 impl InflightGuard {
@@ -1114,11 +1164,12 @@ impl InflightGuard {
             gate,
             ticket: Some(ticket),
             class: Priority::default(),
+            client: "relay".to_owned(),
             ticket_id: None,
             admitted_at,
             session: None,
             resume_of: None,
-            completed: false,
+            finish: FinishKind::ClientGone,
         }
     }
 
@@ -1130,6 +1181,12 @@ impl InflightGuard {
             self.gate.lock().prefill.insert(id.clone());
             self.ticket_id = Some(id);
         }
+        self
+    }
+
+    /// Records the already-sanitised `X-Noevia-Client` label for `gate.done`.
+    pub(crate) fn with_client(mut self, client: String) -> Self {
+        self.client = client;
         self
     }
 
@@ -1164,34 +1221,50 @@ impl InflightGuard {
 
     /// The response body reached its end.
     pub(crate) fn complete(&mut self) {
-        self.completed = true;
+        self.finish = FinishKind::Completed;
+    }
+
+    /// The upstream failed or returned a buffered error before streaming; the client did not abort.
+    pub(crate) fn mark_upstream_ended(&mut self) {
+        if self.finish != FinishKind::Completed {
+            self.finish = FinishKind::UpstreamEnded;
+        }
     }
 }
 
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket.take() {
-            let detached = if self.completed {
-                None
-            } else {
-                self.session.take()
-            };
-            self.gate.with(|inner, now| {
+            let completed = self.finish == FinishKind::Completed;
+            let client_gone = self.finish == FinishKind::ClientGone;
+            let detached = if completed { None } else { self.session.take() };
+            let total_ms = self.gate.with(|inner, now| {
                 inner.sched.finish(now, &ticket);
                 if let Some(id) = &self.ticket_id {
                     inner.prefill.remove(id);
                 }
-                if self.completed {
-                    inner
-                        .sched
-                        .record_service(self.class, now.saturating_sub(self.admitted_at));
+                let elapsed = now.saturating_sub(self.admitted_at);
+                if completed {
+                    inner.sched.record_service(self.class, elapsed);
                 }
                 if let Some(conv_id) = &detached {
                     inner.sched.hold_session(now, conv_id, &ticket.model);
                 }
+                elapsed
             });
+            let mut done_fields: Vec<(&str, serde_json::Value)> = vec![
+                ("class", ticket.class.as_str().into()),
+                ("client", self.client.as_str().into()),
+                ("model", ticket.model.as_str().into()),
+                ("total_ms", total_ms.into()),
+                ("client_gone", client_gone.into()),
+            ];
+            if let Some(id) = self.ticket_id.as_deref() {
+                done_fields.push(("ticket", id.into()));
+            }
+            self.gate.emit_log("gate.done", &done_fields);
             // The generation reached its end (directly or through a resume): no hold is needed.
-            if self.completed {
+            if completed {
                 for conv_id in [self.session.take(), self.resume_of.take()]
                     .into_iter()
                     .flatten()
@@ -1236,6 +1309,7 @@ impl Drop for WaitGuard {
         let key = self.key;
         self.gate.with(|inner, now| {
             inner.waiters.remove(&key);
+            inner.waiter_log.remove(&key);
             inner.sched.cancel(key);
             if let Ok(Outcome::Granted(grant, _)) = rx.try_recv() {
                 match grant {
@@ -1419,6 +1493,7 @@ pub(crate) async fn admit_request(
     body_kib: usize,
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
+    client: &str,
 ) -> Result<Option<InflightGuard>, Refusal> {
     if !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
@@ -1426,11 +1501,16 @@ pub(crate) async fn admit_request(
     let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
-    let (arrival, rx, queued_bytes) = loop {
+    let (arrival, rx, queued_bytes, claimed_ticket) = loop {
         // Time spent waiting out a maintenance hold counts against the request's wait limit.
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left = max_wait_ms.saturating_sub(waited).max(1);
         let attempt = gate.with(|inner, now| {
+            let claimed_ticket = meta
+                .ticket
+                .as_deref()
+                .filter(|t| lease.is_none() && !inner.sched.ticket_in_use(t))
+                .map(str::to_owned);
             let mut arrival = if autoload {
                 inner.sched.arrive_meta(
                     now,
@@ -1460,6 +1540,17 @@ pub(crate) async fn admit_request(
                         gate: Arc::clone(gate),
                         kib: body_kib,
                     });
+                    inner.waiter_log.insert(
+                        *waiter,
+                        WaiterLog {
+                            class: meta.class,
+                            client: client.to_owned(),
+                            by_hold: by_hold.is_some(),
+                            owner_hold: by_hold.is_none()
+                                && meta.class != Priority::User
+                                && inner.sched.owner_hold_active(now),
+                        },
+                    );
                 }
             }
             let rx = match &arrival {
@@ -1470,7 +1561,7 @@ pub(crate) async fn admit_request(
                 }
                 _ => None,
             };
-            (arrival, rx, queued_bytes)
+            (arrival, rx, queued_bytes, claimed_ticket)
         });
         if !matches!(attempt.0, Arrival::Refused(Refusal::MaintenanceHeld)) {
             break attempt;
@@ -1492,17 +1583,25 @@ pub(crate) async fn admit_request(
         Arrival::Admitted(inference_admission::Admission::Request(ticket)) => {
             let meta = claimed_meta(&meta, &ticket);
             Ok(Some(
-                InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+                InflightGuard::new(Arc::clone(gate), ticket)
+                    .with_meta(meta)
+                    .with_client(client.to_owned()),
             ))
         }
         Arrival::Admitted(inference_admission::Admission::Lease(_)) => Err(Refusal::InvalidLease),
         Arrival::Refused(refusal) => Err(refusal),
         Arrival::Queued { waiter, position } => {
             let _queued_bytes = queued_bytes;
-            log(
-                "gate.queue",
-                &[("model", model.into()), ("position", position.into())],
-            );
+            let mut fields: Vec<(&str, serde_json::Value)> = vec![
+                ("model", model.into()),
+                ("position", position.into()),
+                ("class", meta.class.as_str().into()),
+                ("client", client.into()),
+            ];
+            if let Some(id) = claimed_ticket.as_deref() {
+                fields.push(("ticket", id.into()));
+            }
+            gate.emit_log("gate.queue", &fields);
             let mut guard = WaitGuard {
                 gate: Arc::clone(gate),
                 key: waiter,
@@ -1516,7 +1615,9 @@ pub(crate) async fn admit_request(
                 Some(Outcome::Granted(Grant::Request(ticket), _)) => {
                     let meta = claimed_meta(&meta, &ticket);
                     Ok(Some(
-                        InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+                        InflightGuard::new(Arc::clone(gate), ticket)
+                            .with_meta(meta)
+                            .with_client(client.to_owned()),
                     ))
                 }
                 Some(Outcome::Granted(Grant::Lease(lease), _)) => {
@@ -1682,10 +1783,9 @@ pub(crate) fn max_wait_from_headers(gate: &Gate, headers: &HeaderMap) -> Result<
 }
 
 /// A short client label for logs (`[a-z0-9-]`, at most 24 characters), or `relay`.
+/// Repeated headers are ambiguous and fall back to `relay`.
 pub(crate) fn client_label(headers: &HeaderMap) -> String {
-    headers
-        .get("x-noevia-client")
-        .and_then(|v| v.to_str().ok())
+    crate::queue::single(headers, "x-noevia-client")
         .filter(|v| {
             !v.is_empty()
                 && v.len() <= 24
@@ -1857,6 +1957,33 @@ mod tests {
         h.insert("x-noevia-client", "web".parse().unwrap());
         assert_eq!(client_label(&h), "web");
         h.insert("x-noevia-client", "Web\"x".parse().unwrap());
+        assert_eq!(client_label(&h), "relay");
+    }
+
+    #[test]
+    fn client_labels_enforce_length_cap_and_charset() {
+        let mut h = HeaderMap::new();
+        let max_ok = "a".repeat(24);
+        h.insert("x-noevia-client", max_ok.parse().unwrap());
+        assert_eq!(client_label(&h), max_ok);
+        h.insert("x-noevia-client", "a".repeat(25).parse().unwrap());
+        assert_eq!(client_label(&h), "relay");
+        h.insert("x-noevia-client", "".parse().unwrap());
+        assert_eq!(client_label(&h), "relay");
+        h.insert("x-noevia-client", "web_ui".parse().unwrap());
+        assert_eq!(client_label(&h), "relay");
+        h.insert(
+            "x-noevia-client",
+            axum::http::HeaderValue::from_bytes(b"web\xc3\xa9").unwrap(),
+        );
+        assert_eq!(client_label(&h), "relay");
+        h.insert(
+            "x-noevia-client",
+            axum::http::HeaderValue::from_bytes(b"web\t1").unwrap(),
+        );
+        assert_eq!(client_label(&h), "relay");
+        h.insert("x-noevia-client", "web".parse().unwrap());
+        h.append("x-noevia-client", "other".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
     }
 }
