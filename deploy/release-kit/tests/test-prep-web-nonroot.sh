@@ -1022,16 +1022,58 @@ if [ "$MY_UID" -eq 0 ] || command -v fakeroot >/dev/null 2>&1; then
     "${ship_wrap[@]}" bash -c 'chown -R 10001:10001 "$1/appdata/state/web" && chown 0:10001 "$1/appdata/secrets/code-worktree-helper.token" && chmod 0400 "$1/appdata/secrets/code-worktree-helper.token" && env -u COMPOSE_PROFILES bash "$2" check --mode unprivileged --appdata "$1/appdata" --compose-dir "$1/compose" --uid 10001 --gid 10001' _ "$F_SHIP" "$PREP"
   chmod 0440 "$F_SHIP/appdata/secrets/code-worktree-helper.token"
 else
-  # Fallback when neither root nor fakeroot is present: assert no missing_service or helper failure
+  # Fallback when neither root nor fakeroot is present: assert exact expected ownership/mode failures
+  # (never a negative grep that could mask compose_config_failed).
+  my_gid="$(id -g)"
   ship_out=""; ship_rc=0
   ship_out="$(env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_SHIP/appdata" --compose-dir "$F_SHIP/compose" --uid 10001 --gid 10001 2>&1)" || ship_rc=$?
-  if [ "$ship_rc" -eq 1 ] && ! grep -qE "code_worktree_helper:|code_mode:|peer_uid:" <<<"$ship_out"; then
+  if [ "$ship_rc" -eq 1 ]      && grep -qF "web_nonroot_prep_fail=state_web:entries_not_owned_by_10001_10001:" <<<"$ship_out"      && grep -qF "web_nonroot_prep_fail=code_worktree_helper_token:expected_owner_0_10001_got_${MY_UID}_${my_gid}" <<<"$ship_out"      && ! grep -qF "compose_config_failed" <<<"$ship_out"      && ! grep -qE "code_worktree_helper:|code_mode:|peer_uid:" <<<"$ship_out"; then
     PASS=$((PASS + 1))
   else
-    echo "FAIL - Stage-3 shipped overlay non-root fallback failed (rc=$ship_rc): $ship_out" >&2
+    echo "FAIL - Stage-3 shipped overlay non-root fallback (0440) failed (rc=$ship_rc): $ship_out" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  chmod 0400 "$F_SHIP/appdata/secrets/code-worktree-helper.token"
+  ship_out=""; ship_rc=0
+  ship_out="$(env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_SHIP/appdata" --compose-dir "$F_SHIP/compose" --uid 10001 --gid 10001 2>&1)" || ship_rc=$?
+  chmod 0440 "$F_SHIP/appdata/secrets/code-worktree-helper.token"
+  if [ "$ship_rc" -eq 1 ]      && grep -qF "web_nonroot_prep_fail=code_worktree_helper_token:insecure_mode_0400_expected_0440" <<<"$ship_out"      && grep -qF "web_nonroot_prep_fail=code_worktree_helper_token:expected_owner_0_10001_got_${MY_UID}_${my_gid}" <<<"$ship_out"      && ! grep -qF "compose_config_failed" <<<"$ship_out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - Stage-3 shipped overlay non-root fallback (0400) failed (rc=$ship_rc): $ship_out" >&2
     FAIL=$((FAIL + 1))
   fi
 fi
+
+# 4.9b Leftover web-init: { profiles: ["web-init-off"] } must still fail compose:missing_web_init_service
+# even when config --profiles discovers and renders web-init-off.
+F_WIO="$T/f_web_init_off"; make_fixture "$F_WIO"
+cat > "$F_WIO/compose/docker-compose.override.yml" <<YAML
+services:
+  web-init:
+    profiles: ["web-init-off"]
+YAML
+run_t_match "Stage-3: profiled-off web-init still triggers compose:missing_web_init_service" 1   "web_nonroot_prep_fail=compose:missing_web_init_service"   env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_WIO/appdata" --compose-dir "$F_WIO/compose" --uid 10001 --gid 10001
+
+# 4.9c 20-digit UID/GID values must be rejected before bash integer comparisons (no overflow bypass).
+run_t_match "Stage-3: 20-digit --uid rejected" 64   "web_nonroot_prep_error=invalid_uid_gid:"   bash "$PREP" check --mode unprivileged --appdata "$F_WIO/appdata" --compose-dir "$F_WIO/compose" --uid 99999999999999999999 --gid 10001
+run_t_match "Stage-3: 20-digit --gid rejected" 64   "web_nonroot_prep_error=invalid_uid_gid:"   bash "$PREP" check --mode unprivileged --appdata "$F_WIO/appdata" --compose-dir "$F_WIO/compose" --uid 10001 --gid 99999999999999999999
+F_EGOV="$T/f_egress_gid_overflow"; make_fixture "$F_EGOV"
+cat > "$F_EGOV/compose/docker-compose.override.yml" <<YAML
+services:
+  web:
+    environment:
+      CODE_EGRESS_KEY_GID: "99999999999999999999"
+  egress-rs:
+    profiles: ["code"]
+    image: egress-rs:test
+    environment:
+      CODE_EGRESS_CONTROL_KEY_UID: "10001"
+      CODE_EGRESS_CONTROL_KEY_GID: "99999999999999999999"
+YAML
+run_t_match "Stage-3: 20-digit CODE_EGRESS_KEY_GID rejected in check" 1   "web_nonroot_prep_fail=egress_control:invalid_egress_gid:99999999999999999999"   env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_EGOV/appdata" --compose-dir "$F_EGOV/compose" --uid 10001 --gid 10001
+run_t_match "Stage-3: 20-digit CODE_EGRESS_CONTROL_KEY_GID rejected in check" 1   "web_nonroot_prep_fail=egress_control:invalid_egress_control_gid:99999999999999999999"   env -u COMPOSE_PROFILES bash "$PREP" check --mode unprivileged --appdata "$F_EGOV/appdata" --compose-dir "$F_EGOV/compose" --uid 10001 --gid 10001
+run_t_match "Stage-3: 20-digit CODE_EGRESS_KEY_GID rejected in plan" 1   "web_nonroot_prep_fail=egress_control:invalid_egress_gid:99999999999999999999"   env -u COMPOSE_PROFILES bash "$PREP" plan --mode unprivileged --appdata "$F_EGOV/appdata" --compose-dir "$F_EGOV/compose" --uid 10001 --gid 10001
 
 # 4.10 Wrong peer UID on a profiled sidecar (0 or wrong non-zero UID) MUST BLOCK even when COMPOSE_PROFILES is unset or unrelated
 wrong_peer_uid=$((MY_UID + 77))
