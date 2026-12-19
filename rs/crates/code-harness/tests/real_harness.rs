@@ -241,7 +241,7 @@ impl Model {
                 ("stop_sequence", JValue::Null),
                 ("usage", usage(5.0)),
             ]);
-            let _ = writer.write_all(head("", "application/json", &text(&full)).as_bytes());
+            let _ = writer.write_all(head("application/json", &text(&full)).as_bytes());
             return;
         }
         let mut out = String::new();
@@ -290,7 +290,7 @@ impl Model {
             ]),
         ));
         out.push_str(&event("message_stop", json(vec![("type", s("message_stop"))])));
-        let _ = writer.write_all(head("", "text/event-stream", &out).as_bytes());
+        let _ = writer.write_all(head("text/event-stream", &out).as_bytes());
         let _ = writer.flush();
     }
 
