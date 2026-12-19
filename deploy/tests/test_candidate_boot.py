@@ -66,7 +66,7 @@ case "$1" in
       prev="$arg"
     done
     if [ "${STUB_FAIL_WEB_RUN:-0}" = "1" ] && [ -n "$cname" ] \
-      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]]; then
+      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]] && [[ "$cname" != *-tick-executor ]]; then
       echo "simulated web run failure" >&2
       exit 1
     fi
@@ -136,7 +136,54 @@ case "$1" in
       *) exit 0 ;;
     esac
     ;;
+  compose)
+    if [[ "$*" == *"--profiles"* ]]; then
+      exit 0
+    fi
+    if [[ "$*" == *"--format json"* ]]; then
+      cf=""
+      prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "-f" ]; then cf="$arg"; fi
+        prev="$arg"
+      done
+      python3 - "$cf" <<'PYCFG'
+import json, re, sys
+vols = []
+for line in open(sys.argv[1]):
+    m = re.match(r"^\s*-\s+(/[^:\s]+):(/[^:\s]+)(?::(ro|rw))?\s*$", line)
+    if m:
+        vols.append({"type": "bind", "source": m.group(1), "target": m.group(2), "read_only": m.group(3) == "ro"})
+print(json.dumps({
+    "services": {
+        "web-init": {"image": "busybox"},
+        "web": {
+            "image": "cowork-web:test",
+            "tmpfs": ["/srv/noevia-home:size=64m,uid=10001,gid=10001,mode=0700"],
+            "volumes": vols,
+        },
+    }
+}))
+PYCFG
+      exit 0
+    fi
+    exit 1
+    ;;
   inspect)
+    if [[ "$*" == *"-cli-runner"* ]]; then
+      case "$*" in
+        *'RestartCount'*) echo "${STUB_CLI_RESTART:-0}" ;;
+        *) echo "${STUB_CLI_RUNNING:-true}" ;;
+      esac
+      exit 0
+    fi
+    if [[ "$*" == *"-tick-executor"* ]]; then
+      case "$*" in
+        *'RestartCount'*) echo "${STUB_TICK_RESTART:-0}" ;;
+        *) echo "${STUB_TICK_RUNNING:-true}" ;;
+      esac
+      exit 0
+    fi
     if [[ "$*" == *"-worktree-helper"* ]]; then
       case "$*" in
         *'Config.User'*) printf '%s\n' "${STUB_HELPER_USER-0:10001}" ;;
@@ -174,10 +221,25 @@ case "$1" in
       fi
       exit "${STUB_PS_RC:-0}"
     fi
+    if [[ "$*" == *"/run/noevia-cli/runner.key"* ]]; then
+      exit "${STUB_CLI_ACCESS_RC:-0}"
+    fi
+    if [[ "$*" == *"/run/tick-executor-secrets/token"* ]]; then
+      exit "${STUB_TICK_ACCESS_RC:-0}"
+    fi
     cat "$STUB_DIR/ready" 2>/dev/null
     exit "${STUB_EXEC_RC:-0}"
     ;;
-  logs) cat "$STUB_DIR/logs" 2>/dev/null; exit 0 ;;
+  logs)
+    if [[ "$*" == *"-cli-runner"* ]] && [ -f "$STUB_DIR/cli_logs" ]; then
+      cat "$STUB_DIR/cli_logs"
+    elif [[ "$*" == *"-tick-executor"* ]] && [ -f "$STUB_DIR/tick_logs" ]; then
+      cat "$STUB_DIR/tick_logs"
+    else
+      cat "$STUB_DIR/logs" 2>/dev/null
+    fi
+    exit 0
+    ;;
   rm)
     shift
     if [ -n "${STUB_STATE_DIR:-}" ]; then
@@ -997,6 +1059,96 @@ class CandidateBootTests(unittest.TestCase):
                 if p.poll() is None:
                     p.kill()
                     p.wait()
+
+
+    def test_stage3_cli_runner_and_tick_executor_and_kit_secrets(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'logs').write_text('{"event":"egress.control_ready"}\n')
+        r = subprocess.run(
+            ['bash', str(SCRIPT), SHA],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=self.make_env(
+                CANDIDATE_EGRESS='',
+                CANDIDATE_EGRESS_IMAGE='egress:test',
+                CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
+                CANDIDATE_CLI_RUNNER_IMAGE='cli-runner:test',
+                CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
+                CANDIDATE_KIT_SECRETS='1',
+                CANDIDATE_KIT_PYTHON_IMAGE='tick-exec:test',
+            ),
+        )
+        self.assertEqual(r.returncode, 0, f'stdout={r.stdout!r}\nstderr={r.stderr!r}')
+        self.assertIn('cli-runner qualified beside cli-runner:test', r.stdout)
+        self.assertIn('tick-executor qualified beside tick-exec:test', r.stdout)
+        self.assertIn('kit-secrets applied', r.stdout)
+
+        calls = self.calls()
+        detached = [shlex.split(c) for c in calls if c.startswith('run -d ')]
+        by_name = {argv[argv.index('--name') + 1]: argv for argv in detached}
+        self.assertEqual(len(by_name), 5, f'expected 5 containers, got {list(by_name)}')
+
+        cli_argv = next(v for k, v in by_name.items() if k.endswith('-cli-runner'))
+        cap_adds = [cli_argv[i + 1] for i, a in enumerate(cli_argv) if a == '--cap-add']
+        self.assertEqual(set(cap_adds), {'SETUID', 'SETGID', 'CHOWN', 'DAC_OVERRIDE', 'KILL'})
+        self.assertNotIn('FOWNER', cap_adds)
+        self.assertIn('CLI_RUNNER_PEER_UID=10001', cli_argv)
+        self.assertIn('CLI_RUNNER_HOMES_MARKER=.noevia-cli-homes', cli_argv)
+
+        tick_argv = next(v for k, v in by_name.items() if k.endswith('-tick-executor'))
+        self.assertIn('0:10001', tick_argv)
+        self.assertIn('TICK_EXECUTOR_PEER_UID=10001', tick_argv)
+        self.assertNotIn('--cap-add', tick_argv)
+
+        web_argv = next(
+            v for k, v in by_name.items()
+            if not k.endswith(('-egress', '-worktree-helper', '-cli-runner', '-tick-executor'))
+        )
+        for env_kv in (
+            'OFFSITE_BACKUP_KEY_FILE=/run/offsite/backup.key',
+            'NOEVIA_WORKSPACE_HERMES_UPSTREAM=http://127.0.0.1:8642',
+            'NOEVIA_WORKSPACE_HERMES_TOKEN_FILE=/run/hermes/dashboard.token',
+            'NOEVIA_WORKSPACE_N8N_UPSTREAM=http://127.0.0.1:5678',
+            'NOEVIA_WORKSPACE_N8N_LOGIN_FILE=/run/n8n/owner-login.json',
+            'NOEVIA_CLI_RUNNER_SOCKET=/run/noevia-cli/runner.sock',
+            'NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET=/run/tick-executor/tick.sock',
+            'NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE=/run/tick-executor-secrets/token',
+        ):
+            self.assertIn(env_kv, web_argv)
+
+        # Verify kit's own apply.py was invoked (not hand-chmodded secrets)
+        self.assertTrue(
+            any('prep-web-nonroot-apply.py apply' in c for c in calls),
+            f'expected prep-web-nonroot-apply.py apply call, calls={calls!r}',
+        )
+
+    def test_cli_runner_eperm_log_fails_candidate(self):
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        (self.dir / 'cli_logs').write_text('cli-runner: could not start: Operation not permitted (os error 1)\n')
+        r = subprocess.run(
+            ['bash', str(SCRIPT), SHA],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=self.make_env(
+                CANDIDATE_EGRESS='off',
+                CANDIDATE_CLI_RUNNER_IMAGE='cli-runner:test',
+            ),
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('permission/startup error', r.stderr)
+
+    def test_invalid_sidecar_image_refs_rejected(self):
+        for var in ('CANDIDATE_CLI_RUNNER_IMAGE', 'CANDIDATE_TICK_EXECUTOR_IMAGE'):
+            r = subprocess.run(
+                ['bash', str(SCRIPT), SHA],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                env=self.make_env(CANDIDATE_EGRESS='off', **{var: '../bad:img'}),
+            )
+            self.assertEqual(r.returncode, 2, f'{var}: expected exit 2, got {r.returncode}: {r.stderr}')
 
 
 if __name__ == '__main__':
