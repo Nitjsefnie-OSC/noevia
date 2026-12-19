@@ -280,7 +280,7 @@ if [ "${CHECK_WEB_NONROOT:-1}" = 0 ]; then
   warn "web_nonroot_check_skipped"
 else
   [ -f "$HERE/check-web-nonroot.sh" ] || fail web_nonroot_check_missing
-  bash "$HERE/check-web-nonroot.sh" --expected-uid "${CONF_NOEVIA_WEB_UID:-10001}" "$IMG0" "$WEB" >/dev/null || fail web_running_as_root
+  bash "$HERE/check-web-nonroot.sh" --mode "${CONF_WEB_HARDENING_MODE:-unprivileged}" --expected-uid "${CONF_NOEVIA_WEB_UID:-10001}" "$IMG0" "$WEB" >/dev/null || fail web_running_as_root
 fi
 for ((i = 0; i < NKEYS; i++)); do
   [ "$(cenv_of "${KEYS[$i]}")" = "${NEWS[$i]}" ] || fail container_value

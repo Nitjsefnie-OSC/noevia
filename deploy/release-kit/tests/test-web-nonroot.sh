@@ -21,7 +21,12 @@ case "$1" in
     exit 1
     ;;
   inspect)
-    printf '%s\n' "${STUB_CTR_USER-10001:10001}"
+    if [[ "$*" == *"HostConfig.CapDrop"* ]]; then printf '%s\n' "${STUB_CAP_DROP-ALL }"
+    elif [[ "$*" == *"HostConfig.CapAdd"* ]]; then printf '%s\n' "${STUB_CAP_ADD-CHOWN DAC_OVERRIDE FOWNER }"
+    elif [[ "$*" == *"HostConfig.SecurityOpt"* ]]; then printf '%s\n' "${STUB_SEC_OPT-no-new-privileges:true }"
+    elif [[ "$*" == *"Config.Cmd"* ]]; then printf '%s\n' "${STUB_CMD-bash /app/web-supervisor.sh --require-hardened --root b }"
+    else printf '%s\n' "${STUB_CTR_USER-10001:10001}"
+    fi
     exit "${STUB_CTR_RC:-0}"
     ;;
   run)
@@ -33,6 +38,10 @@ case "$1" in
     exit "${STUB_PASSWD_RC:-0}"
     ;;
   exec)
+    if [[ "$*" == *"cat /proc/1/status"* ]]; then
+      printf '%b' "${STUB_PROC1-CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n}"
+      exit "${STUB_PROC1_RC:-0}"
+    fi
     printf '%b' "${STUB_PS-1 0 0 0 0 docker-init\n10 10001 10001 10001 10001 noevia-server\n11 10001 10001 10001 10001 node\n}"
     exit "${STUB_PS_RC:-0}"
     ;;
@@ -112,6 +121,30 @@ else
   echo "FAIL - kit.conf.example missing NOEVIA_WEB_UID=10001" >&2
   FAIL=$((FAIL + 1))
 fi
+
+
+# 8. Phase 2 (b): explicit reduced-root mode (Code mode)
+printf 'WEB_HARDENING_MODE=reduced-root\nNOEVIA_WEB_UID=10001\n' > "$T/reduced.conf"
+run_chk "reduced-root: passes via --conf with exact 0x0b caps & NNP" 0 env STUB_CTR_USER=0:0 bash "$CHK" --conf "$T/reduced.conf" cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if extra cap SETUID present" 1 env STUB_CTR_USER=0:0 STUB_CAP_ADD="CHOWN DAC_OVERRIDE FOWNER SETUID" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if CapDrop lacks ALL" 1 env STUB_CTR_USER=0:0 STUB_CAP_DROP="" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if SecurityOpt lacks no-new-privileges" 1 env STUB_CTR_USER=0:0 STUB_SEC_OPT="" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if Cmd lacks --require-hardened --root b" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh" bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: fails if /proc/1/status CapEff != 000000000000000b" 1 env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000008b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: never a silent fallback in default unprivileged mode" 1 env STUB_CTR_USER=0:0 bash "$CHK" cowork-web:test cowork-web-1
+
+# L1 hardening tests: CapAmb, anchored ALL, no-new-privileges=true, anchored --require-hardened
+cap_amb_out="$(PATH="$T/bin:$PATH" env STUB_CTR_USER=0:0 STUB_PROC1='CapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapBnd:\t000000000000000b\nCapAmb:\t0000000000000001\nNoNewPrivs:\t1\n' bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1 2>&1)" && cap_amb_rc=0 || cap_amb_rc=$?
+if [ "$cap_amb_rc" -eq 1 ] && grep -q "eff=000000000000000b:prm=000000000000000b:bnd=000000000000000b:amb=0000000000000001:nnp=1" <<<"$cap_amb_out"; then
+  echo "ok - reduced-root: fails specifically on CapAmb != 0000000000000000"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - reduced-root: fails specifically on CapAmb != 0000000000000000 (rc=$cap_amb_rc): $cap_amb_out" >&2
+  FAIL=$((FAIL + 1))
+fi
+run_chk "reduced-root: fails if CapDrop is NOT-ALL" 1 env STUB_CTR_USER=0:0 STUB_CAP_DROP="NOT-ALL " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: accepts no-new-privileges=true" 0 env STUB_CTR_USER=0:0 STUB_SEC_OPT="no-new-privileges=true " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
+run_chk "reduced-root: rejects unanchored --require-hardened-extra" 1 env STUB_CTR_USER=0:0 STUB_CMD="bash /app/web-supervisor.sh --require-hardened-extra --root b " bash "$CHK" --mode reduced-root cowork-web:test cowork-web-1
 
 echo "test-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
