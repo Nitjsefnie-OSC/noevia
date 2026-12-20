@@ -319,13 +319,15 @@ function routeTargetKept(routeTarget, caps) {
  * Council p8-3: whether this turn is a plain provider row's for a front naming the `providers` capability (noevia-rs
  * chat_provider.rs, its switch NOEVIA_RUST_CHAT_PROVIDERS, off everywhere): a row other than the default one, which
  * this server calls directly with the row's own key. Never an Inference machine, an external row (provider-egress.cjs
- * isExternalProvider: its tool rules are this process's), a row the Diary rules read as external or one that does not say (`diaryExternal`
- * is not `false`: every custom row, #4176; the bridge runs no per-call Diary rule for a plain row), the sign-in provider or a route target. The front checks
+ * isExternalProvider: its tool rules are this process's), the sign-in provider or a route target.
+ * noevia#4217: requires `turnFenceCap` (TURN_FENCE_CAP), because chat.cjs notes every handed-off plain custom row in
+ * `egressTurns` with its `diaryRowView` so the execute bridge enforces per-call Diary rules by `turnFence.token`
+ * (refusing Diary tools and storage reads targeting the Diary folder, failing closed on any fault). The front checks
  * the same row again at the cut (account, row, address, limit) and refuses the turn if they differ.
  */
 function plainProviderRow(t) {
-  return !!t && t.providers === true && t.providerId !== t.defaultProviderId
-    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget && t.diaryExternal === false;
+  return !!t && t.providers === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
+    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget;
 }
 
 /** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */
@@ -396,8 +398,9 @@ const privateToolRefusal = (name) => `ERROR: ${name} reads private data and is n
 
 // noevia-core#443 (#844 F1): the execute bridge does not take the front's word that an egress turn's per-call rules ran.
 // At the cut chat.cjs notes each handed-off turn here under its own turn-fence token (turn-fence.cjs, minted by core;
-// the front carries it on every execute call as `turnFence.token`): an egressRow turn with its row (the fields
-// provider-egress.cjs reads, never the key) and the frame's `egress` facts, any other turn only as a turn of its chat.
+// the front carries it on every execute call as `turnFence.token`): an egressRow or plain custom row turn (#4217)
+// with its Diary-view row (the fields provider-egress.cjs reads, never the key) and any `egress` facts; local turns
+// only as a turn of their chat.
 // A record is one turn's: a newer turn of the same chat never removes or replaces it (rs may still run the older
 // turn's reads after the newer one starts). It goes only with its TTL, so the table stays bounded (and by `max`).
 // The execute bridge then runs chat.cjs's two rules for a call naming an egress turn's token (egressCallRefusal), and
@@ -472,7 +475,11 @@ function egressCallRefusal(entry, name, rawArgs, storage) {
   const f = entry.facts;
   if (f.routeCloud && f.hybridUngranted && (require('./tools-mode.cjs').PRIVATE_CORE_TOOLS.has(name) || f.privateTools.includes(name))) return privateToolRefusal(name);
   try {
-    return require('./provider-egress.cjs').evaluateToolCall({ provider: entry.provider, toolName: name, rawArgs, storage });
+    // noevia#4217: always evaluate through diaryRowView (short-circuits when already external: true; fails closed
+    // to external for any plain custom row even if noted without diaryRowView).
+    const pe = require('./provider-egress.cjs');
+    const provider = pe.diaryRowView(entry.provider, entry.defaultProviderId ?? null);
+    return pe.evaluateToolCall({ provider, toolName: name, rawArgs, storage });
   } catch {
     return `ERROR: ${name} was not run: it could not be checked against the external-provider rules, so nothing was sent. Do not retry; tell the user to use a local model for this.`;
   }
