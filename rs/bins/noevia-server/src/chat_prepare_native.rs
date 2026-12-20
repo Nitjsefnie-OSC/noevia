@@ -2552,11 +2552,23 @@ async fn serve(
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
     // Precedence: the chat's own choice, then the project's, then the account default (Auto for a
     // free chat). `chat_manual` is the model the chat chose and the catalogue serves; `chat_gone` one
-    // it chose that is no longer served: Auto answers for it, with a visible note, never a 409.
+    // the chat (or, with `perChatModel` on, the project's manual pick) named that is no longer served:
+    // Auto answers for it, with a visible note, never a 409.
     let mut chat_manual: Option<String> = None;
     let mut chat_gone: Option<(String, &'static str)> = None;
+    let project_manual = (app.config.per_chat_model && matches!(choice, Choice::Inherit))
+        .then(|| {
+            project_for_prep.filter(|p| {
+                p.get("provider")
+                    .as_str()
+                    .is_none_or(|pid| pid.is_empty() || pid == "lemonade" || pid == dep.id)
+            })
+        })
+        .flatten()
+        .and_then(server_projects::config::manual_model)
+        .map(str::to_owned);
     let wants_auto = match &choice {
-        Choice::Inherit => {
+        Choice::Inherit if project_manual.is_none() => {
             project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
                 && roles.truthy()
         }
@@ -2568,12 +2580,18 @@ async fn serve(
             debug_assert!(false, "a sourced pick is deferred above");
             return Outcome::Defer("provider");
         }
-        Choice::Manual(m) => {
-            // The same guard, and the same 409, as a project's manual model.
+        Choice::Manual(_) | Choice::Inherit => {
+            let from_chat = matches!(choice, Choice::Manual(_));
+            let m = if let Choice::Manual(m) = &choice {
+                m.as_str()
+            } else {
+                project_manual.as_deref().unwrap_or_default()
+            };
+            // The same guard, and the same 409, as a project's manual model (#3571).
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
                 return Outcome::Response(refusal);
             }
-            // Only a chat that names an unloaded preset asks whether its file is there, and only the
+            // Only a turn that names an unloaded preset asks whether its file is there, and only the
             // cached scan answers (never a wait on the model manager).
             if mark_missing_file(app, catalogue.as_mut(), m) {
                 cat_jvalue = catalogue
@@ -2581,11 +2599,13 @@ async fn serve(
                     .map_or(JValue::Null, EngineCatalogue::as_jvalue);
             }
             if let Some(why) = chat_model_fallback_why(&cat_jvalue, m) {
-                chat_gone = Some((m.clone(), why));
+                chat_gone = Some((m.to_owned(), why));
                 // With Auto not set up, the manual default below answers instead.
                 roles.truthy()
             } else {
-                chat_manual = Some(m.clone());
+                if from_chat {
+                    chat_manual = Some(m.to_owned());
+                }
                 false
             }
         }
@@ -2981,7 +3001,7 @@ async fn serve(
         let project_model = chat_manual.clone().or_else(|| {
             // A chat on Auto (with Auto not set up) does not take the project's model, and a project on
             // Auto holds no manual pick: the model its picker left behind is not used.
-            if matches!(choice, Choice::Auto) {
+            if matches!(choice, Choice::Auto) || chat_gone.is_some() {
                 return None;
             }
             project_for_prep
@@ -3647,6 +3667,7 @@ async fn serve(
     {
         let chat_fallback = chat_gone
             .as_ref()
+            .filter(|(was, _)| was.as_str() != model.as_str())
             .map(|(was, why)| (was.as_str(), model.as_str(), *why));
         let fallbacks_out = fallbacks_note_with_chat(&fallbacks, chat_fallback);
         if let (Some(note), Some(_), Some(JValue::Obj(items))) =

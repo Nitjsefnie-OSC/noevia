@@ -461,7 +461,8 @@ function createChatHandler({
     // Per-chat model choice (chat-model-choice.cjs): only on a relayed turn whose front asked for it; otherwise the
     // body's `routing` / `model` are ignored, as before. It outranks the project's routing, model and provider.
     const modelChoice = require('./chat-model-choice.cjs');
-    let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
+    const choiceHonoured = require('./rust-chat-turn.cjs').relayedChoice(req);
+    let chatChoice = modelChoice.fromTurn(body, choiceHonoured);
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
     // noevia#4074: the chat picked another source's model (`source` "cli:<row>" or "provider:<row>", with `model`),
     // not one served on this box.
@@ -1045,20 +1046,25 @@ function createChatHandler({
         }
       }
     }
-    // A chat's own model this box does not serve any more is no refusal: the turn falls back to Auto and the route says so
-    // (`model_gone`, as the native path does). An unreadable catalogue cannot say it is gone, so the model stays. An
-    // embedding/reranking model is not "gone": it keeps its 409 below.
+    // A chat's own model (or, with per-chat choice on, a project's own manual model) that this box does not serve
+    // any more is no refusal: the turn falls back to Auto and the route says so (`model_gone` / `load_failed`, as the
+    // native path does). An unreadable catalogue cannot say it is gone, so the model stays. An embedding/reranking or
+    // non-chat model (`chatCapable === false`) is not "gone": it keeps its 409 below.
     let chatGone = null;
-    if (chatChoice.kind === 'manual' && !pick) {
+    const rawProjectProvider = project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
+    const projectManualModel = choiceHonoured && chatChoice.kind === 'inherit' && project && project.routing !== 'auto'
+      && project.model && (!rawProjectProvider || rawProjectProvider === DEFAULT_PROVIDER_ID) ? project.model : null;
+    const manualModelToCheck = chatChoice.kind === 'manual' && !pick ? chatChoice.model : projectManualModel;
+    if (manualModelToCheck) {
       let cat = null;
       try { cat = await servedCatalogue(); } catch { cat = null; }
       if (Array.isArray(cat)) {
-        const entry = cat.find((m) => m && m.name === chatChoice.model);
-        const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(chatChoice.model, cat) : null;
-        const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels, entry.chatCapable) && (entry.missingFile || entry.failed);
+        const entry = cat.find((m) => m && m.name === manualModelToCheck);
+        const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(manualModelToCheck, cat) : null;
+        const unusable = entry && isChatGenerationModel(manualModelToCheck, entry.labels, entry.chatCapable) && (entry.missingFile || entry.failed);
         if ((!entry && !onMachine) || unusable) {
           // A model that is listed but failed to load (file present) is 'load_failed'; a missing or unlisted one is 'model_gone'.
-          chatGone = { was: chatChoice.model, why: entry && !entry.missingFile ? 'load_failed' : 'model_gone' };
+          chatGone = { was: manualModelToCheck, why: entry && !entry.missingFile ? 'load_failed' : 'model_gone' };
           chatChoice = { kind: 'auto', model: null };
         }
       }
@@ -1083,7 +1089,7 @@ function createChatHandler({
     // #778 routing modes: only Auto chats, only with the flag on and a mode chosen. A cloud route
     // marks the provider external, so every existing hard ban (provider-egress.cjs) applies to it.
         let routeTarget = null;
-    if (wantsAuto && routingModes && routingModes.enabled() === true) {
+    if (wantsAuto && !chatGone && routingModes && routingModes.enabled() === true) {
       const rm = require('./routing-modes.cjs');
       const settings = routingModes.settings(project);
       if (settings && settings.mode) {
@@ -1387,7 +1393,7 @@ function createChatHandler({
       const catalogue = await servedCatalogue();
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m.name === model) : null;
       if (!isChatGenerationModel(model, entry?.labels, entry?.chatCapable)) {
-        return json(res, 409, { error: `${model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.` });
+        return json(res, 409, choiceHonoured ? modelChoice.notChatAnswer(model) : { error: `${model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.` });
       }
     }
     // The tools this turn would offer, and the tool gate's verdict on them, are settled before the model is fixed:

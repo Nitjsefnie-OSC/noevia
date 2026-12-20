@@ -6065,3 +6065,174 @@ async fn engine_load_skips_post_when_model_already_loading_4154() {
     );
     assert_eq!(f.app.config.maint.last_loaded().as_deref(), Some("good"));
 }
+
+/// sbstndalton/noevia#3557: a project whose own manual chat model is gone, failed to load, or has a
+/// missing file falls back to Auto with a `{role:"chat", was, now, why}` note in both
+/// `meta.fallbacks` and `routingDecision.fallbacks`, while non-chat models keep their 409 refusal
+/// and the flag-off path stays unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_manual_model_gone_failed_or_missing_file_falls_back_to_auto_with_note() {
+    let (loader, _hits) = mock_loader(&["good", "alt", "broken"], 0).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    {
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("alt".to_owned());
+        presets.push("broken".to_owned());
+        presets.push("broken-no-file".to_owned());
+        let mut failed = on.engine.failed.lock().unwrap();
+        failed.push("broken".to_owned());
+        failed.push("broken-no-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&on, &["good", "alt", "broken"]);
+
+    let write_projects = |dir: &std::path::Path, routing: &str, model: &str| {
+        std::fs::write(
+            dir.join(server_projects::store::PROJECTS_FILE),
+            serde_json::json!({
+                "projects": [{
+                    "id": "pm",
+                    "name": "PM",
+                    "routing": routing,
+                    "model": model,
+                    "files": []
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+
+    for (model, why) in [
+        ("broken", "load_failed"),
+        ("broken-no-file", "model_gone"),
+        ("vanished", "model_gone"),
+    ] {
+        write_projects(&on.user_dir, "manual", model);
+        let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+        assert_eq!(st, 200, "{model}: {sse}");
+        let m = meta_of(&sse);
+        assert!(is_auto(&m), "{model}: {sse}");
+        assert_eq!(m["model"], "good", "{model}: {sse}");
+        let note = serde_json::json!({"role":"chat","was":model,"now":"good","why":why});
+        assert_eq!(m["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(streamed_model(&on), "good", "{model}");
+    }
+
+    // Healthy project manual model: stays manual with no fallback note.
+    write_projects(&on.user_dir, "manual", "alt");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "alt", "{sse}");
+    assert!(m.get("fallbacks").is_none(), "{sse}");
+
+    // Project on routing=auto with a stale model field: Auto answers with no fallback note.
+    write_projects(&on.user_dir, "auto", "vanished");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good", "{sse}");
+    assert!(m.get("fallbacks").is_none(), "{sse}");
+
+    // Non-chat embedding model on project: still refused with 409 chat_model_not_chat.
+    write_projects(&on.user_dir, "manual", "nomic-embed-text");
+    let (st, body) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 409, "{body}");
+    assert!(body.contains(r#""code":"chat_model_not_chat""#), "{body}");
+    assert!(on.engine.chat_requests.lock().unwrap().is_empty());
+
+    // Auto roles pointing at the same failed model: fall_back_stale_roles substitutes the served
+    // model `good`, and the chat fallback note leads the list (`why: "load_failed"`).
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"broken","smart":"broken"}"#,
+    )
+    .unwrap();
+    write_projects(&on.user_dir, "manual", "broken");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "good", "{sse}");
+    let expected_chat = serde_json::json!({"role":"chat","was":"broken","now":"good","why":"load_failed"});
+    assert_eq!(m["fallbacks"][0], expected_chat, "{sse}");
+    assert_eq!(m["routingDecision"]["fallbacks"][0], expected_chat, "{sse}");
+
+    // Auto not set up: the loaded model answers (never the project's broken model), with a note.
+    std::fs::remove_file(on.user_dir.join("auto-roles.json")).unwrap();
+    write_projects(&on.user_dir, "manual", "vanished");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "good", "{sse}");
+    assert_eq!(
+        m["fallbacks"][0],
+        serde_json::json!({"role":"chat","was":"vanished","now":"good","why":"model_gone"}),
+        "{sse}"
+    );
+
+    // N3: when Auto is unset and the loaded model equals the failed project model (`was == model`),
+    // the `was != model` filter omits a self-referential `{role:"chat", was:"broken", now:"broken"}` note.
+    if let Some(prev) = on.app.config.maint.last_loaded() {
+        on.app.config.maint.clear_last_loaded(&prev);
+    }
+    assert!(on.app.config.maint.adopt_last_loaded("broken"));
+    write_projects(&on.user_dir, "manual", "broken");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "broken", "{sse}");
+    assert!(m.get("fallbacks").is_none(), "{sse}");
+    assert!(
+        m.get("routingDecision")
+            .and_then(|d| d.get("fallbacks"))
+            .is_none(),
+        "{sse}"
+    );
+
+    // Flag OFF: unchanged — meta.model stays the broken model with no fallback note.
+    let (loader_off, _hits_off) = mock_loader(&["good", "broken"], 0).await;
+    let url_off = format!("http://{loader_off}");
+    let off = spawn_front(
+        true,
+        true,
+        true,
+        &[("MODEL_LOADER_URL", url_off.as_str())],
+    )
+    .await;
+    {
+        let mut presets = off.engine.presets.lock().unwrap();
+        presets.push("broken".to_owned());
+        presets.push("broken-no-file".to_owned());
+        let mut failed = off.engine.failed.lock().unwrap();
+        failed.push("broken".to_owned());
+        failed.push("broken-no-file".to_owned());
+    }
+    std::fs::write(
+        off.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&off, &["good", "broken"]);
+    for model in ["broken", "broken-no-file", "vanished"] {
+        write_projects(&off.user_dir, "manual", model);
+        let (st, sse) = per_chat_turn(&off, Some("pm"), "").await;
+        assert_eq!(st, 200, "off {model}: {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], model, "off {model}: {sse}");
+        assert!(m.get("fallbacks").is_none(), "off {model}: {sse}");
+    }
+}
