@@ -110,6 +110,24 @@ must be one of `hosts` or a subdomain of one, every resolved address must be pub
 proxy connects to the address it checked. `Proxy-Authorization` and other hop-by-hop headers are
 stripped. Connection caps and the tunnel idle timeout are the same.
 
+### Exact-host entries in static grants (#4071)
+
+In `egress::host_allowed`, static JSON grants files (`egress-proxy --grants`), and
+`CODE_EGRESS_STATIC_DOMAINS`, a domain entry prefixed with `=` (for example `"=chatgpt.com"`)
+matches **only** that exact normalized ASCII DNS hostname (case-insensitive, at most one trailing
+dot stripped) and **never** subdomains (`ab.chatgpt.com` is denied by `"=chatgpt.com"`). Plain
+entries without `=` keep the legacy suffix semantics (exact host or any subdomain).
+
+Malformed `=`-prefixed entries (empty host, leading dot, double trailing dot, empty label,
+wildcard, whitespace, port, path, scheme, non-ASCII, underscore, over-long label/name, leading or
+trailing hyphen, IPv4/IPv6 literal, or all-numeric TLD) are rejected by `egress-proxy` when
+loading grants and fail closed (`false`) in `egress::host_allowed`.
+
+Signed `ngr1.` grants are unchanged: version 1 payloads continue to accept plain domains only.
+Rollout order for CLI grants (#4071): (1) land `=host` support in `egress` and `egress-proxy`,
+(2) bump `deploy/egress-proxy/Dockerfile` (`NOEVIA_RS_REF`) to a ref containing it, and
+(3) switch CLI grant lists (`rs/bins/cli-runner/src/egress.rs`) to `=`-prefixed hosts.
+
 ## Control session recovery (#2226)
 
 A control failure drops web's authority at once. Web then sends Ready until one proves a session other than the

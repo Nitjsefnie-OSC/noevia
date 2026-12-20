@@ -340,6 +340,8 @@ pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
 
 /// Parses a grants file: one object or an array of objects
 /// `{"token": str, "task": str, "domains"?: [str], "expiresIdleMs"?: positive int, "publicAny"?: bool, "static"?: bool}`.
+/// Domain entries prefixed with `=` match only that exact hostname (no subdomains) and are
+/// validated with [`egress::parse_exact_host`]; malformed exact-host entries are rejected.
 /// Unknown fields, short tokens, empty task ids and duplicate tokens/tasks are errors: a
 /// typo in a security grant should stop the proxy, not silently widen or narrow it.
 /// `"publicAny": true` is refused unless `allow_public_any` is explicitly enabled by the proxy instance.
@@ -409,6 +411,13 @@ pub fn parse_grants_with_options(text: &str, allow_public_any: bool) -> Result<V
             return Err(format!(
                 "grant {i}: publicAny cannot be combined with a non-empty domains list"
             ));
+        }
+        for d in &domains {
+            if d.trim_start().starts_with(egress::EXACT_HOST_PREFIX)
+                && egress::parse_exact_host(d).is_none()
+            {
+                return Err(format!("grant {i}: invalid exact-host entry {d:?}"));
+            }
         }
         let idle_ttl_ms = match o.get("expiresIdleMs") {
             None if no_expire => 0,

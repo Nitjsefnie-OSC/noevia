@@ -202,7 +202,9 @@ one slice at a time.
   `crates/project-edit-target/tests/fixtures/project-edit-target.v1.json`.
 - `crates/egress` + `bins/egress-proxy` (sbstndalton/noevia#926): deny-by-default egress
   proxy for coding tasks (port of `code-egress.cjs` + `ssrf.cjs` `isPrivateIp`).
-  `egress-proxy --grants <file.json> --listen 127.0.0.1:<port>`. Its differential corpus is
+  `egress-proxy --grants <file.json> --listen 127.0.0.1:<port>`. Static allowlist entries prefixed
+  with `=` (e.g. `=chatgpt.com`, #4071) match only that exact ASCII hostname, never subdomains;
+  plain entries keep legacy suffix semantics. Its differential corpus is
   regenerated with
   `NOEVIA_CHECKOUT=<noevia> node tools/egress-diff.cjs > crates/egress/tests/fixtures/egress-diff.json`.
 - `crates/model-files` + `bins/model-files` (sbstndalton/noevia#964): the model manager's
