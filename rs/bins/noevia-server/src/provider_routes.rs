@@ -672,6 +672,11 @@ fn list_row(
     if trial_terms_host(raw) {
         out.push(("external".into(), JValue::Bool(true)));
     }
+    if !operator_row {
+        if let Some(account) = sanitize_account_value(raw.get("account"), Some(&row.key)) {
+            put(&mut out, "account", account);
+        }
+    }
     put(&mut out, "kind", JValue::Str(effective_kind(raw).into()));
     if is_chatgpt(raw) {
         put(&mut out, "kind", JValue::Str(CHATGPT_KIND.into()));
@@ -916,6 +921,10 @@ pub async fn serve(
     }
     if path == crate::ai_machines_routes::PATH {
         return crate::ai_machines_routes::serve(app, req).await;
+    }
+    // #3503: generic provider auth flow routes (`/api/providers/{kind}/auth/*`).
+    if crate::provider_auth_routes::owns(&path) {
+        return crate::provider_auth_routes::serve(app, conn, req, path).await;
     }
     if path == crate::routes::PROVIDERS_DRIVERS || path == crate::routes::PROVIDERS_STATUS {
         if !app.config.ai_providers {
@@ -1664,8 +1673,13 @@ fn edit_rows(
     put(items, "baseUrl", base_url);
     if let Some(s) = sealed {
         put(items, "apiKey", JValue::Str(s));
+        // Drop any cached account identity when the API key is replaced.
+        items.retain(|(k, _)| k != "account");
     } else if forget_key {
         put(items, "apiKey", JValue::Str(String::new()));
+        items.retain(|(k, _)| k != "account");
+    } else if !same_origin {
+        items.retain(|(k, _)| k != "account");
     }
     put(items, "defaultModel", default_model);
     match context {
@@ -1998,6 +2012,218 @@ async fn disconnect(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Bod
         }
     };
     spawned(work).await.unwrap_or_else(failed)
+}
+
+const MAX_ACCOUNT_FIELD_UNITS: usize = 120;
+
+fn is_hidden_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+fn looks_like_raw_secret(value: &str) -> bool {
+    for token in value.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if (lower.starts_with("sk-or-") || lower.starts_with("sk-"))
+            && token.len() >= 20
+            && !token.contains("...")
+            && !token.contains('…')
+            && !token.contains("***")
+            && !token.contains("•••")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn sanitize_account_text(raw: &str, secret_key: Option<&str>) -> Option<String> {
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if is_hidden_or_control(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let capped = wtf16::slice(trimmed, MAX_ACCOUNT_FIELD_UNITS);
+    let capped = capped.trim();
+    if capped.is_empty() {
+        return None;
+    }
+    if let Some(secret) = secret_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if capped.contains(secret) {
+            return None;
+        }
+        // OpenRouter's legitimate masked label is e.g. "sk-or-v1-abc...xyz" (shares ~12 chars);
+        // reject labels echoing an extended prefix (24+ chars) of the key.
+        if secret.len() >= 24 {
+            let prefix: String = secret.chars().take(24).collect();
+            if capped.contains(&prefix) {
+                return None;
+            }
+        }
+    }
+    if looks_like_raw_secret(capped) {
+        return None;
+    }
+    Some(capped.to_owned())
+}
+
+/// Sanitizes an `{ label, org? }` account identity object (for storage or listing).
+pub(crate) fn sanitize_account_value(raw: &JValue, secret_key: Option<&str>) -> Option<JValue> {
+    let JValue::Obj(_) = raw else {
+        return None;
+    };
+    let label = raw
+        .get("label")
+        .as_str()
+        .and_then(|s| sanitize_account_text(s, secret_key))?;
+    let mut fields = vec![("label".to_owned(), JValue::Str(label))];
+    if let Some(org) = raw
+        .get("org")
+        .as_str()
+        .and_then(|s| sanitize_account_text(s, secret_key))
+    {
+        fields.push(("org".to_owned(), JValue::Str(org)));
+    }
+    Some(JValue::Obj(fields))
+}
+
+/// Extracts and sanitizes `{ label, org? }` from an OpenRouter `GET /api/v1/auth/key` payload.
+pub(crate) fn extract_openrouter_account(body: &JValue, secret_key: &str) -> Option<JValue> {
+    let data = match body.get("data") {
+        obj @ JValue::Obj(_) => obj,
+        _ => body,
+    };
+    if !matches!(data, JValue::Obj(_)) {
+        return None;
+    }
+    let label = data
+        .get("label")
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| data.get("name").as_str().filter(|s| !s.trim().is_empty()))
+        .and_then(|s| sanitize_account_text(s, Some(secret_key)))?;
+    let org = data
+        .get("org")
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            data.get("organization")
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            data.get("workspace")
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .and_then(|s| sanitize_account_text(s, Some(secret_key)));
+    let mut fields = vec![("label".to_owned(), JValue::Str(label))];
+    if let Some(org) = org {
+        fields.push(("org".to_owned(), JValue::Str(org)));
+    }
+    Some(JValue::Obj(fields))
+}
+
+/// Persists an OpenRouter API key obtained via OAuth PKCE into the user's private `providers.json`,
+/// encrypted at rest (`enc:v1:` AES-GCM via `secret-envelope`). Updates an existing private
+/// OpenRouter row pointing at canonical `openrouter.ai`, otherwise creates a new row.
+/// Never logs or returns the plaintext key.
+pub(crate) fn save_openrouter_row(
+    data_dir: &Path,
+    user: &str,
+    api_key: &str,
+    account: Option<JValue>,
+    ai_providers: bool,
+) -> Result<String, (u16, &'static str)> {
+    if api_key.trim().is_empty() {
+        return Err((400, "API key is empty"));
+    }
+    let keys = load_keys(data_dir);
+    let sealed = seal_key(keys.as_ref(), api_key).map_err(|()| (503, CREDENTIALS_UNAVAILABLE))?;
+    let sanitized_account = account.and_then(|acct| sanitize_account_value(&acct, Some(api_key)));
+    let dir = store::user_dir(data_dir, user).map_err(|e| store_failure(&e))?;
+    let file = KeyFile::User(user);
+    let switch = server_store::RustProjects::owned();
+    let new_id = new_provider_id();
+    provider_rows::update_user(&dir, switch, |rows| {
+        let existing_idx = rows.iter().position(|r| {
+            !r.get("shared").truthy()
+                && !is_cli_row(r)
+                && effective_kind(r) == KIND_OPENROUTER
+                && crate::provider_probe::is_canonical_openrouter_base_url(&or_empty(
+                    r.get("baseUrl"),
+                ))
+        });
+        let saved_id = if let Some(idx) = existing_idx {
+            let mut id_out = new_id.clone();
+            if let Some(JValue::Obj(items)) = rows.get_mut(idx) {
+                id_out = items
+                    .iter()
+                    .find(|(k, _)| k == "id")
+                    .and_then(|(_, v)| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| new_id.clone());
+                put(items, "kind", JValue::Str(KIND_OPENROUTER.into()));
+                put(
+                    items,
+                    "baseUrl",
+                    JValue::Str(crate::provider_probe::OPENROUTER_DEFAULT_BASE.into()),
+                );
+                put(items, "apiKey", JValue::Str(sealed));
+                if let Some(acct) = sanitized_account {
+                    put(items, "account", acct);
+                } else {
+                    items.retain(|(k, _)| k != "account");
+                }
+            }
+            id_out
+        } else {
+            let mut fields = vec![
+                ("id".to_owned(), JValue::Str(new_id.clone())),
+                ("kind".to_owned(), JValue::Str(KIND_OPENROUTER.into())),
+                ("label".to_owned(), JValue::Str("OpenRouter".into())),
+                (
+                    "baseUrl".to_owned(),
+                    JValue::Str(crate::provider_probe::OPENROUTER_DEFAULT_BASE.into()),
+                ),
+                ("apiKey".to_owned(), JValue::Str(sealed)),
+                ("defaultModel".to_owned(), JValue::Str(String::new())),
+                ("shared".to_owned(), JValue::Bool(false)),
+            ];
+            if let Some(acct) = sanitized_account {
+                fields.push(("account".to_owned(), acct));
+            }
+            if ai_providers {
+                fields.push(("driver".to_owned(), JValue::Str("openrouter".into())));
+                fields.push(("machineId".to_owned(), JValue::Str("web".into())));
+                fields.push(("enabled".to_owned(), JValue::Bool(true)));
+            }
+            rows.push(JValue::Obj(fields));
+            new_id
+        };
+        normalise_keys(rows, keys.as_ref(), file);
+        (saved_id, true)
+    })
+    .map_err(|e| store_failure(&e))
 }
 
 /// A person at a browser: a session only, neither a device token nor the legacy shared token (T2 nit on #3997).
@@ -2347,5 +2573,113 @@ mod kind_tests {
             ),
         ]);
         assert_eq!(effective_kind(&legacy_unknown), "anthropic");
+    }
+
+    #[test]
+    fn openrouter_account_identity_sanitizes_and_never_leaks_secrets() {
+        let secret = "sk-or-v1-supersecretvalue1234567890abcdef";
+        // Normal masked OpenRouter label + optional org.
+        let body = js_json::parse(
+            r#"{"data":{"label":"sk-or-v1-sup...cdef","org":"  Acme\u0007\n Labs  "}}"#,
+        )
+        .unwrap();
+        let acct = extract_openrouter_account(&body, secret).unwrap();
+        assert_eq!(acct.get("label").as_str(), Some("sk-or-v1-sup...cdef"));
+        assert_eq!(acct.get("org").as_str(), Some("Acme Labs"));
+
+        // Control chars and BiDi overrides stripped, long labels capped at 120 UTF-16 units.
+        let noisy = format!(
+            "{{\"data\":{{\"label\":\"Team\\u0000\\u202e   {}\"}}}}",
+            "A".repeat(200)
+        );
+        let acct = extract_openrouter_account(&js_json::parse(&noisy).unwrap(), secret).unwrap();
+        let label = acct.get("label").as_str().unwrap();
+        assert_eq!(label.encode_utf16().count(), 120);
+        assert!(!label.contains('\0'));
+        assert!(!label.contains('\u{202e}'));
+
+        // Raw secret echoed in label is redacted completely.
+        let leaked = js_json::parse(&format!(r#"{{"data":{{"label":"{secret}"}}}}"#)).unwrap();
+        assert!(extract_openrouter_account(&leaked, secret).is_none());
+
+        // Extended secret prefix (24+ chars) leaked in label is rejected.
+        let prefix =
+            js_json::parse(r#"{"data":{"label":"key sk-or-v1-supersecretvalu"}}"#).unwrap();
+        assert!(extract_openrouter_account(&prefix, secret).is_none());
+
+        // Unmasked sk-or- token is rejected even without matching secret_key.
+        let raw_like =
+            js_json::parse(r#"{"data":{"label":"sk-or-v1-abcdef0123456789abcdef0123456789"}}"#)
+                .unwrap();
+        assert!(extract_openrouter_account(&raw_like, "other").is_none());
+
+        // Missing/empty/non-object fails open to None.
+        assert!(extract_openrouter_account(&JValue::Null, secret).is_none());
+        assert!(extract_openrouter_account(
+            &js_json::parse(r#"{"data":{"label":"   "}}"#).unwrap(),
+            secret
+        )
+        .is_none());
+
+        // Raw secret in org drops org only while preserving valid label.
+        let org_leak = js_json::parse(&format!(
+            r#"{{"data":{{"label":"My OpenRouter","org":"{secret}"}}}}"#
+        ))
+        .unwrap();
+        let acct = extract_openrouter_account(&org_leak, secret).unwrap();
+        assert_eq!(acct.get("label").as_str(), Some("My OpenRouter"));
+        assert!(matches!(acct.get("org"), JValue::Undefined));
+    }
+
+    #[test]
+    fn save_openrouter_row_encrypts_at_rest_and_updates_existing_canonical_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "11111111-2222-4333-8444-555555555555";
+        std::fs::create_dir_all(dir.path().join("users").join(user)).unwrap();
+        let secret1 = "sk-or-v1-first-secret-value-0001";
+        let secret2 = "sk-or-v1-second-secret-value-0002";
+
+        // Missing secrets.key fails closed (503).
+        assert_eq!(
+            save_openrouter_row(dir.path(), user, secret1, None, false),
+            Err((503, CREDENTIALS_UNAVAILABLE))
+        );
+
+        std::fs::write(dir.path().join("secrets.key"), [9u8; 32]).unwrap();
+        let acct1 = JValue::obj([
+            ("label", JValue::Str("Personal".into())),
+            ("org", JValue::Str("Home".into())),
+        ]);
+        let id1 = save_openrouter_row(dir.path(), user, secret1, Some(acct1), true).unwrap();
+        let raw_file =
+            std::fs::read_to_string(dir.path().join("users").join(user).join("providers.json"))
+                .unwrap();
+        assert!(!raw_file.contains(secret1));
+        assert!(raw_file.contains("enc:v1:"));
+        let rows = provider_rows::read_user(&dir.path().join("users").join(user)).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = rows.first().unwrap();
+        assert_eq!(row.get("id").as_str(), Some(id1.as_str()));
+        assert_eq!(row.get("kind").as_str(), Some("openrouter"));
+        assert_eq!(
+            row.get("baseUrl").as_str(),
+            Some("https://openrouter.ai/api/v1")
+        );
+        assert_eq!(row.get("account").get("label").as_str(), Some("Personal"));
+        assert_eq!(row.get("account").get("org").as_str(), Some("Home"));
+
+        // Second save updates existing canonical private OpenRouter row rather than duplicating.
+        let id2 = save_openrouter_row(dir.path(), user, secret2, None, true).unwrap();
+        assert_eq!(id2, id1);
+        let raw_file2 =
+            std::fs::read_to_string(dir.path().join("users").join(user).join("providers.json"))
+                .unwrap();
+        assert!(!raw_file2.contains(secret2));
+        assert!(!raw_file2.contains(secret1));
+        assert!(raw_file2.contains("enc:v1:"));
+        let rows2 = provider_rows::read_user(&dir.path().join("users").join(user)).unwrap();
+        assert_eq!(rows2.len(), 1);
+        let row2 = rows2.first().unwrap();
+        assert!(matches!(row2.get("account"), JValue::Undefined));
     }
 }

@@ -606,6 +606,11 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     | "/api/providers/slots/{slot}"
                     | "/api/providers/slots/status"
                     | "/api/providers/{id}/models/{modelId}"
+                    // Rust-only (#3503): tests/provider_auth.rs covers auth flows, CSRF, isolation and SSRF.
+                    | "/api/providers/{kind}/auth/start"
+                    | "/api/providers/{kind}/auth/poll"
+                    | "/api/providers/{kind}/auth/cancel"
+                    | "/api/providers/{kind}/auth/callback"
                     // Rust-only: tests/model_plan.rs covers its roles, CSRF, limits and refusals.
                     | "/api/models/plan"
                     // Rust-only: tests/autotune_queue.rs.

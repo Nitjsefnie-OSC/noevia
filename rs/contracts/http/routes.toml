@@ -1317,6 +1317,27 @@ owner = "rust"
 methods = ["PUT", "DELETE"]
 
 [[route]]
+# sbstndalton/noevia#3503: generic provider auth flow start (OpenRouter OAuth PKCE, ChatGPT device delegation).
+path = "/api/providers/{kind}/auth/start"
+owner = "rust"
+
+[[route]]
+# sbstndalton/noevia#3503: generic provider auth flow poll.
+path = "/api/providers/{kind}/auth/poll"
+owner = "rust"
+
+[[route]]
+# sbstndalton/noevia#3503: generic provider auth flow cancel.
+path = "/api/providers/{kind}/auth/cancel"
+owner = "rust"
+
+[[route]]
+# sbstndalton/noevia#3503: OpenRouter OAuth PKCE callback (mutates state via code exchange).
+path = "/api/providers/{kind}/auth/callback"
+owner = "rust"
+get_has_effects = true
+
+[[route]]
 # sbstndalton/noevia#2190 round 5 (rust-provider-models): a stored provider's model list, every
 # method (Node answered 405 for the others); a ChatGPT row's list is the token broker's.
 path = "/api/providers/{providerId}/models{*?}"

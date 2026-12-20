@@ -716,6 +716,10 @@ fn provider(method: &str, path: &str) -> Option<Kind> {
     if crate::model_prefs_routes::owns(path) {
         return None;
     }
+    // #3503: generic provider auth flow routes answer their own 400/403/404/405 (provider_auth_routes.rs).
+    if crate::provider_auth_routes::owns(path) {
+        return None;
+    }
     if let Some(rest) = path.strip_prefix("/api/providers/") {
         if !rest.is_empty()
             && !rest.contains('/')

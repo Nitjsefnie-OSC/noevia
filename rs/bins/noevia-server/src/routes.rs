@@ -197,6 +197,10 @@ pub(crate) const PROVIDER_SLOTS_STATUS: &str = "/api/providers/slots/status";
 /// Plan 2026-12-02 §7.5 and §7.4, reached through [`Native::Providers`]: one model's choices
 /// (model_prefs_routes.rs) and the members' machine names (ai_machines_routes.rs).
 pub(crate) const PROVIDER_MODEL_ONE: &str = "/api/providers/{id}/models/{modelId}";
+pub(crate) const PROVIDER_AUTH_START: &str = "/api/providers/{kind}/auth/start";
+pub(crate) const PROVIDER_AUTH_POLL: &str = "/api/providers/{kind}/auth/poll";
+pub(crate) const PROVIDER_AUTH_CANCEL: &str = "/api/providers/{kind}/auth/cancel";
+pub(crate) const PROVIDER_AUTH_CALLBACK: &str = "/api/providers/{kind}/auth/callback";
 pub(crate) const AI_MACHINES: &str = "/api/ai/machines";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
@@ -503,6 +507,10 @@ fn compiled(route: &Route) -> bool {
             PROVIDER_SLOT_ONE,
             PROVIDER_SLOTS_STATUS,
             PROVIDER_MODEL_ONE,
+            PROVIDER_AUTH_START,
+            PROVIDER_AUTH_POLL,
+            PROVIDER_AUTH_CANCEL,
+            PROVIDER_AUTH_CALLBACK,
             AI_MACHINES,
         ]
         .contains(&route.path)
@@ -602,6 +610,10 @@ pub fn native_for(route: &Route) -> Option<Native> {
         | PROVIDER_SLOT_ONE
         | PROVIDER_SLOTS_STATUS
         | PROVIDER_MODEL_ONE
+        | PROVIDER_AUTH_START
+        | PROVIDER_AUTH_POLL
+        | PROVIDER_AUTH_CANCEL
+        | PROVIDER_AUTH_CALLBACK
         | AI_MACHINES
             if auth =>
         {
@@ -820,8 +832,15 @@ mod tests {
             .filter(|r| r.get_has_effects)
             .map(|r| r.path)
             .collect();
-        assert_eq!(marked, ["/api/mcp-oauth/callback"]);
+        assert_eq!(
+            marked,
+            [
+                "/api/mcp-oauth/callback",
+                "/api/providers/{kind}/auth/callback",
+            ]
+        );
         assert!(!head_is_get("/api/mcp-oauth/callback"));
+        assert!(!head_is_get("/api/providers/openrouter/auth/callback"));
         for path in ["/api/mcp-oauth/servers", "/api/auth/session", "/about", "/"] {
             assert!(head_is_get(path), "{path}");
         }
