@@ -16,7 +16,8 @@ chat-template-caps = { path = "../../crates/chat-template-caps" }
 inference-admission = { path = "../../crates/inference-admission" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 bytes = "1"
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+zeroize = "1"
 futures-util = "0.3"
 getrandom = "0.2"
 http-body = "1"

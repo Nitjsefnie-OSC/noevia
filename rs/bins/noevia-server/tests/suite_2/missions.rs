@@ -29,7 +29,7 @@ const LEGACY: &str = "synthetic-legacy-token-0123456789abcdef";
 struct MockKeeper {
     run: String,
     letter_at: i64,
-    keeper_now: Option<i64>,
+    keeper_now: Option<String>,
 }
 type Claim = Arc<Mutex<MockKeeper>>;
 
@@ -84,7 +84,7 @@ async fn answer(mut stream: TcpStream, claim: Claim) {
     };
     let body = body.to_string();
     let clock = match state.keeper_now {
-        Some(ms) => format!("x-keeper-now-ms: {ms}\r\n"),
+        Some(ref raw) => format!("x-keeper-now-ms: {raw}\r\n"),
         None => String::new(),
     };
     let response = format!(
@@ -101,7 +101,7 @@ async fn keeper() -> (String, Claim) {
     let claim: Claim = Arc::new(Mutex::new(MockKeeper {
         run: "0123456789abcdef0123456789abcdef".to_owned(),
         letter_at: now,
-        keeper_now: Some(now),
+        keeper_now: Some(now.to_string()),
     }));
     let shared = Arc::clone(&claim);
     tokio::spawn(async move {
@@ -254,7 +254,7 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     {
         let mut st = claim.lock().unwrap();
         st.run.clone_from(&run);
-        st.keeper_now = Some(t_now);
+        st.keeper_now = Some(t_now.to_string());
         st.letter_at = t_now - 2_000;
     }
     mark_started(dir.path(), &run, t_now - 5_000);
@@ -277,7 +277,7 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     {
         let mut st = claim.lock().unwrap();
         let ahead = t_now + 3_600_000;
-        st.keeper_now = Some(ahead);
+        st.keeper_now = Some(ahead.to_string());
         st.letter_at = ahead - 10_000;
     }
     mark_started(dir.path(), &run, t_now - 1_000);
@@ -304,11 +304,30 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         "{body}"
     );
 
+    // Malformed or negative x-keeper-now-ms fails closed (creates follow-up task, not steered).
+    for (idx, bad) in ["not-a-number", "-5", ""].into_iter().enumerate() {
+        {
+            let mut st = claim.lock().unwrap();
+            st.keeper_now = Some(bad.to_owned());
+            st.letter_at = t_now - 1_000;
+        }
+        mark_started(dir.path(), &run, t_now - 5_000);
+        let body_req =
+            json!({"text": "Sort with bad clock", "key": format!("reply-000{}", 6 + idx)})
+                .to_string();
+        let (status, body) = call(addr, "POST", reply, ADMIN, &body_req).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (409, Some("busy")),
+            "bad={bad:?}: {body}"
+        );
+    }
+
     // Keeper clock 1h behind: fresh letter (2s old) still steers the active run started 5s ago.
     {
         let mut st = claim.lock().unwrap();
         let behind = t_now - 3_600_000;
-        st.keeper_now = Some(behind);
+        st.keeper_now = Some(behind.to_string());
         st.letter_at = behind - 2_000;
     }
     mark_started(dir.path(), &run, t_now - 5_000);

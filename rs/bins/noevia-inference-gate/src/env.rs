@@ -425,12 +425,52 @@ mod tests {
             std::env::temp_dir().join(format!("noevia-gate-id-test-{}.hex", std::process::id()));
         let seed = "42".repeat(32);
         std::fs::write(&path, format!("{seed}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Group/world-readable key file must be refused.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let err = from_env(env(&[
+                base,
+                ("INFERENCE_GATE_IDENTITY_KEY_FILE", path.to_str().unwrap()),
+            ]))
+            .unwrap_err();
+            assert!(err.contains("group or others"), "{err}");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let cfg = from_env(env(&[
             base,
             ("INFERENCE_GATE_IDENTITY_KEY_FILE", path.to_str().unwrap()),
         ]))
         .unwrap();
         assert!(cfg.identity_key.is_some());
+
+        #[cfg(unix)]
+        {
+            let link_path = std::env::temp_dir()
+                .join(format!("noevia-gate-id-link-{}.hex", std::process::id()));
+            let _ = std::fs::remove_file(&link_path);
+            std::os::unix::fs::symlink(&path, &link_path).unwrap();
+            let err = from_env(env(&[
+                base,
+                (
+                    "INFERENCE_GATE_IDENTITY_KEY_FILE",
+                    link_path.to_str().unwrap(),
+                ),
+            ]))
+            .unwrap_err();
+            let _ = std::fs::remove_file(&link_path);
+            assert!(err.contains("regular file"), "{err}");
+        }
+
+        // Oversized key file must be refused before reading unbounded content.
+        std::fs::write(&path, "a".repeat(300)).unwrap();
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_IDENTITY_KEY_FILE", path.to_str().unwrap()),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("unexpectedly large"), "{err}");
 
         std::fs::write(&path, "not-a-valid-seed-secret").unwrap();
         let err = from_env(env(&[

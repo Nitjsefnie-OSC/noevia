@@ -16,7 +16,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use ed25519_dalek::{Signer, SigningKey};
+use std::io::Read;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /// Domain separation prefix bound into every signature.
 pub const DOMAIN: &[u8] = b"noevia-gate-v1\n";
@@ -53,7 +55,7 @@ impl IdentityKey {
         let trimmed = raw.trim();
         let bytes =
             decode_hex_32(trimmed).ok_or("must be exactly 64 hex characters (32-byte seed)")?;
-        Ok(Self::from_seed_bytes(bytes))
+        Ok(Self::from_seed_bytes(*bytes))
     }
 
     /// Build an identity key from raw 32-byte seed material.
@@ -74,7 +76,29 @@ impl IdentityKey {
     /// # Errors
     /// Returns a static message naming the failure kind, never the file contents.
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
-        let content = std::fs::read_to_string(path).map_err(|_| "cannot read key file")?;
+        let pre = std::fs::symlink_metadata(path).map_err(|_| "cannot read key file")?;
+        if pre.file_type().is_symlink() || !pre.is_file() {
+            return Err("key file must be a regular file");
+        }
+        let file = std::fs::File::open(path).map_err(|_| "cannot read key file")?;
+        let meta = file.metadata().map_err(|_| "cannot read key file")?;
+        if !meta.is_file() {
+            return Err("key file must be a regular file");
+        }
+        if meta.len() > 256 {
+            return Err("key file is unexpectedly large");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                return Err("key file must not be accessible by group or others");
+            }
+        }
+        let mut content = Zeroizing::new(String::new());
+        file.take(257)
+            .read_to_string(&mut content)
+            .map_err(|_| "cannot read key file")?;
         if content.len() > 256 {
             return Err("key file is unexpectedly large");
         }
@@ -160,11 +184,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
+fn decode_hex_32(s: &str) -> Option<Zeroizing<[u8; 32]>> {
     if s.len() != 64 {
         return None;
     }
-    let mut out = [0u8; 32];
+    let mut out = Zeroizing::new([0u8; 32]);
     let (pairs, remainder) = s.as_bytes().as_chunks::<2>();
     if !remainder.is_empty() {
         return None;

@@ -388,14 +388,41 @@ class AttestTest(unittest.TestCase):
                 "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=pk,
             )
         )
-        # Invalid --gate-pubkey rejected by CLI parser.
-        argv = [
-            "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
-            "--gateway", "g:1", "--gate", "g:2", "--outer-network", "o", "--sandbox-image", IMAGE,
-            "--gate-pubkey", "not-hex",
-        ]
+        # Empty gate_pubkey or empty SMP_GATE_PUBKEY is rejected directly by check_proxy.
+        empty_env = copy.deepcopy(PROXY)
+        empty_env["Config"]["Env"].append("SMP_GATE_PUBKEY=")
+        self.assertTrue(
+            attest.check_proxy(
+                empty_env, "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey="",
+            )
+        )
+        self.assertTrue(
+            attest.check_proxy(
+                empty_env, "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=pk,
+            )
+        )
+        self.assertTrue(peer(empty_env))
+
+        # Empty and invalid --gate-pubkey values are rejected by CLI parser.
+        for bad in ("", "   ", "not-hex", "c" * 63, "C" * 64):
+            argv = [
+                "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
+                "--gateway", "g:1", "--gate", "g:2", "--outer-network", "o", "--sandbox-image", IMAGE,
+                "--gate-pubkey", bad,
+            ]
+            with self.subTest(gate_pubkey=bad), self.assertRaises(SystemExit) as stopped:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    attest.main(argv)
+            self.assertEqual(stopped.exception.code, 2)
+
+        # --gate-pubkey "" without --container also fails closed with exit 2.
         with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(io.StringIO()):
-            attest.main(argv)
+            attest.main([
+                "--runner", "r", "--jobs-dir", "/j", "--results-dir", "/r",
+                "--keeper-sha256", DIGEST, "--sandbox-image", IMAGE, "--gate-pubkey", "",
+            ])
         self.assertEqual(stopped.exception.code, 2)
 
 

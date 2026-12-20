@@ -285,3 +285,51 @@ async fn proxy_poll_fails_closed_when_gate_signature_is_invalid() {
     assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
     assert!(out.contains("owner_active"), "{out}");
 }
+
+#[test]
+fn duplicate_valid_gate_identity_headers_are_rejected() {
+    let key = test_key(0x55);
+    let nonce = "cd".repeat(32);
+    let body = br#"{"userActive":false}"#;
+    let sig = key.sign_body(&nonce, body);
+
+    let mut headers = hyper::header::HeaderMap::new();
+    headers.insert(
+        sandbox_model_proxy::GATE_PUBKEY_HEADER,
+        hyper::header::HeaderValue::from_str(key.pubkey_hex()).unwrap(),
+    );
+    headers.insert(
+        sandbox_model_proxy::GATE_SIG_HEADER,
+        hyper::header::HeaderValue::from_str(&sig).unwrap(),
+    );
+    assert!(sandbox_model_proxy::verify_gate_signature(
+        &key.pubkey_bytes(),
+        &nonce,
+        body,
+        &headers
+    ));
+
+    let mut dup_pk = headers.clone();
+    dup_pk.append(
+        sandbox_model_proxy::GATE_PUBKEY_HEADER,
+        hyper::header::HeaderValue::from_str(key.pubkey_hex()).unwrap(),
+    );
+    assert!(!sandbox_model_proxy::verify_gate_signature(
+        &key.pubkey_bytes(),
+        &nonce,
+        body,
+        &dup_pk
+    ));
+
+    let mut dup_sig = headers;
+    dup_sig.append(
+        sandbox_model_proxy::GATE_SIG_HEADER,
+        hyper::header::HeaderValue::from_str(&sig).unwrap(),
+    );
+    assert!(!sandbox_model_proxy::verify_gate_signature(
+        &key.pubkey_bytes(),
+        &nonce,
+        body,
+        &dup_sig
+    ));
+}

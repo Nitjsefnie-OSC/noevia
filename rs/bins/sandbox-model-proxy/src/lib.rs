@@ -264,7 +264,11 @@ fn encode_hex(bytes: &[u8]) -> String {
 pub fn parse_gate_pubkey(raw: &str) -> Result<[u8; 32], &'static str> {
     let bytes =
         decode_hex_fixed::<32>(raw).ok_or("SMP_GATE_PUBKEY must be 64 lowercase hex characters")?;
-    VerifyingKey::from_bytes(&bytes).map_err(|_| "SMP_GATE_PUBKEY is not a valid Ed25519 key")?;
+    let key = VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "SMP_GATE_PUBKEY is not a valid Ed25519 key")?;
+    if key.is_weak() {
+        return Err("SMP_GATE_PUBKEY is a weak small-order Ed25519 key");
+    }
     Ok(bytes)
 }
 
@@ -778,4 +782,55 @@ pub async fn listen_address(spec: &str) -> Result<SocketAddr, String> {
         return Err("a wildcard listen address is refused".to_owned());
     }
     Ok(address)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod identity_tests {
+    use super::*;
+    use hyper::header::HeaderValue;
+
+    #[test]
+    fn parse_gate_pubkey_rejects_invalid_and_weak_keys() {
+        // RFC 8032 test vector 1 public key (valid, non-weak).
+        let valid = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        assert!(parse_gate_pubkey(valid).is_ok());
+
+        // Malformed inputs.
+        assert!(parse_gate_pubkey("").is_err());
+        assert!(parse_gate_pubkey(&"aa".repeat(31)).is_err());
+        assert!(parse_gate_pubkey(&"aa".repeat(33)).is_err());
+        assert!(parse_gate_pubkey(&valid.to_ascii_uppercase()).is_err());
+        assert!(parse_gate_pubkey(&"zz".repeat(32)).is_err());
+
+        // Small-order (identity) Ed25519 point: y = 1 (LE), sign = 0.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        assert_eq!(
+            parse_gate_pubkey(&encode_hex(&identity)),
+            Err("SMP_GATE_PUBKEY is a weak small-order Ed25519 key")
+        );
+    }
+
+    #[test]
+    fn verify_gate_signature_rejects_duplicate_headers() {
+        // RFC 8032 vector 1 key & deterministic signature helper via verifying known header rules.
+        let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let pk = parse_gate_pubkey(pk_hex).unwrap();
+        let nonce = "ab".repeat(32);
+        let body = br#"{"userActive":false}"#;
+        let fake_sig = "11".repeat(64);
+
+        let mut dup_pk = HeaderMap::new();
+        dup_pk.insert(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_pk.append(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_pk.insert(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        assert!(!verify_gate_signature(&pk, &nonce, body, &dup_pk));
+
+        let mut dup_sig = HeaderMap::new();
+        dup_sig.insert(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_sig.insert(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        dup_sig.append(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        assert!(!verify_gate_signature(&pk, &nonce, body, &dup_sig));
+    }
 }

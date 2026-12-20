@@ -255,9 +255,12 @@ def check_proxy(
         bad.append("proxy: the mounted program is not the reviewed build")
     expected_env = dict(PROXY_ENV)
     if gate_pubkey is not None:
-        expected_env["SMP_GATE_PUBKEY"] = gate_pubkey
+        if not PUBKEY_HEX.fullmatch(gate_pubkey):
+            bad.append("proxy: invalid gate identity public key")
+        else:
+            expected_env["SMP_GATE_PUBKEY"] = gate_pubkey
     bad += check_env(config.get("Env"), expected_env, set(image_env), IMAGE_ENV, "proxy: ")
-    if gate_pubkey is not None:
+    if gate_pubkey is not None and PUBKEY_HEX.fullmatch(gate_pubkey):
         set_pk = [e for e in config.get("Env") or [] if str(e).startswith("SMP_GATE_PUBKEY=")]
         if set_pk != [f"SMP_GATE_PUBKEY={gate_pubkey}"]:
             bad.append("proxy: not the expected gate identity public key")
@@ -424,9 +427,9 @@ def main(argv=None):
         value = getattr(args, name)
         if value and not is_address(value):
             parser.error(f"--{name} is HOST:PORT")
-    if args.gate_pubkey and not PUBKEY_HEX.fullmatch(args.gate_pubkey):
+    if args.gate_pubkey is not None and not PUBKEY_HEX.fullmatch(args.gate_pubkey):
         parser.error("--gate-pubkey is 64 lowercase hex characters")
-    if args.gate_pubkey and not args.container:
+    if args.gate_pubkey is not None and not args.container:
         parser.error("--gate-pubkey needs --container")
     if (args.allow_env or args.outer_peer) and not args.container:
         parser.error("--allow-env and --outer-peer need --container")

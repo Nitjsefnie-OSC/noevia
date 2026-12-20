@@ -2722,6 +2722,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
