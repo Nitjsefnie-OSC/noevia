@@ -15,7 +15,7 @@ import type {
   LiveStats,
   ModelHistoryEntry,
   Project,
-  ApiProviderKind,
+  ApiProviderKind, AuthFlowProviderKind, ProviderAccount, ProviderAuthPoll, ProviderAuthStart,
   Provider,
   ProviderCapabilities,
   Toolbox,
@@ -436,7 +436,15 @@ export function updateProvider(id: string, body: { label: string; baseUrl: strin
   return putJson(`/api/providers/${encodeURIComponent(id)}`, body);
 }
 /** `providerId` lets the server probe with that provider's stored key (same origin only) when none is typed. */
-export function testProvider(body: { baseUrl: string; apiKey?: string; providerId?: string; kind?: ApiProviderKind }): Promise<{ ok: true; models: string[] }> { return postJson('/api/providers/test', body); }
+export function testProvider(body: { baseUrl: string; apiKey?: string; providerId?: string; kind?: ApiProviderKind }): Promise<{ ok: true; models: string[]; account?: ProviderAccount | null }> { return postJson('/api/providers/test', body); }
+
+// Generic provider auth flow contract (#3503): OpenRouter OAuth PKCE & ChatGPT device delegation.
+export const startProviderAuth = (kind: AuthFlowProviderKind): Promise<ProviderAuthStart> =>
+  postJson(`/api/providers/${encodeURIComponent(kind)}/auth/start`, {});
+export const pollProviderAuth = (kind: AuthFlowProviderKind, flowId: string): Promise<ProviderAuthPoll> =>
+  postJson(`/api/providers/${encodeURIComponent(kind)}/auth/poll`, { flowId });
+export const cancelProviderAuth = (kind: AuthFlowProviderKind, flowId: string): Promise<{ ok: boolean }> =>
+  postJson(`/api/providers/${encodeURIComponent(kind)}/auth/cancel`, { flowId });
 
 // Sign in with ChatGPT (#447). The server answers 404 on all of these while the feature is off.
 export const fetchChatGptStatus = (): Promise<ChatGptStatus> => getJson('/api/providers/chatgpt');

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -11,7 +11,7 @@ import {
 import { StatusDot } from '../components/StatusDot';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
-import { deleteProvider, fetchProviders, fetchRoutingMode, testProvider, updateProvider, type RoutingModeSettings } from '../../shared/api';
+import { cancelProviderAuth, deleteProvider, fetchProviders, fetchRoutingMode, pollProviderAuth, startProviderAuth, testProvider, updateProvider, type RoutingModeSettings } from '../../shared/api';
 import { fetchMachines, machineAction, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, Provider } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
@@ -43,6 +43,7 @@ const SERVICE_KEY: Record<MachineServiceId, V2Key> = {
 };
 const CHAT_SERVICE: Partial<Record<MachineServiceId, keyof AutoRoles>> = { chatFast: 'fast', chatSmart: 'smart', chatCode: 'code', chatCreative: 'creative', vision: 'vision' };
 const note = 'text-xs text-fg-subtle';
+const AUTH_POLL_INTERVAL_MS = 1500;
 
 // ---------- One cloud account ----------
 
@@ -57,10 +58,104 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [confirmOff, setConfirmOff] = useState(false);
+  const [authWaiting, setAuthWaiting] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const authFlowRef = useRef<string | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const connected = !!provider;
+  const canBrowserSignIn = preset.id === 'openrouter';
   const editable = !provider || canEditProvider(provider, admin);
   const serves = provider ? rolesServedBy(provider.id, routing?.mode && routing.mode !== 'local' ? routing.cloud : null) : [];
   const titleId = `v2-acct-${preset.id}`;
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    pollInFlightRef.current = false;
+    authFlowRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopPolling();
+    };
+  }, [stopPolling]);
+
+  const startBrowserSignIn = async () => {
+    if (!canBrowserSignIn || busy || authBusy || authWaiting) return;
+    setAuthBusy(true); setError(''); setStatus('');
+    try {
+      const started = await startProviderAuth('openrouter');
+      if (!mountedRef.current) return;
+      if (started.interaction.type !== 'browser' || !started.interaction.url) {
+        setError(t('engine.acct.authFailed', { name: preset.name }));
+        return;
+      }
+      const flowId = started.flowId;
+      authFlowRef.current = flowId;
+      setAuthWaiting(true);
+      window.open(started.interaction.url, '_blank', 'noopener,noreferrer');
+      pollTimerRef.current = setInterval(() => {
+        if (pollInFlightRef.current || authFlowRef.current !== flowId) return;
+        pollInFlightRef.current = true;
+        void pollProviderAuth('openrouter', flowId).then((res) => {
+          if (!mountedRef.current || authFlowRef.current !== flowId) return;
+          if (res.state === 'waiting') return;
+          stopPolling();
+          setAuthWaiting(false);
+          if (res.state === 'connected') {
+            setStatus(t('engine.acct.connected', { name: preset.name }));
+            onChanged();
+          } else if (res.state === 'expired') {
+            setError(t('engine.acct.authExpired', { name: preset.name }));
+          } else {
+            setError(t('engine.acct.authFailed', { name: preset.name }));
+          }
+        }).catch((e: unknown) => {
+          if (!mountedRef.current || authFlowRef.current !== flowId) return;
+          stopPolling();
+          setAuthWaiting(false);
+          setError(plainError(e, t('engine.acct.authFailed', { name: preset.name })));
+        }).finally(() => {
+          pollInFlightRef.current = false;
+        });
+      }, AUTH_POLL_INTERVAL_MS);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      stopPolling();
+      setAuthWaiting(false);
+      setError(plainError(e, t('engine.acct.authFailed', { name: preset.name })));
+    } finally {
+      if (mountedRef.current) setAuthBusy(false);
+    }
+  };
+
+  const cancelBrowserSignIn = async () => {
+    const flowId = authFlowRef.current;
+    stopPolling();
+    setAuthWaiting(false);
+    setError('');
+    if (flowId) {
+      try { await cancelProviderAuth('openrouter', flowId); } catch { /* flow may already have ended */ }
+    }
+  };
+
+  const identityLine = provider
+    ? [
+        provider.account?.label
+          ? (provider.account.org
+            ? t('engine.acct.signedInAsOrg', { label: provider.account.label, org: provider.account.org })
+            : t('engine.acct.signedInAs', { label: provider.account.label }))
+          : (provider.apiKeyMasked ? t('engine.acct.withKey', { key: provider.apiKeyMasked }) : t('engine.acct.withKeySaved')),
+        provider.shared ? t('account.prov.sharedWith') : '',
+      ].filter(Boolean).join(' · ')
+    : '';
   const open = () => {
     // A connected account opens with what it has now (the old Settings editor let these be changed too); a new one starts empty.
     setModel(provider?.defaultModel ?? ''); setContext(provider?.contextTokens ? String(provider.contextTokens) : '');
@@ -112,15 +207,16 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
             <h3 id={titleId} className="text-sm font-medium text-fg">{preset.name}</h3>
             <Badge variant={connected ? 'success' : 'outline'}>{connected ? t('account.conn.badgeConnected') : t('account.conn.badgeDisconnected')}</Badge>
           </span>
-          {connected && <span className={cn(note, 'break-words')}>{[provider!.apiKeyMasked ? t('engine.acct.withKey', { key: provider!.apiKeyMasked }) : t('engine.acct.withKeySaved'), provider!.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ')}</span>}
+          {connected && <span className={cn(note, 'break-words')}>{identityLine}</span>}
           {connected && (provider!.defaultModel || provider!.contextTokens) && (
             <span className={cn(note, 'break-words')}>{[provider!.defaultModel ? t('engine.acct.model', { model: provider!.defaultModel }) : '', provider!.contextTokens ? t('engine.acct.context', { n: formatCount(provider!.contextTokens, undefined, 0) }) : ''].filter(Boolean).join(' · ')}</span>
           )}
           {connected && <span className={note}>{serves.length ? t('engine.acct.serves', { roles: serves.map((s) => `${t(ROLE_KEY[s.role])} (${s.model})`).join(', ') }) : t('engine.acct.servesNone')}</span>}
         </div>
-        {!form && (
+        {!form && !authWaiting && (
           <div className="flex flex-wrap items-center gap-1 max-sm:w-full max-sm:pl-5">
-            {editable && <Button size="sm" variant={connected ? 'outline' : 'secondary'} className="phone:min-h-touch" disabled={busy} aria-label={t(connected ? 'engine.acct.editName' : 'engine.acct.signInName', { name: preset.name })} onClick={open}>{connected ? t('engine.acct.edit') : t('engine.acct.signIn')}</Button>}
+            {!connected && editable && canBrowserSignIn && <Button size="sm" variant="secondary" className="phone:min-h-touch" disabled={busy || authBusy} aria-label={t('engine.acct.browserSignInName', { name: preset.name })} onClick={() => { void startBrowserSignIn(); }}>{t('engine.acct.browserSignIn', { name: preset.name })}</Button>}
+            {editable && <Button size="sm" variant={connected || canBrowserSignIn ? 'outline' : 'secondary'} className="phone:min-h-touch" disabled={busy || authBusy} aria-label={t(connected ? 'engine.acct.editName' : 'engine.acct.signInName', { name: preset.name })} onClick={open}>{connected ? t('engine.acct.edit') : t('engine.acct.signIn')}</Button>}
             {connected && editable && <Button size="sm" variant="ghost" className="phone:min-h-touch" disabled={busy} aria-label={t('engine.acct.disconnectName', { name: preset.name })} onClick={() => setConfirmOff(true)}>{t('account.backups.disconnect')}</Button>}
             {connected && !editable && <span className={note}>{t('engine.acct.sharedByAdmin')}</span>}
             <a className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'px-1 phone:min-h-touch')} href={preset.keyPage} target="_blank" rel="noopener noreferrer">{t('engine.acct.getKey')} <ExternalLink aria-hidden /></a>
@@ -152,6 +248,12 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setForm(false); setKey(''); setError(''); }}>{t('common.cancel')}</Button>
           </div>
         </form>
+      )}
+      {authWaiting && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+          <span>{t('engine.acct.authWaiting', { name: preset.name })}</span>
+          <Button type="button" size="sm" variant="ghost" className="phone:min-h-touch" onClick={() => { void cancelBrowserSignIn(); }}>{t('common.cancel')}</Button>
+        </div>
       )}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}

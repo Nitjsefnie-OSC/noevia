@@ -337,12 +337,39 @@ export type ApiProviderKind = 'anthropic' | 'openai' | 'google' | 'openrouter' |
 /** All provider kinds returned by GET /api/providers (#3503, #447). */
 export type ProviderKind = ApiProviderKind | 'chatgpt-oauth' | 'claude-cli' | 'codex-cli' | `${string}-cli`;
 
+/** Account identity metadata returned for a connected provider (#3503). */
+export interface ProviderAccount {
+  label: string;
+  org?: string;
+}
+
+/** Provider kinds supported by the generic auth flow endpoints (#3503). */
+export type AuthFlowProviderKind = 'openrouter' | 'chatgpt-oauth';
+
+export type ProviderAuthInteraction =
+  | { type: 'browser'; url: string }
+  | { type: 'deviceCode'; url: string; userCode: string; interval: number };
+
+export interface ProviderAuthStart {
+  flowId: string;
+  interaction: ProviderAuthInteraction;
+}
+
+export interface ProviderAuthPoll {
+  state: 'waiting' | 'connected' | 'expired' | 'failed';
+  code?: string;
+  providerId?: string;
+  account?: ProviderAccount | null;
+}
+
 export interface Provider {
   id: string;
   label: string;
   /** Admins and the row's owner only: the server leaves the address and the masked key out of default and shared rows for members (rs#946). */
   baseUrl?: string;
   apiKeyMasked?: string | null;
+  /** Connected account identity metadata when available (#3503). */
+  account?: ProviderAccount | null;
   isDefault?: boolean;
   managed?: boolean;
   shared?: boolean;
