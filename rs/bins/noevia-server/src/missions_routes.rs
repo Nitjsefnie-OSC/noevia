@@ -145,6 +145,17 @@ impl Keeper {
 
     /// Only the statuses of the contract come back; `None` is everything else.
     async fn ask(&self, ask: &Ask, body: Option<String>) -> Option<(StatusCode, Value)> {
+        let (status, value, _, _) = self.ask_timed(ask, body).await?;
+        Some((status, value))
+    }
+
+    /// Like [`ask`], also returning the keeper's `x-keeper-now-ms` header (if present and valid)
+    /// and this server'''s own clock when the response arrived.
+    async fn ask_timed(
+        &self,
+        ask: &Ask,
+        body: Option<String>,
+    ) -> Option<(StatusCode, Value, Option<i64>, i64)> {
         let authorization = self.authorization().await?;
         let url = format!("{}{}", self.base, ask.upstream());
         let request = match body {
@@ -167,6 +178,12 @@ impl Keeper {
             409 => StatusCode::CONFLICT,
             _ => return None,
         };
+        let keeper_now = response
+            .headers()
+            .get("x-keeper-now-ms")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&k| k >= 0);
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {
             if bytes.len().saturating_add(chunk.len()) > ANSWER_CAP {
@@ -174,7 +191,16 @@ impl Keeper {
             }
             bytes.extend_from_slice(&chunk);
         }
-        Some((status, serde_json::from_slice(&bytes).ok()?))
+        let receiver_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())?;
+        Some((
+            status,
+            serde_json::from_slice(&bytes).ok()?,
+            keeper_now,
+            receiver_now,
+        ))
     }
 }
 
@@ -437,7 +463,27 @@ async fn steer(
     }
 }
 
-/// Whether the run a letter claims is the sandbox agent's own and started before the letter.
+/// Translate the keeper's `letter.at` onto this server's clock using the keeper's own
+/// `x-keeper-now-ms` header from the same response so cross-host clock skew cannot make a fresh
+/// letter look stale or an old letter look fresh (`noevia#4143`).
+///
+/// Fails closed (`None`) if the header is missing, negative, or if the letter claims a timestamp
+/// in the keeper's future.
+fn letter_at_receiver_clock(
+    letter_at: i64,
+    keeper_now: Option<i64>,
+    receiver_now: i64,
+) -> Option<i64> {
+    let keeper_now = keeper_now.filter(|&k| k >= 0)?;
+    if letter_at < 0 || letter_at > keeper_now {
+        return None;
+    }
+    let age = keeper_now.checked_sub(letter_at)?;
+    receiver_now.checked_sub(age)
+}
+
+/// Whether the run a letter claims is the sandbox agent's own and started before the letter
+/// (compared on this server's clock via [`letter_at_receiver_clock`]).
 /// Anything else is left alone: the claim could name any run of this person's.
 async fn sandbox_run(
     svc: &Arc<agents_runner::Service>,
@@ -522,9 +568,14 @@ async fn answer_letter(
         return fail(StatusCode::BAD_REQUEST, "bad_request");
     };
     // Asked first, so an unknown letter is 404 whatever this account may do.
-    let letter = match keeper.ask(&Ask::Letter { id: id.to_owned() }, None).await {
-        Some((StatusCode::OK, letter)) => letter,
-        Some((StatusCode::NOT_FOUND, _)) => return fail(StatusCode::NOT_FOUND, "not_found"),
+    let (letter, keeper_now, receiver_now) = match keeper
+        .ask_timed(&Ask::Letter { id: id.to_owned() }, None)
+        .await
+    {
+        Some((StatusCode::OK, letter, keeper_now, receiver_now)) => {
+            (letter, keeper_now, receiver_now)
+        }
+        Some((StatusCode::NOT_FOUND, _, _, _)) => return fail(StatusCode::NOT_FOUND, "not_found"),
         _ => return unavailable(),
     };
     let Some((svc, dir)) = agents_for(app, user).await else {
@@ -556,12 +607,15 @@ async fn answer_letter(
         return unavailable();
     }
     let claimed = Some(text_of("run")).filter(|r| server_agents::id_shaped(r));
-    let at = letter.get("at").and_then(Value::as_i64).unwrap_or_default();
-    let run = match claimed {
-        Some(run) => sandbox_run(&svc, user, run, at)
+    let local_at = letter
+        .get("at")
+        .and_then(Value::as_i64)
+        .and_then(|at| letter_at_receiver_clock(at, keeper_now, receiver_now));
+    let run = match (claimed, local_at) {
+        (Some(run), Some(at)) => sandbox_run(&svc, user, run, at)
             .await
             .map(|ours| ours.then_some(run)),
-        None => Ok(None),
+        _ => Ok(None),
     };
     let prefixed = format!("About your tool \"{}\": {text}", text_of("tool"));
     let steered = if prefixed.chars().count() <= MAX_STEER_CHARS {
@@ -668,6 +722,32 @@ mod tests {
     use super::*;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn letter_timestamp_is_translated_onto_receiver_clock() {
+        let receiver_now = 1_700_000_010_000i64;
+        let run_started = 1_700_000_005_000i64;
+
+        // Keeper clock is 1 hour behind: fresh letter (2s old) still translates after run_started.
+        let behind_now = receiver_now - 3_600_000;
+        let fresh_behind = behind_now - 2_000;
+        let translated = letter_at_receiver_clock(fresh_behind, Some(behind_now), receiver_now);
+        assert_eq!(translated, Some(receiver_now - 2_000));
+        assert!(run_started < translated.unwrap());
+
+        // Keeper clock is 1 hour ahead: old letter (10s old) still translates before run_started.
+        let ahead_now = receiver_now + 3_600_000;
+        let old_ahead = ahead_now - 10_000;
+        let translated = letter_at_receiver_clock(old_ahead, Some(ahead_now), receiver_now);
+        assert_eq!(translated, Some(receiver_now - 10_000));
+        assert!(run_started >= translated.unwrap());
+
+        // Missing header, negative values, or future letter.at fail closed.
+        assert_eq!(letter_at_receiver_clock(100, None, receiver_now), None);
+        assert_eq!(letter_at_receiver_clock(-1, Some(100), receiver_now), None);
+        assert_eq!(letter_at_receiver_clock(100, Some(-1), receiver_now), None);
+        assert_eq!(letter_at_receiver_clock(101, Some(100), receiver_now), None);
+    }
 
     #[test]
     fn only_checked_parts_reach_the_keeper() {

@@ -25,7 +25,20 @@ const KEEPER_TOKEN: &str = "synthetic-keeper-token-0123456789abcdef";
 const LEGACY: &str = "synthetic-legacy-token-0123456789abcdef";
 
 /// The run the stand-in's letters claim.
-type Claim = Arc<Mutex<String>>;
+#[derive(Clone)]
+struct MockKeeper {
+    run: String,
+    letter_at: i64,
+    keeper_now: Option<String>,
+}
+type Claim = Arc<Mutex<MockKeeper>>;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
 
 async fn answer(mut stream: TcpStream, claim: Claim) {
     let mut bytes = Vec::new();
@@ -52,10 +65,10 @@ async fn answer(mut stream: TcpStream, claim: Claim) {
     let request = String::from_utf8_lossy(&bytes).into_owned();
     let path = request.split(' ').nth(1).unwrap_or("").to_owned();
     let signed = request.contains(&format!("Bearer {KEEPER_TOKEN}"));
-    let run = claim.lock().unwrap().clone();
+    let state = claim.lock().unwrap().clone();
     let letter = |id: &str| {
-        json!({"id": id, "at": 2, "agent": "Hermes", "tool": "disk-report", "verb": "built",
-               "summary": "A short report", "sha": null, "run": run})
+        json!({"id": id, "at": state.letter_at, "agent": "Hermes", "tool": "disk-report", "verb": "built",
+               "summary": "A short report", "sha": null, "run": state.run})
     };
     let (status, body) = if !signed {
         (401, json!({"error": "no", "code": "unauthorized"}))
@@ -70,8 +83,12 @@ async fn answer(mut stream: TcpStream, claim: Claim) {
         (409, json!({"error": "Reload.", "code": "head_moved"}))
     };
     let body = body.to_string();
+    let clock = match state.keeper_now {
+        Some(ref raw) => format!("x-keeper-now-ms: {raw}\r\n"),
+        None => String::new(),
+    };
     let response = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{clock}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
@@ -80,7 +97,12 @@ async fn answer(mut stream: TcpStream, claim: Claim) {
 async fn keeper() -> (String, Claim) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let claim: Claim = Arc::new(Mutex::new("0123456789abcdef0123456789abcdef".to_owned()));
+    let now = now_ms();
+    let claim: Claim = Arc::new(Mutex::new(MockKeeper {
+        run: "0123456789abcdef0123456789abcdef".to_owned(),
+        letter_at: now,
+        keeper_now: Some(now.to_string()),
+    }));
     let shared = Arc::clone(&claim);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -228,8 +250,14 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     assert!(dir.path().join(LEDGER).is_file());
 
     // The claim names a run of this person's that is not the sandbox agent's: not steered.
-    claim.lock().unwrap().clone_from(&run);
-    mark_started(dir.path(), &run, 1);
+    let t_now = now_ms();
+    {
+        let mut st = claim.lock().unwrap();
+        st.run.clone_from(&run);
+        st.keeper_now = Some(t_now.to_string());
+        st.letter_at = t_now - 2_000;
+    }
+    mark_started(dir.path(), &run, t_now - 5_000);
     let other = json!({"text": "And by date", "key": "reply-0002"}).to_string();
     let (status, body) = call(addr, "POST", reply, ADMIN, &other).await;
     // It asks for a new task instead, which waits for the one still going.
@@ -244,8 +272,15 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let mut task: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
     task["harness"] = json!("hermes");
     std::fs::write(&spec, task.to_string()).unwrap();
-    // A run that began after the letter cannot be the one that wrote it.
-    mark_started(dir.path(), &run, 5);
+
+    // A run that began after the letter cannot be the one that wrote it (even with keeper +1h ahead).
+    {
+        let mut st = claim.lock().unwrap();
+        let ahead = t_now + 3_600_000;
+        st.keeper_now = Some(ahead.to_string());
+        st.letter_at = ahead - 10_000;
+    }
+    mark_started(dir.path(), &run, t_now - 1_000);
     let late = json!({"text": "Sort by name", "key": "reply-0004"}).to_string();
     let (status, body) = call(addr, "POST", reply, ADMIN, &late).await;
     assert_eq!(
@@ -253,7 +288,49 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         (409, Some("busy")),
         "{body}"
     );
-    mark_started(dir.path(), &run, 1);
+
+    // Missing x-keeper-now-ms fails closed (creates follow-up task, not steered).
+    {
+        let mut st = claim.lock().unwrap();
+        st.keeper_now = None;
+        st.letter_at = t_now - 1_000;
+    }
+    mark_started(dir.path(), &run, t_now - 5_000);
+    let no_hdr = json!({"text": "Sort without clock", "key": "reply-0005"}).to_string();
+    let (status, body) = call(addr, "POST", reply, ADMIN, &no_hdr).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("busy")),
+        "{body}"
+    );
+
+    // Malformed or negative x-keeper-now-ms fails closed (creates follow-up task, not steered).
+    for (idx, bad) in ["not-a-number", "-5", ""].into_iter().enumerate() {
+        {
+            let mut st = claim.lock().unwrap();
+            st.keeper_now = Some(bad.to_owned());
+            st.letter_at = t_now - 1_000;
+        }
+        mark_started(dir.path(), &run, t_now - 5_000);
+        let body_req =
+            json!({"text": "Sort with bad clock", "key": format!("reply-000{}", 6 + idx)})
+                .to_string();
+        let (status, body) = call(addr, "POST", reply, ADMIN, &body_req).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (409, Some("busy")),
+            "bad={bad:?}: {body}"
+        );
+    }
+
+    // Keeper clock 1h behind: fresh letter (2s old) still steers the active run started 5s ago.
+    {
+        let mut st = claim.lock().unwrap();
+        let behind = t_now - 3_600_000;
+        st.keeper_now = Some(behind.to_string());
+        st.letter_at = behind - 2_000;
+    }
+    mark_started(dir.path(), &run, t_now - 5_000);
     let second = json!({"text": "Sort by size", "key": "reply-0003"}).to_string();
     let (status, sent) = call(addr, "POST", reply, ADMIN, &second).await;
     assert_eq!(status, 202, "{sent}");

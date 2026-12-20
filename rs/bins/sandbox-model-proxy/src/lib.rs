@@ -24,8 +24,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use ed25519_dalek::{Signature, VerifyingKey};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
+use hyper::header::HeaderMap;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use hyper::server::conn::http1 as server_http1;
 use hyper::service::service_fn;
@@ -44,6 +46,14 @@ pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
 pub const GATE_PATH: &str = "/gate/v1/user-active";
 /// The gate route that says it is up; it needs no credential.
 pub const GATE_HEALTH_PATH: &str = "/gate/v1/health";
+/// Domain separation prefix for gate identity challenge signatures (`noevia#4143`).
+pub const GATE_IDENTITY_DOMAIN: &[u8] = b"noevia-gate-v1\n";
+/// Request header carrying the per-call CSPRNG challenge nonce (64 lowercase hex chars).
+pub const GATE_NONCE_HEADER: &str = "x-noevia-gate-nonce";
+/// Response header carrying the Ed25519 signature over `domain || nonce || "\n" || body`.
+pub const GATE_SIG_HEADER: &str = "x-noevia-gate-sig";
+/// Response header carrying the gate's Ed25519 public key (64 lowercase hex chars).
+pub const GATE_PUBKEY_HEADER: &str = "x-noevia-gate-pubkey";
 /// The gateway route that says what the presented token may do.
 pub const TOKEN_PATH: &str = "/v1/token";
 /// The one scope the proxy's token may hold.
@@ -59,6 +69,10 @@ pub struct Config {
     pub gate: String,
     /// The gate's agent-lane credential.
     pub gate_token: String,
+    /// Optional pinned Ed25519 public key of the real inference gate (`SMP_GATE_PUBKEY`).
+    /// When set, every `/gate/v1/health` and `/gate/v1/user-active` check sends a fresh nonce
+    /// and fails closed if the signature is missing, invalid, or bound to another nonce/body.
+    pub gate_pubkey: Option<[u8; 32]>,
     pub poll: Duration,
     pub cloud_check: Duration,
     pub connect_timeout: Duration,
@@ -75,6 +89,7 @@ impl Config {
             gateway_token,
             gate,
             gate_token,
+            gate_pubkey: None,
             poll: Duration::from_millis(250),
             cloud_check: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(5),
@@ -203,18 +218,122 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// The status of one GET and its JSON body, `null` when it is not JSON.
-async fn get_answer(
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    let (pairs, remainder) = s.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    for (slot, &[hi, lo]) in out.iter_mut().zip(pairs) {
+        *slot = (hex_nibble(hi)? << 4) | hex_nibble(lo)?;
+    }
+    Some(out)
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        if let (Some(&hi), Some(&lo)) = (
+            DIGITS.get(usize::from(b >> 4)),
+            DIGITS.get(usize::from(b & 0x0f)),
+        ) {
+            out.push(char::from(hi));
+            out.push(char::from(lo));
+        }
+    }
+    out
+}
+
+/// Parse a pinned Ed25519 gate public key (`SMP_GATE_PUBKEY`): exactly 64 lowercase hex chars
+/// decoding to a valid verifying key.
+///
+/// # Errors
+/// Returns a static message when the value is malformed or not a valid Ed25519 public key.
+pub fn parse_gate_pubkey(raw: &str) -> Result<[u8; 32], &'static str> {
+    let bytes =
+        decode_hex_fixed::<32>(raw).ok_or("SMP_GATE_PUBKEY must be 64 lowercase hex characters")?;
+    let key = VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "SMP_GATE_PUBKEY is not a valid Ed25519 key")?;
+    if key.is_weak() {
+        return Err("SMP_GATE_PUBKEY is a weak small-order Ed25519 key");
+    }
+    Ok(bytes)
+}
+
+fn fresh_nonce() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(encode_hex(&bytes))
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+/// Verify the gate's Ed25519 identity signature over `GATE_IDENTITY_DOMAIN || nonce || "\n" || body`.
+/// Always verifies against the pinned `pubkey`, never the header value alone, and rejects missing,
+/// duplicate, malformed, wrong-key, wrong-nonce, or tampered-body responses.
+#[must_use]
+pub fn verify_gate_signature(
+    pubkey: &[u8; 32],
+    nonce: &str,
+    body: &[u8],
+    headers: &HeaderMap,
+) -> bool {
+    let expected_hex = encode_hex(pubkey);
+    let Some(got_pk) = single_header(headers, GATE_PUBKEY_HEADER) else {
+        return false;
+    };
+    if got_pk != expected_hex {
+        return false;
+    }
+    let Some(sig_hex) = single_header(headers, GATE_SIG_HEADER) else {
+        return false;
+    };
+    let Some(sig_bytes) = decode_hex_fixed::<64>(sig_hex) else {
+        return false;
+    };
+    let Ok(key) = VerifyingKey::from_bytes(pubkey) else {
+        return false;
+    };
+    let sig = Signature::from_bytes(&sig_bytes);
+    let mut payload = Vec::with_capacity(GATE_IDENTITY_DOMAIN.len() + nonce.len() + 1 + body.len());
+    payload.extend_from_slice(GATE_IDENTITY_DOMAIN);
+    payload.extend_from_slice(nonce.as_bytes());
+    payload.push(b'\n');
+    payload.extend_from_slice(body);
+    key.verify_strict(&payload, &sig).is_ok()
+}
+
+/// The status, response headers and raw body bytes of one GET.
+async fn get_raw(
     authority: &str,
     path: &str,
-    header: Option<(&str, &str)>,
+    headers: &[(&str, &str)],
     timeout: Duration,
-) -> Option<(StatusCode, serde_json::Value)> {
+) -> Option<(StatusCode, HeaderMap, Bytes)> {
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(path)
         .header(HOST, authority);
-    if let Some((name, value)) = header {
+    for &(name, value) in headers {
         request = request.header(name, value);
     }
     let request = request.body(Full::new(Bytes::new())).ok()?;
@@ -222,14 +341,71 @@ async fn get_answer(
         let upstream = call(authority, request, timeout, timeout).await.ok()?;
         let _guard = AbortOnDrop(Some(upstream.connection));
         let status = upstream.response.status();
+        let resp_headers = upstream.response.headers().clone();
         let body = Limited::new(upstream.response.into_body(), MAX_STATUS_BODY)
             .collect()
             .await
             .ok()?
             .to_bytes();
-        Some((status, serde_json::from_slice(&body).unwrap_or_default()))
+        Some((status, resp_headers, body))
     };
     tokio::time::timeout(timeout, fetch).await.ok().flatten()
+}
+
+/// The status of one GET and its JSON body, `null` when it is not JSON.
+async fn get_answer(
+    authority: &str,
+    path: &str,
+    header: Option<(&str, &str)>,
+    timeout: Duration,
+) -> Option<(StatusCode, serde_json::Value)> {
+    let headers: Vec<(&str, &str)> = header.into_iter().collect();
+    let (status, _, body) = get_raw(authority, path, &headers, timeout).await?;
+    Some((status, serde_json::from_slice(&body).unwrap_or_default()))
+}
+
+enum GateAnswer {
+    Ok(serde_json::Value),
+    BadIdentity,
+    Other,
+}
+
+/// Fetch a 200 JSON response from the inference gate. When `cfg.gate_pubkey` is set, sends a
+/// fresh CSPRNG nonce and verifies the Ed25519 signature over the exact raw response bytes.
+async fn get_verified_gate_json(
+    cfg: &Config,
+    path: &str,
+    header: Option<(&str, &str)>,
+    timeout: Duration,
+) -> GateAnswer {
+    let mut headers: Vec<(&str, &str)> = header.into_iter().collect();
+    let nonce = if cfg.gate_pubkey.is_some() {
+        let Some(n) = fresh_nonce() else {
+            return GateAnswer::BadIdentity;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    if let Some(ref n) = nonce {
+        headers.push((GATE_NONCE_HEADER, n.as_str()));
+    }
+    let Some((status, resp_headers, body)) = get_raw(&cfg.gate, path, &headers, timeout).await
+    else {
+        return GateAnswer::Other;
+    };
+    if status != StatusCode::OK {
+        return GateAnswer::Other;
+    }
+    if let (Some(ref pubkey), Some(ref n)) = (cfg.gate_pubkey, nonce) {
+        if !verify_gate_signature(pubkey, n, &body, &resp_headers) {
+            return GateAnswer::BadIdentity;
+        }
+    }
+    match serde_json::from_slice(&body) {
+        Ok(value) => GateAnswer::Ok(value),
+        Err(_) => GateAnswer::Other,
+    }
 }
 
 /// The body of a successful GET.
@@ -254,15 +430,20 @@ pub fn is_provider_model(name: &str) -> bool {
 }
 
 async fn owner_active(cfg: &Config) -> bool {
-    let got = get_json(
-        &cfg.gate,
+    let got = get_verified_gate_json(
+        cfg,
         GATE_PATH,
-        (GATE_TOKEN_HEADER, &cfg.gate_token),
+        Some((GATE_TOKEN_HEADER, &cfg.gate_token)),
         Duration::from_secs(1),
     )
     .await;
-    // Fail closed: only an explicit `false` lets the sandbox use the models.
-    got.and_then(|v| v.get("userActive").and_then(serde_json::Value::as_bool)) != Some(false)
+    // Fail closed: only a verified explicit `false` lets the sandbox use the models.
+    match got {
+        GateAnswer::Ok(v) => {
+            v.get("userActive").and_then(serde_json::Value::as_bool) != Some(false)
+        }
+        GateAnswer::BadIdentity | GateAnswer::Other => true,
+    }
 }
 
 async fn cloud_reach(cfg: &Config) -> Cloud {
@@ -475,21 +656,35 @@ pub async fn verify_gate(cfg: &Config) -> Result<(), &'static str> {
     let gate = cfg.gate.as_str();
     let timeout = Duration::from_secs(5);
     // Exactly these fields, so another service that merely answers 200 is not taken for it.
-    let healthy = matches!(
-        get_answer(gate, GATE_HEALTH_PATH, None, timeout).await,
-        Some((StatusCode::OK, body)) if body.as_object().is_some_and(|o| o.len() == 2)
-            && body.get("ok") == Some(&serde_json::Value::Bool(true))
-            && body.get("router_up").is_some_and(serde_json::Value::is_boolean)
-    );
+    let healthy = match get_verified_gate_json(cfg, GATE_HEALTH_PATH, None, timeout).await {
+        GateAnswer::BadIdentity => {
+            return Err("the gate's identity signature is missing or invalid")
+        }
+        GateAnswer::Ok(body) => {
+            body.as_object().is_some_and(|o| o.len() == 2)
+                && body.get("ok") == Some(&serde_json::Value::Bool(true))
+                && body
+                    .get("router_up")
+                    .is_some_and(serde_json::Value::is_boolean)
+        }
+        GateAnswer::Other => false,
+    };
     if !healthy {
         return Err("the gate's health answer is not the inference gate's");
     }
     let token = Some((GATE_TOKEN_HEADER, cfg.gate_token.as_str()));
-    let readable = matches!(
-        get_answer(gate, GATE_PATH, token, timeout).await,
-        Some((StatusCode::OK, body)) if body.as_object().is_some_and(|o| o.len() == 1)
-            && body.get("userActive").is_some_and(serde_json::Value::is_boolean)
-    );
+    let readable = match get_verified_gate_json(cfg, GATE_PATH, token, timeout).await {
+        GateAnswer::BadIdentity => {
+            return Err("the gate's identity signature is missing or invalid")
+        }
+        GateAnswer::Ok(body) => {
+            body.as_object().is_some_and(|o| o.len() == 1)
+                && body
+                    .get("userActive")
+                    .is_some_and(serde_json::Value::is_boolean)
+        }
+        GateAnswer::Other => false,
+    };
     if !readable {
         return Err("the gate does not accept this agent-lane token");
     }
@@ -587,4 +782,55 @@ pub async fn listen_address(spec: &str) -> Result<SocketAddr, String> {
         return Err("a wildcard listen address is refused".to_owned());
     }
     Ok(address)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod identity_tests {
+    use super::*;
+    use hyper::header::HeaderValue;
+
+    #[test]
+    fn parse_gate_pubkey_rejects_invalid_and_weak_keys() {
+        // RFC 8032 test vector 1 public key (valid, non-weak).
+        let valid = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        assert!(parse_gate_pubkey(valid).is_ok());
+
+        // Malformed inputs.
+        assert!(parse_gate_pubkey("").is_err());
+        assert!(parse_gate_pubkey(&"aa".repeat(31)).is_err());
+        assert!(parse_gate_pubkey(&"aa".repeat(33)).is_err());
+        assert!(parse_gate_pubkey(&valid.to_ascii_uppercase()).is_err());
+        assert!(parse_gate_pubkey(&"zz".repeat(32)).is_err());
+
+        // Small-order (identity) Ed25519 point: y = 1 (LE), sign = 0.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        assert_eq!(
+            parse_gate_pubkey(&encode_hex(&identity)),
+            Err("SMP_GATE_PUBKEY is a weak small-order Ed25519 key")
+        );
+    }
+
+    #[test]
+    fn verify_gate_signature_rejects_duplicate_headers() {
+        // RFC 8032 vector 1 key & deterministic signature helper via verifying known header rules.
+        let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let pk = parse_gate_pubkey(pk_hex).unwrap();
+        let nonce = "ab".repeat(32);
+        let body = br#"{"userActive":false}"#;
+        let fake_sig = "11".repeat(64);
+
+        let mut dup_pk = HeaderMap::new();
+        dup_pk.insert(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_pk.append(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_pk.insert(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        assert!(!verify_gate_signature(&pk, &nonce, body, &dup_pk));
+
+        let mut dup_sig = HeaderMap::new();
+        dup_sig.insert(GATE_PUBKEY_HEADER, HeaderValue::from_str(pk_hex).unwrap());
+        dup_sig.insert(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        dup_sig.append(GATE_SIG_HEADER, HeaderValue::from_str(&fake_sig).unwrap());
+        assert!(!verify_gate_signature(&pk, &nonce, body, &dup_sig));
+    }
 }

@@ -2711,6 +2711,7 @@ dependencies = [
  "axum",
  "bytes",
  "chat-template-caps",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.2.17",
  "http-body",
@@ -2723,6 +2724,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -3985,6 +3987,8 @@ name = "sandbox-model-proxy"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
  "http-body-util",
  "hyper",
  "hyper-util",

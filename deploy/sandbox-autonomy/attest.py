@@ -34,6 +34,7 @@ import subprocess
 import sys
 
 PINNED = re.compile(r"[^@\s]+@(sha256:[0-9a-f]{64})")
+PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
 PEER = "model-proxy-inner"
 PROXY_BINARY = "/usr/local/bin/sandbox-model-proxy"
 PROXY_MOUNTS = {PROXY_BINARY, "/run/smp/gateway-token", "/run/smp/gate-token"}
@@ -230,7 +231,8 @@ def check_outer(proxy, network, allowed):
 
 
 def check_proxy(
-    proxy, inner, outer, image, digest, mounted_digest, gateway, gate, repo_digests=(), image_env=()
+    proxy, inner, outer, image, digest, mounted_digest, gateway, gate, repo_digests=(), image_env=(),
+    gate_pubkey=None,
 ):
     """The one peer. `inner` is the sandbox's network name and `outer` the one it must reach out
     on; `mounted_digest` the sha256 of the file mounted as its program (None when unreadable);
@@ -251,7 +253,17 @@ def check_proxy(
         bad.append("proxy: its program and two token files are not all mounted")
     if mounted_digest is None or mounted_digest != digest.lower():
         bad.append("proxy: the mounted program is not the reviewed build")
-    bad += check_env(config.get("Env"), PROXY_ENV, set(image_env), IMAGE_ENV, "proxy: ")
+    expected_env = dict(PROXY_ENV)
+    if gate_pubkey is not None:
+        if not PUBKEY_HEX.fullmatch(gate_pubkey):
+            bad.append("proxy: invalid gate identity public key")
+        else:
+            expected_env["SMP_GATE_PUBKEY"] = gate_pubkey
+    bad += check_env(config.get("Env"), expected_env, set(image_env), IMAGE_ENV, "proxy: ")
+    if gate_pubkey is not None and PUBKEY_HEX.fullmatch(gate_pubkey):
+        set_pk = [e for e in config.get("Env") or [] if str(e).startswith("SMP_GATE_PUBKEY=")]
+        if set_pk != [f"SMP_GATE_PUBKEY={gate_pubkey}"]:
+            bad.append("proxy: not the expected gate identity public key")
     for name, wanted, label in (("SMP_GATEWAY", gateway, "gateway"), ("SMP_GATE", gate, "gate")):
         set_to = [e for e in config.get("Env") or [] if str(e).startswith(f"{name}=")]
         if set_to != [f"{name}={wanted}"]:
@@ -382,6 +394,7 @@ def attest_sandbox(args):
             args.gate,
             digests,
             env,
+            getattr(args, "gate_pubkey", None),
         )
         found += check_outer(proxy, inspect("network", "inspect", args.outer_network), args.outer_peer)
         bad += found
@@ -406,6 +419,7 @@ def main(argv=None):
     for name in sandbox_options + runner_options:
         parser.add_argument("--" + name.replace("_", "-"))
     parser.add_argument("--sandbox-image")
+    parser.add_argument("--gate-pubkey")
     parser.add_argument("--outer-peer", action="append", default=[])
     parser.add_argument("--allow-env", action="append", default=[])
     args = parser.parse_args(argv)
@@ -413,6 +427,10 @@ def main(argv=None):
         value = getattr(args, name)
         if value and not is_address(value):
             parser.error(f"--{name} is HOST:PORT")
+    if args.gate_pubkey is not None and not PUBKEY_HEX.fullmatch(args.gate_pubkey):
+        parser.error("--gate-pubkey is 64 lowercase hex characters")
+    if args.gate_pubkey is not None and not args.container:
+        parser.error("--gate-pubkey needs --container")
     if (args.allow_env or args.outer_peer) and not args.container:
         parser.error("--allow-env and --outer-peer need --container")
     if bool(args.sandbox_image) != bool(args.container or args.runner):

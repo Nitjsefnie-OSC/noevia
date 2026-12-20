@@ -152,5 +152,26 @@ async fn the_missions_contract_end_to_end() {
     ] {
         assert_eq!(get(missing.into()).await.0, 404, "{missing}");
     }
+    // Every response carries x-keeper-now-ms for receiver-side clock-skew handling.
+    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/missions/letters?limit=1 HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\nconnection: close\r\n\r\n"
+    );
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    sock.read_to_string(&mut raw).await.unwrap();
+    let has_clock = raw
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("x-keeper-now-ms").then(|| v.trim())
+        })
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|ms| ms > 0);
+    assert!(
+        has_clock,
+        "missing or invalid x-keeper-now-ms header: {raw}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -9,7 +9,7 @@
 
 use std::process::ExitCode;
 
-use sandbox_model_proxy::{listen_address, serve, verify, verify_gate, Config};
+use sandbox_model_proxy::{listen_address, parse_gate_pubkey, serve, verify, verify_gate, Config};
 
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name)
@@ -28,13 +28,28 @@ fn secret(name: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+fn parse_gate_pubkey_env(
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<[u8; 32]>, String> {
+    match value {
+        Ok(raw) => parse_gate_pubkey(raw.trim())
+            .map(Some)
+            .map_err(str::to_owned),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err("SMP_GATE_PUBKEY must be valid UTF-8".to_owned())
+        }
+    }
+}
+
 async fn run() -> Result<(), String> {
-    let cfg = Config::new(
+    let mut cfg = Config::new(
         var("SMP_GATEWAY")?,
         secret("SMP_GATEWAY_TOKEN_FILE")?,
         var("SMP_GATE")?,
         secret("SMP_GATE_TOKEN_FILE")?,
     );
+    cfg.gate_pubkey = parse_gate_pubkey_env(std::env::var("SMP_GATE_PUBKEY"))?;
     match std::env::args().nth(1).as_deref() {
         None => {}
         Some("check") => {
@@ -64,5 +79,33 @@ async fn main() -> ExitCode {
             eprintln!("sandbox-model-proxy: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn gate_pubkey_env_fails_closed_on_not_unicode_and_empty() {
+        assert_eq!(
+            parse_gate_pubkey_env(Err(std::env::VarError::NotPresent)),
+            Ok(None)
+        );
+        let bad_utf8 = OsString::from_vec(vec![0xff, 0xfe]);
+        assert_eq!(
+            parse_gate_pubkey_env(Err(std::env::VarError::NotUnicode(bad_utf8))),
+            Err("SMP_GATE_PUBKEY must be valid UTF-8".to_owned())
+        );
+        assert!(parse_gate_pubkey_env(Ok(String::new())).is_err());
+        assert!(parse_gate_pubkey_env(Ok("   ".to_owned())).is_err());
+        assert!(parse_gate_pubkey_env(Ok("not-hex".to_owned())).is_err());
+        let valid_pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        assert!(parse_gate_pubkey_env(Ok(valid_pk.to_owned()))
+            .unwrap()
+            .is_some());
     }
 }

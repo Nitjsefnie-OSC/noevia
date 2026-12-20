@@ -227,8 +227,9 @@ fn now_ms() -> u64 {
 
 /// What every folder the keeper makes beside a tool starts with. The dot means none is a tool.
 const LEFTOVER: &str = ".keeper-";
-/// The most leftover folders the vault keeps, and their total size. The sandbox can make folders
-/// that look like leftovers, so what recovery copies has a limit; the rest stays where it is.
+/// The most leftover folders the vault keeps, and their total size. When new crash leftovers
+/// arrive past either limit, the oldest kept leftovers are evicted first so recovery keeps
+/// recording and removing new leftovers beside tools.
 const MAX_LEFTOVERS: usize = 32;
 const MAX_LEFTOVER_BYTES: u64 = 4 * tree::MAX_TOTAL_BYTES;
 
@@ -258,6 +259,53 @@ fn bytes_under(dir: &Path) -> io::Result<u64> {
         });
     }
     Ok(total)
+}
+
+/// Evict the oldest entries in `kept` (other than the newly written `keep_name`) until the kept
+/// count is at most `MAX_LEFTOVERS` and the total size is at most `MAX_LEFTOVER_BYTES`.
+fn prune_leftovers(kept: &Path, keep_name: &str, keep_bytes: u64) -> io::Result<()> {
+    let mut others = Vec::new();
+    let mut total_bytes = keep_bytes;
+    for entry in std::fs::read_dir(kept)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy() == keep_name {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        let is_dir = meta.is_dir();
+        let size = if is_dir {
+            bytes_under(&path)?
+        } else {
+            meta.len()
+        };
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(size);
+        others.push((
+            modified,
+            name.to_string_lossy().into_owned(),
+            path,
+            is_dir,
+            size,
+        ));
+    }
+    others.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut total_count = others.len() + 1;
+    let mut iter = others.into_iter();
+    while total_count > MAX_LEFTOVERS || total_bytes > MAX_LEFTOVER_BYTES {
+        let Some((_mtime, _name, path, is_dir, size)) = iter.next() else {
+            return Err(io::Error::other("the vault keeps no more leftovers"));
+        };
+        if is_dir {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+        total_count -= 1;
+        total_bytes = total_bytes.saturating_sub(size);
+    }
+    Ok(())
 }
 
 /// Lets a test act between two steps the sandbox could race; nothing outside tests.
@@ -355,23 +403,26 @@ impl Vault {
     }
 
     /// Copy a leftover folder into the vault without following a link, then remove it. Nothing the
-    /// vault already keeps is overwritten, and a copy that fails or passes the limit is taken away.
+    /// vault already keeps is overwritten, and a copy that fails or alone exceeds the byte cap is
+    /// taken away without evicting older leftovers. Once copied, the oldest kept leftovers are
+    /// evicted if needed to stay within `MAX_LEFTOVERS` and `MAX_LEFTOVER_BYTES`.
     fn set_aside(&self, name: &str, left: &Path) -> io::Result<()> {
         let kept = self.root.join("leftovers");
         std::fs::create_dir_all(&kept)?;
         let full = || io::Error::other("the vault keeps no more leftovers");
-        if std::fs::read_dir(&kept)?.count() >= MAX_LEFTOVERS {
-            return Err(full());
-        }
-        let keep = kept.join(format!("{name}.{}", random_hex()?));
+        let keep_name = format!("{name}.{}", random_hex()?);
+        let keep = kept.join(&keep_name);
         std::fs::create_dir(&keep)?;
         let copied = tree::open_dir(left)
             .and_then(|from| {
                 tree::copy_in(from.as_fd(), &keep).map_err(|_| io::Error::other("not copied"))
             })
-            .and_then(|()| match bytes_under(&kept)? {
-                size if size > MAX_LEFTOVER_BYTES => Err(full()),
-                _ => Ok(()),
+            .and_then(|()| {
+                let keep_bytes = bytes_under(&keep)?;
+                if keep_bytes > MAX_LEFTOVER_BYTES {
+                    return Err(full());
+                }
+                prune_leftovers(&kept, &keep_name, keep_bytes)
             });
         if copied.is_err() {
             let _ = std::fs::remove_dir_all(&keep);
@@ -1516,26 +1567,79 @@ mod tests {
     }
 
     #[test]
-    fn what_recovery_keeps_is_limited() {
+    fn what_recovery_keeps_is_limited_and_evicts_oldest_first() {
         let (dir, vault, _) = saved("limit");
         let kept = dir.0.join("vault/leftovers");
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for n in 0..MAX_LEFTOVERS {
-            fs::create_dir_all(kept.join(n.to_string())).unwrap();
+            let p = kept.join(format!("old-{n:02}"));
+            fs::create_dir_all(&p).unwrap();
+            let f = fs::File::create(p.join("m")).unwrap();
+            f.set_modified(base + std::time::Duration::from_secs(n as u64))
+                .unwrap();
+            drop(f);
+            fs::File::open(&p)
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(n as u64))
+                .unwrap();
         }
-        let left = vault.beside("new", "t").unwrap();
-        folder(&left, "a", "more");
-        vault.recover();
-        assert!(left.join("a").is_file());
-        assert_eq!(names(&kept).len(), MAX_LEFTOVERS);
 
-        // The size counts too.
+        // Adding 5 more crash leftovers evicts the 5 oldest and keeps the newest 32,
+        // while removing each crash leftover from the tools folder.
+        for extra in 0..5 {
+            let left = vault.beside("new", "t").unwrap();
+            folder(&left, "a", &format!("more-{extra}"));
+            vault.recover();
+            assert!(
+                !left.exists(),
+                "leftover {extra} should be removed from tools"
+            );
+            assert_eq!(names(&kept).len(), MAX_LEFTOVERS);
+        }
+        let after = names(&kept);
+        for evicted in 0..5 {
+            assert!(
+                !after.contains(&format!("old-{evicted:02}")),
+                "old-{evicted:02} should have been evicted: {after:?}"
+            );
+        }
+        for retained in 5..MAX_LEFTOVERS {
+            assert!(
+                after.contains(&format!("old-{retained:02}")),
+                "old-{retained:02} should remain kept: {after:?}"
+            );
+        }
+
+        // An existing oversized entry is evicted so a small new crash leftover is still recorded.
         fs::remove_dir_all(&kept).unwrap();
         fs::create_dir_all(kept.join("big")).unwrap();
         let file = fs::File::create(kept.join("big/f")).unwrap();
         file.set_len(MAX_LEFTOVER_BYTES).unwrap();
+        let left = vault.beside("new", "t").unwrap();
+        folder(&left, "a", "more");
         vault.recover();
-        assert!(left.join("a").is_file());
-        assert_eq!(names(&kept), ["big"]);
+        assert!(!left.exists());
+        assert!(!kept.join("big").exists());
+        assert_eq!(names(&kept).len(), 1);
+    }
+
+    #[test]
+    fn a_single_oversized_leftover_is_refused_without_evicting_existing() {
+        let (dir, vault, _) = saved("oversized");
+        let kept = dir.0.join("vault/leftovers");
+        fs::create_dir_all(kept.join("keep-me")).unwrap();
+        let left = vault.beside("new", "t").unwrap();
+        fs::create_dir_all(&left).unwrap();
+        let file = fs::File::create(left.join("huge")).unwrap();
+        file.set_len(MAX_LEFTOVER_BYTES + 1).unwrap();
+        drop(file);
+        vault.recover();
+        assert!(left.exists(), "oversized leftover stays in place");
+        assert_eq!(
+            names(&kept),
+            ["keep-me"],
+            "existing leftovers must not be evicted"
+        );
     }
 
     #[test]
