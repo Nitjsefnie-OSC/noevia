@@ -114,32 +114,39 @@ fn file_not_deletable(error: &str, retryable: bool, unloaded: bool) -> Answer {
     )
 }
 
-/// Whether a container `model =` / `--model` path strictly stays inside `/models/`.
-/// Rejects empty paths, NUL bytes, `..` traversal segments, and any root outside `/models/`
-/// (such as `/library/` or `/mnt/...`). Relative paths without `..` resolve inside `/models/`
+/// Normalize a container `model =` / `--model` path to a models-relative path (for example
+/// `sub/model.gguf`). Returns `None` for empty paths, NUL bytes, `..` traversal segments, paths
+/// resolving to `/models/` itself, or any root outside `/models/` (such as `/library/` or
+/// `/mnt/...`). Relative paths without `..` resolve inside `/models/`
 /// (`noevia-model-manager/src/sections/ini.rs`).
-pub(crate) fn is_inside_models_folder(path: &str) -> bool {
+pub(crate) fn models_relative_path(path: &str) -> Option<String> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return false;
+        return None;
     }
     let rest = if trimmed.starts_with('/') {
-        let Some(r) = trimmed.strip_prefix("/models/") else {
-            return false;
-        };
-        r
+        trimmed.strip_prefix("/models/")?
     } else {
         trimmed
     };
-    let mut depth = 0usize;
+    let mut parts: Vec<&str> = Vec::new();
     for seg in rest.split('/') {
         match seg {
             "" | "." => {}
-            ".." => return false,
-            _ => depth += 1,
+            ".." => return None,
+            other => parts.push(other),
         }
     }
-    depth > 0
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether a container `model =` / `--model` path strictly stays inside `/models/`.
+#[cfg(test)]
+pub(crate) fn is_inside_models_folder(path: &str) -> bool {
+    models_relative_path(path).is_some()
 }
 
 fn is_safe_relative_path(path: &str) -> bool {
@@ -243,10 +250,24 @@ fn value_freed_bytes(body: &Option<Value>) -> u64 {
         .unwrap_or(0)
 }
 
-fn scan_entry_for<'a>(scan: &'a [JValue], name: &str) -> Option<&'a JValue> {
+/// Match a scan entry strictly by the preset's normalized models-relative path (`file` or `key`),
+/// never by `modelId` or stem fallback. This prevents deleting an unrelated model when a section's
+/// configured `model =` path is missing or collides with another file's `modelId`.
+fn scan_entry_for_path<'a>(scan: &'a [JValue], expected_rel: &str) -> Option<&'a JValue> {
     scan.iter().find(|f| {
-        f.get("modelId").as_str() == Some(name)
-            || matches!(f.get("sections"), JValue::Arr(s) if s.iter().any(|x| x.as_str() == Some(name)))
+        let file_matches = f
+            .get("file")
+            .as_str()
+            .and_then(models_relative_path)
+            .as_deref()
+            == Some(expected_rel);
+        let key_matches = f
+            .get("key")
+            .as_str()
+            .and_then(models_relative_path)
+            .as_deref()
+            == Some(expected_rel);
+        file_matches || key_matches
     })
 }
 
@@ -292,17 +313,94 @@ fn files_json(files: &[DeletedFile]) -> Value {
     )
 }
 
-async fn ini_model_path(app: &App, name: &str) -> Option<String> {
-    let path = app.config.sizing.presets_path()?.to_path_buf();
+/// What reading `models.ini` tells us about a preset section's `model =` path.
+pub(crate) enum IniPathLookup {
+    /// `LLAMACPP_PRESET_PATH` is unset or `models.ini` could not be read.
+    Unreadable,
+    /// `models.ini` was read, and no section matches `name`.
+    SectionMissing,
+    /// `models.ini` was read, `[name]` exists, and it has no explicit `model =` line
+    /// (default `/models/{name}.gguf` per `noevia-model-manager/src/sections/ini.rs`).
+    SectionDefault,
+    /// `models.ini` was read, `[name]` exists, and it has an explicit `model = <value>`.
+    Explicit(String),
+}
+
+/// Resolution of a preset's model path across both router `--model` and `models.ini`.
+enum PresetPath {
+    /// Both available sources agree (or only one exists and `models.ini` is readable) on this
+    /// normalized models-relative path inside `/models/`.
+    Inside(String),
+    /// At least one source points outside `/models/` (including `..` traversal or `/library/`).
+    Outside,
+    /// Router and `models.ini` disagree on two different paths inside `/models/`.
+    Disagreement,
+    /// Neither source could confirm a safe path (or `models.ini` was unreadable).
+    Unconfirmed,
+}
+
+pub(crate) async fn ini_model_lookup(app: &App, name: &str) -> IniPathLookup {
+    let Some(path) = app
+        .config
+        .sizing
+        .presets_path()
+        .map(std::path::Path::to_path_buf)
+    else {
+        return IniPathLookup::Unreadable;
+    };
     let name = name.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::model_sizing::read_presets(&path)
-            .ok()
-            .and_then(|p| p.files(&name).0)
+        let Ok(presets) = crate::model_sizing::read_presets(&path) else {
+            return IniPathLookup::Unreadable;
+        };
+        if let Some(explicit) = presets.files(&name).0 {
+            return IniPathLookup::Explicit(explicit);
+        }
+        if presets.has_section(&name) {
+            IniPathLookup::SectionDefault
+        } else {
+            IniPathLookup::SectionMissing
+        }
     })
     .await
-    .ok()
-    .flatten()
+    .unwrap_or(IniPathLookup::Unreadable)
+}
+
+async fn resolve_preset_path(app: &App, name: &str, row_path: Option<&str>) -> PresetPath {
+    let ini = ini_model_lookup(app, name).await;
+    let row_rel = match row_path {
+        Some(p) => match models_relative_path(p) {
+            Some(rel) => Some(rel),
+            None => return PresetPath::Outside,
+        },
+        None => None,
+    };
+    let ini_rel = match &ini {
+        IniPathLookup::Explicit(p) => match models_relative_path(p) {
+            Some(rel) => Some(rel),
+            None => return PresetPath::Outside,
+        },
+        IniPathLookup::SectionDefault => {
+            match models_relative_path(&format!("/models/{name}.gguf")) {
+                Some(rel) => Some(rel),
+                None => return PresetPath::Unconfirmed,
+            }
+        }
+        IniPathLookup::SectionMissing | IniPathLookup::Unreadable => None,
+    };
+    match (row_rel, ini_rel) {
+        (Some(r), Some(i)) if r == i => PresetPath::Inside(r),
+        (Some(_), Some(_)) => PresetPath::Disagreement,
+        (Some(r), None) => match ini {
+            // Do not trust router args alone when models.ini cannot be read (models.ini may have
+            // been edited to point outside /models/ before the router reloaded).
+            IniPathLookup::Unreadable => PresetPath::Unconfirmed,
+            IniPathLookup::SectionMissing => PresetPath::Inside(r),
+            IniPathLookup::Explicit(_) | IniPathLookup::SectionDefault => PresetPath::Unconfirmed,
+        },
+        (None, Some(i)) => PresetPath::Inside(i),
+        (None, None) => PresetPath::Unconfirmed,
+    }
 }
 
 /// `removeModel`: unload, then delete; a refused delete unloads once more and tries again.
@@ -374,19 +472,36 @@ async fn delete_preset_file(
     router: &crate::model_maint::router::Router,
     loader: &crate::model_manager_scan::Loader,
     name: &str,
-    outside_models_folder: bool,
+    preset_path: PresetPath,
 ) -> FileStage {
-    if outside_models_folder {
-        let unloaded = router
-            .unload(name, None)
-            .await
-            .map(|r| r.ok)
-            .unwrap_or(false);
-        return FileStage::SectionOnly {
-            unloaded,
-            reason: REASON_OUTSIDE_MODELS_FOLDER,
-        };
-    }
+    let expected_rel = match preset_path {
+        PresetPath::Outside => {
+            let unloaded = router
+                .unload(name, None)
+                .await
+                .map(|r| r.ok)
+                .unwrap_or(false);
+            return FileStage::SectionOnly {
+                unloaded,
+                reason: REASON_OUTSIDE_MODELS_FOLDER,
+            };
+        }
+        PresetPath::Disagreement => {
+            return FileStage::Reply(file_not_deletable(
+                "This model's configured path disagrees with the running engine; nothing was deleted.",
+                false,
+                false,
+            ));
+        }
+        PresetPath::Unconfirmed => {
+            return FileStage::Reply(file_not_deletable(
+                "Could not confirm this model's file path inside the models folder; nothing was deleted.",
+                true,
+                false,
+            ));
+        }
+        PresetPath::Inside(rel) => rel,
+    };
     if !loader.configured() {
         return FileStage::Reply(file_not_deletable(
             "This model's file cannot be deleted because the model manager is not configured.",
@@ -401,7 +516,7 @@ async fn delete_preset_file(
             false,
         ));
     };
-    let Some(scan_entry) = scan_entry_for(&scan, name) else {
+    let Some(scan_entry) = scan_entry_for_path(&scan, &expected_rel) else {
         let unloaded = router
             .unload(name, None)
             .await
@@ -485,7 +600,9 @@ async fn delete_preset_file(
     let mut freed_bytes = non_negative_u64(first.get("freed")).unwrap_or(0);
     let files = parse_deleted_files(first, scan_entry, freed_bytes);
     if freed_bytes == 0 && !files.is_empty() {
-        freed_bytes = files.iter().map(|f| f.bytes).sum();
+        freed_bytes = files
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.bytes));
     }
     FileStage::Deleted {
         unloaded,
@@ -560,14 +677,8 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
     let is_cache = source == Some("cache");
 
     let stage = if is_preset {
-        let model_path = match row_path {
-            Some(p) => Some(p),
-            None => ini_model_path(app, name).await,
-        };
-        let outside = model_path
-            .as_deref()
-            .is_some_and(|p| !is_inside_models_folder(p));
-        delete_preset_file(router, loader, name, outside).await
+        let preset_path = resolve_preset_path(app, name, row_path.as_deref()).await;
+        delete_preset_file(router, loader, name, preset_path).await
     } else {
         let removed = remove_model(router, name).await;
         if removed.ok {
@@ -695,6 +806,38 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn scan_entry_for_path_requires_exact_relative_path_match() {
+        let scan = vec![
+            js_json::wtf16::parse(
+                r#"{"key":"dir-b/foo.gguf","file":"dir-b/foo.gguf","modelId":"foo","sections":["foo"]}"#,
+            )
+            .unwrap(),
+            js_json::wtf16::parse(
+                r#"{"key":"dir-c/bar.gguf","file":"dir-c/bar-00001-of-00002.gguf","modelId":"bar","sections":["other"]}"#,
+            )
+            .unwrap(),
+        ];
+        // Missing dir-a/foo-v2.gguf must NOT match dir-b/foo.gguf despite matching modelId/sections.
+        assert!(scan_entry_for_path(&scan, "dir-a/foo-v2.gguf").is_none());
+        // Exact match succeeds.
+        assert_eq!(
+            scan_entry_for_path(&scan, "dir-b/foo.gguf").and_then(|e| e.get("key").as_str()),
+            Some("dir-b/foo.gguf")
+        );
+        // Sharded model matches by shard-1 file path or key.
+        assert_eq!(
+            scan_entry_for_path(&scan, "dir-c/bar-00001-of-00002.gguf")
+                .and_then(|e| e.get("key").as_str()),
+            Some("dir-c/bar.gguf")
+        );
+        assert_eq!(
+            scan_entry_for_path(&scan, "dir-c/bar.gguf").and_then(|e| e.get("key").as_str()),
+            Some("dir-c/bar.gguf")
+        );
+    }
 
     #[test]
     fn inside_models_folder_accepts_contained_and_rejects_escapes() {

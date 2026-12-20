@@ -102,17 +102,46 @@ pub async fn run(app: &Arc<App>, user: &str) -> Answer {
     let mut candidates: Vec<String> = Vec::new();
     let mut kept_outside: Vec<String> = Vec::new();
     for name in missing_names {
-        let model_path = presets
-            .as_ref()
-            .and_then(|p| p.files(&name).0)
-            .or_else(|| router_paths.get(&name).cloned());
-        if model_path
-            .as_deref()
-            .is_some_and(|p| !crate::delete_model::is_inside_models_folder(p))
-        {
+        let Some(ref p) = presets else {
+            // Fail closed when models.ini cannot be read: never prune an unconfirmed preset.
             kept_outside.push(name);
-        } else {
-            candidates.push(name);
+            continue;
+        };
+        let ini_raw = p.files(&name).0;
+        let ini_rel = match ini_raw.as_deref() {
+            Some(raw) => match crate::delete_model::models_relative_path(raw) {
+                Some(rel) => Some(rel),
+                None => {
+                    kept_outside.push(name);
+                    continue;
+                }
+            },
+            None if p.has_section(&name) => {
+                match crate::delete_model::models_relative_path(&format!("/models/{name}.gguf")) {
+                    Some(rel) => Some(rel),
+                    None => {
+                        kept_outside.push(name);
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+        let router_rel = match router_paths.get(&name).map(String::as_str) {
+            Some(raw) => match crate::delete_model::models_relative_path(raw) {
+                Some(rel) => Some(rel),
+                None => {
+                    kept_outside.push(name);
+                    continue;
+                }
+            },
+            None => None,
+        };
+        match (ini_rel, router_rel) {
+            (Some(i), Some(r)) if i == r => candidates.push(name),
+            (Some(_), Some(_)) => kept_outside.push(name),
+            (Some(_), None) | (None, Some(_)) => candidates.push(name),
+            (None, None) => kept_outside.push(name),
         }
     }
     if !candidates.is_empty() && candidates.len() * 2 > ordinary.len() {

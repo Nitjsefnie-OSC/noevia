@@ -436,3 +436,185 @@ async fn prune_missing_excludes_entries_pointing_outside_models_dir() {
         .collect();
     assert_eq!(left, vec!["qa-present", "qa-keep-b", "qa-lib", "qa-escape"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prune_missing_fails_closed_when_ini_unreadable_or_paths_disagree() {
+    // Sub-case 1: models.ini missing/unreadable and router omits --model -> kept, never pruned.
+    let d1 = tempfile::tempdir().unwrap();
+    let _db1 = seed_database(d1.path());
+    let missing_ini = d1.path().join("does-not-exist.ini");
+    let sections1 = Arc::new(Mutex::new(vec![
+        ("qa-present".to_owned(), true),
+        ("qa-unknown".to_owned(), false),
+    ]));
+    let (core1, _) = engine(Arc::new(move |req: &Req| {
+        if req.target == "/internal/models/facts" {
+            return Answer::Reply(
+                200,
+                json!({"sidecarNames": [], "sidecarLoaded": [], "scan": []}).to_string(),
+            );
+        }
+        Answer::Reply(200, r#"{"ok":true,"nodeCleared":true}"#.into())
+    }))
+    .await;
+    let (router1, _) = engine(Arc::new(move |req: &Req| {
+        let t = req.target.as_str();
+        if t.starts_with("/gate/v1/") {
+            return match (req.method.as_str(), t) {
+                ("POST", "/gate/v1/maintenance") => Answer::Reply(201, json!({"hold": TOKEN, "idle_ttl_ms": 600_000}).to_string()),
+                ("DELETE", _) => Answer::Reply(204, String::new()),
+                _ => Answer::Reply(200, "{}".into()),
+            };
+        }
+        if req.method == "GET" && (t == "/v1/models" || t == "/models") {
+            return Answer::Reply(
+                200,
+                json!({"data": [
+                    {"id": "qa-present", "source": "preset", "status": {"value": "unloaded", "args": []}},
+                    {"id": "qa-unknown", "source": "preset", "status": {"value": "unloaded", "args": []}}
+                ]}).to_string(),
+            );
+        }
+        Answer::Reply(404, "{}".into())
+    }))
+    .await;
+    let sections1_c = Arc::clone(&sections1);
+    let (loader1, _) = engine(Arc::new(move |req: &Req| {
+        if req.method == "GET" && req.target == "/api/v1/models" {
+            return Answer::Reply(
+                200,
+                json!({"models": [{"modelId": "qa-present", "sections": ["qa-present"]}]})
+                    .to_string(),
+            );
+        }
+        Answer::Reply(500, "{}".into())
+    }))
+    .await;
+    let env1 = vec![
+        (
+            "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+            format!("http://127.0.0.1:{core1}"),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN".to_owned(), SECRET.to_owned()),
+        (
+            "MODEL_LOADER_URL".to_owned(),
+            format!("http://127.0.0.1:{loader1}"),
+        ),
+        (
+            "INFERENCE_GATE_ADMIN_TOKEN".to_owned(),
+            "synthetic-admin-token".to_owned(),
+        ),
+        (
+            "NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".to_owned(),
+            "1".to_owned(),
+        ),
+        ("MODEL_MANAGER_KIND".to_owned(), "llamacpp".to_owned()),
+        (
+            "MODEL_MANAGER_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{router1}"),
+        ),
+        (
+            "LLAMACPP_PRESET_PATH".to_owned(),
+            missing_ini.display().to_string(),
+        ),
+    ];
+    let (addr1, _stop1) = start(d1.path(), &env1).await;
+    let (st1, _, body1) = call(addr1, "POST", "/api/models/prune-missing", Some(ADMIN), b"").await;
+    assert_eq!(st1, 200, "{body1}");
+    let p1: Value = serde_json::from_str(&body1).unwrap();
+    assert_eq!(p1["removed"], json!([]));
+    assert_eq!(p1["kept"], json!(["qa-unknown"]));
+    assert_eq!(sections1_c.lock().unwrap().len(), 2);
+
+    // Sub-case 2: models.ini says /models/qa-dis.gguf while router says /library/qa-dis.gguf -> kept.
+    let d2 = tempfile::tempdir().unwrap();
+    let _db2 = seed_database(d2.path());
+    let ini2 = d2.path().join("models.ini");
+    std::fs::write(
+        &ini2,
+        "version = 1\n\n[qa-present]\nmodel = /models/qa-present.gguf\n\n[qa-dis]\nmodel = /models/qa-dis.gguf\n",
+    )
+    .unwrap();
+    let sections2 = Arc::new(Mutex::new(vec![
+        ("qa-present".to_owned(), true),
+        ("qa-dis".to_owned(), false),
+    ]));
+    let (core2, _) = engine(Arc::new(move |req: &Req| {
+        if req.target == "/internal/models/facts" {
+            return Answer::Reply(
+                200,
+                json!({"sidecarNames": [], "sidecarLoaded": [], "scan": []}).to_string(),
+            );
+        }
+        Answer::Reply(200, r#"{"ok":true,"nodeCleared":true}"#.into())
+    }))
+    .await;
+    let (router2, _) = engine(Arc::new(move |req: &Req| {
+        let t = req.target.as_str();
+        if t.starts_with("/gate/v1/") {
+            return match (req.method.as_str(), t) {
+                ("POST", "/gate/v1/maintenance") => Answer::Reply(201, json!({"hold": TOKEN, "idle_ttl_ms": 600_000}).to_string()),
+                ("DELETE", _) => Answer::Reply(204, String::new()),
+                _ => Answer::Reply(200, "{}".into()),
+            };
+        }
+        if req.method == "GET" && (t == "/v1/models" || t == "/models") {
+            return Answer::Reply(
+                200,
+                json!({"data": [
+                    {"id": "qa-present", "source": "preset", "status": {"value": "unloaded", "args": ["--model", "/models/qa-present.gguf"]}},
+                    {"id": "qa-dis", "source": "preset", "status": {"value": "unloaded", "args": ["--model", "/library/qa-dis.gguf"]}}
+                ]}).to_string(),
+            );
+        }
+        Answer::Reply(404, "{}".into())
+    }))
+    .await;
+    let sections2_c = Arc::clone(&sections2);
+    let (loader2, _) = engine(Arc::new(move |req: &Req| {
+        if req.method == "GET" && req.target == "/api/v1/models" {
+            return Answer::Reply(
+                200,
+                json!({"models": [{"modelId": "qa-present", "sections": ["qa-present"]}]})
+                    .to_string(),
+            );
+        }
+        Answer::Reply(500, "{}".into())
+    }))
+    .await;
+    let env2 = vec![
+        (
+            "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+            format!("http://127.0.0.1:{core2}"),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN".to_owned(), SECRET.to_owned()),
+        (
+            "MODEL_LOADER_URL".to_owned(),
+            format!("http://127.0.0.1:{loader2}"),
+        ),
+        (
+            "INFERENCE_GATE_ADMIN_TOKEN".to_owned(),
+            "synthetic-admin-token".to_owned(),
+        ),
+        (
+            "NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".to_owned(),
+            "1".to_owned(),
+        ),
+        ("MODEL_MANAGER_KIND".to_owned(), "llamacpp".to_owned()),
+        (
+            "MODEL_MANAGER_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{router2}"),
+        ),
+        (
+            "LLAMACPP_PRESET_PATH".to_owned(),
+            ini2.display().to_string(),
+        ),
+    ];
+    let (addr2, _stop2) = start(d2.path(), &env2).await;
+    let (st2, _, body2) = call(addr2, "POST", "/api/models/prune-missing", Some(ADMIN), b"").await;
+    assert_eq!(st2, 200, "{body2}");
+    let p2: Value = serde_json::from_str(&body2).unwrap();
+    assert_eq!(p2["removed"], json!([]));
+    assert_eq!(p2["kept"], json!(["qa-dis"]));
+    assert_eq!(sections2_c.lock().unwrap().len(), 2);
+}

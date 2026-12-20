@@ -86,8 +86,10 @@ async function deleteByName(name: string, extra: Record<string, unknown> = {}): 
   return {
     rolesCleared: Array.isArray(body.rolesCleared) ? body.rolesCleared : [],
     fileDeleted: typeof body.fileDeleted === 'boolean' ? body.fileDeleted : undefined,
-    files: Array.isArray(body.files) ? body.files : undefined,
-    freedBytes: typeof body.freedBytes === 'number' ? body.freedBytes : undefined,
+    files: Array.isArray(body.files)
+      ? body.files.filter((f): f is DeletedFile => !!f && typeof f === 'object' && typeof f.path === 'string' && typeof f.bytes === 'number' && Number.isFinite(f.bytes))
+      : undefined,
+    freedBytes: typeof body.freedBytes === 'number' && Number.isFinite(body.freedBytes) ? body.freedBytes : undefined,
     reason: body.reason === 'fileNotFound' || body.reason === 'outsideModelsFolder' ? body.reason : undefined,
   };
 }

@@ -514,10 +514,18 @@ impl Loader {
 
     /// `POST /api/v1/models/delete` with `includeFiles: true` for a single models-folder key.
     pub(crate) async fn delete_files(&self, key: &str) -> Option<(StatusCode, Option<JValue>)> {
-        if !self.configured() || key.is_empty() || key.starts_with('/') || key.contains('\0') {
+        if !self.configured()
+            || key.is_empty()
+            || key.starts_with('/')
+            || key.contains('\0')
+            || key.matches('/').count() > 4
+        {
             return None;
         }
-        if key.split('/').any(|seg| seg == "..") {
+        if key
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
             return None;
         }
         let body = serde_json::json!({ "models": [key], "includeFiles": true }).to_string();
