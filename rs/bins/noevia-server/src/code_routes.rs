@@ -603,7 +603,7 @@ impl FrontPipeline {
                 .base_url
                 .as_deref()
                 .and_then(crate::code_facts::normalize_local_base)?;
-            (ep_base == base).then_some((base, key))
+            (ep_base == base).then_some((base, LocalAuthKey(key)))
         });
         let engine = role_engine::RoleEngine::new(FrontRoles {
             endpoint,
@@ -676,6 +676,20 @@ impl Setup for FrontPipeline {
 /// start's endpoint, the front's HTTP client (no redirect, no proxy), the sidecars' models as
 /// the keep-list (core's facts), the roles file beside models.ini, core's budget check, no
 /// admission (production passes none) and no machines (refused before any start).
+struct LocalAuthKey(zeroize::Zeroizing<String>);
+
+impl LocalAuthKey {
+    fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for LocalAuthKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 pub struct FrontRoles {
     endpoint: role_engine::Endpoint,
     app: std::sync::Weak<App>,
@@ -683,16 +697,29 @@ pub struct FrontRoles {
     /// Server-side only `(normalized_base_url, api_key)` used strictly for `GET {base}/models` and
     /// `POST {base}/v1/chat/completions` when `NOEVIA_RUST_CODE_RELAY_LOCAL=1` scrubbed
     /// `facts.role.apiKey` (noevia#3599 R3). Never exposed in `facts`, `endpoint`, or the sandbox.
-    local_auth: Option<(String, String)>,
+    local_auth: Option<(String, LocalAuthKey)>,
 }
 
 /// Whether server-side `local_auth` permits attaching the local router Bearer key to `(method, url)`.
-fn local_auth_allows(local_auth: &Option<(String, String)>, method: &str, url: &str) -> bool {
+/// Both `base` and `url` are parsed strictly with `url::Url::parse` (rejecting userinfo, query,
+/// fragment, backslashes, missing host, non-http(s) schemes, and raw dot-segments) and compared on
+/// canonical origin + exact path (noevia#3599 B1).
+fn local_auth_allows(local_auth: &Option<(String, LocalAuthKey)>, method: &str, url: &str) -> bool {
     let Some((base, _)) = local_auth.as_ref() else {
         return false;
     };
-    (method == "GET" && url == format!("{base}/models"))
-        || (method == "POST" && url == format!("{base}/v1/chat/completions"))
+    let Some((base_origin, base_path)) = crate::code_facts::parse_strict_http_url(base) else {
+        return false;
+    };
+    let Some((req_origin, req_path)) = crate::code_facts::parse_strict_http_url(url) else {
+        return false;
+    };
+    if req_origin != base_origin {
+        return false;
+    }
+    let base_prefix = base_path.trim_end_matches('/');
+    (method == "GET" && req_path == format!("{base_prefix}/models"))
+        || (method == "POST" && req_path == format!("{base_prefix}/v1/chat/completions"))
 }
 
 /// Scrub engine keys out of `facts.role.apiKey` and `facts.engine.apiKey` when
@@ -775,7 +802,7 @@ impl role_engine::Deps for FrontRoles {
         if !has_auth && local_auth_allows(&self.local_auth, req.method, &req.url) {
             if let Some((_, key)) = &self.local_auth {
                 if let Ok(mut value) =
-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+                    reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
                 {
                     value.set_sensitive(true);
                     b = b.header(reqwest::header::AUTHORIZATION, value);
@@ -1682,11 +1709,73 @@ mod tests {
             Some("qa-other-role-key")
         );
 
-        let auth = settings.local_role_auth();
+        // N1: placeholder "local" key and external providers never produce local_role_auth.
+        let placeholder = crate::code_facts::Settings::from_lookup(&env(&[
+            ("INFERENCE_BASE_URL", "http://127.0.0.1:8080/v1"),
+            ("INFERENCE_API_KEY", "local"),
+        ]));
+        assert!(placeholder.local_role_auth().is_none());
+        let external = crate::code_facts::Settings::from_lookup(&env(&[
+            ("INFERENCE_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+            ("INFERENCE_API_KEY", "qa-external-secret"),
+        ]));
+        assert!(external.local_role_auth().is_none());
+
+        // B1 + N3: strict URL normalization rejects malformed/ambiguous URLs.
         assert_eq!(
-            auth.as_ref().map(|(b, k)| (b.as_str(), k.as_str())),
+            crate::code_facts::normalize_local_base("http://127.0.0.1:8080/v1/").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            crate::code_facts::normalize_local_base("http://127.0.0.1:80/v1").as_deref(),
+            Some("http://127.0.0.1")
+        );
+        assert_eq!(
+            crate::code_facts::normalize_local_base("https://127.0.0.1:443/v1").as_deref(),
+            Some("https://127.0.0.1")
+        );
+        assert_eq!(
+            crate::code_facts::normalize_local_base("http://[::1]:8080/v1").as_deref(),
+            Some("http://[::1]:8080")
+        );
+        for bad in [
+            "",
+            "not-a-url",
+            "ftp://127.0.0.1:8080",
+            "file:///models",
+            "http:///v1",
+            "https://",
+            "http://user:pass@127.0.0.1:8080/v1",
+            "http://user@127.0.0.1:8080",
+            "http://127.0.0.1:8080?x=1",
+            "http://127.0.0.1:8080/v1?",
+            "http://127.0.0.1:8080#frag",
+            "http://127.0.0.1:8080/v1#",
+            "http://127.0.0.1:8080/.",
+            "http://127.0.0.1:8080/..",
+            "http://127.0.0.1:8080/a/../v1",
+            "http://127.0.0.1:8080/%2e%2e/v1",
+            "http://127.0.0.1:8080/v1\\x",
+        ] {
+            assert_eq!(
+                crate::code_facts::normalize_local_base(bad),
+                None,
+                "expected reject for {bad:?}"
+            );
+        }
+
+        let auth = settings
+            .local_role_auth()
+            .map(|(b, k)| (b, LocalAuthKey(k)));
+        assert_eq!(
+            auth.as_ref().map(|(b, k)| (b.as_str(), k.expose())),
             Some(("http://127.0.0.1:8080", "qa-router-secret"))
         );
+        // N2: Debug output is redacted and never prints the secret.
+        let dbg = format!("{auth:?}");
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+        assert!(!dbg.contains("qa-router-secret"), "{dbg}");
+
         assert!(local_auth_allows(
             &auth,
             "GET",
@@ -1701,9 +1790,24 @@ mod tests {
             ("GET", "http://127.0.0.1:8080/props"),
             ("POST", "http://127.0.0.1:8080/models/unload"),
             ("POST", "http://127.0.0.1:8080/v1/chat/completions?x=1"),
+            ("GET", "http://127.0.0.1:8080/models?"),
+            ("GET", "http://127.0.0.1:8080/models?a=1"),
+            ("GET", "http://127.0.0.1:8080#frag/models"),
+            ("GET", "http://127.0.0.1:8080/models#frag"),
+            ("GET", "http://user:pass@127.0.0.1:8080/models"),
+            ("GET", "http://127.0.0.1:8080/v1/../models"),
+            ("GET", "http://127.0.0.1:8080/./models"),
+            ("GET", "http://127.0.0.1:8080/%2e%2e/models"),
+            ("GET", "http://127.0.0.1:8080/models/"),
+            ("GET", "http://127.0.0.1:8080//models"),
+            ("GET", "http://127.0.0.1:8080\\models"),
+            ("GET", "https://127.0.0.1:8080/models"),
+            ("GET", "http://127.0.0.1:9090/models"),
             ("POST", "http://evil.invalid:8080/v1/chat/completions"),
             ("GET", "http://127.0.0.1:8080/v1/models"),
             ("POST", "http://127.0.0.1:8080/models"),
+            ("GET", "http://127.0.0.1:8080/v1/chat/completions"),
+            ("GET", "http:///models"),
         ] {
             assert!(!local_auth_allows(&auth, method, url), "{method} {url}");
         }

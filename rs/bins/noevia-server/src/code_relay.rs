@@ -1384,11 +1384,16 @@ connection: close
         );
     }
 
-    struct WaitGate(Duration);
+    struct WaitGate {
+        first_wait: Duration,
+        waited: std::sync::atomic::AtomicBool,
+    }
 
     impl code_harness::service::Inference for WaitGate {
         fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
-            std::thread::sleep(self.0);
+            if !self.waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(self.first_wait);
+            }
             struct Dummy;
             impl code_harness::executor::Holding for Dummy {
                 fn on_lost(&mut self, _hook: Box<dyn FnOnce() + Send>) {}
@@ -1413,19 +1418,27 @@ connection: close
             Arc::new(|_: &str| None),
             Some("http://127.0.0.1:1/v1".into()),
         );
-        o.lease_ttl = Duration::from_millis(200);
+        let ttl = Duration::from_millis(400);
+        o.lease_ttl = ttl;
         let relay = Arc::new(code_engine_relay::Relay::new(o));
         let opened_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let minted_at: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
         let rt = tokio::runtime::Handle::current();
+        let wait = Duration::from_millis(250);
 
         let gate = Arc::new(RelayGate::lazy(
-            Arc::new(WaitGate(Duration::from_millis(80))),
+            Arc::new(WaitGate {
+                first_wait: wait,
+                waited: std::sync::atomic::AtomicBool::new(false),
+            }),
             {
                 let relay = Arc::clone(&relay);
                 let opened_count = Arc::clone(&opened_count);
+                let minted_at = Arc::clone(&minted_at);
                 let rt = rt.clone();
                 Arc::new(move || {
                     let _guard = rt.enter();
+                    minted_at.lock().unwrap().push(std::time::Instant::now());
                     let n = opened_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     relay.open_local(
                         "qa-u",
@@ -1450,10 +1463,23 @@ connection: close
         })
         .await
         .unwrap();
-        let elapsed = before.elapsed();
-        assert!(elapsed >= Duration::from_millis(75));
+        let first_mint = minted_at.lock().unwrap().first().copied().unwrap();
+        assert!(
+            first_mint.duration_since(before) >= Duration::from_millis(230),
+            "lease must be minted only after inner.enter() wait completes"
+        );
         assert_eq!(relay.active(), 1);
         assert_eq!(opened_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Past `before + ttl` (when a pre-wait lease would already be expired), the lazy lease
+        // must still be alive because queue wait did not eat into LEASE_TTL.
+        let past_prewait_deadline = before + ttl + Duration::from_millis(50);
+        tokio::time::sleep_until(tokio::time::Instant::from_std(past_prewait_deadline)).await;
+        assert_eq!(
+            relay.active(),
+            1,
+            "lease must survive past before+ttl because TTL started after queue wait"
+        );
 
         // Second entry succeeds with a fresh lease instead of "already used".
         let l2 = tokio::task::spawn_blocking({
