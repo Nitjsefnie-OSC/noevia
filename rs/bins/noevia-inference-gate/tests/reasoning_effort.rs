@@ -896,3 +896,345 @@ async fn gate_leaves_models_without_enable_thinking_capability_unchanged() {
         assert!(s.chat_bodies[idx].get("chat_template_kwargs").is_none());
     }
 }
+
+async fn wait_for_gate_holder(gate_url: String, want_holder: Option<&str>) {
+    let want = want_holder.map(str::to_owned);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let body = client()
+            .get(&gate_url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let st: Value = serde_json::from_str(&body).unwrap();
+        let holder = st["scheduler"]["holder"].as_str().map(str::to_owned);
+        let switch = st["scheduler"]["switch"].as_str().unwrap_or("");
+        if holder == want && switch == "idle" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for holder={want:?} idle; last status={st}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+async fn read_http_request(s: &mut tokio::net::TcpStream) -> (String, String) {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            return (String::new(), String::new());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_len = head
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    let body_start = header_end + 4;
+    while buf.len() < body_start + content_len {
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body_end = (body_start + content_len).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[body_start..body_end]).into_owned();
+    let target = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_owned();
+    (target, body)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_props_timeout_negative_caches_and_clamps_n7() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let seen_srv = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_c = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let (target, body_str) = read_http_request(&mut s).await;
+                if target.is_empty() {
+                    return;
+                }
+                let resp = if target == "/v1/models" || target == "/models" {
+                    let b = json!({
+                        "data": [{"id": MODEL, "status": {"value": "loaded"}}]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    seen_c.lock().unwrap().props_queries.push(target);
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    let b = json!({
+                        "chat_template_caps": {
+                            "supports_reasoning_effort": true,
+                            "reasoning_effort_levels": ["low", "high", "xhigh"],
+                            "reasoning_effort_rejected": ["none", "minimal", "medium", "max"]
+                        }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target == "/v1/chat/completions" {
+                    let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                    seen_c.lock().unwrap().chat_bodies.push(parsed);
+                    let b = json!({
+                        "id": "chatcmpl-n7",
+                        "model": MODEL,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let gate = start_gate(test_config(format!("http://{addr}"))).await;
+    wait_for_gate_holder(gate.url("/gate/v1/status"), Some(MODEL)).await;
+
+    // First call: /props stalls 2.5 s, so fetch_effort_caps must abort at ~1 s,
+    // insert a negative cache entry, and forward with clamp-only behavior (xhigh -> high).
+    let t1 = std::time::Instant::now();
+    let r1 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "xhigh"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let elapsed1 = t1.elapsed();
+    assert_eq!(r1.status().as_u16(), 200);
+    assert!(
+        elapsed1 >= std::time::Duration::from_millis(900)
+            && elapsed1 < std::time::Duration::from_millis(2200),
+        "expected /props probe timeout near 1s (well below 2.5s stall / 30s), got {elapsed1:?}"
+    );
+    assert_eq!(
+        r1.headers()
+            .get("x-noevia-reasoning-effort")
+            .and_then(|v| v.to_str().ok()),
+        Some("high")
+    );
+
+    // Second call: negative cache must suppress a second /props stall, and "medium" must
+    // stay "medium" (clamp-only) rather than being remapped to "low" from the late /props reply.
+    let t2 = std::time::Instant::now();
+    let r2 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "medium"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let elapsed2 = t2.elapsed();
+    assert_eq!(r2.status().as_u16(), 200);
+    assert!(
+        elapsed2 < std::time::Duration::from_millis(500),
+        "expected negative-cache hit without re-stalling, got {elapsed2:?}"
+    );
+    assert_eq!(
+        r2.headers()
+            .get("x-noevia-reasoning-effort")
+            .and_then(|v| v.to_str().ok()),
+        Some("medium")
+    );
+
+    let s = seen.lock().unwrap();
+    assert_eq!(
+        s.props_queries.len(),
+        1,
+        "timed-out /props must be negative-cached: {:?}",
+        s.props_queries
+    );
+    assert!(
+        s.props_queries[0].contains("autoload=false"),
+        "every /props probe must carry autoload=false: {:?}",
+        s.props_queries
+    );
+    assert_eq!(s.chat_bodies.len(), 2, "chat bodies: {:?}", s.chat_bodies);
+    assert_eq!(s.chat_bodies[0]["reasoning_effort"], "high");
+    assert_eq!(s.chat_bodies[1]["reasoning_effort"], "medium");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_400_error_sniff_respects_max_wait_bound_n9() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let seen_srv = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_c = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let (target, body_str) = read_http_request(&mut s).await;
+                if target.is_empty() {
+                    return;
+                }
+                if target == "/v1/models" || target == "/models" {
+                    let b = json!({
+                        "data": [{"id": MODEL, "status": {"value": "loaded"}}]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                } else if target.starts_with("/props") {
+                    seen_c.lock().unwrap().props_queries.push(target);
+                    let b = r#"{"error":"not found"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                } else if target == "/v1/chat/completions" {
+                    let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                    seen_c.lock().unwrap().chat_bodies.push(parsed);
+                    let head = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let chunk1 = r#"{"error":{"message":"slow-prefix-marker-"#;
+                    let frame1 = format!("{:x}\r\n{chunk1}\r\n", chunk1.len());
+                    if s.write_all(head.as_bytes()).await.is_err()
+                        || s.write_all(frame1.as_bytes()).await.is_err()
+                        || s.flush().await.is_err()
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    let chunk2 = "late-tail-marker";
+                    let frame2 = format!("{:x}\r\n{chunk2}\r\n", chunk2.len());
+                    if s.write_all(frame2.as_bytes()).await.is_err() || s.flush().await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
+                    let chunk3 = r#""}}"#;
+                    let frame3 = format!("{:x}\r\n{chunk3}\r\n0\r\n\r\n", chunk3.len());
+                    let _ = s.write_all(frame3.as_bytes()).await;
+                    let _ = s.flush().await;
+                } else {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                }
+            });
+        }
+    });
+
+    let gate = start_gate(test_config(format!("http://{addr}"))).await;
+    wait_for_gate_holder(gate.url("/gate/v1/status"), Some(MODEL)).await;
+
+    // Caller supplies X-Noevia-Max-Wait-Ms: 150 (below the 5 s sniff cap). The gate must stop
+    // sniffing at ~150 ms and return the prefix bytes already read without waiting for the
+    // 1.2 s late chunk or the 5 s cap.
+    let t0 = std::time::Instant::now();
+    let r = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-max-wait-ms", "150")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "medium"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    let body = r.text().await.unwrap();
+    let elapsed = t0.elapsed();
+
+    assert_eq!(status, 400);
+    assert!(
+        elapsed >= std::time::Duration::from_millis(100)
+            && elapsed < std::time::Duration::from_millis(1000),
+        "expected 400 sniff to stop near 150ms max_wait bound (not 5s), got {elapsed:?}"
+    );
+    assert!(
+        body.contains("slow-prefix-marker-"),
+        "expected already-read prefix bytes in 400 response, got: {body:?}"
+    );
+    assert!(
+        !body.contains("late-tail-marker"),
+        "sniff waited past max_wait and consumed late chunk: {body:?}"
+    );
+
+    let s = seen.lock().unwrap();
+    assert_eq!(
+        s.props_queries.len(),
+        1,
+        "props queries: {:?}",
+        s.props_queries
+    );
+    assert!(s.props_queries[0].contains("autoload=false"));
+    assert_eq!(
+        s.chat_bodies.len(),
+        1,
+        "non-effort trickling 400 must not retry: {:?}",
+        s.chat_bodies
+    );
+}
