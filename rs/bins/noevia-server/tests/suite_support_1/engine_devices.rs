@@ -292,3 +292,71 @@ async fn an_idle_engine_is_never_asked_for_its_slots() {
     assert_eq!(rig.engine.count("/slots"), 0);
     assert_eq!(rig.engine.count("/metrics?model=qa-asleep"), 0);
 }
+
+/// sbstndalton/noevia#3621: `/api/engine/devices` emits additive `phase` (`prompt` / `generating`)
+/// and live `tokensPerSecond` when the engine publishes the 4 timer-neutral live `/metrics` fields,
+/// omits `phase` for idle and legacy engines, keeps `state` backward compatible (`busy` / `idle`),
+/// and never queries `/slots`.
+#[tokio::test]
+async fn live_metrics_expose_phase_and_speed_without_querying_slots() {
+    let rig = rig(true).await;
+    rig.engine.set(|r| match r.path.as_str() {
+        "/models" => reply(
+            "200 OK",
+            &json!({"data": [
+                {"id": "qa-prompt", "status": {"value": "loaded"}},
+                {"id": "qa-gen", "status": {"value": "loaded"}},
+                {"id": "qa-mixed", "status": {"value": "loaded"}},
+                {"id": "qa-idle", "status": {"value": "loaded"}},
+                {"id": "qa-legacy", "status": {"value": "loaded"}},
+            ]})
+            .to_string(),
+        ),
+        "/metrics?model=qa-prompt&autoload=false" => reply(
+            "200 OK",
+            "llamacpp:requests_processing 1\n\
+             llamacpp:requests_prompt 1\n\
+             llamacpp:requests_generating 0\n\
+             llamacpp:predicted_tokens_seconds_live 0\n",
+        ),
+        "/metrics?model=qa-gen&autoload=false" => reply(
+            "200 OK",
+            "llamacpp:requests_processing 1\n\
+             llamacpp:requests_prompt 0\n\
+             llamacpp:requests_generating 1\n\
+             llamacpp:tokens_predicted_live_total 33\n\
+             llamacpp:predicted_tokens_seconds_live 42.5\n",
+        ),
+        "/metrics?model=qa-mixed&autoload=false" => reply(
+            "200 OK",
+            "llamacpp:requests_processing 2\n\
+             llamacpp:requests_prompt 1\n\
+             llamacpp:requests_generating 1\n\
+             llamacpp:predicted_tokens_seconds_live 91.5\n",
+        ),
+        "/metrics?model=qa-idle&autoload=false" => reply(
+            "200 OK",
+            "llamacpp:requests_processing 0\n\
+             llamacpp:requests_prompt 0\n\
+             llamacpp:requests_generating 0\n\
+             llamacpp:predicted_tokens_seconds_live 0\n",
+        ),
+        "/metrics?model=qa-legacy&autoload=false" => {
+            reply("200 OK", "llamacpp:requests_processing 1\n")
+        }
+        _ => reply("500 Internal Server Error", "{}"),
+    });
+    let (status, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["activity"],
+        json!([
+            {"model": "qa-prompt", "machineId": "engine", "state": "busy", "tokensPerSecond": null, "phase": "prompt"},
+            {"model": "qa-gen", "machineId": "engine", "state": "busy", "tokensPerSecond": 42.5, "phase": "generating"},
+            {"model": "qa-mixed", "machineId": "engine", "state": "busy", "tokensPerSecond": 91.5, "phase": "generating"},
+            {"model": "qa-idle", "machineId": "engine", "state": "idle", "tokensPerSecond": null},
+            {"model": "qa-legacy", "machineId": "engine", "state": "busy", "tokensPerSecond": null},
+        ])
+    );
+    assert_eq!(rig.engine.count("/slots"), 0);
+}

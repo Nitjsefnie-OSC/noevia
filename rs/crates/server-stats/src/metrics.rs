@@ -185,4 +185,29 @@ mod tests {
         assert_eq!(m.mtp.len(), 1);
         assert_eq!(m.mtp[0].rate, 0.4);
     }
+
+    #[test]
+    fn parses_live_phase_and_rate_metrics_and_rejects_bad_values() {
+        let text = u("# HELP llamacpp:requests_prompt active prompt slots\n\
+             # TYPE llamacpp:requests_prompt gauge\n\
+             llamacpp:requests_prompt 1\n\
+             # TYPE llamacpp:requests_generating gauge\n\
+             llamacpp:requests_generating 2\n\
+             # TYPE llamacpp:tokens_predicted_live_total counter\n\
+             llamacpp:tokens_predicted_live_total 42\n\
+             # TYPE llamacpp:predicted_tokens_seconds_live gauge\n\
+             llamacpp:predicted_tokens_seconds_live 42.5\n");
+        let v = parse_metrics(&text);
+        assert_eq!(v.get("requests_prompt"), Some(&1.0));
+        assert_eq!(v.get("requests_generating"), Some(&2.0));
+        assert_eq!(v.get("tokens_predicted_live_total"), Some(&42.0));
+        assert_eq!(v.get("predicted_tokens_seconds_live"), Some(&42.5));
+
+        let bad = u("llamacpp:predicted_tokens_seconds_live NaN\n\
+             llamacpp:requests_prompt -1\n\
+             llamacpp:requests_generating Infinity\n\
+             llamacpp:tokens_predicted_live_total -Infinity\n");
+        let bv = parse_metrics(&bad);
+        assert!(bv.is_empty(), "expected empty map, got {bv:?}");
+    }
 }
