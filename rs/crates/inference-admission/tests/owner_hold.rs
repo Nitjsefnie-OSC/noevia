@@ -73,6 +73,7 @@ fn with_loaded(owner_hold_ms: u64) -> Scheduler {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),

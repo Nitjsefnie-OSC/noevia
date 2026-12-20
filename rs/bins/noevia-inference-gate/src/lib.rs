@@ -312,7 +312,15 @@ struct Inner {
     model_caps: HashMap<String, ModelRuntimeCaps>,
     /// 60s negative cache for failed/timed-out/oversized `/props` runtime-cap probes.
     props_neg_until: HashMap<String, Instant>,
+    /// Monotonic counter incremented on every runtime-cap invalidation so in-flight `/props`
+    /// probes cannot write stale data or poison `props_neg_until` across unloads/reloads.
+    caps_epoch: u64,
+    /// Canonical model ids with a background `/props` refresh currently in flight.
+    props_refreshing: HashSet<String>,
 }
+
+/// Upper bound on parsed `total_slots` from `/props` (matches `INFERENCE_GATE_SLOTS` max).
+pub(crate) const MAX_MODEL_TOTAL_SLOTS: usize = 64;
 
 /// Cached per-model runtime capabilities used for H3 capability checks and H6 per-request
 /// `preserve_reasoning` handling. Authoritative `/props` values are stored separately from
@@ -323,6 +331,7 @@ pub(crate) struct ModelRuntimeCaps {
     pub(crate) props_observed: bool,
     pub(crate) props_has_vision: Option<bool>,
     pub(crate) props_ctx_size: Option<u32>,
+    pub(crate) props_total_slots: Option<usize>,
     pub(crate) listing_has_vision: Option<bool>,
     pub(crate) listing_ctx_size: Option<u32>,
     pub(crate) supports_tools: Option<bool>,
@@ -336,6 +345,10 @@ impl ModelRuntimeCaps {
 
     pub(crate) fn effective_ctx_size(&self) -> Option<u32> {
         self.props_ctx_size.or(self.listing_ctx_size)
+    }
+
+    pub(crate) fn effective_total_slots(&self) -> usize {
+        self.props_total_slots.unwrap_or(1).max(1)
     }
 }
 
@@ -429,6 +442,8 @@ impl Gate {
                 uw_windows: [(0, 0); 3],
                 model_caps: HashMap::new(),
                 props_neg_until: HashMap::new(),
+                caps_epoch: 0,
+                props_refreshing: HashSet::new(),
             }),
             cfg,
             start: Instant::now(),
@@ -466,6 +481,9 @@ impl Gate {
     fn pump(self: &Arc<Self>, inner: &mut Inner, now: u64) {
         let router_up = !inner.sched.router_down();
         if inner.router_was_up != Some(router_up) {
+            if inner.router_was_up == Some(false) && router_up {
+                self.clear_runtime_caps_locked(inner);
+            }
             if inner.router_was_up.is_some() {
                 log(
                     if router_up {
@@ -590,6 +608,9 @@ impl Gate {
     /// Asks the router to unload an idle model for a switch, and reports the answer.
     async fn unload_for_switch(self: Arc<Self>, model: String) {
         let outcome = self.post_unload(&model).await;
+        if matches!(outcome, UnloadOutcome::Accepted | UnloadOutcome::NotRunning) {
+            self.invalidate_model_caps(&model);
+        }
         self.with(|inner, now| inner.sched.unload_result(now, &model, outcome));
         self.kick.notify_one();
     }
@@ -611,12 +632,13 @@ impl Gate {
         }
     }
 
-    /// True when `model` is currently the loaded holder in the gate scheduler.
-    /// Used to guarantee `GET /props?model=<id>&autoload=false` never triggers a model load or swap.
+    /// True when `model` is strictly `RowStatus::Loaded` with `Switch::Idle`.
+    /// Used to guarantee `GET /props?model=<id>&autoload=false` never runs during `Loading`,
+    /// `Sleeping`, `Unloaded`, or `Switch::Unloading`/`Maintenance`.
     pub(crate) fn is_model_loaded(&self, model: &str) -> bool {
         let inner = self.lock();
         let canon = inner.sched.canon(model);
-        inner.sched.holder().is_some_and(|h| h == canon)
+        inner.sched.is_strictly_loaded(&canon)
     }
 
     /// Canonical model id from the scheduler.
@@ -650,9 +672,18 @@ impl Gate {
         }
     }
 
-    /// Merge authoritative `/props` capabilities (always takes precedence over `/models` heuristics).
-    pub(crate) fn merge_props_caps(&self, canon: &str, update: ModelRuntimeCaps) {
+    /// Merge authoritative `/props` capabilities only when `captured_epoch` is still current
+    /// and `canon` is still strictly loaded (`Switch::Idle` and `RowStatus::Loaded`).
+    pub(crate) fn merge_props_caps_if_current(
+        &self,
+        canon: &str,
+        update: ModelRuntimeCaps,
+        captured_epoch: u64,
+    ) -> bool {
         let mut inner = self.lock();
+        if inner.caps_epoch != captured_epoch || !inner.sched.is_strictly_loaded(canon) {
+            return false;
+        }
         inner.props_neg_until.remove(canon);
         let entry = inner.model_caps.entry(canon.to_owned()).or_default();
         entry.props_observed = true;
@@ -662,37 +693,102 @@ impl Gate {
         if update.props_ctx_size.is_some() {
             entry.props_ctx_size = update.props_ctx_size;
         }
+        entry.props_total_slots = update.props_total_slots;
         if update.supports_tools.is_some() {
             entry.supports_tools = update.supports_tools;
         }
         if update.supports_preserve_reasoning {
             entry.supports_preserve_reasoning = true;
         }
+        let total_slots = entry.effective_total_slots();
+        inner.sched.set_model_total_slots(canon, total_slots);
+        true
+    }
+
+    fn clear_runtime_caps_locked(&self, inner: &mut Inner) {
+        self.effort_caps.clear();
+        inner.caps_epoch = inner.caps_epoch.wrapping_add(1);
+        for entry in inner.model_caps.values_mut() {
+            entry.props_observed = false;
+            entry.props_has_vision = None;
+            entry.props_ctx_size = None;
+            entry.props_total_slots = None;
+            entry.supports_tools = None;
+            entry.supports_preserve_reasoning = false;
+        }
+        inner.props_neg_until.clear();
+        inner.sched.clear_all_model_total_slots();
+    }
+
+    fn invalidate_non_loaded_caps_locked(
+        &self,
+        inner: &mut Inner,
+        listing: &inference_admission::Listing,
+    ) {
+        let mut stale: HashSet<String> = HashSet::new();
+        for (id, entry) in &inner.model_caps {
+            let has_props = entry.props_observed
+                || entry.props_has_vision.is_some()
+                || entry.props_ctx_size.is_some()
+                || entry.props_total_slots.is_some()
+                || entry.supports_tools.is_some()
+                || entry.supports_preserve_reasoning;
+            if has_props && listing.status_of(id) != Some(inference_admission::RowStatus::Loaded) {
+                stale.insert(id.clone());
+            }
+        }
+        for id in inner.props_neg_until.keys() {
+            if listing.status_of(id) != Some(inference_admission::RowStatus::Loaded) {
+                stale.insert(id.clone());
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        inner.caps_epoch = inner.caps_epoch.wrapping_add(1);
+        for id in stale {
+            self.effort_caps.invalidate(&id);
+            if let Some(entry) = inner.model_caps.get_mut(&id) {
+                entry.props_observed = false;
+                entry.props_has_vision = None;
+                entry.props_ctx_size = None;
+                entry.props_total_slots = None;
+                entry.supports_tools = None;
+                entry.supports_preserve_reasoning = false;
+            }
+            inner.props_neg_until.remove(&id);
+            inner.sched.clear_model_total_slots(&id);
+        }
     }
 
     pub(crate) fn invalidate_model_caps(&self, canon: &str) {
         self.effort_caps.invalidate(canon);
         let mut inner = self.lock();
+        inner.caps_epoch = inner.caps_epoch.wrapping_add(1);
         inner.model_caps.remove(canon);
         inner.props_neg_until.remove(canon);
+        inner.sched.clear_model_total_slots(canon);
     }
 
     pub(crate) fn clear_model_caps(&self) {
         self.effort_caps.clear();
         let mut inner = self.lock();
+        inner.caps_epoch = inner.caps_epoch.wrapping_add(1);
         inner.model_caps.clear();
         inner.props_neg_until.clear();
+        inner.sched.clear_all_model_total_slots();
     }
 
     /// Probe `GET /props?model=<canon>&autoload=false` if `/props` runtime caps have not yet been
     /// observed for `canon` (even when `effort_caps` holds a partial 400-retry entry). Bounded by
-    /// 1 s timeout, 256 KiB cap, and 60 s negative cache; never triggers a load.
+    /// 1 s timeout, 256 KiB cap, and 60 s negative cache; never triggers a load, never probes
+    /// unless strictly loaded, and discards results if invalidated mid-flight.
     pub(crate) async fn ensure_runtime_props(&self, model: &str) -> ModelRuntimeCaps {
         use chat_template_caps::reasoning_effort::{encode_query_component, EffortCaps};
         use http_body_util::BodyExt as _;
 
         let canon = self.canon_model(model);
-        {
+        let captured_epoch = {
             let inner = self.lock();
             if let Some(mc) = inner.model_caps.get(&canon) {
                 if mc.props_observed {
@@ -706,10 +802,11 @@ impl Gate {
             {
                 return inner.model_caps.get(&canon).cloned().unwrap_or_default();
             }
-        }
-        if !self.is_model_loaded(&canon) {
-            return self.model_runtime_caps(&canon);
-        }
+            if !inner.sched.is_strictly_loaded(&canon) {
+                return inner.model_caps.get(&canon).cloned().unwrap_or_default();
+            }
+            inner.caps_epoch
+        };
         let encoded = encode_query_component(&canon);
         let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
         let probe = async {
@@ -733,22 +830,27 @@ impl Gate {
         };
         match tokio::time::timeout(Duration::from_secs(1), probe).await {
             Ok(Some((maybe_caps, runtime))) => {
-                self.merge_props_caps(&canon, runtime);
-                if let Some(caps) = maybe_caps {
-                    self.effort_caps.insert(canon.clone(), caps);
+                if self.merge_props_caps_if_current(&canon, runtime, captured_epoch) {
+                    if let Some(caps) = maybe_caps {
+                        self.effort_caps.insert(canon.clone(), caps);
+                    }
                 }
             }
             _ => {
-                self.lock()
-                    .props_neg_until
-                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+                let mut inner = self.lock();
+                if inner.caps_epoch == captured_epoch && inner.sched.is_strictly_loaded(&canon) {
+                    inner
+                        .props_neg_until
+                        .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+                }
             }
         }
         self.model_runtime_caps(&canon)
     }
 
     /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
-    /// is already loaded, under a single 1 s total timeout with 60 s negative caching on failure.
+    /// is strictly loaded, under a single 1 s total timeout with 60 s negative caching on failure,
+    /// guarded by `caps_epoch` against mid-flight invalidations.
     pub(crate) async fn fetch_effort_caps(
         &self,
         model: &str,
@@ -764,9 +866,13 @@ impl Gate {
             CacheLookup::NegativeHit => return None,
             CacheLookup::Miss => {}
         }
-        if !self.is_model_loaded(&canon) {
-            return None;
-        }
+        let captured_epoch = {
+            let inner = self.lock();
+            if !inner.sched.is_strictly_loaded(&canon) {
+                return None;
+            }
+            inner.caps_epoch
+        };
         let encoded = encode_query_component(&canon);
         let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
         let probe = async {
@@ -790,20 +896,27 @@ impl Gate {
         };
         match tokio::time::timeout(Duration::from_secs(1), probe).await {
             Ok(Some((maybe_caps, runtime))) => {
-                self.merge_props_caps(&canon, runtime);
-                if let Some(caps) = maybe_caps {
-                    self.effort_caps.insert(canon, caps.clone());
-                    Some(caps)
+                if self.merge_props_caps_if_current(&canon, runtime, captured_epoch) {
+                    if let Some(caps) = maybe_caps {
+                        self.effort_caps.insert(canon, caps.clone());
+                        Some(caps)
+                    } else {
+                        self.effort_caps.insert_negative(canon);
+                        None
+                    }
                 } else {
-                    self.effort_caps.insert_negative(canon);
                     None
                 }
             }
             _ => {
-                self.lock()
-                    .props_neg_until
-                    .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
-                self.effort_caps.insert_negative(canon);
+                let mut inner = self.lock();
+                if inner.caps_epoch == captured_epoch && inner.sched.is_strictly_loaded(&canon) {
+                    inner
+                        .props_neg_until
+                        .insert(canon.clone(), Instant::now() + Duration::from_secs(60));
+                    drop(inner);
+                    self.effort_caps.insert_negative(canon);
+                }
                 None
             }
         }
@@ -996,11 +1109,54 @@ impl Gate {
             }
             Err(_) => Read::Failed,
         };
+        let mut spawn_props_for: Option<String> = None;
         self.with(|inner, now| match read {
-            Read::Listing(listing) => inner.sched.observe_at(ticket, listing),
+            Read::Listing(listing) => {
+                let applied = ticket > inner.sched.listing_ticket();
+                if applied {
+                    self.invalidate_non_loaded_caps_locked(inner, &listing);
+                }
+                inner.sched.observe_at(ticket, listing);
+                if applied && self.cfg.policy.reserve_user_slot {
+                    if let Some(holder) = inner.sched.strictly_loaded_holder().map(str::to_owned) {
+                        let observed = inner
+                            .model_caps
+                            .get(&holder)
+                            .is_some_and(|mc| mc.props_observed);
+                        let neg_cached = inner
+                            .props_neg_until
+                            .get(&holder)
+                            .is_some_and(|until| Instant::now() < *until);
+                        if !observed && !neg_cached && !inner.props_refreshing.contains(&holder) {
+                            inner.props_refreshing.insert(holder.clone());
+                            spawn_props_for = Some(holder);
+                        }
+                    }
+                }
+            }
             Read::Unreachable => inner.sched.router_unreachable(now),
             Read::Failed => inner.sched.listing_failed(now),
         });
+        if let Some(holder) = spawn_props_for {
+            let gate = Arc::clone(self);
+            tokio::spawn(async move {
+                struct PropsRefreshGuard {
+                    gate: Arc<Gate>,
+                    canon: String,
+                }
+                impl Drop for PropsRefreshGuard {
+                    fn drop(&mut self) {
+                        self.gate.lock().props_refreshing.remove(&self.canon);
+                    }
+                }
+                let _guard = PropsRefreshGuard {
+                    gate: Arc::clone(&gate),
+                    canon: holder.clone(),
+                };
+                let _ = gate.ensure_runtime_props(&holder).await;
+                gate.with(|_, _| ());
+            });
+        }
     }
 
     /// `model` names a model or alias the router lists; reads the listing again once when the
@@ -1404,6 +1560,10 @@ pub async fn run(
             ),
             ("require_token", gate.cfg.require_token.into()),
             ("slots", gate.cfg.policy.slots.into()),
+            (
+                "reserve_user_slot",
+                gate.cfg.policy.reserve_user_slot.into(),
+            ),
         ],
     );
     let app = Router::new().fallback(handle).with_state(Arc::clone(&gate));
@@ -1512,6 +1672,9 @@ pub(crate) async fn admit_request(
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
     let (arrival, rx, queued_bytes, claimed_ticket) = loop {
+        if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(model) {
+            let _ = gate.ensure_runtime_props(model).await;
+        }
         // Time spent waiting out a maintenance hold counts against the request's wait limit.
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left = max_wait_ms.saturating_sub(waited).max(1);
@@ -1827,10 +1990,16 @@ fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n > 0);
+    let props_total_slots = v
+        .get("total_slots")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&n| (1..=MAX_MODEL_TOTAL_SLOTS as u64).contains(&n))
+        .and_then(|n| usize::try_from(n).ok());
     ModelRuntimeCaps {
         props_observed: true,
         props_has_vision,
         props_ctx_size,
+        props_total_slots,
         listing_has_vision: None,
         listing_ctx_size: None,
         supports_tools,
@@ -1950,6 +2119,33 @@ mod tests {
         assert_eq!(session_states(b"[]", &asked), Some(vec![Unknown; 6]));
         assert_eq!(session_states(b"{}", &asked), None);
         assert_eq!(session_states(b"not json", &asked), None);
+    }
+
+    #[test]
+    fn parse_props_total_slots_valid_and_fail_closed() {
+        use serde_json::json;
+        for valid in [1usize, 2, 4, MAX_MODEL_TOTAL_SLOTS] {
+            let caps = parse_props_runtime_caps(&json!({ "total_slots": valid }));
+            assert_eq!(caps.props_total_slots, Some(valid));
+            assert_eq!(caps.effective_total_slots(), valid);
+        }
+        for bad in [
+            json!({}),
+            json!({ "total_slots": 0 }),
+            json!({ "total_slots": -1 }),
+            json!({ "total_slots": "2" }),
+            json!({ "total_slots": 2.5 }),
+            json!({ "total_slots": true }),
+            json!({ "total_slots": null }),
+            json!({ "total_slots": {} }),
+            json!({ "total_slots": [] }),
+            json!({ "total_slots": MAX_MODEL_TOTAL_SLOTS + 1 }),
+            json!({ "total_slots": 1_000_000 }),
+        ] {
+            let caps = parse_props_runtime_caps(&bad);
+            assert_eq!(caps.props_total_slots, None, "bad={bad}");
+            assert_eq!(caps.effective_total_slots(), 1, "bad={bad}");
+        }
     }
 
     #[test]

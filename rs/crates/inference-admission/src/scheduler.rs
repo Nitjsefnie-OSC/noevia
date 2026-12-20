@@ -507,6 +507,8 @@ pub struct Scheduler {
     actions: Vec<Action>,
     counters: Counters,
     policy: QueuePolicy,
+    /// Per-model observed engine slot counts (`total_slots` from `/props`).
+    model_total_slots: BTreeMap<String, usize>,
     /// Requests running on a model without a lease (leases count on their own).
     unleased: BTreeMap<String, u32>,
     /// Ticket ids held by running generations.
@@ -552,6 +554,7 @@ impl Scheduler {
             actions: Vec::new(),
             counters: Counters::default(),
             policy: QueuePolicy::default(),
+            model_total_slots: BTreeMap::new(),
             unleased: BTreeMap::new(),
             generation_tickets: std::collections::BTreeSet::new(),
             service: BTreeMap::new(),
@@ -567,6 +570,35 @@ impl Scheduler {
 
     pub fn policy(&self) -> QueuePolicy {
         self.policy
+    }
+
+    /// Records the observed engine slot count (`total_slots` from `/props`) for `model`.
+    /// Values are clamped to at least `1` so a model can never starve all callers.
+    pub fn set_model_total_slots(&mut self, model: &str, total_slots: usize) {
+        let id = self.canon(model);
+        self.model_total_slots.insert(id, total_slots.max(1));
+    }
+
+    /// Clears the recorded engine slot count for `model` (falls back to `1` until observed again).
+    pub fn clear_model_total_slots(&mut self, model: &str) {
+        let id = self.canon(model);
+        self.model_total_slots.remove(&id);
+    }
+
+    /// Clears all recorded engine slot counts.
+    pub fn clear_all_model_total_slots(&mut self) {
+        self.model_total_slots.clear();
+    }
+
+    /// The observed engine slot count for `model`, defaulting to `1` when unobserved.
+    pub fn model_total_slots(&self, model: &str) -> usize {
+        let id = self.canon(model);
+        self.model_total_slots.get(&id).copied().unwrap_or(1).max(1)
+    }
+
+    /// The read number of the listing applied last (`0` before any listing).
+    pub fn listing_ticket(&self) -> u64 {
+        self.listing_ticket
     }
 
     pub fn config(&self) -> &Config {
@@ -933,6 +965,37 @@ impl Scheduler {
         running.saturating_add(idle_leases).saturating_add(detached)
     }
 
+    /// Effective slot cap for a request of `class` on canonical `model`.
+    /// Returns `0` when unlimited (legacy `reserve_user_slot = false && policy.slots == 0`, or exempt).
+    /// When `reserve_user_slot = true`, derives `total` from the model's observed `total_slots`
+    /// (capped by `policy.slots` when `policy.slots > 0`, defaulting to `1` when unobserved), and
+    /// caps non-user classes at `max(1, total - 1)` so one slot stays reserved for `Priority::User`
+    /// whenever `total >= 2`.
+    fn effective_slots_for(&self, model: &str, class: Priority) -> usize {
+        if self.exempt(model) {
+            return 0;
+        }
+        if !self.policy.reserve_user_slot {
+            return self.policy.slots;
+        }
+        let observed = self
+            .model_total_slots
+            .get(model)
+            .copied()
+            .unwrap_or(1)
+            .max(1);
+        let total = if self.policy.slots == 0 {
+            observed
+        } else {
+            self.policy.slots.min(observed).max(1)
+        };
+        if class == Priority::User {
+            total
+        } else {
+            total.saturating_sub(1).max(1)
+        }
+    }
+
     /// `model` is an id (callers canonicalise first).
     fn active(&self, model: &str) -> bool {
         self.in_flight.get(model).is_some_and(|n| *n > 0)
@@ -1099,9 +1162,15 @@ impl Scheduler {
             // it: the lease's own idle slot counts as one, every running generation and every
             // detached session generation as another, so a generation that outlived its client
             // (the lease being kept) still blocks the next one.
-            if self.policy.slots > 0 && !self.exempt(model) {
+            let lease_class = self
+                .leases
+                .get(&key)
+                .map(|l| l.class.max(meta.class))
+                .unwrap_or(meta.class);
+            let slot_cap = self.effective_slots_for(model, lease_class);
+            if slot_cap > 0 {
                 let own_idle = usize::from(self.leases.get(&key).is_some_and(|l| l.active == 0));
-                if self.slot_use(model).saturating_sub(own_idle) >= self.policy.slots {
+                if self.slot_use(model).saturating_sub(own_idle) >= slot_cap {
                     return self.refuse(Refusal::EngineBusy);
                 }
             }
@@ -1348,7 +1417,8 @@ impl Scheduler {
             return self.refuse(Refusal::EngineBusy);
         }
         // A request that loads nothing still takes a slot on a model with a slot limit.
-        if self.policy.slots > 0 && !self.exempt(&id) && self.slot_use(&id) >= self.policy.slots {
+        let slot_cap = self.effective_slots_for(&id, meta.class);
+        if slot_cap > 0 && self.slot_use(&id) >= slot_cap {
             return self.refuse(Refusal::EngineBusy);
         }
         if by_hold {
@@ -1387,16 +1457,16 @@ impl Scheduler {
                 // work already queued for the model goes first (it is ordered by class there).
                 // During an owner hold, a new user turn bypasses queued non-user waiters so it
                 // lands directly on the warm slot.
-                let queued_same_model = if owner_hold {
-                    self.queue
-                        .iter()
-                        .any(|g| g.model == holder && self.has_user_waiter(g))
-                } else {
-                    self.queue.iter().any(|g| g.model == holder)
-                };
-                if self.policy.slots > 0
-                    && (self.slot_use(holder) >= self.policy.slots || queued_same_model)
-                {
+                let slot_cap = self.effective_slots_for(holder, class);
+                let queued_same_model =
+                    if owner_hold || (self.policy.reserve_user_slot && class == Priority::User) {
+                        self.queue
+                            .iter()
+                            .any(|g| g.model == holder && self.has_user_waiter(g))
+                    } else {
+                        self.queue.iter().any(|g| g.model == holder)
+                    };
+                if slot_cap > 0 && (self.slot_use(holder) >= slot_cap || queued_same_model) {
                     return false;
                 }
                 if owner_hold {
@@ -2323,29 +2393,22 @@ impl Scheduler {
             return;
         };
         let hold = self.owner_hold_active(now);
-        // With a slot limit only as many waiters as there are free slots go; the best class first.
-        let mut free = if self.policy.slots == 0 {
-            usize::MAX
-        } else {
-            self.policy
-                .slots
-                .saturating_sub(self.slot_use(&group.model))
-        };
+        // With a slot limit only as many waiters as there are free slots for their class go; the best class first.
+        let mut used = self.slot_use(&group.model);
         let mut served: Vec<WaiterKey> = Vec::new();
         for key in self.group_waiters(&group, now) {
-            if free == 0 {
-                break;
+            let Some(waiter) = self.waiters.get(&key) else {
+                continue;
+            };
+            if hold && waiter.class != Priority::User {
+                continue;
             }
-            if hold
-                && self
-                    .waiters
-                    .get(&key)
-                    .is_none_or(|w| w.class != Priority::User)
-            {
+            let slot_cap = self.effective_slots_for(&group.model, waiter.class);
+            if slot_cap > 0 && used >= slot_cap {
                 continue;
             }
             served.push(key);
-            free = free.saturating_sub(1);
+            used = used.saturating_add(1);
         }
         if served.is_empty() {
             return;
@@ -2492,7 +2555,8 @@ impl Scheduler {
         let me = order.get(at).and_then(|k| self.waiters.get(k))?;
         let mut total: u64 = 0;
         let resident = self.holder.as_deref() == Some(me.model.as_str());
-        let full = self.policy.slots > 0 && self.slot_use(&me.model) >= self.policy.slots;
+        let slot_cap = self.effective_slots_for(&me.model, me.class);
+        let full = slot_cap > 0 && self.slot_use(&me.model) >= slot_cap;
         if self.running() > 0 && (!resident || full) {
             total = total.saturating_add(self.average_any_ms()?);
         }
@@ -2503,7 +2567,7 @@ impl Scheduler {
             let Some(ahead) = self.waiters.get(key) else {
                 continue;
             };
-            if self.policy.slots == 0 && ahead.model == me.model {
+            if slot_cap == 0 && ahead.model == me.model {
                 continue;
             }
             total = total.saturating_add(

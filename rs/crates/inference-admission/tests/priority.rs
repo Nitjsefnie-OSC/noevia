@@ -58,6 +58,7 @@ fn one_slot() -> Scheduler {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 600_000,
+        reserve_user_slot: false,
     });
     s
 }
@@ -189,6 +190,7 @@ fn an_old_background_waiter_is_promoted_one_class() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 1_000,
+        reserve_user_slot: false,
     });
     let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
     let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
@@ -208,6 +210,7 @@ fn aging_is_bounded_so_background_is_served_under_sustained_user_arrivals() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 1_000,
+        reserve_user_slot: false,
     });
     let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
     let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
@@ -238,6 +241,7 @@ fn a_sustained_user_backlog_cannot_starve_a_background_request() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 1_000,
+        reserve_user_slot: false,
     });
     let mut running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
     let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
@@ -479,6 +483,7 @@ fn two_slots_run_two_at_once() {
     s.set_policy(QueuePolicy {
         slots: 2,
         max_background_wait_ms: 600_000,
+        reserve_user_slot: false,
     });
     let a = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
     let _b = admitted(arrive(&mut s, 1, CODE, Priority::Background, ""));
@@ -800,6 +805,7 @@ fn background_is_granted_before_its_own_wait_limit_when_aging_is_under_half_of_i
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     let mut running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
     let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
